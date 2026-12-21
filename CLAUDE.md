@@ -106,6 +106,10 @@ comments; options override the file.
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
   majestic's own feed (`plate_majestic.c`, field names not confirmed).
+- `src/core/rtmp_*.c` — RTMP (`docs/rtmp.md`): the wire formats, pure
+  (`rtmp_proto.c`), a connection (`rtmp_client.c`, over `vg_conn.c`: TCP or
+  TLS through mbedTLS), the cameras' streams pushed to servers
+  (`rtmp_push.c`, their sound as AAC through `aac_enc.c`, vo-aacenc).
 - `src/core/key_req.c` — asking a camera for a keyframe when something
   waits for one (a tile, a server's client, a stream joined mid-GOP),
   rather than for its GOP to end: the limits per stream, the wire formats
@@ -125,7 +129,8 @@ comments; options override the file.
   (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
   (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
   connection in `dahua_ctl.c`), Hikvision (`source_hik.c`: RTSP plus ISAPI,
-  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), `capture:N`. A new protocol is one
+  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), RTMP played from a server
+  (`source_rtmp.c`; `docs/rtmp.md`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/arch/` — what the core asks of the OS beyond POSIX, declarations
@@ -287,5 +292,8 @@ what the next line does.
   OpenIPC images with `yaml-cli`), and so does **libmbedcrypto** (mbedTLS,
   Apache-2.0: `libmbedtls-dev`; on OpenIPC images `mbedtls-openipc`), the
   AES-GCM that seals the passwords in vigil's files (`src/core/secret.c`,
-  `docs/security.md`). A new setting is a row in `src/core/config_schema.c`, not
+  `docs/security.md`). Optional, from the system too: **libmbedtls** and **libmbedx509**
+  (the same package) for `rtmps://`, and **vo-aacenc** (Apache-2.0,
+  `libvo-aacenc-dev`; on OpenIPC images `vo-aacenc`) for the RTMP pushes'
+  AAC (`docs/rtmp.md`). A new setting is a row in `src/core/config_schema.c`, not
   hand-written JSON code.

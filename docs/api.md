@@ -106,14 +106,14 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, one per channel at most | `[]` | In tile order: the first is CAM1. |
-| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, or a local video input of a DVR board. `""`: an empty slot, no camera. |
+| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
 | `cameras[].host` | string, ≤ 127 | `""` | The camera's address or host name, nothing else (no `/ ? # @`, spaces, brackets). Required for an enabled camera but `capture` (error at `cameras[N].host`). |
-| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777). |
+| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443). |
 | `cameras[].user` | string, ≤ 63 | `""` | One login for everything vigil asks of the camera: its streams, sub-stream, snapshot, PTZ, talk, settings, ONVIF. Empty: `admin` for NETIP and Dahua, none for RTSP. |
 | `cameras[].password` | string, ≤ 127, secret | `""` | The user's password. `***` in the API, sealed in the file ([Camera passwords](#camera-passwords)). |
 | `cameras[].channel` | integer 0..255 | 0 | NETIP and Dahua: the device's channel, from 0 (an NVR's or an encoder's inputs); `capture`: the local input N. |
 | `cameras[].stream` | `main`, `sub` | `main` | NETIP and Dahua: the channel's stream taken as the camera's main stream; `sub` leaves it without a sub-stream. |
-| `cameras[].path` | request path, starts with `/` | `""` | RTSP: the main stream's path and query (`/stream1`, `/cam/realmonitor?channel=1&subtype=0`); empty: `/`. No spaces (write `%20`). |
+| `cameras[].path` | request path, starts with `/` | `""` | RTSP: the main stream's path and query (`/stream1`, `/cam/realmonitor?channel=1&subtype=0`); empty: `/`. RTMP: the application and the stream (`/live/cam1`, a token after `?`). No spaces (write `%20`). |
 | `cameras[].sub_path` | request path | `""` | RTSP: the sub-stream's, for small tiles; empty: none, the main stream everywhere. NETIP and Dahua derive theirs (the same channel's sub-stream). |
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
@@ -245,6 +245,14 @@ defaults, commented.
 | `lldp.interfaces` | interface names, comma separated | `""` | Where to announce; empty: every wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels). |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
+| `rtmp_push[]` | array, up to 8 | `[]` | The cameras' streams pushed to RTMP servers ([rtmp.md](rtmp.md), [RTMP](#rtmp)). Needs the `network` and `system` permissions, as the alarms' pictures do. |
+| `rtmp_push[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label. |
+| `rtmp_push[].enabled` | boolean | `true` | Push it. |
+| `rtmp_push[].channel` | integer 1.. | 1 | The channel pushed. |
+| `rtmp_push[].stream` | `main`, `sub` | `main` | Its stream, as the camera sends it. |
+| `rtmp_push[].url` | `rtmp://` or `rtmps://host[:port]/app`; required | | The server, without the key. |
+| `rtmp_push[].key` | text; required, secret | | The stream key: `***` in answers, sealed in the file; `***` sent back keeps it for the same entry (by name; a renamed one by its address) on the same server (host, port and `rtmps`), and is refused otherwise. |
+| `rtmp_push[].audio` | `camera`, `silent`, `off` | `camera` | The sound, as AAC: the camera's (encoded from G.711 or Opus), silence, or no track. |
 | `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
 | `p2p[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label; the API names the entry by it. |
 | `p2p[].enabled` | boolean | `true` | Run its client. |
@@ -1832,6 +1840,7 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
 | `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `hooks` (each webhook set: `{"name", "enabled", "last", "ok", "result"}`, `last` 0 when none was sent since vigild started), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
+| `GET /api/v1/network/rtmp` | The RTMP pushes' states: [RTMP](#rtmp). |
 | `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
 | `POST /api/v1/network/ddns/update`, `/network/smtp/test`, `/network/telegram/test` | `202`: an update now, a test mail, a test Telegram message with the settings in force. |
 | `POST /api/v1/network/hooks/<name>/test` | `202`: a test request to that webhook with the settings in force (`state` and `event` `test`, camera 0); `404` for no such hook. |
@@ -1872,6 +1881,30 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
 | `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
 | `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. `confirm` and `cancel` take `{"started": t}`, the upgrade's `started`: only that upgrade, `409` when another waits (a question asked about one never acts on another); without it, whichever waits. |
+
+### RTMP
+
+The pushes of `rtmp_push[]` ([rtmp.md](rtmp.md)) are set through
+`/api/v1/config/rtmp_push` (the whole list; `network` and `system`
+permissions). A change applies at once: only the pushes changed connect
+again.
+
+`GET /api/v1/network/rtmp` (`network`):
+
+```json
+{ "tls": true, "aac_encoder": true,
+  "push": [ { "name": "youtube", "state": "live", "message": "rtmp://a.rtmp.youtube.com/live2",
+              "server": "rtmp://a.rtmp.youtube.com/live2", "video": "H.265 2560x1440",
+              "audio": "AAC 48 kHz from G.711A 8000 Hz mono", "kbps": 4520, "bytes": 1250000000,
+              "live_s": 2220, "dropped": 12, "reconnects": 0 } ] }
+```
+
+`tls` and `aac_encoder` say what this build has. `state` is `off`,
+`waiting` (the channel's stream is not running), `connecting`, `live` or
+`error` (`message` why, `retry_in` seconds to the next try). `dropped`
+counts the frames dropped this connection for a network slower than the
+stream; `reconnects` the connections made again since vigild started.
+The key is never in it.
 
 ### P2P
 
@@ -2551,12 +2584,12 @@ a `channel`, that one alone (an NVR's input picked by hand):
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp` |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays) |
 | `address` | IPv4 address or host name |
-| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554 |
-| `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters |
+| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554, 1935, 443 |
+| `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters; not used for `rtmp`, `rtmps` |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
-| `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream's paths (`/stream1`); an `rtsp://` URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
+| `main`, `sub` | `rtsp`, `rtmp`, `rtmps` only: the main and the (optional) sub-stream's paths (`/stream1`, `/live/cam1`); an `rtsp://` (`rtmp://`, `rtmps://`) URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
 
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),

@@ -1620,13 +1620,15 @@ static void with_config(job_args_t *a)
 
 /* ---- a device entered by hand ----------------------------------------------------------- */
 
-static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp", "hikvision" };
+static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp", "hikvision",
+                                               "rtmp", "rtmps" };
 #define MANUAL_KINDS (int)(sizeof k_manual_names / sizeof k_manual_names[0])
 
 int disc_manual_port(disc_manual_kind_t kind)
 {
     return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80
-         : kind == DISC_MANUAL_DAHUA_TCP ? 37777 : 554;
+         : kind == DISC_MANUAL_DAHUA_TCP ? 37777 : kind == DISC_MANUAL_RTMP ? 1935
+         : kind == DISC_MANUAL_RTMPS ? 443 : 554;
 }
 
 int disc_manual_kind(const char *name)
@@ -1652,21 +1654,24 @@ static int host_ok(const char *h)
     return 1;
 }
 
-/* An RTSP request path from what was typed: a path ("/stream1",
- * "stream1"), or a whole rtsp:// URL on the camera's own host and port,
- * whose path is taken. The user and the password are never part of it:
- * a URL with credentials in it is refused (they have fields of their own). */
+/* An RTSP (RTMP) request path from what was typed: a path ("/stream1",
+ * "stream1"), or a whole rtsp:// (rtmp://, rtmps://) URL on the camera's
+ * own host and port, whose path is taken. The user and the password are
+ * never part of it: a URL with credentials in it is refused (they have
+ * fields of their own). */
 static int rtsp_path(const disc_manual_t *m, int port, const char *in, char *out, size_t cap, const char **why)
 {
     while (*in == ' ') ++in;
-    if (!strncasecmp(in, "rtsp://", 7)) {
+    const char *scheme = m->kind == DISC_MANUAL_RTMP ? "rtmp://" : m->kind == DISC_MANUAL_RTMPS ? "rtmps://" : "rtsp://";
+    if (!strncasecmp(in, scheme, strlen(scheme))) {
         cam_addr_t u = { 0 };
         char w[64];
         int bad = cam_addr_from_url(in, &u, w, sizeof w) < 0;
         if (!bad && (u.user[0] || u.password[0])) *why = "the user and the password go in their own fields";
         else if (!bad && (strcasecmp(u.host, m->host) || cam_port(&u) != port))
             *why = "that URL is for another address: give its host and port in their fields";
-        else if (bad) *why = "not an rtsp:// URL";
+        else if (bad) *why = m->kind == DISC_MANUAL_RTMP ? "not an rtmp:// URL"
+                             : m->kind == DISC_MANUAL_RTMPS ? "not an rtmps:// URL" : "not an rtsp:// URL";
         if (bad || *why) {
             cam_addr_wipe(&u);
             return -1;
@@ -1690,7 +1695,9 @@ static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channel
     if (channels) *channels = 0;
     memset(a, 0, sizeof *a);
     err[0] = 0;
-    const char *user = m->user[0] || m->kind == DISC_MANUAL_RTSP ? m->user : "admin";
+    int rtmp = m->kind == DISC_MANUAL_RTMP || m->kind == DISC_MANUAL_RTMPS;
+    /* An RTMP server takes no login: a token goes in the path's query. */
+    const char *user = m->user[0] || m->kind == DISC_MANUAL_RTSP || rtmp ? (rtmp ? "" : m->user) : "admin";
     int port = m->port > 0 && m->port < 65536 ? m->port : disc_manual_port(m->kind);
     int ch = m->dev_channel > 0 ? m->dev_channel : 1;
     if (!host_ok(m->host)) {
@@ -1719,7 +1726,7 @@ static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channel
     snprintf(a->host, sizeof a->host, "%s", m->host);
     a->port = port;
     snprintf(a->user, sizeof a->user, "%s", user);
-    snprintf(a->password, sizeof a->password, "%s", m->pass);
+    snprintf(a->password, sizeof a->password, "%s", rtmp ? "" : m->pass);
     snprintf(a->stream, sizeof a->stream, "main");
     snprintf(a->transport, sizeof a->transport, "auto");
     const char *why = NULL;
@@ -1747,8 +1754,10 @@ static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channel
         snprintf(a->path, sizeof a->path, "/cam/realmonitor?channel=%d&subtype=0", ch);
         snprintf(a->sub_path, sizeof a->sub_path, "/cam/realmonitor?channel=%d&subtype=1", ch);
         break;
+    case DISC_MANUAL_RTMP:
+    case DISC_MANUAL_RTMPS:
     case DISC_MANUAL_RTSP:
-        snprintf(a->protocol, sizeof a->protocol, "rtsp");
+        snprintf(a->protocol, sizeof a->protocol, "%s", disc_manual_name(m->kind));
         if (!m->main_path[0]) why = "the main stream's path is missing";
         else if (rtsp_path(m, port, m->main_path, a->path, sizeof a->path, &why) == 0 && m->sub_path[0])
             rtsp_path(m, port, m->sub_path, a->sub_path, sizeof a->sub_path, &why);

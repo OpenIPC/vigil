@@ -17,6 +17,9 @@
 #include "mgmt.h"
 #include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
+#include "rtmp_push.h"
+#include "vg_conn.h"
+#include "aac_enc.h"
 #include "rec_depth.h"
 #include "rec_store.h"
 #include "secret.h"
@@ -1297,6 +1300,42 @@ static void lldp_now(ui_lldp_t *out)
     free(s);
 }
 
+/* ---- RTMP ------------------------------------------------------------------------------ */
+
+static int rtmp_states(ui_rtmp_state_t *out, int max)
+{
+    rtmp_push_status_t st[CONFIG_RTMP_MAX];
+    int n = rtmp_push_status(st, CONFIG_RTMP_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        ui_rtmp_state_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->name, st[i].name);
+        o->state = st[i].state == RTMP_PUSH_WAITING      ? UI_RTMP_WAITING
+                   : st[i].state == RTMP_PUSH_CONNECTING ? UI_RTMP_CONNECTING
+                   : st[i].state == RTMP_PUSH_LIVE       ? UI_RTMP_LIVE
+                   : st[i].state == RTMP_PUSH_ERROR      ? UI_RTMP_ERROR
+                                                         : UI_RTMP_OFF;
+        CP(o->message, st[i].message);
+        o->retry_in = st[i].retry_in;
+        CP(o->server, st[i].server);
+        CP(o->video, st[i].video);
+        CP(o->audio, st[i].audio);
+        o->kbps = st[i].kbps;
+        o->dropped = st[i].dropped;
+        o->reconnects = st[i].reconnects;
+        o->bytes = (long long)st[i].bytes;
+        o->live_s = st[i].live_s;
+    }
+    return n;
+}
+
+static void rtmp_caps(int *tls, int *aac)
+{
+    *tls = vg_conn_tls_available();
+    *aac = aac_enc_available();
+}
+
 /* ---- P2P ------------------------------------------------------------------------------- */
 
 static int p2p_states(ui_p2p_state_t *out, int max)
@@ -1364,6 +1403,7 @@ static const ui_mgmt_t g_mgmt = {
     .fw_status = fw_status, .fw_online = fw_online, .fw_files = fw_files, .fw_check = fw_check,
     .fw_start = fw_start, .fw_confirm = mgmt_fw_confirm, .fw_cancel = mgmt_fw_cancel, .fw_dismiss = mgmt_fw_dismiss,
     .p2p_available = mgmt_p2p_available, .p2p_states = p2p_states,
+    .rtmp_states = rtmp_states, .rtmp_caps = rtmp_caps,
     .lldp = lldp_now,
 };
 

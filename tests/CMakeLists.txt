@@ -409,6 +409,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(audio_e2e PROPERTIES SKIP_RETURN_CODE 77)
+    # RTMP: pushes to ffmpeg playing the servers (H.264 with the camera's
+    # G.711 as AAC, silence, none; H.265 with its AAC; rtmps:// through
+    # socat, a certificate refused) and cameras pulled from it (docs/rtmp.md).
+    add_test(NAME rtmp_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rtmp_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(rtmp_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     # Snapshots: the cameras' own (NETIP, ONVIF, a URL), the API's logins
     # (Digest too), the ONVIF server's GetSnapshotUri, pictures on events,
     # mailed, and the directory's cap.

@@ -175,10 +175,12 @@ int disc_password_job(const char *const *keys, int n, unsigned proto, const char
 
 /* DAHUA: a Dahua camera's RTSP paths; DAHUA_TCP: Dahua's own protocol
  * (protocol dahua, its TCP port 37777: events and PTZ on it too); HIK:
- * Hikvision (protocol hikvision: RTSP by channel on 554, ISAPI on 80). */
+ * Hikvision (protocol hikvision: RTSP by channel on 554, ISAPI on 80);
+ * RTMP, RTMPS: a stream played from an RTMP server (1935, 443), its
+ * paths as RTSP's (/live/cam1, or an rtmp:// URL on host:port). */
 typedef enum {
     DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP,
-    DISC_MANUAL_HIK
+    DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS
 } disc_manual_kind_t;
 
 typedef struct {
@@ -189,7 +191,7 @@ typedef struct {
     int  dev_channel;               /* 1-based channel of an NVR/DVR; 0: all of a NETIP or
                                      * ONVIF device's, the first on the channel asked for and
                                      * the others on empty ones; 1 for the other protocols */
-    char main_path[256];            /* RTSP: path ("/stream1"), or an rtsp:// URL on host:port
+    char main_path[256];            /* RTSP, RTMP: path ("/stream1"), or a URL on host:port
                                      * without credentials (its path taken) */
     char sub_path[256];             /* RTSP: the same for the sub-stream; "" none */
     int  stored;                    /* editing channel `stored` (1-based): a password "***" (the

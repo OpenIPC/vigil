@@ -1623,6 +1623,8 @@ static void slot_teardown(channel_t *c)
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
 static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
+/* An RTMP server is not the camera: its ONVIF is asked only when set. */
+static int is_rtmp(const channel_t *c) { return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps"); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
@@ -1655,7 +1657,8 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
                 ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
+                                             (!is_rtmp(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);

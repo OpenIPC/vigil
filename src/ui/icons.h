@@ -67,6 +67,7 @@ extern const lv_image_dsc_t ui_icon_nav_telegram;    /* 22 px, brand-telegram.sv
 extern const lv_image_dsc_t ui_icon_nav_webhook;    /* 22 px, webhook.svg */
 extern const lv_image_dsc_t ui_icon_nav_alarm;    /* 22 px, bell-ringing.svg */
 extern const lv_image_dsc_t ui_icon_nav_p2p;    /* 22 px, cloud-network.svg */
+extern const lv_image_dsc_t ui_icon_nav_rtmp;    /* 22 px, broadcast.svg */
 extern const lv_image_dsc_t ui_icon_nav_qos;    /* 22 px, traffic-lights.svg */
 extern const lv_image_dsc_t ui_icon_nav_lldp;    /* 22 px, sitemap.svg */
 extern const lv_image_dsc_t ui_icon_nav_ports;    /* 22 px, plug-connected.svg */

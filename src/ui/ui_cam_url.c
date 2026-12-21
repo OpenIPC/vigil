@@ -59,6 +59,13 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
         if (!netip) snprintf(m->transport, sizeof m->transport, "%s", f->transport[0] ? f->transport : "auto");
         return 0;
     }
+    if (!strcmp(f->protocol, "rtmp") || !strcmp(f->protocol, "rtmps")) {
+        m->kind = !strcmp(f->protocol, "rtmp") ? UI_MANUAL_RTMP : UI_MANUAL_RTMPS;
+        m->port = f->port > 0 ? f->port : m->kind == UI_MANUAL_RTMP ? 1935 : 443;
+        snprintf(m->main_path, sizeof m->main_path, "%s", f->path[0] ? f->path : "/");
+        snprintf(m->sub_path, sizeof m->sub_path, "%s", f->sub_path);
+        return 0;
+    }
     if (strcmp(f->protocol, "rtsp")) return -1;                 /* capture, ... */
     m->port = f->port > 0 ? f->port : 554;
     int dch = dahua_channel(f->path, 0);
