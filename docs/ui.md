@@ -1494,6 +1494,21 @@ panel and taller rows, had 960x548).
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
+- **Lost things** (the magnifier): when did a thing go. It pauses the
+  chosen tile, which is drawn on: a box round the thing, at a moment it is
+  there (Esc cancels; a box of a few pixels is drawn again). Then what to
+  search, in the panel, over the calendar: **From here to now**, **This
+  day**, or **Day before to day after** (31 days at most). The search
+  runs in vigild (`docs/recording.md`, "Lost things"; one at a time):
+  "Searching... 37%", **Stop**; then its changes, surest first, each
+  **Gone**, **Back** or **Day/night** with its day and time (said when it
+  fell in a gap of the recording, or at night), the recording's picture
+  before and after it; a click plays from 3 s before. The changes are
+  marked on the camera's track. **New box** draws again; the close or Esc
+  ends it, the search going on: Lost shows it again while it runs.
+
+![Lost things: the box drawn, what to search asked](../tests/ui/playback_lost_draw.png)
+![Lost things: the change found, marked on the track](../tests/ui/playback_lost_results.png)
 ![The events: Motion unchecked](../tests/ui/playback_filter.png)
 ![The scissors, a start and an end](../tests/ui/playback_scissors.png)
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
@@ -1535,7 +1550,11 @@ through the source's `audio` (the bridge hands the player's frames to
 `audio_out_feed` / `audio_out_push`). Each frame step logs, per camera,
 the pictures sent, the last one's time and its place after its keyframe,
 and the one shown before (`playback: step back: CAM2 main: 15 pictures
-sent, ...`), to hold against what the screen shows on a board.
+sent, ...`), to hold against what the screen shows on a board. Lost
+things go through the source's `lost_start`, `lost_status` and
+`lost_cancel`: the bridge maps the box drawn on the tile onto the picture
+as the tile shows it (stretched, fitted with bars, or filled:
+`display.video_aspect`) and runs `lost_job.h`.
 
 ## AI
 

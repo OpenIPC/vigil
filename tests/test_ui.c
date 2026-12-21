@@ -79,6 +79,8 @@
 #include "ui_osk.h"
 #include "ui_play.h"
 #include "ui_play_bridge.h"
+#include "lost.h"
+#include "lost_job.h"
 #include "rec_fill.h"
 #include "ui_theme.h"
 #include "theme_tokens.h"
@@ -14212,6 +14214,105 @@ static void test_playback_page(void)
     ui_play_set_source(ui_play_bridge());
 }
 
+/* Lost things (ui_play.c): Lost, a box drawn on CAM1's tile, This day,
+ * the search (the job's own, lost_job.c, over a made-up recording: the
+ * box's picture changes at 14:27:30) and its change, played. */
+static uint64_t g_lost_change;
+static int g_lost_asked, g_lost_cam;
+static void lost_cells(lost_sample_t *o, int busy)
+{
+    memset(o, 0, sizeof *o);
+    for (int i = 0; i < LOST_G * LOST_G; ++i) {
+        int x = i % LOST_G, y = i / LOST_G;
+        int inside = x >= LOST_OFF && x < LOST_OFF + LOST_IN && y >= LOST_OFF && y < LOST_OFF + LOST_IN;
+        o->l[i] = (uint8_t)(inside && busy ? (((x / 4 + y / 4) & 1) ? 40 : 210) : 120 + (x * 7 + y * 13) % 40);
+        o->in[i] = 1;
+    }
+    lost_sample_finish(o);
+}
+static int fake_lost_sampler(int cam1, int stream, uint64_t at, uint64_t within, const lost_box_t *box, lost_sample_t *out,
+                             uint64_t *key_us, unsigned *w, unsigned *h, char *err, size_t cap)
+{
+    (void)stream;
+    __atomic_add_fetch(&g_lost_asked, 1, __ATOMIC_SEQ_CST);
+    g_lost_cam = cam1;
+    if (!box || box->w <= 0) {
+        snprintf(err, cap, "asked for CAM%d, box %.3f x %.3f", cam1, box ? box->w : 0, box ? box->h : 0);
+        return -1;
+    }
+    uint64_t k = (at + 1999999) / 2000000 * 2000000;
+    if (k >= at + within) k = at / 2000000 * 2000000;
+    if (k < AT(13, 0, 0) || k >= AT(14, 31, 0)) return 1;
+    lost_cells(out, k < g_lost_change);
+    *key_us = k;
+    *w = 640;
+    *h = 360;
+    return 0;
+}
+
+static void test_playback_lost(void)
+{
+    play_fill();
+    ui_play_set_source(ui_play_bridge());
+    g_lost_change = AT(14, 27, 30);
+    lost_job_set_sampler(fake_lost_sampler);
+    ui_menu_open();
+    click_text("PLAYBACK");
+    psettle(300);
+    seek_page(AT(13, 1, 30));
+    psettle(600);
+    lv_obj_t *b = icon_btn(&ui_icon_search);
+    CHECK(b && !lv_obj_has_state(b, LV_STATE_DISABLED), "Lost: the magnifier on the bar");
+    click_obj(b);
+    run(200);
+    CHECK(pstatus().paused && find("Draw a box round the thing", 1), "Lost: paused, drawing on the tile");
+    const vg_rect_t *t = &g_htile[0];
+    /* too small: said, still drawing */
+    drag(t->x + 100, t->y + 100, t->x + 103, t->y + 102);
+    run(100);
+    CHECK(!find("Search when it went", 1), "a box of a few pixels: drawn again");
+    drag(t->x + t->w / 3, t->y + t->h / 3, t->x + t->w / 2, t->y + t->h / 2);
+    run(200);
+    CHECK(find("Search when it went", 1) && find("This day", 0) && find("From here to now", 0),
+          "the box drawn: what to search asked");
+    shot("playback_lost_draw");
+    click_text("This day");
+    for (int i = 0; i < 200; ++i) {
+        psettle(50);
+        if (find("change found", 1) || find("changes found", 1) || find("No change", 1) || find("failed", 1)) break;
+    }
+    lv_obj_t *res = find("1 change found", 1);
+    CHECK(res != NULL, "the search: one change (%s)", find("failed", 1) ? lv_label_get_text(find("failed", 1)) : "");
+    CHECK(find("Gone", 1) != NULL, "a row: Gone");
+    lost_status_t st;
+    lost_job_status(&st);
+    CHECK(st.state == LOST_DONE && st.n_cand == 1 && st.cand[0].kind == LOST_GONE &&
+              st.cand[0].after_us == AT(14, 27, 30) && st.req.cam1 == g_lost_cam && g_lost_cam >= 1,
+          "the job's: the camera played (CAM%d), gone at 14:27:30, placed to its keyframe (%d %d %lld)", g_lost_cam,
+          st.state, st.n_cand, st.n_cand ? (long long)(st.cand[0].after_us - AT(14, 27, 30)) : 0LL);
+    CHECK(st.req.box.x > 0.2f && st.req.box.x < 0.45f && st.req.box.w > 0.1f && st.req.box.w < 0.25f,
+          "the box as fractions of the picture (%.3f %.3f %.3f %.3f)", st.req.box.x, st.req.box.y, st.req.box.w,
+          st.req.box.h);
+    shot("playback_lost_results");
+    /* a click on the change: played from just before it */
+    lv_obj_t *gone = find("Gone", 1);
+    if (gone) click_obj(lv_obj_get_parent(gone));
+    psettle(400);
+    ui_play_status_t ps = pstatus();
+    CHECK(!ps.paused && ps.pos_ms >= (long long)(AT(14, 27, 20) / 1000) && ps.pos_ms < (long long)(AT(14, 27, 30) / 1000),
+          "the change played from just before (%lld s)", ps.pos_ms / 1000 - (long long)(AT(14, 27, 30) / 1000000));
+    /* Esc: the panel gone, the page still open */
+    key(KEY_ESC);
+    run(200);
+    CHECK(ui_play_is_open() && !find("Lost thing", 1), "Esc: the panel closed, Playback open");
+    key(KEY_ESC);
+    run(200);
+    button(BTN_RIGHT);
+    run(200);
+    lost_job_stop();
+    lost_job_set_sampler(NULL);
+}
+
 /* PLAYBACK for the screenshots: one camera, four, zoomed in, a gap, the
  * drop-downs, the scissors. */
 static void shots_playback(void)
@@ -16366,6 +16467,7 @@ int main(int argc, char **argv)
     test_camset_page();
     test_cursor_plane(disp);
     test_playback_page();
+    test_playback_lost();
     test_mode_page();
     test_ui_scale();
 

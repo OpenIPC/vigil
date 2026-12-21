@@ -137,6 +137,27 @@ typedef struct {
     int       audio_slot;               /* the track heard, -1 none */
 } ui_play_status_t;
 
+/* Lost things (docs/recording.md "Lost things"): when did a thing go,
+ * searched in one camera's recording for a box drawn on its picture. */
+#define UI_LOST_MAX 12
+enum { UI_LOST_IDLE, UI_LOST_RUNNING, UI_LOST_DONE, UI_LOST_FAILED, UI_LOST_CANCELLED };
+enum { UI_LOST_GONE = 1, UI_LOST_BACK, UI_LOST_DAYNIGHT };
+typedef struct {
+    int       state;                    /* UI_LOST_* */
+    int       ch;                       /* 0-based */
+    char      box[12];                  /* x, y, w, h as 8 hex digits of 0..255 of the picture */
+    char      phase[12];                /* "reference", "scan", "refine" */
+    int       done, total;
+    long long from_ms, to_ms;
+    char      err[96];
+    int       n;
+    struct {
+        int       kind;                 /* UI_LOST_GONE, ... */
+        long long before_ms, after_ms;  /* the last picture as it was, the first as it became */
+        int       gap, night;
+    } c[UI_LOST_MAX];
+} ui_lost_t;
+
 typedef struct ui_play_src {
     /* Whether there are recordings to play: 1, or 0 with why (no pool). */
     int  (*available)(char *why, size_t cap);
@@ -190,6 +211,14 @@ typedef struct ui_play_src {
      * given is forgotten by pictures_drop. NULL: none. */
     int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
     void (*pictures_drop)(void);
+    /* Lost things: search track `slot`'s camera for `box`, drawn on its
+     * tile (tile pixels of a tile_w x tile_h tile, at 1x; the bridge maps
+     * it onto the picture as the tile shows it), the picture at `at_ms`,
+     * from `from_ms` to `to_ms`. 0, or -1 with `err`. NULL: none. */
+    int  (*lost_start)(int slot, const ui_rect_t *box, int tile_w, int tile_h, long long at_ms, long long from_ms,
+                       long long to_ms, char *err, size_t cap);
+    void (*lost_status)(ui_lost_t *out);
+    void (*lost_cancel)(void);
 } ui_play_src_t;
 
 /* The source (it must outlive the UI); NULL: PLAYBACK says not there. */

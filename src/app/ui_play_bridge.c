@@ -31,6 +31,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "log.h"
+#include "lost_job.h"
 #include "mp4.h"
 #include "nvr_budget.h"
 #include "plate.h"
@@ -670,6 +671,105 @@ static void zoom(int slot, const ui_rect_t *z)
     hal_display_set_zoom(g_hw[slot], z ? &(vg_rect_t){ z->x, z->y, z->w, z->h } : NULL);
 }
 
+/* ---- lost things (lost_job.h) ---- */
+
+/* The box drawn on slot `slot`'s tile, as fractions of the picture: the
+ * tile shows the picture stretched over it, inside it with bars (fit), or
+ * its middle over all of it (fill; aspect.h), at 1x (the page draws only
+ * then). */
+static int lost_box(int slot, const ui_rect_t *b, int tw, int th, lost_box_t *out)
+{
+    if (slot < 0 || slot >= g_n || tw <= 0 || th <= 0 || !g_dec[slot].si.width) return -1;
+    const vg_stream_info_t *si = &g_dec[slot].si;
+    vg_aspect_t how = channels_aspect();
+    vg_rect_t tile = { 0, 0, tw, th }, win = tile, src = { 0, 0, (int)si->width, (int)si->height };
+    if (how != VG_ASPECT_STRETCH) {
+        vg_stream_info_t m;
+        int have_main = main_shape(g_tr[slot].cam, &m) == 0;
+        int sub = have_main && (m.width != si->width || m.height != si->height);
+        vg_ratio_t a = aspect_of_camera(si, sub, have_main ? &m : NULL);
+        if (how == VG_ASPECT_FIT) win = aspect_fit(&tile, a, 1);
+        else src = aspect_crop(si->width, si->height, a, (unsigned)tw, (unsigned)th, 1);
+    }
+    /* the box inside the picture's window, then onto the part shown */
+    int x0 = b->x < win.x ? win.x : b->x, y0 = b->y < win.y ? win.y : b->y;
+    int x1 = b->x + b->w > win.x + win.w ? win.x + win.w : b->x + b->w;
+    int y1 = b->y + b->h > win.y + win.h ? win.y + win.h : b->y + b->h;
+    if (x1 - x0 < 2 || y1 - y0 < 2 || win.w <= 0 || win.h <= 0) return -1;
+    double fx0 = (double)(x0 - win.x) / win.w, fx1 = (double)(x1 - win.x) / win.w;
+    double fy0 = (double)(y0 - win.y) / win.h, fy1 = (double)(y1 - win.y) / win.h;
+    out->x = (float)((src.x + fx0 * src.w) / si->width);
+    out->y = (float)((src.y + fy0 * src.h) / si->height);
+    out->w = (float)((fx1 - fx0) * src.w / si->width);
+    out->h = (float)((fy1 - fy0) * src.h / si->height);
+    return 0;
+}
+
+static int lost_start(int slot, const ui_rect_t *b, int tw, int th, long long at_ms, long long from_ms, long long to_ms,
+                      char *err, size_t cap)
+{
+    lost_req_t r;
+    memset(&r, 0, sizeof r);
+    if (lost_box(slot, b, tw, th, &r.box) < 0) {
+        snprintf(err, cap, "draw the box on the picture");
+        return -1;
+    }
+    /* round to what the API and the pictures (rec: keys) say, so the box
+     * searched is the box shown */
+    uint8_t by[4];
+    char hx[12];
+    lost_box_bytes(&r.box, by);
+    if (!by[2]) by[2] = 1;
+    if (!by[3]) by[3] = 1;
+    snprintf(hx, sizeof hx, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
+    if (lost_box_parse(hx, &r.box) < 0) {
+        snprintf(err, cap, "the box is too small");
+        return -1;
+    }
+    r.cam1 = g_tr[slot].cam;
+    r.stream = -1;
+    r.at_us = (uint64_t)at_ms * 1000;
+    r.from_us = from_ms > 0 ? (uint64_t)from_ms * 1000 : 0;
+    r.to_us = (uint64_t)to_ms * 1000;
+    /* a minute a step for a day; longer stretches, fewer, a day's worth at most */
+    uint64_t span_s = r.to_us > r.from_us ? (r.to_us - r.from_us) / 1000000ull : 0;
+    r.step_us = (span_s > 86400 ? (span_s + 1439) / 1440 : 60) * 1000000ull;
+    if (lost_job_start(&r, err, cap) < 0) return -1;
+    vg_log("lost: from Playback: CAM%d box %s", r.cam1, hx);
+    return 0;
+}
+
+static void lost_status(ui_lost_t *out)
+{
+    lost_status_t *st = malloc(sizeof *st);
+    memset(out, 0, sizeof *out);
+    if (!st) return;
+    lost_job_status(st);
+    out->state = st->state == LOST_RUNNING ? UI_LOST_RUNNING : st->state == LOST_DONE ? UI_LOST_DONE
+                 : st->state == LOST_FAILED ? UI_LOST_FAILED : st->state == LOST_CANCELLED ? UI_LOST_CANCELLED
+                                                             : UI_LOST_IDLE;
+    out->ch = st->req.cam1 - 1;
+    uint8_t by[4];
+    lost_box_bytes(&st->req.box, by);
+    snprintf(out->box, sizeof out->box, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
+    snprintf(out->phase, sizeof out->phase, "%s", st->phase ? st->phase : "");
+    out->done = st->done;
+    out->total = st->total;
+    out->from_ms = (long long)(st->req.from_us / 1000);
+    out->to_ms = (long long)(st->req.to_us / 1000);
+    snprintf(out->err, sizeof out->err, "%s", st->err);
+    for (int i = 0; i < st->n_cand && out->n < UI_LOST_MAX; ++i) {
+        const lost_cand_t *c = &st->cand[i];
+        int k = out->n++;
+        out->c[k].kind = c->kind == LOST_GONE ? UI_LOST_GONE : c->kind == LOST_BACK ? UI_LOST_BACK : UI_LOST_DAYNIGHT;
+        out->c[k].before_ms = (long long)(c->before_us / 1000);
+        out->c[k].after_ms = (long long)(c->after_us / 1000);
+        out->c[k].gap = c->gap;
+        out->c[k].night = c->mono;
+    }
+    free(st);
+}
+
 static ui_play_src_t k_src = {
     .available = available,
     .days = days,
@@ -692,6 +792,9 @@ static ui_play_src_t k_src = {
     .zoom = zoom,
     .start_in_tile = start_in_tile,
     .in_tile = in_tile,
+    .lost_start = lost_start,
+    .lost_status = lost_status,
+    .lost_cancel = lost_job_cancel,
 };
 
 const ui_play_src_t *ui_play_bridge(void)
