@@ -32,7 +32,7 @@ endif()
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)        # the GUI plane is ARGB8888
 set(_nt ${CMAKE_SOURCE_DIR}/src/platform/novatek)
-set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_ui_scale.c ${_nt}/nvt_detect.c
+set(VIGIL_PLATFORM_SOURCES ${_nt}/hal_novatek.c ${_nt}/hal_ui_nvtfb.c ${_nt}/nvt_detect.c
   ${_nt}/nvt_face.c ${_nt}/nvt_net.c ${_nt}/nvt_cap.c ${_nt}/nvt_tv.c ${_nt}/nvt_lpr.c ${_nt}/nvt_mem.c
   ${CMAKE_SOURCE_DIR}/src/platform/afe/afe_host.c)
 set(VIGIL_PLATFORM_DETECT ON)

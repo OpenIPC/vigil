@@ -3,7 +3,7 @@
  * GUI plane, /dev/fb1 (plane 1, ARGB8888 or ARGB1555 by display.ui_format;
  * hal_novatek.c's display_init), above the video plane.
  * LVGL draws ARGB8888 either way; the scale into the plane makes the
- * plane's pixels (nvt_ui_scale.h). A tile is a hole: pixels of alpha 0, through
+ * plane's pixels (px_scale.h). A tile is a hole: pixels of alpha 0, through
  * which the video plane shows. The plane is the screen's size and shown as
  * it is; the UI, drawn at its own size into a copy, is scaled into its
  * place here (the screen, or the margins' inner rectangle): the display's
@@ -34,7 +34,7 @@
 
 #include "hal_ui.h"
 #include "nvt_hal.h"
-#include "nvt_ui_scale.h"
+#include "px_scale.h"
 #include "vg_thread.h"
 
 #define FB_DEV "/dev/fb1"
@@ -45,18 +45,18 @@ static struct {
     size_t    len;
     unsigned  w, h, line;       /* the UI's size; the plane's line */
     unsigned  pw, ph;
-    nvt_px_t  fmt;              /* the plane's pixels, as the driver has it */
+    px_fmt_t  fmt;              /* the plane's pixels, as the driver has it */
     uint32_t *ui;               /* the UI as drawn, w x h */
     pthread_mutex_t lock;       /* the plane and ui: the flushes, nvt_ui_redraw */
 } F = { .fd = -1, .lock = PTHREAD_MUTEX_INITIALIZER };
 
 /* Under F.lock: the UI's x0..x1, y0..y1 (inclusive) into the plane at
- * `to`, scaled (nvt_ui_scale.h). */
+ * `to`, scaled (px_scale.h). */
 static void put(const vg_rect_t *to, int x0, int y0, int x1, int y1)
 {
-    static nvt_scale_t sc;
+    static px_scale_t sc;
     if (to->w <= 0 || to->h <= 0) return;
-    nvt_scale_put(&sc, F.ui, F.w, F.h, F.p + (size_t)to->y * F.line + (size_t)to->x * F.fmt, F.line, F.fmt, to->w,
+    px_scale_put(&sc, F.ui, F.w, F.h, F.p + (size_t)to->y * F.line + (size_t)to->x * F.fmt, F.line, F.fmt, to->w,
                   to->h, x0, y0, x1, y1);
 }
 
@@ -104,10 +104,10 @@ struct nvt_alpha1555 { int alpha0, alpha1; };
  * (-1: not one vigil draws). display_init set one of them; at 16 bits
  * only RGB565 (6 bits of green) is another, so the alpha's length is not
  * asked of a driver that may not fill it in. */
-static int plane_fmt(const struct fb_var_screeninfo *v, nvt_px_t *fmt)
+static int plane_fmt(const struct fb_var_screeninfo *v, px_fmt_t *fmt)
 {
-    if (v->bits_per_pixel == 32 && (!v->transp.length || v->transp.length == 8)) *fmt = NVT_PX_ARGB8888;
-    else if (v->bits_per_pixel == 16 && v->green.length == 5) *fmt = NVT_PX_ARGB1555;
+    if (v->bits_per_pixel == 32 && (!v->transp.length || v->transp.length == 8)) *fmt = PX_ARGB8888;
+    else if (v->bits_per_pixel == 16 && v->green.length == 5) *fmt = PX_ARGB1555;
     else return -1;
     return 0;
 }
@@ -133,13 +133,13 @@ lv_display_t *hal_ui_create(unsigned w, unsigned h)
                 var.xres, var.yres, var.bits_per_pixel, var.transp.length);
         return NULL;
     }
-    if (F.fmt == NVT_PX_ARGB1555) {
+    if (F.fmt == PX_ARGB1555) {
         struct nvt_alpha1555 al = { 0, 255 };
         if (ioctl(F.fd, NVT_IOC_SET_ALPHA_ARGB1555, &al) < 0)
             fprintf(stderr, "%s: the 1-bit alpha's levels: %s\n", FB_DEV, strerror(errno));
     }
     fprintf(stderr, "%s: the UI plane %ux%u %s\n", FB_DEV, var.xres, var.yres,
-            F.fmt == NVT_PX_ARGB1555 ? "ARGB1555" : "ARGB8888");
+            F.fmt == PX_ARGB1555 ? "ARGB1555" : "ARGB8888");
     F.len = fix.smem_len;
     F.line = fix.line_length;
     F.w = w;

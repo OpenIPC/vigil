@@ -57,7 +57,7 @@ stretched over all of it, no bars (the Console maps a click over the whole
 picture); camera windows start and end on 4-pixel steps, as libhdal places
 the scaler's output, so scaled tiles meet at their dividers. LCD310's own
 input scaler widened the plane (then ARGB8888) but did
-not heighten it (an NT98332 at 1920x1080). The scale (`nvt_ui_scale.c`)
+not heighten it (an NT98332 at 1920x1080). The scale (`src/platform/pic/px_scale.c`, shared)
 takes each pixel's source position from tables made once per geometry:
 a full 1280x720 to 1920x1080 frame takes 105 ms of an NT98321's CPU
 (790 ms with the 64-bit division per pixel it had) and 37 ms of an
@@ -92,7 +92,7 @@ format with per-pixel alpha; there is no ARGB4444.
 
 LVGL still draws ARGB8888 (its NEON blends, the Console's pictures from
 its flushes); the scale into the plane makes each pixel as it writes it
-(`nvt_px_1555`). The colour is dithered to 5 bits a channel with a 4x4
+(`px_1555`). The colour is dithered to 5 bits a channel with a 4x4
 ordered pattern: rounded, the menus' dark vertical gradient came out as
 eight bands, some tinted where one channel stepped before another; the
 pattern averages to the 8-bit colour, and black, white and the colours 5
