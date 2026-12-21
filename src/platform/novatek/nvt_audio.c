@@ -2,10 +2,12 @@
 /* nvt_audio.c — the sound of a camera (hal_audio.h) on Novatek's
  * playback devices: every one the board has, the same PCM on each.
  *
- * The core hands 48 kHz stereo; each device takes 16-bit mono at its own
- * rate: the camera's channels mixed, the volume applied here (a gain,
- * nvt_ao_gain; the drivers' own volume stays at "unchanged"), and the
- * core's resampler down to the device's rate where it is lower.
+ * Each device takes 16-bit mono at its own rate. The core hands mono at
+ * the rate hal_audio_pick chose (a device's: the camera's own where a
+ * device plays at it, so a stock camera's 8 kHz G.711 is not converted
+ * at all on NA51068), the volume is applied here (a gain, nvt_ao_gain;
+ * the drivers' own volume stays at "unchanged"), and the core's
+ * resampler converts it for any device at another rate, once a rate.
  *
  * NA51068 (open_nvt_audio / open_kflow_audio, /dev/nvt_audev): the
  * engine is set up with the board's own slots (AU_DEV_GET_DRV_CONFIG,
@@ -59,9 +61,9 @@
 
 #define NVT_NA51068 (HD_VIDEOOUT_MAX_IN == 32)
 
-#define IN_RATE   48000             /* what the core opens */
+#define CONV_MAX  (CHUNK * 6 + 16)   /* a block at a device's rate: up to x6 (8 kHz in, 48 kHz HDMI) */
 #define DEVS_MAX  4
-#define CHUNK     960               /* core frames converted at a time: 20 ms */
+#define CHUNK     480               /* the core's frames converted at a time: 10 ms at 48 kHz, 60 at 8 */
 #define AHEAD_MS  120               /* NA51068: written ahead of the clock at most */
 #define FRAME_MS  40                /* NA51103: a job's PCM */
 #define NBUF      8                 /* NA51103: jobs' buffers a device (the library keeps 4 in flight) */
@@ -97,7 +99,9 @@ static struct {
     /* per output, its block at its rate; outputs of one rate share the
      * first one's (its resampler alone runs: NA51068's two devices both
      * take 8 kHz, converted once) */
-    int16_t  conv[DEVS_MAX][CHUNK + 8];
+    int16_t  conv[DEVS_MAX][CONV_MAX];
+    unsigned in_rate, in_ch;        /* what the core writes (hal_audio_open) */
+    unsigned chunk;                 /* its frames a block: CHUNK, less where a device's rate is over 6 x it */
     int      same[DEVS_MAX];        /* the output whose block this one plays */
     int      told;
     /* NA51068 */
@@ -198,7 +202,7 @@ static int a68_open(void)
         out_t *o = &g_ao.o[g_ao.n];
         memset(o, 0, sizeof *o);
         o->d = d[i];
-        if (d[i].rate != IN_RATE && !(o->rs = resample_new(IN_RATE, d[i].rate, 1, 1))) continue;
+        if (d[i].rate != g_ao.in_rate && !(o->rs = resample_new(g_ao.in_rate, d[i].rate, 1, 1))) continue;
         /* the line out: the analog decoders' DAC (the DVRs), or an ES8310
          * (the NBD NVR) */
         if (!d[i].hdmi && nvt_cap_audio_out() <= 0 && !es8310_init())
@@ -351,7 +355,7 @@ static int a03_open(void)
         memset(o, 0, sizeof *o);
         o->d = d[i];
         o->hd_dev = i;              /* the platform information lists them in vg_info's order */
-        if (d[i].rate != IN_RATE && !(o->rs = resample_new(IN_RATE, d[i].rate, 1, 1))) continue;
+        if (d[i].rate != g_ao.in_rate && !(o->rs = resample_new(g_ao.in_rate, d[i].rate, 1, 1))) continue;
         if (!d[i].hdmi) es8310_init();
         if (a03_open_out(o) < 0) {
             resample_free(o->rs);
@@ -400,10 +404,51 @@ static int a03_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
 
 /* ---- hal_audio.h ----------------------------------------------------------------------- */
 
+/* The board's playback devices, for hal_audio_pick before an output is
+ * open: read once (the device tree's slots, kflow_audioio's list). */
+static nvt_ao_dev_t g_devs[DEVS_MAX];
+static int          g_ndev = -1;
+
+static void devs_probe(void)
+{
+    if (g_ndev >= 0) return;
+    g_ndev = 0;
+    if (NVT_NA51068) {
+        au68_init_t c;
+        int fd = open("/dev/nvt_audev", O_RDWR | O_CLOEXEC);
+        memset(&c, 0, sizeof c);
+        if (fd >= 0 && ioctl(fd, AU68_GET_DRV_CONFIG, &c) == 0) g_ndev = nvt_ao_slots(c.ssp, c.pb_en, c.rate, g_devs, DEVS_MAX);
+        if (fd >= 0) close(fd);
+        return;
+    }
+    char text[2048];
+    FILE *f = fopen("/proc/videograph/kflow_audioio/vg_info", "r");
+    size_t len = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f) fclose(f);
+    text[len] = 0;
+    g_ndev = nvt_ao_vg_info(text, g_devs, DEVS_MAX);
+}
+
+/* NA51068: every device takes the record rate, 8 kHz mono, which is a
+ * stock camera's G.711 as it comes (the engine multiplies it x6 for
+ * HDMI). NA51103: an 8 kHz camera as it comes for the 8 kHz line out
+ * and x6 here for HDMI's 48 kHz; a 48 kHz camera as it comes for HDMI,
+ * decimated here for the line out; another rate converted once by the
+ * core to HDMI's 48 kHz (nvt_ao_pick). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_channels;
+    devs_probe();
+    nvt_ao_pick(g_devs, g_ndev, src_rate, rate, channels);
+}
+
 int hal_audio_open(unsigned rate, unsigned channels)
 {
-    if (rate != IN_RATE || channels != 2) return -1;
-    if (g_ao.up) return 0;
+    if (rate < 8000 || rate > 192000 || channels < 1 || channels > 2) return -1;
+    if (g_ao.up && rate == g_ao.in_rate && channels == g_ao.in_ch) return 0;
+    if (g_ao.up) hal_audio_close();
+    g_ao.in_rate = rate;
+    g_ao.in_ch = channels;
     g_ao.n = 0;
     g_ao.pace = 0;
     pthread_mutex_lock(&g_ao.lock);
@@ -425,12 +470,18 @@ int hal_audio_open(unsigned rate, unsigned channels)
                 break;
             }
     }
+    g_ao.chunk = CHUNK;
+    for (int i = 0; i < g_ao.n; ++i) {
+        unsigned c = (unsigned)(((unsigned long long)(CONV_MAX - 16) * rate) / g_ao.o[i].d.rate);
+        if (c < g_ao.chunk) g_ao.chunk = c ? c : 1;
+    }
     g_ao.told = 0;
     g_ao.up = 1;
     for (int i = 0; i < g_ao.n; ++i)
-        fprintf(stderr, "novatek: sound on playback device %d (%s), %u Hz mono%s\n", g_ao.o[i].d.dev,
+        fprintf(stderr, "novatek: sound on playback device %d (%s), %u Hz mono%s%s\n", g_ao.o[i].d.dev,
                 g_ao.o[i].d.hdmi ? "HDMI: the open nvt_hdmi20 sends no audio packets yet" : "line out",
-                g_ao.o[i].d.rate, i == g_ao.pace ? ", paces the writer" : "");
+                g_ao.o[i].d.rate, g_ao.o[i].rs ? ", converted here" : ", as it comes",
+                i == g_ao.pace ? ", paces the writer" : "");
     return 0;
 }
 
@@ -439,12 +490,13 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
     if (!g_ao.up) return -1;
     unsigned gain = gain_now(), done = 0;
     while (done < frames) {
-        unsigned n = frames - done < CHUNK ? frames - done : CHUNK;
-        nvt_ao_mono(pcm + 2 * done, n, gain, g_ao.mono);
+        unsigned n = frames - done < g_ao.chunk ? frames - done : g_ao.chunk;
+        if (g_ao.in_ch == 2) nvt_ao_mono(pcm + 2 * done, n, gain, g_ao.mono);
+        else nvt_ao_gain_mono(pcm + done, n, gain, g_ao.mono);
         unsigned len[DEVS_MAX];
         for (int i = 0; i < g_ao.n; ++i)
             if (g_ao.same[i] == i && g_ao.o[i].rs)
-                len[i] = (unsigned)resample_run(g_ao.o[i].rs, g_ao.mono, n, g_ao.conv[i], CHUNK + 8);
+                len[i] = (unsigned)resample_run(g_ao.o[i].rs, g_ao.mono, n, g_ao.conv[i], CONV_MAX);
         /* the pacing device last: the others are filled before it waits */
         for (int k = 0; k < g_ao.n; ++k) {
             int i = (g_ao.pace + 1 + k) % g_ao.n, s = g_ao.same[i];

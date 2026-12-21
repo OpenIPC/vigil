@@ -2,7 +2,8 @@
 /* hal_audio.h — the sound of the HDMI output.
  *
  * The core plays one camera's sound at a time (audio_out.h): decoded to
- * 16-bit PCM, resampled to the rate the output was opened at, and written
+ * 16-bit PCM, resampled where the output (hal_audio_pick) is at another
+ * rate, and written
  * here from its own thread. The volume is set at start and when it
  * changes, so it is in force for whatever plays. */
 #ifndef HAL_AUDIO_H
@@ -16,8 +17,18 @@
  * plays too. */
 int hal_audio_set_volume(unsigned volume, int mute);
 
+/* The format the output is opened at for a camera whose decoded sound
+ * is `src_rate` Hz, `src_channels` channels: the platform's choice, so a
+ * camera already at the output's rate is played as it comes, and an
+ * output that takes several rates follows the camera's. HDMI outputs of
+ * a fixed format answer 48000 and 2 whatever the source; NA51068's engine
+ * takes its record rate (8 kHz) mono. The core resamples only when the
+ * camera's rate or channels differ from the answer, and opens the output
+ * again when the answer changes. From the audio thread. */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels);
+
 /* Open the output for 16-bit PCM at `rate` Hz, `channels` interleaved
- * (the core asks for 48000 and 2): the HDMI output, and the board's line
+ * (what hal_audio_pick answered): the HDMI output, and the board's line
  * out where it has one. 0, or -1 where the platform plays no sound or the
  * output will not start (logged by the platform). From the audio thread. */
 int  hal_audio_open(unsigned rate, unsigned channels);

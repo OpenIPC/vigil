@@ -281,6 +281,7 @@ int hal_audio_set_volume(unsigned volume, int mute)
     g_mute = mute;
     return 0;
 }
+void hal_audio_pick(unsigned r, unsigned c, unsigned *rate, unsigned *channels) { (void)r; (void)c; *rate = 48000; *channels = 2; }
 int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate; (void)channels; return -1; }
 int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm; (void)frames; return -1; }
 void hal_audio_close(void) {}

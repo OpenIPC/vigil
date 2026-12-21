@@ -25,6 +25,35 @@ void nvt_ao_mono(const int16_t *s, unsigned n, unsigned gain, int16_t *m)
     for (unsigned i = 0; i < n; ++i) m[i] = (int16_t)((((int)s[2 * i] + s[2 * i + 1]) * g) >> 16);
 }
 
+void nvt_ao_gain_mono(const int16_t *in, unsigned n, unsigned gain, int16_t *out)
+{
+    if (gain == 32768) {
+        if (out != in) memcpy(out, in, (size_t)n * sizeof *out);
+        return;
+    }
+    for (unsigned i = 0; i < n; ++i) out[i] = (int16_t)((in[i] * (int)gain) >> 15);
+}
+
+void nvt_ao_pick(const nvt_ao_dev_t *d, int n, unsigned src_rate, unsigned *rate, unsigned *channels)
+{
+    if (n <= 0) {
+        *rate = 48000;
+        *channels = 2;
+        return;
+    }
+    unsigned best = 0;
+    for (int i = 0; i < n; ++i) {
+        if (d[i].rate == src_rate) {
+            *rate = src_rate;
+            *channels = 1;
+            return;
+        }
+        if (d[i].rate > best) best = d[i].rate;
+    }
+    *rate = best;
+    *channels = 1;
+}
+
 int nvt_ao_vg_info(const char *text, nvt_ao_dev_t *out, int max)
 {
     int n = 0;

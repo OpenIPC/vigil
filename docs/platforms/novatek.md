@@ -251,9 +251,17 @@ used for either plane.
 
 **Sound** (`nvt_audio.c`): the camera heard (the live view's speaker)
 plays on every playback device the board has, the same PCM on each, as
-16-bit mono at the device's own rate (the core's 48 kHz stereo mixed,
-the volume applied as a gain, then resampled down where the device is
-slower).
+16-bit mono at the device's own rate, the volume applied as a gain. The
+core hands it mono at the rate `hal_audio_pick` chooses: the camera's
+own where a device plays at it, else the fastest device's; what a device
+at another rate needs is converted here, once a rate. A stock camera's
+8 kHz G.711 is not converted at all on NA51068 (both devices take 8 kHz;
+the engine multiplies HDMI's x6), and on NA51103 only for HDMI (x6 here,
+the line out taking it as it comes); a 48 kHz camera goes to NA51103's
+HDMI as it comes and is decimated for the line out. With an 8 kHz
+camera the audio thread took 4.3 % of an NT98321's core when the core
+converted to 48 kHz stereo and back, 1.4 % since; on the NT98332 4.0-4.5 %
+and 2.3-2.5 %.
 
 - NA51068: `/dev/nvt_audev` (open_kflow_audio). The engine is set up with
   the board's own slots (`AU_DEV_GET_DRV_CONFIG`, then

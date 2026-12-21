@@ -78,12 +78,48 @@ static void test_slots(void)
     CHECK(n == 1 && d[0].dev == 0 && d[0].hdmi, "a slot that does not play is no device");
 }
 
+/* hal_audio_pick's choice over the boards' devices */
+static void test_pick(void)
+{
+    unsigned r, c;
+    /* NA51068 DVR: both devices take the record rate */
+    const nvt_ao_dev_t d68[] = { { 0, 8000, 0 }, { 1, 8000, 1 } };
+    nvt_ao_pick(d68, 2, 8000, &r, &c);
+    CHECK(r == 8000 && c == 1, "NA51068, a stock 8 kHz camera: as it comes");
+    nvt_ao_pick(d68, 2, 48000, &r, &c);
+    CHECK(r == 8000 && c == 1, "NA51068, a 48 kHz camera: down to 8 kHz once");
+    nvt_ao_pick(d68, 2, 16000, &r, &c);
+    CHECK(r == 8000 && c == 1, "NA51068, 16 kHz: 8 kHz");
+    /* NA51103 NVR: DAI0 at 8 kHz (the ES8310), DAI5 HDMI at 48 kHz */
+    const nvt_ao_dev_t d03[] = { { 0, 8000, 0 }, { 4, 48000, 1 } };
+    nvt_ao_pick(d03, 2, 8000, &r, &c);
+    CHECK(r == 8000 && c == 1, "NA51103, 8 kHz: as it comes, the HAL x6 for HDMI");
+    nvt_ao_pick(d03, 2, 48000, &r, &c);
+    CHECK(r == 48000 && c == 1, "NA51103, 48 kHz: as it comes for HDMI");
+    nvt_ao_pick(d03, 2, 16000, &r, &c);
+    CHECK(r == 48000 && c == 1, "NA51103, 16 kHz: HDMI's rate, nothing lost there");
+    nvt_ao_pick(d03, 0, 16000, &r, &c);
+    CHECK(r == 48000 && c == 2, "no device: the core's default");
+}
+
+static void test_gain_mono(void)
+{
+    const int16_t in[] = { 1000, -32768, 32767 };
+    int16_t out[3];
+    nvt_ao_gain_mono(in, 3, 32768, out);
+    CHECK(out[0] == 1000 && out[1] == -32768 && out[2] == 32767, "unity");
+    nvt_ao_gain_mono(in, 3, 16384, out);
+    CHECK(out[0] == 500 && out[1] == -16384 && out[2] == 16383, "half: %d %d %d", out[0], out[1], out[2]);
+}
+
 int main(void)
 {
     test_gain();
     test_mono();
     test_vg_info();
     test_slots();
+    test_pick();
+    test_gain_mono();
     printf("nvt_audio: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }

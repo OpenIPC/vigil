@@ -523,6 +523,13 @@ int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void
  * ALSA, when built with it and $VIGIL_ALSA_DEVICE names a device. */
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 int hal_display_set_picture(const vg_picture_t *p) { (void)p; return -1; }
+/* A fixed output format whatever the camera's (hal_audio.h). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_rate, (void)src_channels;
+    *rate = 48000;
+    *channels = 2;
+}
 #ifdef VIGIL_HAVE_ALSA
 /* kept even before hal_init knows the card: in force once one opens */
 int hal_audio_set_volume(unsigned volume, int mute) { alsa_out_set_volume(volume, mute); return g_caps.audio_out ? 0 : -1; }

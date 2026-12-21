@@ -16,6 +16,8 @@ unsigned nvt_ao_gain(unsigned volume, int mute);
 
 /* n interleaved stereo frames as n mono samples, (l + r) / 2 x gain. */
 void nvt_ao_mono(const int16_t *stereo, unsigned n, unsigned gain, int16_t *mono);
+/* n mono samples x gain. */
+void nvt_ao_gain_mono(const int16_t *in, unsigned n, unsigned gain, int16_t *out);
 
 /* A playback device: its number (NA51068: the engine's playback device,
  * the order of the playing SSP slots; NA51103: kflow_audioio's TX
@@ -36,5 +38,13 @@ int nvt_ao_vg_info(const char *text, nvt_ao_dev_t *out, int max);
  * (AU_DEV_GET_DRV_CONFIG: SSP id, playback enabled, the slot's rate):
  * device k is the k-th playing slot; SSP 6 is the HDMI transmitter's. */
 int nvt_ao_slots(const int ssp[4], const int pb_en[4], const int rate[4], nvt_ao_dev_t *out, int max);
+
+/* hal_audio_pick over the board's devices (n of them): mono always (every
+ * device plays mono); the camera's own rate where a device plays at it
+ * (that device gets it as it comes, the others are converted from it),
+ * else the fastest device's rate (the core converts once, the slower
+ * devices are decimated from it, nothing is lost on the best one). No
+ * device: 48000 stereo, the core's default. */
+void nvt_ao_pick(const nvt_ao_dev_t *d, int n, unsigned src_rate, unsigned *rate, unsigned *channels);
 
 #endif /* NVT_AUDIO_PCM_H */

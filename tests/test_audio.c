@@ -773,6 +773,24 @@ static void test_alsa_pick(void)
     CHECK(!memcmp(out, in, sizeof in), "scale: 256 is the PCM as it is");
 }
 
+/* hal_audio_pick's answer checked: an answer the core cannot use is its
+ * own default. */
+static void test_pick_check(void)
+{
+    unsigned r = 8000, c = 1;
+    audio_out_pick_check(&r, &c);
+    CHECK(r == 8000 && c == 1, "8 kHz mono kept");
+    r = 48000, c = 2;
+    audio_out_pick_check(&r, &c);
+    CHECK(r == 48000 && c == 2, "48 kHz stereo kept");
+    r = 0, c = 1;
+    audio_out_pick_check(&r, &c);
+    CHECK(r == 48000 && c == 2, "no rate: the default");
+    r = 8000, c = 6;
+    audio_out_pick_check(&r, &c);
+    CHECK(r == 48000 && c == 2, "six channels: the default");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) g_data = argv[1];
@@ -784,6 +802,7 @@ int main(int argc, char **argv)
     test_g711();
     test_resample();
     test_resample_down();
+    test_pick_check();
     test_decoders();
     test_alsa_pick();
     printf("%d checks, %d failed\n", g_checks, g_fail);
