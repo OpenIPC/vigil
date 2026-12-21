@@ -29,6 +29,11 @@ add_test(NAME ftp COMMAND test_ftp)
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The Novatek sound's pure parts (gain, mono, its devices) and the line out's resampling.
+add_executable(test_nvt_audio test_nvt_audio.c ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_audio_pcm.c)
+target_include_directories(test_nvt_audio PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/novatek)
+target_link_libraries(test_nvt_audio PRIVATE vigil_core m)
+add_test(NAME nvt_audio COMMAND test_nvt_audio)
 # Talking to the cameras: G.711, XM's talk messages, the back channel's
 # SDP, the sessions with fake backends.
 add_executable(test_talk test_talk.c)

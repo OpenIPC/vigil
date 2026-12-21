@@ -75,4 +75,8 @@ int  nvt_mem_alloc(const char *who, UINTPTR *pa, void **va, unsigned size);
 void nvt_mem_free(UINTPTR pa, void *va);
 void nvt_mem_reclaim(void);
 
+/* The sound (nvt_audio.c): the family's audio playback device is there
+ * (hal_caps' audio_out). */
+int  nvt_audio_available(void);
+
 #endif /* NVT_HAL_H */
