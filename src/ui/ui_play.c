@@ -189,6 +189,7 @@ enum { LM_NONE, LM_DRAW, LM_RANGE, LM_PANEL };
 static void lost_sync(pg_t *g);
 static void lost_close(pg_t *g);
 static void lost_disable(pg_t *g);
+static void lost_layout_changed(pg_t *g);
 
 void ui_play_set_source(const ui_play_src_t *src) { g_src = src; }
 const ui_play_src_t *ui_play_source(void) { return g_src; }
@@ -396,6 +397,7 @@ static void cams_sync(pg_t *g);
 /* Play the chosen cameras from `at` (the clock kept, paused or not). */
 static void restart(pg_t *g, long long at)
 {
+    lost_layout_changed(g);
     for (int i = 0; i < g->n; ++i) {
         g->want[i] = stream_for(g, i);
         /* Auto: what it plays is said by the player once it shows a picture */
@@ -1638,6 +1640,21 @@ static void card_sync(pg_t *g)
 #define LOST_LEAD_MS 3000               /* a change played from this long before it */
 
 static void lost_disable(pg_t *g) { lv_obj_add_state(g->b_lost, LV_STATE_DISABLED); }
+
+/* Other cameras, another stream, one tile alone: a box being drawn is no
+ * longer on its camera's picture (drawn again), and a search's box comes
+ * off the tile (its panel stays). */
+static void lost_layout_changed(pg_t *g)
+{
+    if (g->lost_mode == LM_DRAW || g->lost_mode == LM_RANGE) {
+        lost_close(g);
+        return;
+    }
+    if (g->lost_box) {
+        lv_obj_delete(g->lost_box);
+        g->lost_box = NULL;
+    }
+}
 
 static void lost_pics_drop(pg_t *g)
 {
