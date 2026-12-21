@@ -66,6 +66,11 @@ void afe_host_signal_stop(void);
 /* What the chip says of input `in` (hal_cap_status). */
 void afe_host_status(int in, hal_cap_status_t *st);
 
+/* The chips' audio set up for the board's line out (afe_audio_out),
+ * kept through later bring-ups: the chips set up, 0 none (no chip, or
+ * none vigil has the audio of). */
+int afe_host_audio_out(void);
+
 /* hal_analog.h through the chips. */
 unsigned afe_host_analog_caps(int in);
 unsigned afe_host_coax_cmds(int in);
