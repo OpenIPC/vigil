@@ -1,0 +1,376 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* lost.c — when did a thing go (lost.h). */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lost.h"
+
+#define IDX(x, y) ((y) * LOST_G + (x))
+
+/* Defaults, from made-up pictures (tests/test_lost.c) and recordings of
+ * the boards' cameras: a thing's box taken away scores 0.3 and more, the
+ * same scene in other light under 0.1. */
+#define T_HI 0.22f
+#define T_LO 0.12f
+/* The ring's share taken off the box's change: under one, so a thing
+ * drawn tightly (part of it in the ring) still counts. */
+#define RING_K 0.8f
+/* The boxes' structure across a day/night switch: below this, a change. */
+#define MODE_STRUCT 0.35f
+/* A box with this little contrast (luma's standard deviation, of 255) is
+ * flat: its correlation means nothing. */
+#define FLAT_SD 2.0f
+
+void lost_sample_finish(lost_sample_t *s)
+{
+    for (int y = 0; y < LOST_G; ++y)
+        for (int x = 0; x < LOST_G; ++x) {
+            int i = IDX(x, y);
+            int ok = s->in[i] && x > 0 && y > 0 && x < LOST_G - 1 && y < LOST_G - 1 && s->in[i - 1] &&
+                     s->in[i + 1] && s->in[i - LOST_G] && s->in[i + LOST_G];
+            s->gx[i] = ok ? (int16_t)(s->l[i + 1] - s->l[i - 1]) : 0;
+            s->gy[i] = ok ? (int16_t)(s->l[i + LOST_G] - s->l[i - LOST_G]) : 0;
+        }
+    s->valid = 1;
+}
+
+/* Likeness of a's cells [x0, x1) x [y0, y1) and b's shifted by (dx, dy),
+ * as a dissimilarity 0..1, or -1 with too few cells inside the picture to
+ * tell. The mean of the luma's ZNCC and the gradients' correlation, each
+ * -1..1. */
+static float dissim(const lost_sample_t *a, const lost_sample_t *b, int dx, int dy, int x0, int y0, int x1, int y1)
+{
+    double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, g_ab = 0, g_aa = 0, g_bb = 0;
+    int n = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            int bx = x + dx, by = y + dy;
+            if (bx < 0 || by < 0 || bx >= LOST_G || by >= LOST_G) continue;
+            int i = IDX(x, y), j = IDX(bx, by);
+            if (!a->in[i] || !b->in[j]) continue;
+            double va = a->l[i], vb = b->l[j];
+            sa += va;
+            sb += vb;
+            saa += va * va;
+            sbb += vb * vb;
+            sab += va * vb;
+            double ax = a->gx[i], ay = a->gy[i], bxg = b->gx[j], byg = b->gy[j];
+            g_ab += ax * bxg + ay * byg;
+            g_aa += ax * ax + ay * ay;
+            g_bb += bxg * bxg + byg * byg;
+            ++n;
+        }
+    if (n < 16) return -1;                      /* nothing to compare */
+    double va = saa / n - (sa / n) * (sa / n), vb = sbb / n - (sb / n) * (sb / n);
+    if (va < 0) va = 0;
+    if (vb < 0) vb = 0;
+    double flat = FLAT_SD * FLAT_SD;
+    double zncc;
+    if (va < flat && vb < flat) zncc = 1;       /* two plain surfaces: the same, whatever the light */
+    else if (va < flat || vb < flat) zncc = 0;  /* a thing on it, or gone from it */
+    else zncc = (sab / n - (sa / n) * (sb / n)) / sqrt(va * vb);
+    /* the gradients: tiny ones on both sides are a plain surface too */
+    double gfloor = (double)n * 4.0;
+    double gc;
+    if (g_aa < gfloor && g_bb < gfloor) gc = 1;
+    else if (g_aa < gfloor || g_bb < gfloor) gc = 0;
+    else gc = g_ab / sqrt(g_aa * g_bb);
+    double sim = 0.5 * zncc + 0.5 * gc;
+    float d = (float)((1 - sim) / 2);
+    return d < 0 ? 0 : d > 1 ? 1 : d;
+}
+
+/* The ring's change: the median of its eight sectors' (corners and
+ * sides). Light that changes changes them all; a car passing through one
+ * side of the ring, or a thing on its way out of the box, only some, and
+ * must not count as light (it would hide the box's change). */
+static float ring_change(const lost_sample_t *ref, const lost_sample_t *s)
+{
+    static const int E[4] = { 0, LOST_OFF, LOST_OFF + LOST_IN, LOST_G };
+    float d[8];
+    int n = 0;
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1 && j == 1) continue;     /* the box */
+            float v = dissim(ref, s, 0, 0, E[i], E[j], E[i + 1], E[j + 1]);
+            if (v >= 0) d[n++] = v;
+        }
+    if (n < 3) return 0;                        /* the box at the picture's corner: no ring to go by */
+    for (int i = 1; i < n; ++i)
+        for (int k = i; k > 0 && d[k] < d[k - 1]; --k) {
+            float t = d[k];
+            d[k] = d[k - 1];
+            d[k - 1] = t;
+        }
+    return d[(n - 1) / 2];                      /* the lower median */
+}
+
+void lost_compare(const lost_sample_t *ref, const lost_sample_t *s, lost_cmp_t *out)
+{
+    float best = 2;
+    int bdx = 0, bdy = 0;
+    for (int dy = -LOST_SHIFT; dy <= LOST_SHIFT; ++dy)
+        for (int dx = -LOST_SHIFT; dx <= LOST_SHIFT; ++dx) {
+            float d = dissim(ref, s, dx, dy, LOST_OFF, LOST_OFF, LOST_OFF + LOST_IN, LOST_OFF + LOST_IN);
+            if (d < 0) d = 0;                   /* no box to compare: no change seen */
+            /* the unshifted match wins a tie: no shake assumed */
+            if (d < best - 1e-6f || (d <= best + 1e-6f && dx == 0 && dy == 0)) {
+                best = d;
+                bdx = dx;
+                bdy = dy;
+            }
+        }
+    out->box = best;
+    out->ring = ring_change(ref, s);
+    float sc = out->box - RING_K * out->ring;
+    out->score = sc < 0 ? 0 : sc;
+    out->dx = bdx;
+    out->dy = bdy;
+}
+
+float lost_structure(const lost_sample_t *a, const lost_sample_t *b)
+{
+    double ab = 0, aa = 0, bb = 0;
+    for (int y = LOST_OFF; y < LOST_OFF + LOST_IN; ++y)
+        for (int x = LOST_OFF; x < LOST_OFF + LOST_IN; ++x) {
+            int i = IDX(x, y);
+            if (!a->in[i] || !b->in[i]) continue;
+            ab += a->gx[i] * b->gx[i] + a->gy[i] * b->gy[i];
+            aa += a->gx[i] * a->gx[i] + a->gy[i] * a->gy[i];
+            bb += b->gx[i] * b->gx[i] + b->gy[i] * b->gy[i];
+        }
+    if (aa < 1 && bb < 1) return 1;
+    if (aa < 1 || bb < 1) return 0;
+    return (float)(ab / sqrt(aa * bb));
+}
+
+/* ---- the scan --------------------------------------------------------------------------------- */
+
+enum { C_LIKE, C_UNLIKE, C_UNSURE };
+enum { S_UNKNOWN = -1 };
+
+typedef struct {
+    lost_cand_t   c;
+    lost_sample_t ref;                  /* what it was judged against */
+} cand_t;
+
+struct lost_scan {
+    lost_opts_t   o;
+    lost_sample_t ref[2];               /* per colour mode: colour, night */
+    int           have_ref[2];
+    lost_sample_t last_like[2];         /* the newest sample like the reference */
+    int           have_last[2];
+    int           state;                /* S_UNKNOWN, C_LIKE, C_UNLIKE: the change that lasted */
+    uint64_t      stable_t;             /* the newest sample of that state */
+    int           run_cls;              /* the run against it: C_LIKE / C_UNLIKE, or S_UNKNOWN */
+    uint64_t      run_t0;               /* its first sample */
+    uint64_t      run_before;           /* the newest sample of the state before it */
+    int           run_n, run_gap;
+    double        run_sum;
+    int           gap;                  /* nothing recorded since the last sample */
+    int           last_mono;            /* the mode in force; -1: no sample yet */
+    int           mono_seen;            /* samples in a row of the other mode */
+    uint64_t      mono_t0;              /* the first of them */
+    uint64_t      last_t;
+    int           samples, gaps, switches;
+    cand_t        cand[LOST_CAND_MAX];
+    int           n_cand;
+};
+
+lost_scan_t *lost_scan_new(const lost_sample_t *ref, const lost_opts_t *o)
+{
+    if (!ref || !ref->valid) return NULL;
+    lost_scan_t *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->o.t_hi = o && o->t_hi > 0 ? o->t_hi : T_HI;
+    s->o.t_lo = o && o->t_lo > 0 ? o->t_lo : T_LO;
+    if (s->o.t_lo > s->o.t_hi) s->o.t_lo = s->o.t_hi;
+    s->o.persist_us = o && o->persist_us ? o->persist_us : LOST_PERSIST_US;
+    int m = ref->mono ? 1 : 0;
+    s->ref[m] = *ref;
+    s->have_ref[m] = 1;
+    int st = o ? o->start : LOST_START_UNKNOWN;
+    s->state = st == LOST_START_LIKE ? C_LIKE : st == LOST_START_UNLIKE ? C_UNLIKE : S_UNKNOWN;
+    s->run_cls = S_UNKNOWN;
+    s->last_mono = -1;
+    return s;
+}
+
+void lost_scan_free(lost_scan_t *s) { free(s); }
+
+static void add_cand(lost_scan_t *s, int kind, uint64_t before, uint64_t after, float score, int gap, int mono,
+                     const lost_sample_t *ref)
+{
+    cand_t *c;
+    if (s->n_cand < LOST_CAND_MAX) {
+        c = &s->cand[s->n_cand++];
+    } else {
+        /* full: the least sure one makes room, if this is surer */
+        int w = 0;
+        for (int i = 1; i < s->n_cand; ++i)
+            if (s->cand[i].c.score < s->cand[w].c.score) w = i;
+        if (s->cand[w].c.score >= score) return;
+        c = &s->cand[w];
+    }
+    c->c = (lost_cand_t){ kind, before, after, score, gap, mono };
+    c->ref = *ref;
+}
+
+int lost_scan_feed(lost_scan_t *s, uint64_t t_us, const lost_sample_t *smp, float *score_out)
+{
+    if (score_out) *score_out = 0;
+    if (!smp || !smp->valid) {
+        if (!s->gap) ++s->gaps;
+        s->gap = 1;
+        return LOST_CLS_GAP;
+    }
+    ++s->samples;
+    int m = smp->mono ? 1 : 0;
+    int gap = s->gap;
+    s->gap = 0;
+    /* a switch is two pictures of the other mode in a row: one odd
+     * picture (a car's lights, a flash) is skipped, not a switch */
+    uint64_t switch_t = t_us;
+    if (s->last_mono >= 0 && s->last_mono != m) {
+        if (++s->mono_seen == 1) s->mono_t0 = t_us;
+        if (s->mono_seen < 2) return LOST_CLS_SKIP;
+        switch_t = s->mono_t0;
+    }
+    s->mono_seen = 0;
+    if (s->last_mono >= 0 && s->last_mono != m) {
+        ++s->switches;
+        /* A mode with no reference yet takes its first picture while the
+         * thing is there; the two modes' pictures are not compared, but
+         * when the box's shape is not the other's either, that is said. */
+        if (!s->have_ref[m] && s->state == C_LIKE && s->have_ref[!m]) {
+            s->ref[m] = *smp;
+            s->have_ref[m] = 1;
+            float st = lost_structure(s->have_last[!m] ? &s->last_like[!m] : &s->ref[!m], smp);
+            if (st < MODE_STRUCT)
+                add_cand(s, LOST_MODE, s->last_t, switch_t, (MODE_STRUCT - st) / (MODE_STRUCT + 1) * 0.5f, gap, m,
+                         &s->ref[!m]);
+        }
+        /* a run across a switch is not one change */
+        s->run_cls = S_UNKNOWN;
+    }
+    s->last_mono = m;
+    s->last_t = t_us;
+    if (!s->have_ref[m]) return LOST_CLS_SKIP;  /* gone in the other mode: wait for it again */
+
+    lost_cmp_t a, b;
+    lost_compare(&s->ref[m], smp, &a);
+    float score = a.score;
+    if (s->have_last[m]) {
+        lost_compare(&s->last_like[m], smp, &b);
+        if (b.score < score) score = b.score;
+    }
+    if (score_out) *score_out = score;
+    int cls = score > s->o.t_hi ? C_UNLIKE : score < s->o.t_lo ? C_LIKE : C_UNSURE;
+    int ret = cls == C_LIKE ? LOST_CLS_LIKE : cls == C_UNLIKE ? LOST_CLS_UNLIKE : LOST_CLS_UNSURE;
+    /* The newest picture like the reference follows the light through the
+     * day, but only while it is still like the reference itself: else,
+     * looked at often enough (every keyframe, round a change), it follows
+     * a car driving slowly out of the box, a step at a time, and the car
+     * never goes. The box's own likeness, the ring not taken off: a thing
+     * leaving through the ring changes the ring too, which hides it from
+     * the score while it goes. */
+    if (cls == C_LIKE && a.box < s->o.t_lo) {
+        s->last_like[m] = *smp;
+        s->have_last[m] = 1;
+    }
+    if (cls == C_UNSURE) return ret;
+    if (cls == s->state) {
+        s->stable_t = t_us;
+        s->run_cls = S_UNKNOWN;                 /* someone stood in front: no change */
+        return ret;
+    }
+    if (s->run_cls != cls) {
+        s->run_cls = cls;
+        s->run_t0 = t_us;
+        s->run_before = s->state == S_UNKNOWN ? 0 : s->stable_t;
+        s->run_n = 0;
+        s->run_sum = 0;
+        s->run_gap = gap;
+    }
+    ++s->run_n;
+    s->run_sum += score;
+    if (s->run_n >= 2 && t_us - s->run_t0 >= s->o.persist_us) {
+        if (s->state != S_UNKNOWN) {
+            float mean = (float)(s->run_sum / s->run_n);
+            /* a thing back: as sure as the gone one was unlike */
+            float sure = cls == C_UNLIKE ? mean : s->o.t_hi - mean + s->o.t_lo;
+            if (sure > 1) sure = 1;
+            add_cand(s, cls == C_UNLIKE ? LOST_GONE : LOST_BACK, s->run_before, s->run_t0, sure, s->run_gap, m,
+                     &s->ref[m]);
+        }
+        s->state = cls;
+        s->stable_t = t_us;
+        s->run_cls = S_UNKNOWN;
+    }
+    return ret;
+}
+
+static int by_score(const void *x, const void *y)
+{
+    const cand_t *a = x, *b = y;
+    if (a->c.score != b->c.score) return a->c.score > b->c.score ? -1 : 1;
+    return a->c.after_us < b->c.after_us ? -1 : a->c.after_us > b->c.after_us;
+}
+
+int lost_scan_result(lost_scan_t *s, lost_cand_t *out, int max)
+{
+    /* sorted in place, each with its reference: the scan may go on */
+    qsort(s->cand, (size_t)s->n_cand, sizeof s->cand[0], by_score);
+    int n = s->n_cand < max ? s->n_cand : max;
+    for (int i = 0; i < n; ++i) out[i] = s->cand[i].c;
+    return n;
+}
+
+const lost_sample_t *lost_scan_ref_of(const lost_scan_t *s, int i)
+{
+    return i >= 0 && i < s->n_cand ? &s->cand[i].ref : NULL;
+}
+
+void lost_scan_counts(const lost_scan_t *s, int *samples, int *gaps, int *switches)
+{
+    if (samples) *samples = s->samples;
+    if (gaps) *gaps = s->gaps;
+    if (switches) *switches = s->switches;
+}
+
+/* ---- the box as bytes ------------------------------------------------------------------------ */
+
+static unsigned byte_of(float f)
+{
+    int v = (int)lroundf(f * 255.0f);
+    return (unsigned)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+void lost_box_bytes(const lost_box_t *b, uint8_t out[4])
+{
+    out[0] = (uint8_t)byte_of(b->x);
+    out[1] = (uint8_t)byte_of(b->y);
+    out[2] = (uint8_t)byte_of(b->w);
+    out[3] = (uint8_t)byte_of(b->h);
+}
+
+int lost_box_parse(const char *hex8, lost_box_t *b)
+{
+    if (!hex8 || strlen(hex8) != 8) return -1;
+    unsigned v[4];
+    for (int i = 0; i < 4; ++i) {
+        char t[3] = { hex8[2 * i], hex8[2 * i + 1], 0 };
+        char *e;
+        unsigned long x = strtoul(t, &e, 16);
+        if (*e || e != t + 2) return -1;
+        v[i] = (unsigned)x;
+    }
+    if (!v[2] || !v[3] || v[0] + v[2] > 255 || v[1] + v[3] > 255) return -1;
+    b->x = v[0] / 255.0f;
+    b->y = v[1] / 255.0f;
+    b->w = v[2] / 255.0f;
+    b->h = v[3] / 255.0f;
+    return 0;
+}

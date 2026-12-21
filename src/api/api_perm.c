@@ -65,6 +65,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
         return PERM_SYSTEM;
     }
     /* Recordings: playing and exporting them; freeing or taking a pool over is storage work. */
+    /* A lost thing's search reads the recordings only: playback, whatever the method. */
+    if (at(uri, "/api/v1/record/lost")) return PERM_PLAYBACK;
     if (at(uri, "/api/v1/record"))
         return get ? PERM_PLAYBACK : PERM_STORAGE;
     /* The alarm log is what the live view shows as it happens (events,

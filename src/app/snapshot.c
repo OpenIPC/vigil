@@ -569,28 +569,35 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
 
 /* ---- a recording's picture, a part of it (the Day summary's tiles) ---------------------- */
 
-int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
-                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
-                      size_t cap)
+int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
+                     size_t cap)
 {
-    *jpeg = NULL;
-    *len = 0;
     if (!hal_caps()->dec_still) {
         snprintf(err, cap, "this platform decodes no picture on the side");
         return -1;
     }
-    pthread_once(&g_lut_once, lut_init);
-    hal_pic_t pic;
     char why[160];
     /* the one decoder on the side, as the main stream's snapshots take it */
     pthread_mutex_lock(&g_main_lock);
-    int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, &pic, why, sizeof why);
+    int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, pic, why, sizeof why);
     channels_decoder_freed();
     pthread_mutex_unlock(&g_main_lock);
     if (drc < 0) {
         snprintf(err, cap, "%s", why);
         return -1;
     }
+    return 0;
+}
+
+int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
+                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
+                      size_t cap)
+{
+    *jpeg = NULL;
+    *len = 0;
+    pthread_once(&g_lut_once, lut_init);
+    hal_pic_t pic;
+    if (snapshot_key_pic(codec, si, key, &pic, err, cap) < 0) return -1;
     /* the part, on even pixels (4:2:0), at least the size made: never
      * scaled up past the picture */
     unsigned x0 = (unsigned)(cx * pic.w) & ~1u, y0 = (unsigned)(cy * pic.h) & ~1u;

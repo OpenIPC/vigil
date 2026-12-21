@@ -1574,6 +1574,64 @@ events to their pictures); `test_core` (the push records and their
 pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and
 serving the pictures, a restart).
 
+## Lost things
+
+When did a thing go: a box drawn round it on a recorded picture of one
+camera, and that camera's recording searched over a stretch of time for
+when the box stopped looking like it (`src/core/lost.c`, the search in
+`src/core/lost_job.c`, `POST /api/v1/record/lost`). It works on the
+recordings there are: nothing is kept for it while recording, and no
+neural engine is needed.
+
+**What is compared.** The box and a ring round it (the box grown by a
+quarter of its size each side) are read from a decoded keyframe as 48 x
+48 cells of mean luma, the box the middle 32 x 32 (`src/app/lost_pic.c`;
+pixels stay outside the core), with whether the picture has colour (an
+infrared night picture has none). Two such compare by structure, not
+brightness: the luma's correlation with the mean and contrast taken out,
+and the gradients' correlation, half each. The box is matched up to two
+cells either way, for a camera that shakes. The ring compares the same
+way, unshifted; light that changes (the sun, a lamp, the camera's
+exposure) changes the ring as much as the box, a thing taken changes the
+box alone, so the score is the box's change less 0.8 of the ring's.
+
+**What counts as a change.** The samples go in time order; a score above
+0.22 is unlike the reference, below 0.12 like it, between them neither.
+Two references are kept per colour mode: the picture drawn on, and the
+newest sample like it, so the light drifting through the day never adds
+up to a change. A change counts when it lasts 90 s (at least two
+samples): someone standing in front of the thing for a minute is no
+change. The other colour mode's reference is its first picture while the
+thing was there; day and night pictures are never compared, but when the
+box's gradients across a switch do not match either, the switch is a
+change of its own (`day_night`), for a look.
+
+**The search.** The reference is decoded on the sub-stream where the box
+is at least 40 x 30 of its pixels (a quarter of the main stream's
+decoding), else on the main stream. Then a keyframe every step (60 s by
+default, 2 s at least) from `from` to `to`: the first keyframe at or after
+each step (`rec_q_keyframe`), decoded on the side (`hal_dec_still`, the
+one decoder the snapshots and the Day summary's pictures share, one at a
+time), a keyframe met twice (a GOP longer than the step) decoded once,
+and a step with nothing recorded a gap. A change across a gap says so:
+it happened somewhere in it. Last, the six surest changes are looked at
+again on every keyframe between the sample before and the one after
+(at most 400 keyframes each), so each is placed to its keyframe, not to
+the step. A keyframe that does not decode is a gap; when more than half
+of the first 16 do not, the search fails with the decoder's reason.
+
+The answer is the changes, surest first: `gone` (unlike the reference
+from then on), `back` (like it again), `day_night`, each with the last
+picture as it was and the first as it became; their pictures are the
+Day summary's (`GET /api/v1/ai/thumb` with the same box). One search
+runs at a time.
+
+Measured on an SSR621Q recording 36 cameras: a keyframe read from the
+pool in 20 ms (median of 120 over a day; 553 ms the slowest), and one of
+an 800x448 H.265 sub-stream read, decoded on the side and encoded as a
+tile in 114 ms (median of 60). A day at one keyframe a minute is about
+1,440 of them, some three minutes there.
+
 ## Detection boxes and activity grids
 
 Where the cameras saw things, for the AI menu's Heatmap and Event

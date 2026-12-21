@@ -26,6 +26,11 @@ add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
+add_executable(test_lost test_lost.c ${PROJECT_SOURCE_DIR}/src/app/lost_pic.c)
+target_include_directories(test_lost PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(test_lost PRIVATE vigil_core m)
+add_test(NAME lost COMMAND test_lost)
+
 add_executable(test_audio test_audio.c)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
