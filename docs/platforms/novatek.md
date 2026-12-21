@@ -279,9 +279,11 @@ and 2.3-2.5 %.
   HDMI, at 48 kHz, and DAI0, I2S at 8 kHz, which on the Xiongmai NVRs
   feeds the ES8310 codec behind the line out jack (set up once through
   open_XmEs8310's `XM_ES8310_INIT`, as the stock application does).
-- HDMI: the open nvt_hdmi20 of both families sends no audio packets yet
-  (its README), so the HDMI devices play into the transmitter and a
-  television hears nothing until it does; the line outs do not need it.
+- HDMI: the television hears it with an open nvt_hdmi20 that sends audio
+  packets (OpenIPC/opennovatek#41: to an HDMI sink whose EDID takes 48 kHz
+  stereo, vigil's mono on both channels); with an older one the HDMI
+  devices play into the transmitter and the sink gets nothing. The line
+  outs do not need it.
 
 Run on boards: an NT98321 (AHB8008R-LME-NVT, two NVP6168Cs) and an
 NT98332 NVR: the speaker offered on cameras with sound, the PCM played

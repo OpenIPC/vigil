@@ -35,10 +35,11 @@
  * the library holds four in flight a device and its push waits for
  * room, which paces the writer on the HDMI device.
  *
- * HDMI: the open nvt_hdmi20 sends no audio packets yet (its README: no
- * audio), so the HDMI devices play into the transmitter's audio input
- * and the television hears nothing until it does; the line outs do not
- * depend on it. */
+ * HDMI: the television hears it only with an nvt_hdmi20 that sends audio
+ * packets (OpenIPC/opennovatek#41: to an HDMI sink whose EDID takes 48 kHz
+ * stereo, the mono played on both channels); before that the HDMI devices
+ * play into the transmitter and nothing reaches the sink. The line outs do
+ * not depend on it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -479,7 +480,7 @@ int hal_audio_open(unsigned rate, unsigned channels)
     g_ao.up = 1;
     for (int i = 0; i < g_ao.n; ++i)
         fprintf(stderr, "novatek: sound on playback device %d (%s), %u Hz mono%s%s\n", g_ao.o[i].d.dev,
-                g_ao.o[i].d.hdmi ? "HDMI: the open nvt_hdmi20 sends no audio packets yet" : "line out",
+                g_ao.o[i].d.hdmi ? "HDMI" : "line out",
                 g_ao.o[i].d.rate, g_ao.o[i].rs ? ", converted here" : ", as it comes",
                 i == g_ao.pace ? ", paces the writer" : "");
     return 0;
