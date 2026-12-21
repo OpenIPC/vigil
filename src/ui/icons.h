@@ -118,6 +118,7 @@ extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg
 extern const lv_image_dsc_t ui_icon_nav_plates;    /* 22 px, badge-ad.svg */
 extern const lv_image_dsc_t ui_icon_nav_summary;    /* 22 px, layout-grid.svg */
 extern const lv_image_dsc_t ui_icon_nav_faces;    /* 22 px, face-id.svg */
+extern const lv_image_dsc_t ui_icon_nav_lost;    /* 22 px, focus-2.svg */
 extern const lv_image_dsc_t ui_icon_bell;    /* 20 px, bell.svg */
 extern const lv_image_dsc_t ui_icon_pb_stop;    /* 20 px, player-stop.svg */
 extern const lv_image_dsc_t ui_icon_pb_reverse;    /* 20 px, player-play-reverse.svg */

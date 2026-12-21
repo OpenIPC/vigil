@@ -83,6 +83,13 @@ void  ui_models_close(void *st);
  * it is not shown. */
 enum { UI_AI_SEARCH, UI_AI_SUMMARY, UI_AI_PLATES, UI_AI_HEATMAP, UI_AI_ACTIVITY, UI_AI_FACES };
 void ui_ai_open(int first);
+/* AI > Lost things on channel `ch` (0-based) at `t` (Unix s): the moment
+ * to draw the box on (PLAYBACK's magnifier). */
+void ui_ai_lost_open(int ch, long long t);
+/* This build searches for lost things (the model's lost_start). */
+int  ui_ai_lost_available(void);
+/* Lost things' picture and day on the screen (tests): 0, or -1 not shown. */
+int  ui_ai_lost_areas(lv_area_t *pic, lv_area_t *bar);
 int  ui_ai_viewer_open(void);
 int  ui_ai_heat_area(lv_area_t *out);
 /* Event search's area window is open (the tests'). */

@@ -61,7 +61,7 @@ live view                  tiles over the whole screen, clock in a corner
       |                    four tracks
       +-> AI               settings screen: Event search (by camera, kind,
       |                    time, area), Day summary, Licence plates,
-      |                    Heatmap, Activity, Face search
+      |                    Heatmap, Activity, Face search, Lost things
       +-> ALARM            settings screen: Live alarms, Camera events,
       |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -1494,21 +1494,10 @@ panel and taller rows, had 960x548).
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
-- **Lost things** (the magnifier): when did a thing go. It pauses the
-  chosen tile, which is drawn on: a box round the thing, at a moment it is
-  there (Esc cancels; a box of a few pixels is drawn again). Then what to
-  search, in the panel, over the calendar: **From here to now**, **This
-  day**, or **Day before to day after** (31 days at most). The search
-  runs in vigild (`docs/recording.md`, "Lost things"; one at a time):
-  "Searching... 37%", **Stop**; then its changes, surest first, each
-  **Gone**, **Back** or **Day/night** with its day and time (said when it
-  fell in a gap of the recording, or at night), the recording's picture
-  before and after it; a click plays from 3 s before. The changes are
-  marked on the camera's track. **New box** draws again; the close or Esc
-  ends it, the search going on: Lost shows it again while it runs.
+- **Lost things** (the magnifier): AI > Lost things on the chosen
+  tile's camera at the clock (PLAYBACK paused under it); its **Play**
+  brings PLAYBACK back there.
 
-![Lost things: the box drawn, what to search asked](../tests/ui/playback_lost_draw.png)
-![Lost things: the change found, marked on the track](../tests/ui/playback_lost_results.png)
 ![The events: Motion unchecked](../tests/ui/playback_filter.png)
 ![The scissors, a start and an end](../tests/ui/playback_scissors.png)
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
@@ -1550,11 +1539,7 @@ through the source's `audio` (the bridge hands the player's frames to
 `audio_out_feed` / `audio_out_push`). Each frame step logs, per camera,
 the pictures sent, the last one's time and its place after its keyframe,
 and the one shown before (`playback: step back: CAM2 main: 15 pictures
-sent, ...`), to hold against what the screen shows on a board. Lost
-things go through the source's `lost_start`, `lost_status` and
-`lost_cancel`: the bridge maps the box drawn on the tile onto the picture
-as the tile shows it (stretched, fitted with bars, or filled:
-`display.video_aspect`) and runs `lost_job.h`.
+sent, ...`), to hold against what the screen shows on a board.
 
 ## AI
 
@@ -1648,6 +1633,27 @@ the same picture) and its camera and time; a click plays from before it,
 yet).
 
 ![AI, Face search: the faces like the one picked](../tests/ui/ai_faces.png)
+
+**Lost things.** When did a thing go ([recording.md](recording.md#lost-things)):
+a camera and a day (**<** and **>**), and the recording's picture of a
+moment to find the thing in, decoded on the side (no player: one still,
+the newest asked for). Under it the day: green where it was recorded, the
+day's events over it in their kind's colour, the hours labelled; a click
+or a drag there (Left and Right with the focus on it: a minute) goes to
+that moment, **-10 min** .. **+10 min** step from it. A box dragged round
+the thing on the picture, then what to search: **From here to now**,
+**This day** or **Day before to day after** (31 days at most). The search
+runs in vigild (one at a time; it goes on when the page is left, and the
+page shows it again): how far it is and **Stop**, then its changes, surest
+first, each **Gone**, **Back** or **Day/night** with its time (said when
+it fell in a gap of the recording, or at night), the recording's picture
+before and after round the box, **Play** (PLAYBACK from 3 s before; the
+PLAYBACK under the page, when the magnifier opened it) and **Show** (the
+moment on this page). The changes are marked on the day in orange.
+PLAYBACK's magnifier opens the page at its camera and clock.
+
+![AI, Lost things: the moment found, the box drawn](../tests/ui/ai_lost.png)
+![AI, Lost things: the change found, before and after](../tests/ui/ai_lost_found.png)
 
 **Licence plates.** The plates the cameras read
 ([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;

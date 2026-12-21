@@ -163,33 +163,10 @@ typedef struct {
     lv_timer_t    *timer;
     lv_color_t     hole;
     lv_opa_t       hole_opa;
-    /* Lost things: a box drawn on the chosen tile, its search's panel */
-    lv_obj_t      *b_lost;
-    int            lost_mode;           /* LM_* */
-    int            lost_slot, lost_ch;
-    long long      lost_at_ms;
-    lv_obj_t      *lost_catch, *lost_box, *lost_hint;
-    lv_point_t     lost_down;
-    ui_rect_t      lost_rect;           /* tile pixels */
-    int            lost_drag;
-    lv_obj_t      *lost_panel, *lost_title, *lost_lbl, *lost_btns, *lost_list;
-    ui_lost_t      lost;                /* the search as last read */
-    uint32_t       lost_next;
-    int            lost_built_n, lost_built_state;
-    lv_obj_t      *lost_pic[UI_LOST_MAX][2];
-    lv_image_dsc_t lost_dsc[UI_LOST_MAX][2];
-    char           lost_key[UI_LOST_MAX][2][48];
-    int            lost_done[UI_LOST_MAX][2];
+    lv_obj_t      *b_lost;            /* Lost things: AI > Lost things at the clock */
 } pg_t;
 
 static pg_t *G;
-
-/* Lost things: drawing the box, choosing what to search, the panel. */
-enum { LM_NONE, LM_DRAW, LM_RANGE, LM_PANEL };
-static void lost_sync(pg_t *g);
-static void lost_close(pg_t *g);
-static void lost_disable(pg_t *g);
-static void lost_layout_changed(pg_t *g);
 
 void ui_play_set_source(const ui_play_src_t *src) { g_src = src; }
 const ui_play_src_t *ui_play_source(void) { return g_src; }
@@ -397,7 +374,6 @@ static void cams_sync(pg_t *g);
 /* Play the chosen cameras from `at` (the clock kept, paused or not). */
 static void restart(pg_t *g, long long at)
 {
-    lost_layout_changed(g);
     for (int i = 0; i < g->n; ++i) {
         g->want[i] = stream_for(g, i);
         /* Auto: what it plays is said by the player once it shows a picture */
@@ -741,19 +717,6 @@ static void tl_draw_cb(lv_event_t *e)
     }
     if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);
-
-    /* lost things: where the box changed, on its camera's row */
-    if (g->lost_mode == LM_PANEL)
-        for (int row = 0; row < TL_ROWS; ++row) {
-            int i = tl_row_track(g, row), y = ROW_Y(ry0, row);
-            if (i != ROW_ALL && (i < 0 || g->sel[i].ch != g->lost.ch)) continue;
-            for (int k = 0; k < g->lost.n; ++k) {
-                long long t = g->lost.c[k].after_ms;
-                if (t < g->view0 || t > g->view0 + g->view_len) continue;
-                int x = x_of(g, &a, t);
-                rect(layer, x - 1, y - 2, x + 1, y + TL_ROW + 1, UI_C(WARN), LV_OPA_COVER);
-            }
-        }
 
     /* the scissors' start and end */
     if (g->in_ms && g->out_ms > g->in_ms) {
@@ -1538,8 +1501,7 @@ static void card_pic(pg_t *g, int k, lv_obj_t *parent, int w, int h, const char 
 static void card_sync(pg_t *g)
 {
     int x = 0;
-    /* the lost-things panel has the room (and the pictures' cache) */
-    const ui_play_event_t *ev = g->src->picture && g->lost_mode == LM_NONE ? hovered(g, &x) : NULL;
+    const ui_play_event_t *ev = g->src->picture ? hovered(g, &x) : NULL;
     if (!ev) {
         card_hide(g);
         return;
@@ -1622,451 +1584,17 @@ static void card_sync(pg_t *g)
     }
 }
 
-/* ---- lost things: when did a thing go (docs/ui.md, Playback) ------------------------------- *
- *
- * Lost (the magnifier) pauses the chosen tile, which is drawn on: a box
- * round the thing, at a moment it is there. Then what to search (from
- * then to now, that day, or the days round it), and the panel takes the
- * calendar's place: how far the search is, then its changes, surest
- * first, each with the picture before and after; a click plays from
- * just before. The changes are marked on the camera's track. Esc, or
- * the panel's close, ends it (a search still running goes on: Lost
- * shows it again). */
-
-#define LOST_PIC_W  UI_PX(100)
-#define LOST_PIC_H  UI_PX(56)
-#define LOST_MIN_PX UI_PX(10)
-#define LOST_POLL_MS 400
-#define LOST_LEAD_MS 3000               /* a change played from this long before it */
-
-static void lost_disable(pg_t *g) { lv_obj_add_state(g->b_lost, LV_STATE_DISABLED); }
-
-/* Other cameras, another stream, one tile alone: a box being drawn is no
- * longer on its camera's picture (drawn again), and a search's box comes
- * off the tile (its panel stays). */
-static void lost_layout_changed(pg_t *g)
-{
-    if (g->lost_mode == LM_DRAW || g->lost_mode == LM_RANGE) {
-        lost_close(g);
-        return;
-    }
-    if (g->lost_box) {
-        lv_obj_delete(g->lost_box);
-        g->lost_box = NULL;
-    }
-}
-
-static void lost_pics_drop(pg_t *g)
-{
-    memset(g->lost_pic, 0, sizeof g->lost_pic);
-    memset(g->lost_done, 0, sizeof g->lost_done);
-    if (g->src->pictures_drop) g->src->pictures_drop();
-}
-
-static void lost_close(pg_t *g)
-{
-    if (g->lost_catch) lv_obj_delete(g->lost_catch);
-    if (g->lost_box) lv_obj_delete(g->lost_box);
-    if (g->lost_hint) lv_obj_delete(g->lost_hint);
-    if (g->lost_panel) lv_obj_delete(g->lost_panel);
-    g->lost_catch = g->lost_box = g->lost_hint = g->lost_panel = NULL;
-    g->lost_title = g->lost_lbl = g->lost_btns = g->lost_list = NULL;
-    lost_pics_drop(g);
-    g->lost_mode = LM_NONE;
-    on_off(g->b_lost, 0);
-    lv_obj_invalidate(g->tl);
-}
-
-static lv_obj_t *lost_btn(pg_t *g, lv_obj_t *parent, const char *t, lv_event_cb_t cb, intptr_t v)
-{
-    lv_obj_t *b = ui_btn(parent, NULL, t);
-    lv_obj_set_height(b, TR_H);
-    lv_obj_set_style_min_height(b, 0, 0);
-    lv_obj_set_style_pad_hor(b, VG_SPACE_SM, 0);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)v);
-    lv_group_add_obj(g->page->group, b);
-    return b;
-}
-
-static void lost_close_cb(lv_event_t *e)
-{
-    (void)e;
-    if (G) lost_close(G);
-}
-
-static void lost_stop_cb(lv_event_t *e)
-{
-    (void)e;
-    if (G && G->src->lost_cancel) G->src->lost_cancel();
-}
-
-static void lost_draw_start(pg_t *g);
-static void lost_again_cb(lv_event_t *e)
-{
-    (void)e;
-    pg_t *g = G;
-    if (!g) return;
-    lost_close(g);
-    lost_begin(g);
-}
-
-/* The panel over the calendar, down to the cameras: the title, what it
- * is doing, its buttons, the changes. */
-static void lost_panel(pg_t *g, const char *title)
-{
-    if (g->lost_panel) lv_obj_delete(g->lost_panel);
-    lv_area_t ca;
-    lv_obj_get_coords(g->cams_box, &ca);
-    int h = ca.y1 - VG_SPACE_SM - VID_Y;
-    if (h < UI_PX(200)) h = UI_PX(200);
-    lv_obj_t *p = lv_obj_create(g->page->scr);
-    ui_plain(p);
-    lv_obj_add_style(p, &ui_st_panel, 0);
-    lv_obj_set_style_pad_all(p, VG_SPACE_SM, 0);
-    lv_obj_set_style_pad_row(p, VG_SPACE_SM, 0);
-    lv_obj_set_pos(p, GEO.side_x, VID_Y);
-    lv_obj_set_size(p, GEO.side_w, h);
-    lv_obj_set_layout(p, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-    g->lost_panel = p;
-    lv_obj_t *top = lv_obj_create(p);
-    ui_plain(top);
-    lv_obj_set_size(top, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(top, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    g->lost_title = ui_label(top, title, VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_flex_grow(g->lost_title, 1);
-    lost_btn(g, top, LV_SYMBOL_CLOSE, lost_close_cb, 0);
-    g->lost_lbl = ui_label(p, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_label_set_long_mode(g->lost_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(g->lost_lbl, LV_PCT(100));
-    g->lost_btns = lv_obj_create(p);
-    ui_plain(g->lost_btns);
-    lv_obj_set_size(g->lost_btns, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(g->lost_btns, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(g->lost_btns, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(g->lost_btns, VG_SPACE_XS, 0);
-    lv_obj_set_style_pad_row(g->lost_btns, VG_SPACE_XS, 0);
-    g->lost_list = lv_obj_create(p);
-    ui_plain(g->lost_list);
-    lv_obj_set_width(g->lost_list, LV_PCT(100));
-    lv_obj_set_flex_grow(g->lost_list, 1);
-    lv_obj_set_layout(g->lost_list, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(g->lost_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(g->lost_list, VG_SPACE_SM, 0);
-    lv_obj_add_flag(g->lost_list, LV_OBJ_FLAG_SCROLLABLE);
-    g->lost_built_n = -1;
-    g->lost_built_state = -1;
-    lv_obj_move_foreground(p);
-}
-
-/* ---- the search's progress and changes ---- */
-
-static void lost_pic_box(pg_t *g, int k, int j, lv_obj_t *parent, long long t_ms)
-{
-    lv_obj_t *box = lv_obj_create(parent);
-    ui_plain(box);
-    ui_inert(box);
-    lv_obj_set_size(box, LOST_PIC_W, LOST_PIC_H);
-    lv_obj_set_style_bg_color(box, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    g->lost_pic[k][j] = lv_image_create(box);
-    ui_inert(g->lost_pic[k][j]);
-    snprintf(g->lost_key[k][j], sizeof g->lost_key[k][j], "rec:%d:%lld:%s", g->lost.ch + 1, t_ms / 1000, g->lost.box);
-    g->lost_done[k][j] = 0;
-}
-
-static void lost_play_cb(lv_event_t *e)
-{
-    pg_t *g = G;
-    int k = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!g || k < 0 || k >= g->lost.n) return;
-    if (sel_index(g, g->lost.ch) < 0) {
-        ui_toast(UI_TOAST_WARN, "CAM%d is not among the cameras played", g->lost.ch + 1);
-        return;
-    }
-    seek_to(g, g->lost.c[k].before_ms - LOST_LEAD_MS);
-    if (g->st.paused) do_pause(g, 0);
-}
-
-static const char *lost_kind(int kind)
-{
-    return kind == UI_LOST_GONE ? "Gone" : kind == UI_LOST_BACK ? "Back" : "Day/night";
-}
-
-/* The changes as rows: what, when, the pictures before and after. */
-static void lost_rows(pg_t *g)
-{
-    lost_pics_drop(g);
-    lv_obj_clean(g->lost_list);
-    for (int k = 0; k < g->lost.n; ++k) {
-        lv_obj_t *r = lv_obj_create(g->lost_list);
-        ui_plain(r);
-        lv_obj_add_style(r, &ui_st_btn, 0);
-        lv_obj_add_style(r, &ui_st_btn_hover, LV_STATE_HOVERED);
-        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_pad_all(r, VG_SPACE_XS, 0);
-        lv_obj_set_style_pad_row(r, VG_SPACE_XS, 0);
-        lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_layout(r, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
-        lv_obj_add_event_cb(r, lost_play_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
-        lv_obj_add_style(r, &ui_st_focus, LV_STATE_FOCUS_KEY);
-        lv_group_add_obj(g->page->group, r);
-        char hm[16], day[16], cap[96];
-        hm_text(g->lost.c[k].after_ms, 1, hm, sizeof hm);
-        time_t t = (time_t)(g->lost.c[k].after_ms / 1000);
-        struct tm tm;
-        localtime_r(&t, &tm);
-        strftime(day, sizeof day, "%d %b", &tm);
-        snprintf(cap, sizeof cap, "%s  %s %s%s%s", lost_kind(g->lost.c[k].kind), day, hm,
-                 g->lost.c[k].gap ? "  (in a gap)" : "", g->lost.c[k].night ? "  night" : "");
-        lv_obj_t *l = ui_label(r, cap, VG_FONT_SM_LV, k == 0 ? UI_C(TEXT) : UI_C(TEXT2));
-        ui_inert(l);
-        lv_obj_t *pics = lv_obj_create(r);
-        ui_plain(pics);
-        ui_inert(pics);
-        lv_obj_set_size(pics, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-        lv_obj_set_layout(pics, LV_LAYOUT_FLEX);
-        lv_obj_set_flex_flow(pics, LV_FLEX_FLOW_ROW);
-        lv_obj_set_style_pad_column(pics, VG_SPACE_XS, 0);
-        if (g->src->picture) {
-            lost_pic_box(g, k, 0, pics, g->lost.c[k].before_ms);
-            lost_pic_box(g, k, 1, pics, g->lost.c[k].after_ms);
-        }
-    }
-    lv_obj_invalidate(g->tl);
-}
-
-static void lost_pics_sync(pg_t *g)
-{
-    for (int k = 0; k < g->lost.n && k < UI_LOST_MAX; ++k)
-        for (int j = 0; j < 2; ++j) {
-            if (!g->lost_pic[k][j] || g->lost_done[k][j]) continue;
-            ui_pic_t p;
-            int rc = g->src->picture(g->lost_key[k][j], LOST_PIC_W, LOST_PIC_H, &p);
-            if (rc == 0) return;            /* one at a time: the rest next poll */
-            g->lost_done[k][j] = 1;
-            if (rc < 0) continue;
-            lv_image_dsc_t *d = &g->lost_dsc[k][j];
-            memset(d, 0, sizeof *d);
-            d->header.magic = LV_IMAGE_HEADER_MAGIC;
-            d->header.cf = LV_COLOR_FORMAT_XRGB8888;
-            d->header.w = (uint32_t)p.w;
-            d->header.h = (uint32_t)p.h;
-            d->header.stride = (uint32_t)p.w * 4;
-            d->data = (const uint8_t *)p.px;
-            d->data_size = (uint32_t)(p.w * p.h * 4);
-            lv_image_set_src(g->lost_pic[k][j], d);
-            lv_obj_center(g->lost_pic[k][j]);
-        }
-}
-
-static void lost_sync(pg_t *g)
-{
-    if (g->lost_mode != LM_PANEL || !g->src->lost_status) return;
-    if ((int32_t)(lv_tick_get() - g->lost_next) >= 0) {
-        g->lost_next = lv_tick_get() + LOST_POLL_MS;
-        g->src->lost_status(&g->lost);
-        char b[160];
-        const ui_lost_t *l = &g->lost;
-        int pct = l->total ? l->done * 100 / l->total : 0;
-        switch (l->state) {
-        case UI_LOST_RUNNING:
-            if (!strcmp(l->phase, "refine")) snprintf(b, sizeof b, "Looking closer at %d change%s...", l->n, l->n == 1 ? "" : "s");
-            else if (!strcmp(l->phase, "scan")) snprintf(b, sizeof b, "Searching... %d%%", pct);
-            else snprintf(b, sizeof b, "Reading the picture drawn on...");
-            break;
-        case UI_LOST_DONE:
-            if (l->n) snprintf(b, sizeof b, "%d change%s found, surest first. A click plays it.", l->n, l->n == 1 ? "" : "s");
-            else snprintf(b, sizeof b, "No change found: it looks the same throughout.");
-            break;
-        case UI_LOST_FAILED: snprintf(b, sizeof b, "The search failed: %s", l->err); break;
-        case UI_LOST_CANCELLED: snprintf(b, sizeof b, "Stopped at %d%%; %d change%s found.", pct, l->n, l->n == 1 ? "" : "s"); break;
-        default: b[0] = 0;
-        }
-        lv_label_set_text(g->lost_lbl, b);
-        if (l->state != g->lost_built_state) {
-            /* the buttons for the state: Stop while it runs, else a new box */
-            lv_obj_clean(g->lost_btns);
-            if (l->state == UI_LOST_RUNNING) lost_btn(g, g->lost_btns, "Stop", lost_stop_cb, 0);
-            else lost_btn(g, g->lost_btns, "New box", lost_again_cb, 0);
-        }
-        if (l->n != g->lost_built_n || (l->state != g->lost_built_state && l->state != UI_LOST_RUNNING)) lost_rows(g);
-        g->lost_built_n = l->n;
-        g->lost_built_state = l->state;
-    }
-    lost_pics_sync(g);
-}
-
-/* ---- choosing what to search ---- */
-
-static void lost_go_cb(lv_event_t *e)
-{
-    pg_t *g = G;
-    if (!g || g->lost_mode != LM_RANGE) return;
-    int which = (int)(intptr_t)lv_event_get_user_data(e);
-    long long now = now_ms(), at = g->lost_at_ms, d0 = midnight(at), from, to;
-    if (which == 0) {                   /* from the picture drawn on to now */
-        from = at;
-        to = now;
-    } else if (which == 1) {            /* its day */
-        from = d0;
-        to = day_add(d0, 1);
-    } else {                            /* the day before it to the day after */
-        from = day_add(d0, -1);
-        to = day_add(d0, 2);
-    }
-    if (to > now) to = now;
-    if (to - from > 31LL * 86400000) to = from + 31LL * 86400000;
-    if (to <= from) {
-        ui_toast(UI_TOAST_WARN, "Nothing to search after this moment yet");
-        return;
-    }
-    char err[160] = "";
-    int tw = lv_obj_get_width(g->tile[g->lost_slot]), th = lv_obj_get_height(g->tile[g->lost_slot]);
-    if (g->src->lost_start(g->lost_slot, &g->lost_rect, tw, th, at, from, to, err, sizeof err) < 0) {
-        ui_toast(UI_TOAST_BAD, "Lost things: %s", err);
-        return;
-    }
-    if (g->lost_catch) lv_obj_delete(g->lost_catch);
-    if (g->lost_hint) lv_obj_delete(g->lost_hint);
-    g->lost_catch = g->lost_hint = NULL;
-    g->lost_mode = LM_PANEL;
-    g->lost_next = lv_tick_get();
-    char t[64];
-    snprintf(t, sizeof t, "Lost thing, CAM%d", g->lost_ch + 1);
-    lv_label_set_text(g->lost_title, t);
-    lv_obj_clean(g->lost_btns);
-}
-
-static void lost_range(pg_t *g)
-{
-    g->lost_mode = LM_RANGE;
-    if (g->lost_hint) lv_obj_add_flag(g->lost_hint, LV_OBJ_FLAG_HIDDEN);   /* the panel asks now */
-    char t[64], hm[16];
-    hm_text(g->lost_at_ms, 1, hm, sizeof hm);
-    snprintf(t, sizeof t, "Lost thing, CAM%d", g->lost_ch + 1);
-    lost_panel(g, t);
-    char b[160];
-    snprintf(b, sizeof b, "It is in the box at %s. Search when it went:", hm);
-    lv_label_set_text(g->lost_lbl, b);
-    lv_obj_t *first = lost_btn(g, g->lost_btns, "From here to now", lost_go_cb, 0);
-    lost_btn(g, g->lost_btns, "This day", lost_go_cb, 1);
-    lost_btn(g, g->lost_btns, "Day before to day after", lost_go_cb, 2);
-    lv_group_focus_obj(first);
-}
-
-/* ---- drawing the box ---- */
-
-static void lost_box_show(pg_t *g)
-{
-    lv_obj_t *t = g->tile[g->lost_slot];
-    if (!g->lost_box) {
-        g->lost_box = lv_obj_create(t);
-        ui_plain(g->lost_box);
-        ui_inert(g->lost_box);
-        lv_obj_set_style_border_color(g->lost_box, UI_C(WARN), 0);
-        lv_obj_set_style_border_width(g->lost_box, UI_PX(2), 0);
-        lv_obj_set_style_bg_opa(g->lost_box, LV_OPA_TRANSP, 0);
-    }
-    lv_obj_set_pos(g->lost_box, g->lost_rect.x, g->lost_rect.y);
-    lv_obj_set_size(g->lost_box, g->lost_rect.w, g->lost_rect.h);
-}
-
-static void lost_catch_cb(lv_event_t *e)
-{
-    pg_t *g = G;
-    if (!g || g->lost_mode == LM_NONE) return;
-    lv_event_code_t c = lv_event_get_code(e);
-    lv_point_t p;
-    lv_area_t a;
-    lv_indev_get_point(lv_indev_active(), &p);
-    lv_obj_get_coords(g->tile[g->lost_slot], &a);
-    int x = p.x - a.x1, y = p.y - a.y1, w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-    x = x < 0 ? 0 : x >= w ? w - 1 : x;
-    y = y < 0 ? 0 : y >= h ? h - 1 : y;
-    if (c == LV_EVENT_PRESSED) {
-        if (g->lost_mode == LM_RANGE) {          /* drawn again: the range asked again after */
-            if (g->lost_panel) lv_obj_delete(g->lost_panel);
-            g->lost_panel = NULL;
-            g->lost_mode = LM_DRAW;
-            if (g->lost_hint) lv_obj_remove_flag(g->lost_hint, LV_OBJ_FLAG_HIDDEN);
-        }
-        g->lost_drag = 1;
-        g->lost_down = (lv_point_t){ x, y };
-        g->lost_rect = (ui_rect_t){ x, y, 1, 1 };
-        lost_box_show(g);
-        return;
-    }
-    if (!g->lost_drag) return;
-    int x0 = g->lost_down.x < x ? g->lost_down.x : x, y0 = g->lost_down.y < y ? g->lost_down.y : y;
-    g->lost_rect = (ui_rect_t){ x0, y0, abs(x - g->lost_down.x) + 1, abs(y - g->lost_down.y) + 1 };
-    lost_box_show(g);
-    if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
-        g->lost_drag = 0;
-        if (g->lost_rect.w < LOST_MIN_PX || g->lost_rect.h < LOST_MIN_PX) {
-            ui_toast(UI_TOAST_WARN, "Draw a larger box round the thing");
-            return;
-        }
-        lost_range(g);
-    }
-}
-
-static void lost_draw_start(pg_t *g)
-{
-    int i = g->cur;
-    lv_obj_t *t = g->tile[i];
-    g->lost_mode = LM_DRAW;
-    g->lost_slot = i;
-    g->lost_ch = g->sel[i].ch;
-    g->lost_at_ms = g->st.pos_ms;
-    on_off(g->b_lost, 1);
-    g->lost_catch = lv_obj_create(t);
-    ui_plain(g->lost_catch);
-    lv_obj_set_size(g->lost_catch, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_opa(g->lost_catch, LV_OPA_TRANSP, 0);
-    lv_obj_add_flag(g->lost_catch, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(g->lost_catch, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(g->lost_catch, lost_catch_cb, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(g->lost_catch, lost_catch_cb, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_event_cb(g->lost_catch, lost_catch_cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(g->lost_catch, lost_catch_cb, LV_EVENT_PRESS_LOST, NULL);
-    g->lost_hint = ui_osd_text(t, VG_FONT_MD_LV, VG_COLOR_TEXT, UI_OSD_BOX);
-    lv_label_set_text(g->lost_hint, "Draw a box round the thing   (Esc: cancel)");
-    lv_obj_align(g->lost_hint, LV_ALIGN_TOP_MID, 0, VG_SPACE_SM);
-    lv_obj_move_foreground(g->lost_catch);
-}
-
+/* Lost things: the magnifier opens AI > Lost things on the chosen tile's
+ * camera at the clock, to find the moment and draw the box there. */
 static void lost_begin(pg_t *g)
 {
-    if (!g->src->lost_start) return;
-    if (g->lost_mode != LM_NONE) {          /* Lost again: off */
-        lost_close(g);
-        return;
-    }
-    /* a search that runs (or ran) shows again first */
-    ui_lost_t l;
-    g->src->lost_status(&l);
-    if (l.state == UI_LOST_RUNNING) {
-        char t[64];
-        snprintf(t, sizeof t, "Lost thing, CAM%d", l.ch + 1);
-        lost_panel(g, t);
-        g->lost_mode = LM_PANEL;
-        g->lost_next = lv_tick_get();
-        on_off(g->b_lost, 1);
-        return;
-    }
     int i = g->cur;
-    if (!g->started || i < 0 || i >= g->n || i >= g->st.n || g->st.t[i].state != UI_PLAY_T_SHOWING) {
-        ui_toast(UI_TOAST_WARN, "Play the camera, pause where the thing is, then Lost");
+    if (i < 0 || i >= g->n) {
+        ui_toast(UI_TOAST_WARN, "Choose a camera first");
         return;
     }
-    if (!g->st.paused) do_pause(g, 1);
-    zoom_reset_all(g);                  /* drawn at 1x: the box is the picture's */
-    lost_draw_start(g);
+    if (g->started && !g->st.paused) do_pause(g, 1);
+    ui_ai_lost_open(g->sel[i].ch, (g->started ? g->st.pos_ms : now_ms()) / 1000);
 }
 
 int ui_play_card_shown(void) { return G && G->card != NULL; }
@@ -2075,7 +1603,6 @@ static void poll_cb(lv_timer_t *t)
 {
     pg_t *g = lv_timer_get_user_data(t);
     card_sync(g);
-    lost_sync(g);
     if (g->q_wait && g->src->day_result) {
         int r = g->src->day_result(g->q_id, g->day);
         if (r) {
@@ -2408,10 +1935,6 @@ static int page_back(ui_page_t *p)
 {
     pg_t *g = p->user;
     int taken = 0;
-    if (g->lost_mode != LM_NONE) {
-        lost_close(g);
-        return 1;
-    }
     for (int i = 0; i < UI_PLAY_MAX; ++i)
         if (g->zoom_t[i].obj) taken |= ui_zoom_escape(&g->zoom_t[i]);
     if (!taken && g->solo) {
@@ -2605,7 +2128,7 @@ static void build(pg_t *g)
     divider(tr);
     g->b_snap = ibtn(tr, grp, &ui_icon_tb_snapshot, ACT_SNAP);
     g->b_lost = ibtn(tr, grp, &ui_icon_search, ACT_LOST);
-    if (!g->src->lost_start) lost_disable(g);
+    if (!ui_ai_lost_available()) lv_obj_add_state(g->b_lost, LV_STATE_DISABLED);
     g->b_zoom = dbtn(tr, grp, "24h " LV_SYMBOL_DOWN, zoom_cb);
     lv_obj_t *grow = lv_obj_create(tr);
     ui_plain(grow);
@@ -2654,6 +2177,31 @@ static void build(pg_t *g)
 /* What ui_play_open asked for (a login may come between). */
 static struct { int ch; long long at; } g_req;
 
+/* PLAYBACK asked for again while it is open under other pages (AI > Lost
+ * things' Play, opened from its magnifier): those closed, the camera played
+ * (alone, when it was not among those played) from `at`. */
+static void play_jump(pg_t *g, int ch, long long at)
+{
+    while (ui_page_top() && ui_page_top() != g->page) ui_page_close(ui_page_top());
+    int i = ch >= 0 ? sel_index(g, ch) : -1;
+    if (ch >= 0 && i < 0) {
+        g->solo = 0;
+        if (g->heard >= 0) sound_off(g);
+        g->n = 1;
+        g->sel[0] = (sel_t){ ch, PREF_AUTO };
+        g->cur = 0;
+        restart(g, at);
+        cams_sync(g);
+        cal_marks(g);
+        day_ask(g);
+    } else {
+        if (i >= 0) choose_tile(g, i);
+        seek_to(g, at);
+    }
+    if (g->st.paused) do_pause(g, 0);
+    transport_sync(g);
+}
+
 static void open_now(void *arg)
 {
     (void)arg;
@@ -2669,7 +2217,10 @@ static void open_now(void *arg)
         ui_toast(UI_TOAST_WARN, "Playback: %s", why[0] ? why : "no recordings");
         return;
     }
-    if (G) return;                      /* one at a time */
+    if (G) {                            /* one at a time: that one, there */
+        play_jump(G, ch, at);
+        return;
+    }
     pg_t *g = calloc(1, sizeof *g);
     if (!g || !(g->day = calloc(1, sizeof *g->day))) {
         free(g);
