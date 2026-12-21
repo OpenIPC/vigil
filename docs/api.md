@@ -2252,8 +2252,8 @@ reboots. A mode in force that leaves the encoder no room keeps the stream
 off too.
 
 `auto_split`, where the platform splits its memory through osmem (or, not
-split per mode, sets a share too small for vigild: Novatek, Xiongmai, the
-HiSilicon NVRs) on a
+split per mode, sets a share too small for vigild: the Novatek DVRs, Xiongmai,
+the HiSilicon NVRs) on a
 system vigild manages: what the check at start did (`mode.auto_split`,
 [architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
 (switched off), `checking`, `fits` (the split in force is the mode's),

@@ -189,14 +189,29 @@ static void test_auto_fixed(void)
           "fixed, mem=32M: set to the platform's 145M (%d %u %s %s: %s)", a.state, a.linux_mb, g_osmem, g_mark, a.msg);
     fake_file("/proc/cmdline", "mem=145M console=ttyAMA0\n");
     fake_clear_log();
-    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "after the reboot: fits (%s)",
-          a.msg);
+    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
+              a.linux_mb == 145 && a.media_mb == 111 && !fake_ran("fw_setenv"),
+          "after the reboot: set at start, its sizes (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
     /* A share set by hand, above the least though not the platform's: left. */
     fake_file("/proc/cmdline", "mem=100M\n");
     CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "100M by hand: left alone");
     /* U-Boot ignored it: no second reboot. */
     fake_file("/proc/cmdline", "mem=32M\n");
     CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"), "stuck: %s", a.msg);
+    /* Just under the least, within the step, and marked for it: U-Boot
+     * did not take it; no reboot again. */
+    hal_mode_budget_t stepped = fixed;
+    stepped.os_mb = 0;
+    stepped.mmz_step_mb = 8;
+    snprintf(g_mark, sizeof g_mark, "64M/256M");
+    fake_file("/proc/cmdline", "mem=60M\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"),
+          "under the least within the step, marked: stuck (%s)", a.msg);
+    g_mark[0] = 0;
+    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, "64M/256M"),
+          "under the least within the step, unmarked: set (%s)", a.msg);
+    fake_file("/proc/cmdline", "mem=32M\n");
     /* No least share given: os_min_mb alone, nothing; the least as the target. */
     hal_mode_budget_t least = fixed;
     least.os_mb = 0;
@@ -218,7 +233,8 @@ static void test_auto_fixed(void)
     CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "0x8200000") &&
               !strcmp(g_mark, "130M/512M"), "hex: osmem 0x8200000 (%s, %s: %s)", g_osmem, g_mark, a.msg);
     fake_file("/proc/cmdline", "mem=0x8200000 console=ttyS0\n");
-    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_FITS, "hex after the reboot: fits (%s)", a.msg);
+    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_DONE && a.linux_mb == 130 && a.media_mb == 382,
+          "hex after the reboot: set at start (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
     snprintf(g_osmem, sizeof g_osmem, "64M");
     snprintf(g_total, sizeof g_total, "256M");

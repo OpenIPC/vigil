@@ -606,11 +606,15 @@ under which Linux thrashes with vigild, two cameras and sound, and a
 platform may not come up at all. So vigild checks it first, before the
 platform starts (`hal_init`), and reboots at once when it sets it: nothing
 else has started yet. On a platform that does not split per mode
-(`split` 0: Novatek, Xiongmai, the HiSilicon NVRs) but boots Linux with
-`mem=${osmem}`, only a share below the least vigild runs in (the budget's
-`os_min_mb`: Novatek's RAM outside its HDAL region, 64 MB elsewhere) is
-set, to the platform's `os_mb` (Xiongmai 145 MB, HiSilicon 128 MB) or the
-least, marked and never set twice for the same target as below; Novatek's
+(`split` 0: the Novatek DVRs, Xiongmai, the HiSilicon NVRs) but boots
+Linux with `mem=${osmem}`, only a share below the least vigild runs in
+(the budget's `os_min_mb`: Novatek's RAM outside its HDAL region, 64 MB
+elsewhere) is set, to the platform's `os_mb` (Xiongmai 145 MB, 64 MB on
+the XM8520D's 128 MB; HiSilicon 128 MB) or the least, marked and never set
+twice for the same target as below. A Novatek NVR publishes no Mode
+budget and is not checked. With the zero channel's stream on, a platform
+split per mode is checked at start only for that least too: the check
+after the stream starts sets the exact split. Novatek's
 osmem stays in its hex bytes (`osmem=0x8200000`). SigmaStar sizes its media
 heap with `memsz` and `memlx` instead, and is left alone. Where the
 platform splits per mode and vigild manages the

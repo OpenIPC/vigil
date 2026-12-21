@@ -532,15 +532,27 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
     unsigned long long now_kb = chmode_cmdline_mem_kb(cmdline);
     a.now_linux_mb = (unsigned)((now_kb + 512) / 1024);
 
+    char mark[64];
+    env_str(AUTO_MARK, mark, sizeof mark);
+    unsigned m_os = 0, m_total = 0;
+    if (mark[0] && chmode_auto_marker_parse(mark, &m_os, &m_total) < 0) m_os = m_total = 0;
+
     if (fixed) {
         os = b->os_mb ? b->os_mb : b->os_min_mb;
         if (!now_kb || now_kb >= (unsigned long long)b->os_min_mb << 10) {
-            snprintf(a.msg, sizeof a.msg, now_kb ? "Linux %u MB, at least the %u MB vigild runs in"
+            /* the split in force, and whether it is the one set at a start */
+            int ours = m_os == os && m_total == ram &&
+                       chmode_auto_split(os, ram, now_kb, 0, 0, b->mmz_step_mb) == CHMODE_AUTO_FITS;
+            if (now_kb) {
+                a.linux_mb = a.now_linux_mb;
+                a.media_mb = ram > a.now_linux_mb ? ram - a.now_linux_mb : 0;
+            }
+            snprintf(a.msg, sizeof a.msg, now_kb ? "Linux %u MB, at least the %u MB vigild runs in%s"
                                                  : "no mem= on the kernel's command line (Linux %u MB set elsewhere; "
-                                                   "vigild needs %u MB)",
-                     a.now_linux_mb, b->os_min_mb);
+                                                   "vigild needs %u MB)%s",
+                     a.now_linux_mb, b->os_min_mb, ours ? "; set at first start" : "");
             vg_log("memory split: %s", a.msg);
-            return auto_end(&a, MGMT_AUTO_FITS, out);
+            return auto_end(&a, ours ? MGMT_AUTO_DONE : MGMT_AUTO_FITS, out);
         }
         if (!ram || os + 16 > ram) {
             snprintf(a.msg, sizeof a.msg, "Linux %u MB is less than the %u MB vigild runs in, and %u MB of RAM "
@@ -560,12 +572,11 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
     a.linux_mb = os;
     a.media_mb = mmz;
 
-    char mark[64];
-    env_str(AUTO_MARK, mark, sizeof mark);
-    unsigned m_os = 0, m_total = 0;
-    if (mark[0] && chmode_auto_marker_parse(mark, &m_os, &m_total) < 0) m_os = m_total = 0;
     chmode_auto_t d = chmode_auto_split(os, ram, now_kb, m_os, m_total, b->mmz_step_mb);
-    if (fixed && d == CHMODE_AUTO_FITS) d = CHMODE_AUTO_SET;   /* below the least: never "fits" */
+    /* below the least: never "fits"; set once, then stuck if U-Boot does
+     * not pass it on */
+    if (fixed && d == CHMODE_AUTO_FITS)
+        d = m_os == os && m_total == ram ? CHMODE_AUTO_STUCK : CHMODE_AUTO_SET;
     if (d == CHMODE_AUTO_FITS) {
         int ours = m_os == os && m_total == ram;
         snprintf(a.msg, sizeof a.msg, "Linux %u MB, video %u MB, as mode %s needs%s", a.now_linux_mb,

@@ -1319,16 +1319,33 @@ int main(int argc, char **argv)
      * bring its platform up at all, so the split is set and the board
      * rebooted before anything else starts, on every platform whose
      * budget says how much Linux needs. The zero channel's stream is not
-     * counted here (its encoder is the platform's, not up yet); with one,
-     * the check after it starts may move the split by its share. */
+     * counted here (its encoder is the platform's, not up yet): with one
+     * set, this check only raises a share below the least vigild runs in,
+     * as on a platform not split per mode, and the check after the stream
+     * starts sets the exact split, so the two never set different ones. */
     {
-        hal_mode_budget_t tmpb;
+        hal_mode_budget_t tmpb, floor;
+        const hal_mode_budget_t *bb = chmode_budget(hal_caps(), CHANNEL_MAX, &tmpb);
+        if (bb->split && cfg->zero_channel.stream) {
+            floor = *bb;
+            floor.split = 0;
+            floor.os_mb = 0;
+            bb = &floor;
+        }
         mgmt_auto_t a;
-        if (mgmt_mode_auto(chmode_budget(hal_caps(), CHANNEL_MAX, &tmpb), cfg->mode.auto_split, &a) ==
-            MGMT_AUTO_REBOOTING) {
+        if (mgmt_mode_auto(bb, cfg->mode.auto_split, &a) == MGMT_AUTO_REBOOTING) {
             vg_log("memory split: rebooting now, before the platform starts");
-            mgmt_power_run(MGMT_POWER_REBOOT);
-            vg_log("memory split: the reboot failed; starting with the split in force");
+            /* reboot only tells init: S95vigil stop ends vigild on its way
+             * down; nothing is started meanwhile */
+            int ran = mgmt_power_run(MGMT_POWER_REBOOT) == 0;
+            for (int i = 0; ran && i < 600 && !g_stop; ++i) usleep(100 * 1000);
+            if (ran && g_stop) {
+                logs_stop();
+                log_to_syslog_stop();
+                return 0;
+            }
+            vg_log("memory split: %s; starting with the split in force",
+                   ran ? "no reboot after a minute" : "the reboot failed");
         }
     }
     /* The hardware watchdog (wdog.h), armed before the platform comes up,
@@ -1473,7 +1490,10 @@ int main(int argc, char **argv)
             hal_mode_budget_t tmpb;
             chmode_zero_t z;
             const hal_mode_budget_t *bb = chmode_budget(caps, CHANNEL_MAX, &tmpb);
-            if (bb->split && zero_stream_wanted(&z)) mgmt_mode_auto_start(bb, running->mode.auto_split);
+            /* the exact split here wherever the check at start only
+             * raised the least (the stream set, whether or not it runs) */
+            if (bb->split && (zero_stream_wanted(&z) || running->zero_channel.stream))
+                mgmt_mode_auto_start(bb, running->mode.auto_split);
         }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */
