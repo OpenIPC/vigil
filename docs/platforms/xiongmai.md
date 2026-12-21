@@ -3,7 +3,7 @@
 | | XM8536D | XM8536E |
 |---|---|---|
 | Boards | NBD88X09S-KL (256 MB RAM, 8 MB flash) | NBD88X16S-KL-V3 (256 MB RAM) |
-| Role | NVR: records network cameras; the screen on HDMI and VGA, with sound. **Decoder off by default: the tiles show no picture** | NVR, the same, with H.265 cameras live in the tiles |
+| Role | NVR: records network cameras; the screen on HDMI and VGA, with sound. The decoder on by default, H.265 and H.264 in the tiles; its known faults on this chip are tracked in OpenIPC/vigil#100 | NVR, the same, with H.265 and H.264 cameras live in the tiles |
 | `VIGIL_PLATFORM` | `xiongmai` | `xiongmai` |
 | Drivers | [openxiongmai](https://github.com/OpenIPC/openxiongmai)'s open modules, called directly: `open_vo`, `open_mmz`, `open_i2s`, `open_acodec`, `open_h265d` | the same (the XM8536E's builds) |
 | UI format | ARGB8888, per-pixel alpha | ARGB1555, one bit of alpha |
