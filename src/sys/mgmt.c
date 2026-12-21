@@ -1499,16 +1499,16 @@ mgmt_power_t mgmt_power_pending(void) { return (mgmt_power_t)__atomic_load_n(&g_
 
 void mgmt_power_clear(void) { __atomic_store_n(&g_power, (int)MGMT_POWER_NONE, __ATOMIC_SEQ_CST); }
 
-void mgmt_power_run(mgmt_power_t what)
+int mgmt_power_run(mgmt_power_t what)
 {
-    if (what == MGMT_POWER_NONE) return;
+    if (what == MGMT_POWER_NONE) return -1;
     /* The recordings were closed by the stop; the disks get them now. */
     sync();
     /* A fake system (the tests' VIGIL_SYS_ROOT) with the real runner: the
      * reboot would be the host's. */
     if (sys_fake_files_only()) {
         vg_log("%s: not on a fake system (%s)", what == MGMT_POWER_OFF ? "shutdown" : "reboot", sys_root());
-        return;
+        return -1;
     }
     char out[256];
     if (what == MGMT_POWER_FACTORY) {
@@ -1530,7 +1530,7 @@ void mgmt_power_run(mgmt_power_t what)
                 r = waitpid(pid, &st, WNOHANG);
                 if (r == 0) usleep(100 * 1000);
             }
-            if (r == 0) return;             /* still at it after a minute: it has the board */
+            if (r == 0) return 0;           /* still at it after a minute: it has the board */
             char log[512] = "";
             sys_read(MGMT_FACTORY_LOG, log, sizeof log);
             sys_trim(log);
@@ -1544,6 +1544,7 @@ void mgmt_power_run(mgmt_power_t what)
     const char *prog = what == MGMT_POWER_REBOOT ? "reboot" : "poweroff";
     int rc = sys_run(out, sizeof out, 30, prog, NULL);
     if (rc != 0) vg_log("%s: exit status %d: %s", prog, rc, out);
+    return rc == 0 ? 0 : -1;
 }
 
 int mgmt_hostname_set(const char *name, char *err, size_t cap)

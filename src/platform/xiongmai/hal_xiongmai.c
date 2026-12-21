@@ -28,14 +28,46 @@
 #include "vo_out.h"
 #include "vg_thread.h"
 
+/* The Mode's budget: only what the split at start needs. The MMZ is the
+ * RAM above the kernel's mem= (load_xiongmai), so a fresh board's
+ * osmem=32M leaves Linux too little for vigild: at start it is set to
+ * 145M, as an XM8536E (256 MB) runs it with four channels decoding. The
+ * XM8520D's boards have 128 MB (its load_xiongmai's own assumption): the
+ * least, 64M, there. */
+static hal_mode_budget_t g_mode_budget = {
+    .ip_max = VO_TILES,
+    .channels_max = VO_TILES,
+    .mem_mb = 256,
+    .os_min_mb = 64,
+    .os_mb = 145,
+};
+static pthread_once_t g_caps_once = PTHREAD_ONCE_INIT;
+
+static void caps_init(void)
+{
+    char line[128];
+    FILE *f = fopen("/etc/os-release", "r");
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "BUILD_PLATFORM=", 15) && !strncmp(line + 15 + (line[15] == '"'), "xm8520d", 7)) {
+            g_mode_budget.mem_mb = 128;
+            g_mode_budget.os_mb = 0;
+        }
+    if (f) fclose(f);
+}
+
 static hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
     .max_channels = VO_TILES,
+    .mode = &g_mode_budget,
     .audio_out = 1,
     .picture = 1,                       /* open_vo's colour controls on HDMI and VGA */
 };
 
-const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_caps_t *hal_caps(void)
+{
+    pthread_once(&g_caps_once, caps_init);
+    return &g_caps;
+}
 
 /* The Mode's NVR table (hal_mem_budget). open_mmz's zone is the video
  * memory; every layout has the decoders' shared stream buffer, the video

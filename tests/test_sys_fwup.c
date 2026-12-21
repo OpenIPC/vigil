@@ -523,7 +523,22 @@ void test_sys_fwup(void)
     fw_build_t none = b;
     snprintf(none.platform, sizeof none.platform, "hi3536dv100_lite");
     snprintf(none.soc, sizeof none.soc, "hi3536dv100");
-    CHECK(fw_manifest_read(FW_DIR "/manifest", &none, &x, err, sizeof err) == 0 && x.n == 0, "not listed: none");
+    CHECK(fw_manifest_read(FW_DIR "/manifest", &none, &x, err, sizeof err) == 0 && x.n == 0 && !x.to_ultimate,
+          "not listed: none");
+    /* A lite build of a SoC built ultimate only now: its ultimate builds,
+     * as sysupgrade moves it; not while any lite build is listed. */
+    static const char k_retired[] =
+        "nightly-20261220-bd87cd7 hi3536dv100_ultimate nor_split 10214130 https://x/n20/openipc.hi3536dv100-nor-ultimate-split.tgz\n"
+        "nightly-20261219-aec6e60 hi3536dv100_ultimate nor_split 10087122 https://x/n19/openipc.hi3536dv100-nor-ultimate-split.tgz\n"
+        "nightly-20261219-aec6e60 ssr621q_lite nor_split 5804947 https://x/n19/openipc.ssr621q-nor-lite-split.tgz\n"
+        "nightly-20261220-bd87cd7 ssr621q_ultimate nor_split 10211831 https://x/n20/openipc.ssr621q-nor-ultimate-split.tgz\n"
+        "@channel nightly nightly-20261220-bd87cd7\n@channel latest nightly-20261219-aec6e60\n";
+    fake_file(FW_DIR "/manifest", k_retired);
+    CHECK(fw_manifest_read(FW_DIR "/manifest", &none, &x, err, sizeof err) == 0 && x.to_ultimate &&
+              !strcmp(x.key, "hi3536dv100_ultimate") && x.n == 2 && strstr(x.b[0].url, "ultimate"),
+          "hi3536dv100_lite, retired: its ultimate (%s, %d)", x.key, x.n);
+    CHECK(fw_manifest_read(FW_DIR "/manifest", &b, &x, err, sizeof err) == 0 && !x.to_ultimate &&
+              !strcmp(x.key, "ssr621q_lite") && x.n == 1, "a lite build still listed: lite (%s)", x.key);
     fake_file(FW_DIR "/manifest", "<html>rate limited</html>\n");
     CHECK(fw_manifest_read(FW_DIR "/manifest", &b, &x, err, sizeof err) < 0 && strstr(err, "no builds"),
           "not a manifest: %s", err);
