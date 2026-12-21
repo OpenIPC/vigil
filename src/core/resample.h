@@ -6,7 +6,7 @@
  * L phases of RESAMPLE_TAPS taps each, cut off a little below the lower
  * rate's Nyquist frequency (Kaiser window, about 70 dB stop band), in
  * float. 8 kHz to 48 kHz is L = 6, M = 1: 24 multiplies an output
- * sample. Mono or stereo in; mono comes out on both channels when asked
+ * sample; 48 kHz to 8 kHz, L = 1, M = 6, 144 (RESAMPLE_TAPS_MAX). Mono or stereo in; mono comes out on both channels when asked
  * for two.
  */
 #ifndef RESAMPLE_H
@@ -16,6 +16,9 @@
 #include <stdint.h>
 
 #define RESAMPLE_TAPS 24
+/* Down by a factor (M/L above 1) the taps grow with it, to this many:
+ * 48 kHz to 8 kHz is 144 a sample out. */
+#define RESAMPLE_TAPS_MAX 192
 
 typedef struct resampler resampler_t;
 

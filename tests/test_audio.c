@@ -692,6 +692,33 @@ static void test_decoders(void)
     CHECK(audio_dec_open(&none, err, sizeof err) == NULL, "no decoder for no codec: %s", err);
 }
 
+/* Down by six (48 kHz to a Novatek board's 8 kHz line out): a 1 kHz tone
+ * keeps its level; 5 kHz, above the output's 4 kHz, is stopped rather
+ * than folded down to 3 kHz (with 24 taps it came out 13 dB down). */
+static double down_level(unsigned hz)
+{
+    resampler_t *r = resample_new(48000, 8000, 1, 1);
+    if (!r) return -1;
+    static int16_t in[48000], out[8100];
+    for (int i = 0; i < 48000; ++i) in[i] = (int16_t)lrint(16000 * sin(2 * M_PI * hz * i / 48000.0));
+    size_t n = 0;
+    for (int off = 0; off < 48000; off += 960) n += resample_run(r, in + off, 960, out + n, 8100 - n);
+    resample_free(r);
+    double sum = 0;
+    for (size_t i = 400; i < n; ++i) sum += (double)out[i] * out[i];
+    return n > 400 ? sqrt(sum / (double)(n - 400)) : -1;
+}
+
+static void test_resample_down(void)
+{
+    double pass = down_level(1000), stop = down_level(5000);
+    CHECK(pass > 16000 / sqrt(2) * 0.9 && pass < 16000 / sqrt(2) * 1.1, "1 kHz passes: rms %.0f", pass);
+    CHECK(stop >= 0 && stop < 16000 / sqrt(2) * 0.03, "5 kHz is stopped, not aliased: rms %.0f", stop);
+    resampler_t *r = resample_new(48000, 8000, 1, 1);
+    CHECK(r && resample_out_max(r, 960) >= 160, "room for a 20 ms block");
+    resample_free(r);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) g_data = argv[1];
@@ -702,6 +729,7 @@ int main(int argc, char **argv)
     test_netip();
     test_g711();
     test_resample();
+    test_resample_down();
     test_decoders();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
