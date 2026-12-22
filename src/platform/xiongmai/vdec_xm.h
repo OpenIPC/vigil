@@ -11,5 +11,8 @@
 void vdec_xm_init(hal_caps_t *caps);
 /* Every channel's decoder closed, the worker ended. Before vo_out_close. */
 void vdec_xm_shutdown(void);
+/* 1 while channel ch decodes pictures of the past, not shown
+ * (hal_dec_catch_up). Any thread. */
+int  vdec_xm_catching(int ch);
 
 #endif /* VDEC_XM_H */

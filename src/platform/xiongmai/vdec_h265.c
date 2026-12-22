@@ -33,6 +33,7 @@ struct vdec_h265 {
     int          ch;
     vdec_out_t   out;                   /* display order for a stream that reorders */
     struct { uint32_t y, c, stride, w, h; } still;  /* hal_dec_still's output, y 0: none */
+    int          hide;                  /* decoded, its pictures not shown */
 };
 
 /* The smallest CTB (16) gives the most motion-vector space for a size. */
@@ -90,6 +91,8 @@ void vdec_h265_still(vdec_h265_t *d, uint32_t y, uint32_t c, unsigned stride, un
     d->still.w = w;
     d->still.h = h;
 }
+
+void vdec_h265_hide(vdec_h265_t *d, int on) { d->hide = on; }
 
 void vdec_h265_free(vdec_h265_t *d)
 {
@@ -207,7 +210,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         in.out.stride = st;
         in.out.w = w;
         in.out.h = h;
-    } else {
+    } else if (!d->hide) {
         vo_video_lock();
         have = vo_chn_buf_get(ch, &b) == 0;
         if (have) {
@@ -229,11 +232,15 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         if (rc < 0) dump_failure(d, p, &in, pushed, regs, au, len);
     }
     if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
-    if (!reorder && !d->still.y) vo_video_unlock();
-    else if (rc == 0) d->out.have[cur] = 1;
+    if (reorder || d->still.y) {
+        if (rc == 0) d->out.have[cur] = 1;
+    } else if (!d->hide) {
+        vo_video_unlock();
+    }
     h265_done(&d->ctx, rc == 0);
     int s;
     while ((s = h265_output(&d->ctx, 0)) >= 0)
-        if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);   /* else shown already, by the post-processor */
+        if (reorder && d->hide) d->out.have[s] = 0;
+        else if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);  /* else shown already, by the post-processor */
     return rc == -2 ? -2 : rc < 0 ? -1 : 0;
 }

@@ -339,6 +339,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     int rc = -1;
     for (int tries = 0; tries < 50; ++tries) {          /* <= ~100 ms */
         MPP_RET r = c->mpi->decode_put_packet(c->ctx, pkt);
+        if (r == MPP_OK) mosaic_sent(ch);           /* before its picture is counted */
         drain(ch);
         if (r == MPP_OK) { rc = 0; break; }
         if (r != MPP_ERR_BUFFER_FULL) break;
@@ -348,8 +349,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     return rc;
 }
 
-/* The pictures of the past show here, fast, for a moment. */
-void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+void hal_dec_catch_up(int ch, int on) { mosaic_catch_up(ch, on); }
 
 void hal_dec_reset(int ch)
 {

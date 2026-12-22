@@ -282,10 +282,8 @@ first picture after the switch was the live one, without artefacts; what
 the board's VPU makes of a GOP burst was seen on an SSR621Q: all of it
 shown, fast. So the pictures of the past are kept off the screen
 (`hal_dec_catch_up`): the decoder is bound to nothing until it has given
-all but the last of those sent (60 ms with none more, or 1.5 s, at most),
-a thread takes and drops them, and then it is bound to the display. 138 of
-186 pictures took 958 ms there; another camera's 36 of 41 took all of the
-1.5 s. The caches take about 1 MiB per 720p main stream
+nearly all of those sent (`catch_up.h`), a thread takes and drops them, and
+then it is bound to the display. The caches take about 1 MiB per 720p main stream
 at 1.5 Mbit/s with a 3 s GOP and 128 KiB per sub-stream; all of them at
 most 24 MiB of the about 80 MiB Linux has.
 

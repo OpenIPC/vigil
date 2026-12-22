@@ -136,6 +136,15 @@ typedef struct {
     HD_URECT      stale;            /* the window it left, painted black again ... */
     long long     stale_ms;         /* ... k_stale_ms after this */
     unsigned      stale_n;          /* the passes done */
+    /* hal_dec_catch_up: the window not shown. A decoder is opened so, its
+     * window shown with its first live picture or, given the past first,
+     * once that is through: shown at once and hidden again would let some
+     * of it be seen, and each change is an apply of the display's graph. */
+    int           hide;
+    int           past;             /* the pictures of the past are being sent */
+    unsigned      past_n;           /* ... so many of them */
+    long long     past_ms;          /* ... since */
+    long long     show_ms;          /* the window shown then; 0: not waiting for that */
 } chan_t;
 
 int nvt_display_paths(void) { return NVT_CH_MAX; }
@@ -1456,17 +1465,41 @@ static struct {
     pthread_cond_t cond;            /* on g_lock, CLOCK_MONOTONIC */
 } g_tq;
 
+static void place(int ch, int later);
+
+/* Under the lock: the windows whose decoders have caught up by now shown,
+ * with `later` (tiles_flush follows); when the next one is due, 0: none. */
+static long long past_show(long long now)
+{
+    long long next = 0;
+    for (int ch = 0; ch < NVT_CH_MAX; ++ch) {
+        chan_t *c = &g_ch[ch];
+        if (!c->show_ms) continue;
+        if (c->show_ms <= now) {
+            c->show_ms = 0;
+            c->hide = 0;
+            place(ch, 1);
+            if (!g_tq.due) g_tq.due = now + TILES_QUIET_MS;
+        } else if (!next || c->show_ms < next) {
+            next = c->show_ms;
+        }
+    }
+    return next;
+}
+
 static void *tiles_main(void *arg)
 {
     vg_thread_name("tiles");
     (void)arg;
     pthread_mutex_lock(&g_lock);
     while (!g_tq.quit) {
-        long long wait = g_tq.due ? g_tq.due - now_ms() : -1;
-        if (g_tq.due && wait <= 0) {
+        long long now = now_ms(), show = past_show(now);
+        long long next = g_tq.due && (!show || g_tq.due < show) ? g_tq.due : show;
+        long long wait = next - now;
+        if (g_tq.due && g_tq.due <= now) {
             g_tq.due = 0;
             tiles_flush();
-        } else if (!g_tq.due) {
+        } else if (!next) {
             pthread_cond_wait(&g_tq.cond, &g_lock);
         } else {
             struct timespec t;
@@ -1555,7 +1588,7 @@ static void place(int ch, int later)
         HD_RESULT r = hd_videoproc_set(c->proc, HD_VIDEOPROC_PARAM_OUT, &po);
         if (r != HD_OK) fprintf(stderr, "novatek: CH%d: scaler out: %d\n", ch + 1, (int)r);
         win.rect = u;
-        win.visible = 1;
+        win.visible = !c->hide;
     } else {
         win.rect = (HD_URECT){ 0, 0, 16, 2 };
         win.visible = 0;
@@ -1643,7 +1676,16 @@ void hal_display_set_zoom(int ch, const vg_rect_t *z)
     pthread_mutex_unlock(&g_lock);
 }
 
-int  hal_display_settling(int ch) { (void)ch; return 0; }
+/* Pictures change shape at once here; settling only while a decoder
+ * catches up. */
+int hal_display_settling(int ch)
+{
+    if (ch < 0 || ch >= NVT_CH_MAX) return 0;
+    pthread_mutex_lock(&g_lock);
+    int on = g_ch[ch].past || g_ch[ch].show_ms;
+    pthread_mutex_unlock(&g_lock);
+    return on;
+}
 
 /* Every mode of the table. The display's planes are laid out once a boot
  * (HDAL's DEV_CONFIG, at the first hal_init; a later vigild finds them set
@@ -2107,6 +2149,8 @@ static void dec_teardown(int ch)
     c->open = 0;
     c->cap = 0;
     c->restart = 0;
+    c->hide = c->past = 0;
+    c->show_ms = 0;
     c->left = (HD_URECT){ 0 };          /* in stale too, painted below */
     if (c->shown.w) plane_black(c->shown.x, c->shown.y, c->shown.w, c->shown.h);
     c->shown = (HD_URECT){ 0 };
@@ -2198,6 +2242,7 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     c->codec = codec;
     c->w = w;
     c->h = h;
+    c->hide = 1;
     place(ch, 0);
     if ((r = hd_videodec_start(c->dec)) != HD_OK) {
         what = "decoder start";
@@ -2322,14 +2367,64 @@ int hal_dec_send(int ch, const vg_au_t *au)
      * stopped sending after its window moved (gone offline) has its later
      * passes run by the others' pictures, even with the UI idle */
     stale_all();
+    if (c->past) {
+        ++c->past_n;
+    } else if (c->hide && !c->show_ms) {        /* its first picture, a live one */
+        c->hide = 0;
+        place(ch, 1);
+        tiles_kick();
+    }
     pthread_mutex_unlock(&g_lock);
     HD_RESULT r = hd_videodec_send_list(&l, 1, SEND_MS);
     send_unlock(ch);
     return r < 0 ? -1 : 0;
 }
 
-/* The pictures of the past show here, fast, for a moment. */
-void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+/* The window hidden while the decoder is given the past. It takes a
+ * picture only when one of its DEC_JOBS jobs is free, so when the last has
+ * been sent at most that many are left; libhdal does not count them for a
+ * decoder bound to the display, so their time is worked out: at the pace
+ * of those before them, and no less than the decoder's own (measured on
+ * an NT98332: 17 ms for 2592x1944, 1.2 ms for 704x576). */
+#define DEC_JOBS     8
+#define DEC_PX_MS    300000
+#define PAST_MAX_MS  500
+
+void hal_dec_catch_up(int ch, int on)
+{
+    if (ch < 0 || ch >= NVT_CH_MAX) return;
+    pthread_mutex_lock(&g_lock);
+    chan_t *c = &g_ch[ch];
+    long long now = now_ms();
+    if (on && c->open && !c->cap) {
+        c->past = 1;
+        c->past_n = 0;
+        c->past_ms = now;
+        c->show_ms = 0;
+        if (!c->hide) {
+            c->hide = 1;
+            place(ch, 0);
+        }
+    } else if (!on && c->past) {
+        long long left = c->past_n < DEC_JOBS ? c->past_n : DEC_JOBS;
+        long long own = left * c->w * c->h / DEC_PX_MS + 1;
+        long long pace = c->past_n ? (now - c->past_ms) * left / c->past_n : 0;
+        long long ms = own > pace ? own : pace;
+        if (ms > PAST_MAX_MS) ms = PAST_MAX_MS;
+        c->past = 0;
+        c->show_ms = now + ms;
+        fprintf(stderr, "novatek: CH%d: %u pictures of the past off the screen, shown in %lld ms\n", ch + 1, c->past_n,
+                now - c->past_ms + ms);
+        if (g_tq.running) {
+            pthread_cond_signal(&g_tq.cond);
+        } else {
+            c->show_ms = 0;
+            c->hide = 0;
+            place(ch, 0);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
 
 /* After a reconnect: what the decoder holds of the last connection goes
  * (stopped and started again; the paths stay bound), so no old picture

@@ -28,6 +28,7 @@ struct vdec_h264 {
     int               ch;
     vdec_out_t        out;              /* display order for a stream that reorders */
     struct { uint32_t y, c, stride, w, h; } still;  /* hal_dec_still's output, y 0: none */
+    int               hide;              /* decoded, its pictures not shown */
 };
 
 /* The DPB's block for n slots, their sync words cleared: 0 or -1. */
@@ -85,6 +86,8 @@ void vdec_h264_still(vdec_h264_t *d, uint32_t y, uint32_t c, unsigned stride, un
     d->still.w = w;
     d->still.h = h;
 }
+
+void vdec_h264_hide(vdec_h264_t *d, int on) { d->hide = on; }
 
 void vdec_h264_free(vdec_h264_t *d)
 {
@@ -174,7 +177,7 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
         in.out.stride = st;
         in.out.w = w;
         in.out.h = h;
-    } else {
+    } else if (!d->hide) {
         vo_video_lock();
         have = vo_chn_buf_get(ch, &b) == 0;
         if (have) {
@@ -194,11 +197,15 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
                     (int)p->poc, p->idr ? "IDR" : p->slice_type == 2 ? "I" : "P", p->sps->width, p->sps->height);
     }
     if (have) vo_chn_buf_put(ch, &b);
-    if (!reorder && !d->still.y) vo_video_unlock();
-    else if (rc == 0) d->out.have[cur] = 1;
+    if (reorder || d->still.y) {
+        if (rc == 0) d->out.have[cur] = 1;
+    } else if (!d->hide) {
+        vo_video_unlock();
+    }
     h264_done(&d->ctx, rc == 0);
     int s;
     while ((s = h264_output(&d->ctx, 0)) >= 0)
-        if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);   /* else shown already, by the post-processor */
+        if (reorder && d->hide) d->out.have[s] = 0;
+        else if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);  /* else shown already, by the post-processor */
     return rc == -2 ? -2 : rc < 0 ? -1 : 0;
 }
