@@ -1627,11 +1627,20 @@ picture as it was and the first as it became; their pictures are the
 Day summary's (`GET /api/v1/ai/thumb` with the same box). One search
 runs at a time.
 
-Measured on an SSR621Q recording 36 cameras: a keyframe read from the
-pool in 20 ms (median of 120 over a day; 553 ms the slowest), and one of
-an 800x448 H.265 sub-stream read, decoded on the side and encoded as a
-tile in 114 ms (median of 60). A day at one keyframe a minute is about
-1,440 of them, some three minutes there.
+Measured on an SSR621Q recording five cameras, main and sub-streams, a
+car park's 800x448 H.265 sub-stream searched: a keyframe read from the
+pool in 20 ms (median of 120 over a day; 553 ms the slowest), a step
+about 0.11 s in all. A day at a keyframe a minute, 170 s; an hour, 31 s;
+three and a half days at one every 7 minutes, 56 s: each placed a red
+car's leaving to the same two seconds.
+
+**Its limits.** It compares shapes, not colours: on that car park another
+car, parked in the same spot at the same angle, was reported as the first
+one `back`. In the dark, with little contrast, scores fall between like
+and unlike: there it missed that second car leaving at night. The
+thresholds come from that one scene and made-up ones, and no infrared
+camera has been searched yet; `GET /api/v1/record/lost?trace=1` gives
+every step's score.
 
 ## Detection boxes and activity grids
 
