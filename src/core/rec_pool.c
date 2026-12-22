@@ -2034,12 +2034,40 @@ void rec_pool_close_stream(rec_pool_t *p, int cam, int stream)
  * again when they are more than 2 s off it (a reconnect, a camera's clock
  * reset, drift), never going back. Timestamps that are only the arrival
  * time (NETIP) jitter with the network: a frame late, the next one right
- * behind it. Without B-frames the time is smoothed: each frame one
- * average interval (measured over the first eight, then followed) after
- * the one before, corrected by a sixteenth of what the camera's time
- * says, at most an eighth of an interval at a time, so the stream keeps
- * its clock and players see even frame durations; a step of a second or
- * more is taken as it is. */
+ * behind it; a 4K camera's come a second's worth at a time, all behind a
+ * large keyframe. Without B-frames the time is smoothed: each frame one
+ * average interval (interval_add) after the one before, corrected by a
+ * sixteenth of what the camera's time says, at most an eighth of an
+ * interval at a time, so the stream keeps its clock and players see even
+ * frame durations. Two seconds off is no burst: taken as it is (nothing
+ * came for that long). */
+#define AVG_TICKS  (2 * TICKS_PER_S)    /* measured over this long, whole bursts of it */
+#define AVG_FRAMES 8
+
+/* The average interval: time over frames, so it is right however the
+ * frames are bunched. (A mean of the intervals that look like one
+ * another goes to nothing in the first burst, and then takes none of the
+ * real ones for an interval.) One measured across a hole of a second or
+ * more may be of frames that never came: it counts when the next agrees. */
+static void interval_add(rec_wstream_t *w, int64_t d)
+{
+    if (d < 0 || d >= 4 * TICKS_PER_S) {
+        w->sum_int = 0;
+        w->n_int = w->hole = 0;
+        return;
+    }
+    w->sum_int += d;
+    ++w->n_int;
+    w->hole |= d >= TICKS_PER_S;
+    if (w->n_int < AVG_FRAMES || w->sum_int < (w->avg ? AVG_TICKS : TICKS_PER_S / 4)) return;
+    int64_t r = w->sum_int / w->n_int, was = w->avg_next;
+    w->avg_next = 0;
+    if (w->hole && w->avg && r > w->avg + w->avg / 4 && !(was && r > was - was / 4 && r < was + was / 4)) w->avg_next = r;
+    else w->avg = r;
+    w->sum_int = 0;
+    w->n_int = w->hole = 0;
+}
+
 static int64_t map_time(rec_wstream_t *w, const rec_au_t *au)
 {
     int64_t wall = (int64_t)(au->wall_us * 9 / 100);
@@ -2050,7 +2078,6 @@ static int64_t map_time(rec_wstream_t *w, const rec_au_t *au)
         w->anchor_pts = pts;
         w->anchor_tick = raw = wall;
         w->last_raw = 0;
-        w->n_int = 0;
     }
     if (w->last_raw && raw < w->last_raw - (w->avg > 2 ? w->avg / 2 : 1) && w->frag_open && w->n_smp && !au->key &&
         raw > w->smp[0].p) {
@@ -2060,22 +2087,17 @@ static int64_t map_time(rec_wstream_t *w, const rec_au_t *au)
     }
     int64_t p = raw;
     if (w->last_raw && !w->bframes) {
-        int64_t d = raw - w->last_raw;
-        if (w->n_int < 8) {
-            if (d > 0 && d < TICKS_PER_S) {
-                w->sum_int += d;
-                if (++w->n_int == 8) w->avg = w->sum_int / 8;
-            }
-        } else if (d > 0 && d < 4 * w->avg) {
-            w->avg += (d - w->avg) / 16;
-        }
+        interval_add(w, raw - w->last_raw);
         int64_t exp = w->last_p + w->avg, err = raw - exp;
-        if (w->n_int >= 8 && w->avg > 0 && err > -TICKS_PER_S && err < TICKS_PER_S) {
+        if (w->avg > 0 && err > -2 * TICKS_PER_S && err < 2 * TICKS_PER_S) {
             int64_t c = err / 16, lim = w->avg / 8;
             p = exp + (c > lim ? lim : c < -lim ? -lim : c);
         }
     }
-    if (!w->last_raw) w->sum_int = 0, w->n_int = 0;
+    if (!w->last_raw) {
+        w->sum_int = w->avg_next = w->avg = 0;
+        w->n_int = w->hole = 0;
+    }
     int64_t min = w->last_p + (w->avg > 4 ? w->avg / 4 : 1);
     if (w->last_p && p < min) p = min;
     if (p < w->last_end) p = w->last_end;           /* after the fragment before */
@@ -2089,8 +2111,8 @@ static void clock_get(const rec_wstream_t *w, rec_wclock_t *c)
 {
     *c = (rec_wclock_t){ .clock = w->clock, .anchor_pts = w->anchor_pts, .anchor_tick = w->anchor_tick,
                          .last_p = w->last_p, .last_dur = w->last_dur, .last_end = w->last_end,
-                         .last_raw = w->last_raw, .avg = w->avg, .sum_int = w->sum_int, .n_int = w->n_int,
-                         .bframes = w->bframes };
+                         .last_raw = w->last_raw, .avg = w->avg, .sum_int = w->sum_int, .avg_next = w->avg_next,
+                         .n_int = w->n_int, .hole = w->hole, .bframes = w->bframes };
 }
 
 void rec_pool_clock_set(rec_pool_t *p, int cam, int stream, const rec_wclock_t *c)
@@ -2106,7 +2128,9 @@ void rec_pool_clock_set(rec_pool_t *p, int cam, int stream, const rec_wclock_t *
     w->last_raw = c->last_raw;
     w->avg = c->avg;
     w->sum_int = c->sum_int;
+    w->avg_next = c->avg_next;
     w->n_int = c->n_int;
+    w->hole = c->hole;
     w->bframes = c->bframes;
 }
 
