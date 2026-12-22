@@ -182,6 +182,7 @@ int  hal_dec_send(int ch, const vg_au_t *au)
     __atomic_store_n(&g_fdec[ch].last_pts, au->pts_us, __ATOMIC_SEQ_CST);
     return 0;
 }
+void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch)
 {

@@ -180,8 +180,12 @@ shared block, `au_blk.h`, the one the recorder keeps too), the sub-stream always
 main stream while its tile is on screen (only such a tile can go full
 screen). At its next access unit after the view changes the wanted session
 opens the decoder at the cached keyframe, feeds it the GOP so far and goes
-on live; the platform decodes the cached pictures as fast as it can, so
-the picture runs fast up to the present for a moment. Full screen and
+on live; the platform decodes the cached pictures as fast as it can.
+Shown, they would run: people walk faster for a moment. More than three of
+them are sent between `hal_dec_catch_up` on and off, and a platform that
+can keeps them off the screen, the old picture staying up until the
+present: SigmaStar so far; on the others the picture still runs fast up to
+the present. Full screen and
 back, another page or layout all switch that way. Without a GOP to start
 from (dropped, or the stream just connected) the wanted session takes the
 decoder at its keyframe as before, and the other keeps feeding it until

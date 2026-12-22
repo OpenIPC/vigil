@@ -2328,6 +2328,9 @@ int hal_dec_send(int ch, const vg_au_t *au)
     return r < 0 ? -1 : 0;
 }
 
+/* The pictures of the past show here, fast, for a moment. */
+void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+
 /* After a reconnect: what the decoder holds of the last connection goes
  * (stopped and started again; the paths stay bound), so no old picture
  * comes after the new stream's first. */
