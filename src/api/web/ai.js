@@ -389,11 +389,13 @@
   const kindItems = () => KIND_CHIPS.map(([t, ks]) => [t, ks, '']);
   const imgSrc = (id, kind) => '/api/v1/ai/images/' + encodeURIComponent(id) + '/image' + (kind ? '?kind=' + kind : '');
   // A result's picture: what the camera sent (`kind`, else its target, else
-  // its frame), else the snapshot taken, else nothing. The camera's own
+  // its frame), else the snapshot taken, else the recording's (GET
+  // /api/v1/ai/thumb, made as it is shown), else nothing. The camera's own
   // opens the viewer; a click elsewhere on the row plays.
   function thumb(e, kind) {
     const mine = e.image && (e.pictures || []).length;
-    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot) : null;
+    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot)
+      : e.recorded ? '/api/v1/ai/thumb?camera=' + e.camera + '&time=' + Math.floor(e.time) : null;
     if (!src) return h('span.ai-th');
     const im = h('img.ai-th', { src, alt: '', loading: 'lazy' });
     if (mine) {
