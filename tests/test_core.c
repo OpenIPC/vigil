@@ -93,6 +93,7 @@
 #include "sp420.h"
 #include "px_scale.h"
 #include "nvt_gs.h"
+#include "blkq.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
@@ -2284,6 +2285,61 @@ static void test_gs_keep_frame(void)
     CHECK(!nvt_gs_keep_frame("") && !nvt_gs_keep_frame(NULL), "keep-frame: nothing read");
     CHECK(!nvt_gs_keep_frame("x keep-frame on: 1\n"), "keep-frame: only at a line's start");
     CHECK(nvt_gs_keep_frame("keep-frame on: frames copied 0\n"), "keep-frame: the first line");
+}
+
+/* Byte queues out of one budget: whole or nothing, in order across the
+ * blocks, given back as read, a share each while memory is short. */
+static void test_blkq(void)
+{
+    static blkq_pool_t pool = BLKQ_POOL_INIT;
+    enum { BUDGET = 32 * BLKQ_BLOCK, CAP = 24 * BLKQ_BLOCK };
+    static uint8_t in[CAP], out[CAP];
+    blkq_t a, b, c;
+    for (size_t i = 0; i < sizeof in; ++i) in[i] = (uint8_t)(i * 7 + (i >> 8));
+    blkq_open(&a, &pool, BUDGET, CAP);
+    CHECK(blkq_used(&pool) == 0, "blkq: an empty queue holds nothing");
+    /* frames of odd sizes, put in parts and read in others */
+    size_t w = 0, r = 0;
+    int bad = 0;
+    for (int k = 0; k < 4000; ++k) {
+        size_t n = (size_t)(k * 7919 % 50000) + 1, x = n / 3;
+        const blkq_part_t part[3] = { { in + w % 1000, x }, { in + w % 1000 + x, 0 }, { in + w % 1000 + x, n - x } };
+        uint32_t hdr[2] = { (uint32_t)n, (uint32_t)(w % 1000) };
+        const blkq_part_t h = { hdr, sizeof hdr };
+        bad += blkq_put(&a, &h, 1) < 0 || blkq_put(&a, part, 3) < 0;
+        w += n;
+        while (a.bytes > 100000 || (k % 5 == 0 && a.bytes)) {
+            uint32_t g[2];
+            blkq_get(&a, g, sizeof g);
+            for (size_t off = 0; off < g[0];) {
+                size_t l = g[0] - off < 8192 ? g[0] - off : 8192;
+                blkq_get(&a, out, l);
+                bad += memcmp(out, in + g[1] + off, l) != 0;
+                off += l;
+            }
+            r += g[0];
+        }
+    }
+    CHECK(!bad && w > r, "blkq: 4000 frames in order, whole (%d bad)", bad);
+    while (a.bytes) blkq_get(&a, out, a.bytes < 5000 ? a.bytes : 5000);
+    CHECK(blkq_used(&pool) == 0 && !a.blocks, "blkq: read out, all given back (%zu)", blkq_used(&pool));
+    /* its cap; nothing put when it does not fit */
+    const blkq_part_t most = { in, CAP - 1000 }, more = { in, 1001 };
+    CHECK(blkq_put(&a, &most, 1) == 0 && blkq_put(&a, &more, 1) < 0 && a.bytes == CAP - 1000, "blkq: at most its cap");
+    /* a stalled one takes no more than its share once half is gone; the others' go on */
+    const blkq_part_t frame = { in, 3 * BLKQ_BLOCK };
+    blkq_open(&b, &pool, BUDGET, CAP);
+    blkq_open(&c, &pool, BUDGET, CAP);
+    CHECK(blkq_put(&b, &frame, 1) == 0, "blkq: an empty queue takes a frame while there is any room");
+    int n = 1;
+    while (blkq_put(&b, &frame, 1) == 0) ++n;
+    CHECK(b.blocks * BLKQ_BLOCK <= BUDGET / 3 && n < 8, "blkq: then its share at most (%d frames, %zu blocks)", n, b.blocks);
+    blkq_close(&a);
+    CHECK(blkq_put(&c, &frame, 1) == 0 && blkq_put(&b, &frame, 1) == 0, "blkq: a closed one's room is the others'");
+    blkq_close(&b);
+    blkq_close(&c);
+    CHECK(blkq_used(&pool) == 0 && pool.queues == 0, "blkq: closed, all given back");
+    CHECK(blkq_put(&c, &frame, 1) < 0, "blkq: a closed one takes nothing");
 }
 
 static void test_mem_budget(void)
@@ -11164,6 +11220,7 @@ int main(int argc, char **argv)
     test_nal_scan();
     test_ui_scale();
     test_gs_keep_frame();
+    test_blkq();
     test_mem_budget();
     test_net_rx();
     test_gop_cache();

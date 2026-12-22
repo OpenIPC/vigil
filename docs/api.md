@@ -775,7 +775,11 @@ of request it does not serve is logged once (`netip server: ...`).
   connection. A start may come before its claim. A `Stop` closes the
   media connection; so does the session's logout or loss. Session ids are
   random (31 bits), and a claim is taken only from the address that
-  logged in; any other gets `Ret 105` and the connection ends.
+  logged in; any other gets `Ret 105` and the connection ends. The one
+  exception is `0x0001869F` (99999), which XMEye claims with first of all:
+  it asks whether the device encrypts. vigil does not: `Ret 103`, the
+  number given back, and the connection stays for the login that follows
+  on it.
 - *python-dvr, vigil's own NETIP source*: claim and start on the logged-in
   connection, the media on it right after the start, which gets no answer
   (a reply among the media would be read as a frame).
@@ -788,8 +792,10 @@ its high bits, the frame rate, width/8, height/8, XM's packed local time,
 the length), `00 00 01 FD` and the length for the others; the payload is
 the camera's access unit as vigil records it (Annex-B, a keyframe with
 its parameter sets), never re-encoded. A stream starts at a keyframe.
-Each stream has its own queue (1 MiB for a main stream, 256 KiB for a
-sub-stream; 16 streams and 6 MiB at most, claims beyond get `Ret 103`): a
+Up to 16 streams at once, claims beyond get `Ret 103`. What waits for a
+client is queued, at most 1 MiB of a main stream and 256 KiB of a
+sub-stream, all together within a share of the board's RAM (1/32, 1.25 to
+6 MiB; while over half of that is taken, each stream its part of it): a
 client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
 
