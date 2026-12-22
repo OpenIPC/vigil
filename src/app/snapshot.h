@@ -70,11 +70,13 @@ int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size
                   int *status, char *err, size_t cap);
 
 /* Keyframe `key` (as snapshot_key_crop's) decoded on the side, whole: 0
- * with *pic (4:2:0, video range; one malloc'd block at pic->y, the
- * caller's to free), or -1 with `err`. Any thread; blocks while it
- * decodes. */
+ * with *pic (4:2:0, video range), or -1 with `err`. One picture of a
+ * camera's full size is in memory at a time: every other one, a snapshot's
+ * too, waits until this is given back with snapshot_key_pic_done, on the
+ * same thread, soon. Any thread; blocks while it waits and decodes. */
 int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
                      size_t cap);
+void snapshot_key_pic_done(hal_pic_t *pic);
 /* Keyframe `key` (Annex-B, its parameter sets in front: a recording's,
  * rec_q_keyframe) decoded on the side (hal_dec_still, one at a time with
  * the main stream's snapshots), the part (cx, cy, cw, ch: fractions of

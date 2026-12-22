@@ -90,7 +90,7 @@ tile), and for 5 s after the last one leaves, the zero channel composes
 the screen as for a viewer (`kvm_feed_start` in `src/app/kvm.c`; it runs
 5 s from its start too, so its size is known to a `DESCRIBE`). Composing
 took 45 % of a core on the SSR621Q at 1280x720 with no one watching; in
-between it costs nothing and its 9 MiB of buffers are freed. It composes
+between it costs nothing and its buffers (3.5 MiB) are freed. It composes
 at the stream's rate (composing at most half the time,
 as a viewer's pictures) and size (nearest pixel from the screen's
 1280x720), and hands each picture to `hal_zero_push`. That copies it into
@@ -115,7 +115,10 @@ off screen, which has no decoder here: `dec_shown_only`): a spare
 `MI_VDEC` channel and its share of the heap's account (`dec_footprint`),
 the keyframe sent with `bEndOfStream` so the picture comes out at once,
 copied, and the channel given back. Refused, with why, when the heap has
-no room for it beside the channels' decoders. Not run on a board yet.
+no room for it beside the channels' decoders. One such picture is in
+memory at a time, on every platform (`snapshot_key_pic`): a camera's 4K
+one is 12 MiB, 15 with its JPEG, and an SSR621Q, with 80 MiB for
+everything, has no room for two.
 
 **Single JPEGs** (`hal_zero_jpeg`: the Console's pictures, the snapshots
 and `/image.jpg` at a size) come from the same JPEG engine on a channel of
@@ -276,8 +279,13 @@ milliseconds (a 720p GOP of 500 KiB in a 1 MiB buffer); the decoder is in
 `E_MI_VDEC_DISPLAY_MODE_PREVIEW` and the display port in free-run, so what
 is decoded faster than the display shows is not shown. In emulation the
 first picture after the switch was the live one, without artefacts; what
-the board's VPU makes of a GOP burst (a few pictures shown fast, or only
-the last) is unverified. The caches take about 1 MiB per 720p main stream
+the board's VPU makes of a GOP burst was seen on an SSR621Q: all of it
+shown, fast. So the pictures of the past are kept off the screen
+(`hal_dec_catch_up`): the decoder is bound to nothing until it has given
+all but the last of those sent (60 ms with none more, or 1.5 s, at most),
+a thread takes and drops them, and then it is bound to the display. 138 of
+186 pictures took 958 ms there; another camera's 36 of 41 took all of the
+1.5 s. The caches take about 1 MiB per 720p main stream
 at 1.5 Mbit/s with a 3 s GOP and 128 KiB per sub-stream; all of them at
 most 24 MiB of the about 80 MiB Linux has.
 

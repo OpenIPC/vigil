@@ -474,6 +474,9 @@ int hal_dec_send(int ch, const vg_au_t *au)
     return rc;
 }
 
+/* The pictures of the past show here, fast, for a moment. */
+void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+
 void hal_dec_reset(int ch)
 {
     if (ch < 0 || ch >= VO_TILES) return;

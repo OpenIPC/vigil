@@ -1191,6 +1191,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
               c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const b = [...r.querySelectorAll('button')].find(x => /Back up/.test(x.textContent)),"
                    " t = r.cells[3].textContent; return b && (/alarm log only$/.test(t) || b.disabled === /not recorded$/.test(t)); })"),
               "browser: ... no Back up of every result; a row's Back up greyed when not recorded")
+        check(c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const p = r.querySelector('.ai-th'), t = r.cells[3].textContent,"
+                   " s = p && p.tagName === 'IMG' ? p.getAttribute('src') : ''; return p && (/ recorded$/.test(t) && !/not recorded$/.test(t) ? s !== '' :"
+                   " !/ai\\/thumb/.test(s)); })"),
+              "browser: ... a recorded event has a picture, the recording's when no other")
         check(c.wait("[...document.querySelectorAll('.pane button')].find(b => /Draw on the picture/.test(b.textContent)).disabled &&"
                      " /Anywhere \\(one camera to draw\\)/.test(document.querySelector('.pane').textContent)", 5),
               "browser: Area: anywhere, drawn only for one camera")

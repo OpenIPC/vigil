@@ -1482,8 +1482,9 @@ panel and taller rows, had 960x548).
   moment (a plate) is at least 2 px wide. 24 h shows the whole day, the
   others a window that follows the playhead. A click seeks; a drag shows
   where it would go and seeks on release. The wheel over them zooms.
-  While today is shown, its spans are read again every 10 s. Playing past
-  midnight moves the page to the next day.
+  While today is shown, its spans are read again every 10 s; the tracks
+  stay as they were until the new ones come. Playing past midnight moves
+  the page to the next day.
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
   [recording.md](recording.md#event-images)), a card in the panel under
@@ -1569,7 +1570,10 @@ newest first, five a page, each with its picture, when, the camera, the
 kind, how long, and whether it was recorded. The picture is what the
 camera sent with the detection (`cameras[].ai_push`: the person, the face,
 the plate; else the frame), else the one taken when it began (its
-Snapshot week's event rows), else the kind's icon. A click (or Play) opens
+Snapshot week's event rows), else the recording's of that moment, made as
+the row is shown ([recording.md](recording.md#day-summary-pictures)): a
+camera that only reports motion sends none, and nothing is saved for it;
+else (not recorded) the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -1666,7 +1670,8 @@ Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
 with its pictures: the car and the plate side by side as the camera sent
 them (a NETIP camera's AI push), else the picture taken as it was read
-(the Snapshot week's AI row), else the plate icon; the plate large, when, the
+(the Snapshot week's AI row), else the recording's of that moment, else
+the plate icon; the plate large, when, the
 camera, its country and confidence when the camera gave them, and whether
 it was recorded; Play and Back up as the event search's (from
 `record.pre_s` before it). A click on the car or the plate opens them

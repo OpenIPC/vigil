@@ -4911,6 +4911,9 @@ static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNE
  * cache: at a keyframe the camera's count is 0). */
 static int g_dec_first[CHANNEL_MAX], g_dec_bad_start[CHANNEL_MAX], g_dec_mid_gop[CHANNEL_MAX];
 static int g_dec_refuse[CHANNEL_MAX];       /* send says -2: opened, cannot take the stream */
+/* Between hal_dec_catch_up's on and off: how often, the pictures sent
+ * then, and one on or off out of turn. */
+static int g_dec_past[CHANNEL_MAX], g_dec_catches[CHANNEL_MAX], g_dec_caught[CHANNEL_MAX], g_dec_catch_bad[CHANNEL_MAX];
 static atomic_int g_cam_since_key[2];       /* the fake camera's, [0] main, [1] extra */
 
 static int dec_count(int *a, int ch)
@@ -4946,8 +4949,17 @@ int hal_dec_send(int ch, const vg_au_t *au)
     g_dec_sent[ch] += ok;
     if (ok && g_dec_first[ch]) g_dec_bad_start[ch] += !au->key;
     g_dec_first[ch] = 0;
+    g_dec_caught[ch] += ok && g_dec_past[ch];
     pthread_mutex_unlock(&g_dec_lock);
     return ok ? 0 : -1;
+}
+void hal_dec_catch_up(int ch, int on)
+{
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_catch_bad[ch] += g_dec_past[ch] == on || (on && !g_dec_open[ch]);
+    g_dec_past[ch] = on;
+    g_dec_catches[ch] += on;
+    pthread_mutex_unlock(&g_dec_lock);
 }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch)
@@ -5594,6 +5606,7 @@ static void test_channel_instant_switch(void)
     CHECK(view_is(0, "sub", 640), "2x2: the sub-stream");
     pthread_mutex_lock(&g_dec_lock);
     g_dec_mid_gop[0] = g_dec_bad_start[0] = 0;
+    g_dec_catches[0] = g_dec_caught[0] = g_dec_catch_bad[0] = 0;
     pthread_mutex_unlock(&g_dec_lock);
 
     int opens = dec_count(g_dec_opens, 0), ok = 1;
@@ -5617,6 +5630,10 @@ static void test_channel_instant_switch(void)
     CHECK(dec_count(g_dec_opens, 0) - opens >= 10 && mid >= 3,
           "decoders opened mid-GOP from the cache (%d of %d)", mid, dec_count(g_dec_opens, 0) - opens);
     CHECK(bad == 0, "every decoder started at a keyframe (%d did not)", bad);
+    int past = dec_count(g_dec_catches, 0), caught = dec_count(g_dec_caught, 0);
+    CHECK(past >= 3 && caught > 3 * past && !dec_count(g_dec_past, 0) && !dec_count(g_dec_catch_bad, 0),
+          "the GOP so far said to be past, what came after not (%d times, %d pictures, %d out of turn)", past, caught,
+          dec_count(g_dec_catch_bad, 0));
     CHECK(atomic_load(&g_cam.streaming[0]) == 1 && atomic_load(&g_cam.streaming[1]) == 1,
           "one connection per stream all along");
 

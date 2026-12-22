@@ -558,6 +558,18 @@ static void img_key(unsigned long long img, int pics, int pic, char *out, size_t
     else if (cap) out[0] = 0;
 }
 
+/* An event's or a plate's picture in a list: the camera's (img_key), else
+ * the snapshot taken, else the recording's, made as the row is shown: a
+ * camera that only says "motion" sends none. */
+static void row_key(unsigned long long img, int pics, int pic, const char *snap, int recorded, int cam, long long t,
+                    char *out, size_t cap)
+{
+    img_key(img, pics, pic, out, cap);
+    if (out[0]) return;
+    if (snap[0]) snprintf(out, cap, "%s", snap);
+    else if (recorded) snprintf(out, cap, "rec:%d:%lld:all", cam, t);
+}
+
 static void thumb_icon(thumb_t *t)
 {
     lv_obj_center(ui_icon(t->box, t->icon, t->color));
@@ -1219,11 +1231,10 @@ static void results_build(srch_t *k)
         lv_obj_add_event_cb(row, row_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
         /* What the camera sent with it (the plate, the person; else its
-         * frame), else the picture taken when it began, else the kind's
-         * icon. */
+         * frame), else the picture taken when it began, else the
+         * recording's, else the kind's icon. */
         char key[72];
-        img_key(ev->img, ev->img_pics, 0, key, sizeof key);
-        if (!key[0]) snprintf(key, sizeof key, "%s", ev->snapshot);
+        row_key(ev->img, ev->img_pics, 0, ev->snapshot, ev->recorded, ev->cam, ev->time, key, sizeof key);
         thumb_make(&g_ev_thumb[r], row, THUMB_W, THUMB_H, key, type_icon(ev->type), type_color(ev->type));
         if (ev->img && ev->img_pics) thumb_clickable(&g_ev_thumb[r], k->s, ev_view_cb, i);
         lv_obj_t *col = vbox(row);
@@ -1551,11 +1562,11 @@ static void pl_build(plates_t *k)
         lv_obj_add_event_cb(row, pl_play_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
         /* The car and its plate, as the camera sent them, side by side;
-         * else the picture taken as it was read; else the icon. */
+         * else the picture taken as it was read; else the recording's;
+         * else the icon. */
         char key[72];
         int both = p->img && (p->img_pics & UI_AI_PIC_FULL) && (p->img_pics & UI_AI_PIC_TARGET);
-        img_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, key, sizeof key);
-        if (!key[0]) snprintf(key, sizeof key, "%s", p->snapshot);
+        row_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, p->snapshot, p->recorded, p->cam, p->time, key, sizeof key);
         thumb_make(&g_pl_thumb[r][0], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
         if (p->img && p->img_pics) thumb_clickable(&g_pl_thumb[r][0], k->s, pl_view_cb, i);
         if (both) {

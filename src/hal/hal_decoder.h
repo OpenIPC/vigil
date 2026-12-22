@@ -20,6 +20,13 @@ int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si);
  * profile the hardware lacks); the core closes it and treats it as one that
  * did not open. */
 int  hal_dec_send(int ch, const vg_au_t *au);
+/* The pictures sent from `on` 1 to `on` 0 are past: a stream's GOP so far,
+ * sent at once to start in its middle. They are decoded and not shown (as
+ * fast as they decode, people would run); the tile shows from the last of
+ * them, or soon after, and is settling until then (hal_display_settling).
+ * Right after hal_dec_open or later, on the thread that sends; it does not
+ * wait. A platform that cannot hide them does nothing. */
+void hal_dec_catch_up(int ch, int on);
 /* Drop queued data after a reconnect; keep the decoder. */
 void hal_dec_reset(int ch);
 void hal_dec_close(int ch);

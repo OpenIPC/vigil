@@ -149,6 +149,20 @@ static ui_ai_jpeg_fn   g_jpeg;
 
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn) { g_jpeg = fn; }
 
+/* A page's picture of its camera (live:) one at a time: one of 4K is some
+ * 15 MiB while it is made and 2 to 4 as a JPEG, and a click on camera
+ * after camera (Heatmap) had as many as there are workers. */
+static pthread_mutex_t g_live_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* The page that asked has gone, or gone to another camera. */
+static int dropped(int owner, unsigned drops)
+{
+    pthread_mutex_lock(&g_mu);
+    int d = g_quit || drops != g_drops_of[owner];
+    pthread_mutex_unlock(&g_mu);
+    return d;
+}
+
 static ui_ai_thumb_fn g_thumb;
 void ui_ai_set_thumb(ui_ai_thumb_fn fn) { g_thumb = fn; }
 
@@ -314,11 +328,13 @@ static void *worker(void *arg)
              * decoder's first (local, at once for a channel on the screen),
              * else the camera's. */
             int now = job.key[0] == 'n';
-            for (int t = 0; t < 2 && ok < 0 && jpeg; ++t) {
+            if (!now) pthread_mutex_lock(&g_live_mu);
+            for (int t = 0; t < 2 && ok < 0 && jpeg && !dropped(ow, drops); ++t) {
                 unsigned char *j = NULL;
                 if (jpeg(ch, now ? !t : t, &j, &len) == 0) ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
                 free(j);
             }
+            if (!now) pthread_mutex_unlock(&g_live_mu);
         } else if (!strchr(job.key, '/')) {
             char path[400];
             ok = snap_find(&dirs, job.key, path, sizeof path);

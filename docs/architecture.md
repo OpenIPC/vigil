@@ -77,7 +77,9 @@ Rules that keep the layers apart:
   remuxes stream taps into fMP4 for the browsers' Media Source Extensions.
   Its zero channel gets the screen's pictures and hands the browser's input on through `kvm.h`,
   which the app implements (`src/app/kvm.c`): the pictures are composed
-  from LVGL's flushes and the platform's `hal_display_grab`, the input
+  from LVGL's flushes and the platform's `hal_display_grab` (the UI kept
+  only as YUV and coverage, and of a viewer's last picture only a sum per
+  block: at 1280x720 about 3.5 MiB, and 0.1 for each viewer), the input
   goes into the evdev reader as one more mouse and keyboard. The NETIP
   server (`netip_srv.c`) takes the cameras' access units from stream taps
   (`stream_tap.h`) and passes them on unchanged. Snapshots are the app's
@@ -178,8 +180,12 @@ shared block, `au_blk.h`, the one the recorder keeps too), the sub-stream always
 main stream while its tile is on screen (only such a tile can go full
 screen). At its next access unit after the view changes the wanted session
 opens the decoder at the cached keyframe, feeds it the GOP so far and goes
-on live; the platform decodes the cached pictures as fast as it can, so
-the picture runs fast up to the present for a moment. Full screen and
+on live; the platform decodes the cached pictures as fast as it can.
+Shown, they would run: people walk faster for a moment. More than three of
+them are sent between `hal_dec_catch_up` on and off, and a platform that
+can keeps them off the screen, the old picture staying up until the
+present: SigmaStar so far; on the others the picture still runs fast up to
+the present. Full screen and
 back, another page or layout all switch that way. Without a GOP to start
 from (dropped, or the stream just connected) the wanted session takes the
 decoder at its keyframe as before, and the other keeps feeding it until
