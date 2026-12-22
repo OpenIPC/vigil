@@ -19,7 +19,7 @@
  * 16 periods (40 ms each) and never waits, so the HDMI device (its SSP
  * the clock master: it always plays) paces the writer, held to
  * AHEAD_MS in front of the wall clock: the ring would otherwise hold
- * half a second of sound behind the picture. The other device is the
+ * half a second of sound behind the picture (the ring: 640 ms). The other device is the
  * TDM port of the analog decoders (SSP1, a slave of their clock), whose
  * DAC is the board's line out: its chips' audio is set up for it
  * (nvt_cap_audio_out: the vendor driver's sequence), and what does not
@@ -34,6 +34,11 @@
  * (hd_audioout_push_in_buf, NBUF blocks of HDAL's user pool each);
  * the library holds four in flight a device and its push waits for
  * room, which paces the writer on the HDMI device.
+ *
+ * An output that fails or takes nothing is left out alone, the others
+ * playing on (nvt_audio_pcm.h, "each output's health"); the core hears of
+ * it (a write's -1: it closes and opens all again later) only when none
+ * is left.
  *
  * HDMI: the television hears it only with an nvt_hdmi20 that sends audio
  * packets (OpenIPC/opennovatek#41: to an HDMI sink whose EDID takes 48 kHz
@@ -72,6 +77,7 @@
 
 typedef struct {
     nvt_ao_dev_t d;
+    nvt_ao_health_t h;
     resampler_t *rs;                /* 48 kHz mono to d.rate; NULL at 48 kHz */
     unsigned long long frames;      /* written, at d.rate */
     unsigned long long dropped;
@@ -95,7 +101,7 @@ static struct {
     int      up;
     out_t    o[DEVS_MAX];
     int      n;
-    int      pace;                  /* the output whose room paces the writer */
+    int      pace;                  /* the output whose room paces the writer; -1 every one down */
     int16_t  mono[CHUNK];
     /* per output, its block at its rate; outputs of one rate share the
      * first one's (its resampler alone runs: NA51068's two devices both
@@ -105,6 +111,7 @@ static struct {
     unsigned chunk;                 /* its frames a block: CHUNK, less where a device's rate is over 6 x it */
     int      same[DEVS_MAX];        /* the output whose block this one plays */
     int      told;
+    int      quiet;                 /* an output tried again: what fails was said when it went down */
     /* NA51068 */
     int      fd;                    /* /dev/nvt_audev */
     int      cur_dev;               /* the engine's current playback device, -1 unknown */
@@ -148,6 +155,13 @@ static long long ms_since(const struct timespec *t)
     return (now.tv_sec - t->tv_sec) * 1000LL + (now.tv_nsec - t->tv_nsec) / 1000000;
 }
 
+static long long clock_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000LL + now.tv_nsec / 1000000 + 1;     /* never 0 */
+}
+
 static void sleep_ms(unsigned ms) { nanosleep(&(struct timespec){ ms / 1000, (long)(ms % 1000) * 1000000L }, NULL); }
 
 /* The Xiongmai boards' ES8310 codec (open_XmEs8310 on NA51103, open_es8310
@@ -165,7 +179,7 @@ static int es8310_init(void)
         fprintf(stderr, "novatek: ES8310 codec (line out) set up through %s%s%s\n", nodes[i], r ? ": " : "",
                 r ? strerror(errno) : "");
         close(fd);
-        if (!r) g_ao.codec_done = 1;
+        g_ao.codec_done = !r;       /* refused: tried again as the line out opens again */
         return !r;
     }
     return 0;
@@ -209,7 +223,6 @@ static int a68_open(void)
         if (!d[i].hdmi && nvt_cap_audio_out() <= 0 && !es8310_init())
             fprintf(stderr, "novatek: playback device %d: no decoder or codec audio set up, the line out may "
                             "stay silent\n", d[i].dev);
-        if (d[i].hdmi) g_ao.pace = g_ao.n;
         ++g_ao.n;
     }
     if (!g_ao.n) {
@@ -239,8 +252,11 @@ static int a68_put(out_t *o, const int16_t *pcm, unsigned n)
 }
 
 /* One block of mono PCM at the device's rate. The pacing device waits
- * for room (and for the clock: AHEAD_MS); the others take what fits. */
-static int a68_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
+ * for room (and for the clock: AHEAD_MS); the others take what fits. -1:
+ * a write failed; else *taken and *refused, its samples, and *waited, ms
+ * waited for room in vain. */
+static int a68_write(out_t *o, int pace, const int16_t *pcm, unsigned n, unsigned *taken, unsigned *refused,
+                     unsigned *waited)
 {
     if (pace) {
         /* fallen behind (an underrun, a pause of the stream): count from now */
@@ -262,13 +278,17 @@ static int a68_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
             idle = 0;
             continue;
         }
-        if (!pace || ++idle > 100) break;   /* a second without room: the device is stuck */
+        if (!pace || idle >= 100) break;    /* a second without room: the device is stuck */
+        ++idle;
         sleep_ms(10);
+        *waited = (unsigned)idle * 10;
     }
     o->frames += done;
     o->dropped += n - done;
     if (pace) g_ao.t0_frames += done;
-    return pace && done < n && !done ? -1 : 0;
+    *taken = done;
+    *refused = n - done;
+    return 0;
 }
 
 /* ---- NA51103: HDAL audioout ----------------------------------------------------------- */
@@ -295,7 +315,7 @@ static int a03_open_out(out_t *o)
     HD_RESULT r = hd_audioout_open(HD_AUDIOOUT_IN(dev, 0), HD_AUDIOOUT_OUT(dev, 0), &o->path);
     if (r != HD_OK) {
         o->path = 0;
-        fprintf(stderr, "novatek: audioout %u: open: %d\n", dev, r);
+        if (!g_ao.quiet) fprintf(stderr, "novatek: audioout %u: open: %d\n", dev, r);
         return -1;
     }
     /* the input's rate first: the output's alone would be converted from
@@ -308,7 +328,7 @@ static int a03_open_out(out_t *o)
         (r = hd_audioout_set(o->path, HD_AUDIOOUT_PARAM_OUT, &out)) != HD_OK ||
         (r = hd_audioout_set(o->path, HD_AUDIOOUT_PARAM_VOLUME, &vol)) != HD_OK ||
         (r = hd_audioout_start(o->path)) != HD_OK) {
-        fprintf(stderr, "novatek: audioout %u: set-up: %d\n", dev, r);
+        if (!g_ao.quiet) fprintf(stderr, "novatek: audioout %u: set-up: %d\n", dev, r);
         a03_close_out(o);
         return -1;
     }
@@ -321,7 +341,8 @@ static int a03_open_out(out_t *o)
         o->pa[b] = o->blk[b] != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(o->blk[b]) : 0;
         o->va[b] = o->pa[b] ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, o->pa[b], o->bytes) : NULL;
         if (!o->va[b]) {
-            fprintf(stderr, "novatek: audioout %u: no %u-byte block of HDAL's user pool\n", dev, o->bytes);
+            if (!g_ao.quiet)
+                fprintf(stderr, "novatek: audioout %u: no %u-byte block of HDAL's user pool\n", dev, o->bytes);
             a03_close_out(o);
             return -1;
         }
@@ -351,6 +372,7 @@ static int a03_open(void)
         }
         g_ao.hd_up = 1;
     }
+    int opened = 0;
     for (int i = 0; i < n; ++i) {
         out_t *o = &g_ao.o[g_ao.n];
         memset(o, 0, sizeof *o);
@@ -358,19 +380,19 @@ static int a03_open(void)
         o->hd_dev = i;              /* the platform information lists them in vg_info's order */
         if (d[i].rate != g_ao.in_rate && !(o->rs = resample_new(g_ao.in_rate, d[i].rate, 1, 1))) continue;
         if (!d[i].hdmi) es8310_init();
-        if (a03_open_out(o) < 0) {
-            resample_free(o->rs);
-            continue;
-        }
-        if (d[i].hdmi) g_ao.pace = g_ao.n;
+        /* one that does not open is kept, down: tried again while the others play */
+        if (a03_open_out(o) < 0) nvt_ao_fail(&o->h, clock_ms());
+        else ++opened;
         ++g_ao.n;
     }
-    return g_ao.n ? 0 : -1;
+    return opened ? 0 : -1;
 }
 
 /* One block of mono PCM into jobs; a full job pushed. The pacing device
- * waits for room, the others drop a job there is none for. */
-static int a03_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
+ * waits for room, the others drop a job there is none for. Answers as
+ * a68_write's (nothing taken nor refused while a job fills). */
+static int a03_write(out_t *o, int pace, const int16_t *pcm, unsigned n, unsigned *taken, unsigned *refused,
+                     unsigned *waited)
 {
     while (n) {
         unsigned k = o->frame_n - o->fill;
@@ -393,10 +415,14 @@ static int a03_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
         if (r == HD_OK) {
             o->cur = (o->cur + 1) % NBUF;
             o->frames += o->frame_n;
+            *taken += o->frame_n;
+            *waited = 0;
         } else if (r == HD_ERR_TIMEDOUT) {
             o->dropped += o->frame_n;       /* the buffer is free: reused */
+            *refused += o->frame_n;
+            if (pace) *waited += PUSH_MS;
         } else {
-            fprintf(stderr, "novatek: audioout %d: push: %d\n", o->d.dev, r);
+            if (o->h.state == NVT_AO_UP) fprintf(stderr, "novatek: audioout %d: push: %d\n", o->d.dev, r);
             return -1;
         }
     }
@@ -443,6 +469,72 @@ void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, un
     nvt_ao_pick(g_devs, g_ndev, src_rate, rate, channels);
 }
 
+static const char *out_name(const out_t *o) { return o->d.hdmi ? "HDMI" : "line out"; }
+
+/* The output that paces the writer, chosen again as they fail and come
+ * back; NA51068's clock counted from now for a new one. */
+static void pace_pick(void)
+{
+    const nvt_ao_dev_t *d[DEVS_MAX];
+    const nvt_ao_health_t *h[DEVS_MAX];
+    for (int i = 0; i < g_ao.n; ++i) {
+        d[i] = &g_ao.o[i].d;
+        h[i] = &g_ao.o[i].h;
+    }
+    int p = nvt_ao_pacer(d, h, g_ao.n);
+    if (p == g_ao.pace) return;
+    g_ao.pace = p;
+    clock_gettime(CLOCK_MONOTONIC, &g_ao.t0);
+    g_ao.t0_frames = 0;
+}
+
+static void out_down(out_t *o, const char *why)
+{
+    fprintf(stderr, "novatek: %s (playback device %d) %s; left out, tried again every %d s\n", out_name(o), o->d.dev, why,
+            NVT_AO_RETRY_MS / 1000);
+}
+
+/* The outputs that are down and due, opened again (NA51068's devices
+ * share one descriptor: only written to again). */
+static void outs_retry(void)
+{
+    long long now = clock_ms();
+    for (int i = 0; i < g_ao.n; ++i) {
+        out_t *o = &g_ao.o[i];
+        if (!nvt_ao_due(&o->h, now)) continue;
+        if (NVT_NA51068) {
+            g_ao.cur_dev = -1;
+        } else {
+            a03_close_out(o);
+            if (!o->d.hdmi) es8310_init();
+            g_ao.quiet = 1;
+            int rc = a03_open_out(o);
+            g_ao.quiet = 0;
+            if (rc < 0) {
+                nvt_ao_fail(&o->h, now);
+                continue;
+            }
+        }
+        nvt_ao_trial(&o->h, now);
+    }
+}
+
+/* One block to output `o`; one that fails is left out from here on. */
+static void out_write(out_t *o, int pace, const int16_t *pcm, unsigned n)
+{
+    unsigned taken = 0, refused = 0, waited = 0;
+    int rc = NVT_NA51068 ? a68_write(o, pace, pcm, n, &taken, &refused, &waited)
+                         : a03_write(o, pace, pcm, n, &taken, &refused, &waited);
+    if (rc < 0) {
+        if (nvt_ao_fail(&o->h, clock_ms())) out_down(o, "failed");
+        return;
+    }
+    switch (nvt_ao_wrote(&o->h, clock_ms(), waited, taken, refused, o->d.rate)) {
+    case NVT_AO_FAILED: out_down(o, "takes no sound"); break;
+    case NVT_AO_BACK: fprintf(stderr, "novatek: %s (playback device %d) plays again\n", out_name(o), o->d.dev); break;
+    }
+}
+
 int hal_audio_open(unsigned rate, unsigned channels)
 {
     if (rate < 8000 || rate > 192000 || channels < 1 || channels > 2) return -1;
@@ -451,7 +543,7 @@ int hal_audio_open(unsigned rate, unsigned channels)
     g_ao.in_rate = rate;
     g_ao.in_ch = channels;
     g_ao.n = 0;
-    g_ao.pace = 0;
+    g_ao.pace = -1;
     pthread_mutex_lock(&g_ao.lock);
     g_ao.gain = nvt_ao_gain(g_ao.volume, g_ao.mute);
     pthread_mutex_unlock(&g_ao.lock);
@@ -478,9 +570,11 @@ int hal_audio_open(unsigned rate, unsigned channels)
     }
     g_ao.told = 0;
     g_ao.up = 1;
+    pace_pick();
     for (int i = 0; i < g_ao.n; ++i)
-        fprintf(stderr, "novatek: sound on playback device %d (%s), %u Hz mono%s%s\n", g_ao.o[i].d.dev,
-                g_ao.o[i].d.hdmi ? "HDMI" : "line out",
+        if (g_ao.o[i].h.state == NVT_AO_DOWN) out_down(&g_ao.o[i], "did not open");
+        else fprintf(stderr, "novatek: sound on playback device %d (%s), %u Hz mono%s%s\n", g_ao.o[i].d.dev,
+                out_name(&g_ao.o[i]),
                 g_ao.o[i].d.rate, g_ao.o[i].rs ? ", converted here" : ", as it comes",
                 i == g_ao.pace ? ", paces the writer" : "");
     return 0;
@@ -489,8 +583,11 @@ int hal_audio_open(unsigned rate, unsigned channels)
 int hal_audio_write(const int16_t *pcm, unsigned frames)
 {
     if (!g_ao.up) return -1;
+    outs_retry();
+    pace_pick();
     unsigned gain = gain_now(), done = 0;
     while (done < frames) {
+        if (g_ao.pace < 0) return done ? (int)done : -1;    /* every output down */
         unsigned n = frames - done < g_ao.chunk ? frames - done : g_ao.chunk;
         if (g_ao.in_ch == 2) nvt_ao_mono(pcm + 2 * done, n, gain, g_ao.mono);
         else nvt_ao_gain_mono(pcm + done, n, gain, g_ao.mono);
@@ -499,15 +596,16 @@ int hal_audio_write(const int16_t *pcm, unsigned frames)
             if (g_ao.same[i] == i && g_ao.o[i].rs)
                 len[i] = (unsigned)resample_run(g_ao.o[i].rs, g_ao.mono, n, g_ao.conv[i], CONV_MAX);
         /* the pacing device last: the others are filled before it waits */
+        int pace = g_ao.pace;
         for (int k = 0; k < g_ao.n; ++k) {
-            int i = (g_ao.pace + 1 + k) % g_ao.n, s = g_ao.same[i];
+            int i = (pace + 1 + k) % g_ao.n, s = g_ao.same[i];
             out_t *o = &g_ao.o[i];
+            if (o->h.state == NVT_AO_DOWN) continue;
             const int16_t *src = o->rs ? g_ao.conv[s] : g_ao.mono;
             unsigned m = o->rs ? len[s] : n;
-            if (!m) continue;
-            int rc = NVT_NA51068 ? a68_write(o, i == g_ao.pace, src, m) : a03_write(o, i == g_ao.pace, src, m);
-            if (rc < 0 && i == g_ao.pace) return done ? (int)done : -1;
+            if (m) out_write(o, i == pace, src, m);
         }
+        pace_pick();
         done += n;
     }
     return (int)done;

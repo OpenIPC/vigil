@@ -21,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from api_test import check, failures, free_port
@@ -41,7 +42,7 @@ def tone_hz(samples):
     return cross / 2 / (len(samples) / RATE) if samples else 0
 
 
-def run_vigild(vigild, tmp, name, url, env_dev, display=""):
+def run_vigild(vigild, tmp, name, url, env_dev, display="", secs=5, conf=None):
     cfg = os.path.join(tmp, "%s.yaml" % name)
     with open(cfg, "w") as f:
         f.write("api:\n  listen: \"\"\nweb:\n  enabled: false\nonvif_server:\n  enabled: false\n"
@@ -50,9 +51,11 @@ def run_vigild(vigild, tmp, name, url, env_dev, display=""):
     env.pop("VIGIL_ALSA_DEVICE", None)
     if env_dev is not None:
         env["VIGIL_ALSA_DEVICE"] = env_dev
+    if conf:
+        env["ALSA_CONFIG_PATH"] = conf
     t0 = time.time()
     try:
-        r = subprocess.run([vigild, "-f", cfg, "-t", "5", "-o", "none", "-a", "1", "-c", url],
+        r = subprocess.run([vigild, "-f", cfg, "-t", str(secs), "-o", "none", "-a", "1", "-c", url],
                            capture_output=True, text=True, timeout=30, env=env)
         log = r.stdout + r.stderr
     except subprocess.TimeoutExpired:
@@ -94,6 +97,20 @@ def main():
         check(full and abs(peaks.get("half", 0) / full - 0.25) < 0.03,
               "volume 50: a quarter of the amplitude (peak %d of %d)" % (peaks.get("half", 0), full))
         check(peaks.get("muted", -1) == 0, "muted: silence (peak %d)" % peaks.get("muted", -1))
+
+        # A device that is not there at the start (an HDMI port without its
+        # monitor) and comes later: found when a camera is heard, 10 s after
+        # the first try.
+        conf, raw = os.path.join(tmp, "alsa.conf"), os.path.join(tmp, "late.raw")
+        open(conf, "w").write("# no device yet\n")
+
+        def plug_in():
+            open(conf, "w").write("pcm.late { type file slave.pcm { type null } file '%s' format raw }\n" % raw)
+        threading.Timer(4, plug_in).start()
+        log, _ = run_vigild(vigild, tmp, "late", url, "late", "display:\n  hdmi_volume: 100\n", 16, conf)
+        check("does not open now" in log, "late: no device at the start, said")
+        check(os.path.exists(raw) and max((abs(s) for s in raw_left(raw)), default=0) > 1000,
+              "late: there 4 s later, the camera is heard on it")
 
         for name, dev in (("unset", None), ("none", "none")):
             log, _ = run_vigild(vigild, tmp, name, url, dev)

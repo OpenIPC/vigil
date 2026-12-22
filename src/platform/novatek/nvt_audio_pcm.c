@@ -90,3 +90,44 @@ int nvt_ao_slots(const int ssp[4], const int pb_en[4], const int rate[4], nvt_ao
     }
     return n;
 }
+
+int nvt_ao_fail(nvt_ao_health_t *h, long long now)
+{
+    int news = h->state == NVT_AO_UP;
+    *h = (nvt_ao_health_t){ .state = NVT_AO_DOWN, .at = now };
+    return news;
+}
+
+int nvt_ao_due(const nvt_ao_health_t *h, long long now)
+{
+    return h->state == NVT_AO_DOWN && now - h->at >= NVT_AO_RETRY_MS;
+}
+
+void nvt_ao_trial(nvt_ao_health_t *h, long long now) { *h = (nvt_ao_health_t){ .state = NVT_AO_TRIAL, .at = now }; }
+
+int nvt_ao_wrote(nvt_ao_health_t *h, long long now, long long waited, unsigned taken, unsigned refused, unsigned rate)
+{
+    if (h->state == NVT_AO_DOWN) return NVT_AO_SAME;
+    if (taken) h->refused = 0;
+    else if (refused && !h->refused) h->refused = now - waited > 0 ? now - waited : 1;
+    if (h->refused && now - h->refused >= NVT_AO_STUCK_MS) return nvt_ao_fail(h, now) ? NVT_AO_FAILED : NVT_AO_SAME;
+    if (h->state != NVT_AO_TRIAL) return NVT_AO_SAME;
+    h->taken += taken;
+    if (h->taken * 1000 >= (unsigned long long)rate * NVT_AO_TRIAL_NEED_MS) {
+        *h = (nvt_ao_health_t){ .state = NVT_AO_UP };
+        return NVT_AO_BACK;
+    }
+    if (now - h->at >= NVT_AO_TRIAL_MS) nvt_ao_fail(h, now);
+    return NVT_AO_SAME;
+}
+
+int nvt_ao_pacer(const nvt_ao_dev_t *const *d, const nvt_ao_health_t *const *h, int n)
+{
+    int up = -1, trial = -1;
+    for (int i = 0; i < n; ++i) {
+        if (h[i]->state == NVT_AO_UP && d[i]->hdmi) return i;
+        if (h[i]->state == NVT_AO_UP && up < 0) up = i;
+        if (h[i]->state == NVT_AO_TRIAL && trial < 0) trial = i;
+    }
+    return up >= 0 ? up : trial;
+}

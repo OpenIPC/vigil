@@ -74,7 +74,10 @@ turned on (a monitor plugged in later is found):
   `dp0`'s); with no ELD anywhere, that card, or the first HDMI/DP one.
 - Otherwise ALSA's `default`.
 
-`hal_caps()->audio_out` is set only when that device opens at start; the
+`hal_caps()->audio_out` is set where there is an HDMI/DP device (or the
+variable's), whether or not it opens at start: without a monitor it may
+not, and is tried again when a camera is heard, every 10 s while it is.
+ALSA's `default` counts only when it opens. The
 log says which (`rockchip: sound on plughw:CARD=…,DEV=… (…)`). 48 kHz stereo
 16-bit through `plughw` (no conversion where the card takes that, which
 HDMI cards do), 20 ms periods in a 160 ms buffer: the level stays at the

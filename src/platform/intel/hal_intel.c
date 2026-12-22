@@ -58,7 +58,7 @@
 static const char *const k_verified[] = { "4xip", NULL };
 static const hal_mode_budget_t g_mode_budget = { .ip_max = MAX_CH, .channels_max = MAX_CH, .verified = k_verified };
 
-static hal_caps_t g_caps = {     /* .audio_out: hal_init, when a sound card opens */
+static hal_caps_t g_caps = {     /* .audio_out: hal_init, alsa_out_init's */
     .name = "intel", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = 4096, .dec_max_h = 2304,
     .max_channels = MAX_CH,

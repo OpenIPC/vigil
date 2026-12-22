@@ -112,6 +112,60 @@ static void test_gain_mono(void)
     CHECK(out[0] == 500 && out[1] == -16384 && out[2] == 16383, "half: %d %d %d", out[0], out[1], out[2]);
 }
 
+/* A second of a device's life in blocks of 40 ms: what it takes. */
+static int run(nvt_ao_health_t *h, long long *now, int blocks, unsigned taken)
+{
+    int last = NVT_AO_SAME;
+    for (int i = 0; i < blocks; ++i) {
+        *now += 40;
+        int r = nvt_ao_wrote(h, *now, 0, taken, 320 - taken, 8000);
+        if (r != NVT_AO_SAME) last = r;
+    }
+    return last;
+}
+
+static void test_health(void)
+{
+    static const nvt_ao_dev_t line = { .dev = 0, .hdmi = 0, .rate = 8000 }, hdmi = { .dev = 5, .hdmi = 1, .rate = 8000 };
+    const nvt_ao_dev_t *d[2] = { &line, &hdmi };
+    nvt_ao_health_t l = { 0 }, t = { 0 };
+    const nvt_ao_health_t *h[2] = { &l, &t };
+    long long now = 1000;
+    CHECK(nvt_ao_pacer(d, h, 2) == 1, "both up: HDMI paces");
+    /* a block dropped now and then is no failure */
+    for (int i = 0; i < 100; ++i) {
+        CHECK(run(&t, &now, 2, 0) == NVT_AO_SAME, "two blocks refused: still up");
+        CHECK(run(&t, &now, 1, 320) == NVT_AO_SAME && t.state == NVT_AO_UP, "then taken");
+    }
+    /* stuck without waiting: down within a second */
+    long long at = now;
+    CHECK(run(&t, &now, 30, 0) == NVT_AO_FAILED && t.state == NVT_AO_DOWN, "nothing taken: failed, said once");
+    CHECK(t.at - at >= NVT_AO_STUCK_MS - 40 && t.at - at <= NVT_AO_STUCK_MS + 80, "after %lld ms", t.at - at);
+    CHECK(l.state == NVT_AO_UP && nvt_ao_pacer(d, h, 2) == 0, "the line out plays on and paces");
+    CHECK(run(&t, &now, 5, 320) == NVT_AO_SAME && t.state == NVT_AO_DOWN, "down: writes count for nothing");
+    CHECK(!nvt_ao_due(&t, t.at + NVT_AO_RETRY_MS - 1) && nvt_ao_due(&t, t.at + NVT_AO_RETRY_MS), "tried again in 10 s");
+    /* on trial: it takes its ring's 640 ms, then nothing: down, not said */
+    now = t.at + NVT_AO_RETRY_MS;
+    nvt_ao_trial(&t, now);
+    CHECK(nvt_ao_pacer(d, h, 2) == 0, "on trial: the line out still paces");
+    CHECK(run(&t, &now, 16, 320) == NVT_AO_SAME && t.state == NVT_AO_TRIAL, "a ring filled is not playing yet");
+    CHECK(run(&t, &now, 30, 0) == NVT_AO_SAME && t.state == NVT_AO_DOWN, "still stuck: down again, nothing said");
+    /* one that dribbles is not back either */
+    nvt_ao_trial(&t, now);
+    CHECK(run(&t, &now, 80, 60) == NVT_AO_SAME && t.state == NVT_AO_DOWN, "a fifth of the sound taken: down again");
+    /* it plays: back, and paces */
+    nvt_ao_trial(&t, now);
+    CHECK(run(&t, &now, 30, 320) == NVT_AO_BACK && t.state == NVT_AO_UP && nvt_ao_pacer(d, h, 2) == 1, "back: HDMI paces");
+    /* the pacing device waits: two pushes of 500 ms in vain */
+    CHECK(nvt_ao_wrote(&t, now += 500, 500, 0, 320, 8000) == NVT_AO_SAME, "one push timed out: not yet");
+    CHECK(nvt_ao_wrote(&t, now += 500, 500, 0, 320, 8000) == NVT_AO_FAILED, "two: failed");
+    /* the line out fails outright; both down */
+    CHECK(nvt_ao_fail(&l, now) == 1 && nvt_ao_fail(&l, now) == 0, "failed: news once");
+    CHECK(nvt_ao_pacer(d, h, 2) == -1, "every output down: none paces");
+    nvt_ao_trial(&l, now);
+    CHECK(nvt_ao_pacer(d, h, 2) == 0, "the only one, on trial: it paces");
+}
+
 int main(void)
 {
     test_gain();
@@ -120,6 +174,7 @@ int main(void)
     test_slots();
     test_pick();
     test_gain_mono();
+    test_health();
     printf("nvt_audio: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail != 0;
 }

@@ -279,6 +279,11 @@ and 2.3-2.5 %.
   HDMI, at 48 kHz, and DAI0, I2S at 8 kHz, which on the Xiongmai NVRs
   feeds the ES8310 codec behind the line out jack (set up once through
   open_XmEs8310's `XM_ES8310_INIT`, as the stock application does).
+- The two outputs fail apart: one that errors, or takes nothing for a
+  second, is left out (logged), the other plays on and paces the writer;
+  it is opened again every 10 s and is back once it took 1.2 s of sound in
+  3 s (more than a ring holds: `nvt_audio_pcm.h`). Only with none left is
+  the output closed and opened again as a whole.
 - HDMI: the television hears it with an open nvt_hdmi20 that sends audio
   packets (OpenIPC/opennovatek#41: to an HDMI sink whose EDID takes 48 kHz
   stereo, vigil's mono on both channels); with an older one the HDMI

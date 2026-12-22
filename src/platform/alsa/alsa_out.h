@@ -17,7 +17,9 @@
 /* Once, from hal_init: `tag` prefixes the log ("rockchip"); `conn` is the
  * monitor's connector ("HDMI-A-1"; NULL or "" headless); `env_only`: no
  * device of its own choosing, only $VIGIL_ALSA_DEVICE's (generic, which
- * has no screen). 1 when a device opens (hal_caps()->audio_out), else 0. */
+ * has no screen). 1 when there is one to play on (hal_caps()->audio_out):
+ * it opens, or it is an HDMI/DP port or the variable's and may open later
+ * (a monitor plugged in after the start); else 0. */
 int  alsa_out_init(const char *tag, const char *conn, int env_only);
 
 int  alsa_out_set_volume(unsigned volume, int mute);

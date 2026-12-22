@@ -110,7 +110,10 @@ static int list_cands(alsa_cand_t *c, int max)
     return n;
 }
 
-/* The device to open into `out`, and why into `why`: -1 for none. */
+/* The device to open into `out`, and why into `why`: -1 for none; 1 for
+ * one that is this machine's own, there whether or not it opens now (a
+ * card's HDMI port without a monitor), or named by the user; 0 for ALSA's
+ * default, which may be nothing at all. */
 static int choose(char *out, size_t cap, char *why, size_t wcap)
 {
     const char *e = getenv("VIGIL_ALSA_DEVICE");
@@ -118,7 +121,7 @@ static int choose(char *out, size_t cap, char *why, size_t wcap)
         if (!strcmp(e, "none") || !strcmp(e, "off")) return -1;
         snprintf(out, cap, "%s", e);
         snprintf(why, wcap, "VIGIL_ALSA_DEVICE");
-        return 0;
+        return 1;
     }
     if (S.env_only) return -1;
     alsa_cand_t c[MAX_CANDS];
@@ -135,7 +138,7 @@ static int choose(char *out, size_t cap, char *why, size_t wcap)
      * converted where a card wants another. */
     snprintf(out, cap, "plughw:CARD=%s,DEV=%d", c[i].card_id, c[i].dev);
     snprintf(why, wcap, "%s, %s%s", c[i].card_name, c[i].pcm_name, c[i].eld ? ", a monitor with sound on it" : "");
-    return 0;
+    return 1;
 }
 
 static int set_params(snd_pcm_t *pcm, unsigned rate, unsigned channels, snd_pcm_uframes_t *period)
@@ -200,8 +203,14 @@ int alsa_out_init(const char *tag, const char *conn, int env_only)
     snprintf(S.conn, sizeof S.conn, "%s", conn ? conn : "");
     S.env_only = env_only;
     char dev[128], why[192];
-    if (choose(dev, sizeof dev, why, sizeof why) < 0) return 0;
-    if (open_dev(dev, 48000, 2) < 0) return 0;
+    int own = choose(dev, sizeof dev, why, sizeof why);
+    if (own < 0) return 0;
+    if (open_dev(dev, 48000, 2) < 0) {
+        /* A monitor plugged in later brings its port's sound: the device
+         * is chosen and opened again whenever a camera is to be heard. */
+        if (own) fprintf(stderr, "%s: sound: %s does not open now; tried again when a camera is heard\n", S.tag, dev);
+        return own;
+    }
     fprintf(stderr, "%s: sound on %s (%s%s%s), %lu-frame periods\n", S.tag, dev, why, S.conn[0] ? "; screen on " : "",
             S.conn, (unsigned long)S.period);
     alsa_out_close();
