@@ -1614,10 +1614,11 @@ each step (`rec_q_keyframe`), decoded on the side (`hal_dec_still`, the
 one decoder the snapshots and the Day summary's pictures share, one at a
 time), a keyframe met twice (a GOP longer than the step) decoded once,
 and a step with nothing recorded a gap. A change across a gap says so:
-it happened somewhere in it. Last, the six surest changes are looked at
-again on every keyframe between the sample before and the one after
-(at most 400 keyframes each), so each is placed to its keyframe, not to
-the step. A keyframe that does not decode is a gap; when more than half
+it happened somewhere in it, and it is left at that. Last, the six surest
+changes are looked at again, in steps thirty times closer while one is
+wider than 2 minutes (a search of weeks steps by up to half an hour),
+then on every keyframe, so each is placed to its keyframe, not to the
+step. A stretch with nothing recorded fails and says so. A keyframe that does not decode is a gap; when more than half
 of the first 16 do not, the search fails with the decoder's reason.
 
 The answer is the changes, surest first: `gone` (unlike the reference

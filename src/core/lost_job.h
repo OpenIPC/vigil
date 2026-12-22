@@ -12,9 +12,9 @@
  * a quarter of a main stream's decoding), else the main stream. Then a
  * keyframe every `step` from `from` to `to`, each fed to the scan (a
  * keyframe seen already, a GOP longer than the step, is not decoded
- * twice; nothing recorded is a gap). Last, every keyframe round each
- * change found, the surest LOST_REFINE_MAX of them, so it is placed to
- * the keyframe, not the step.
+ * twice; nothing recorded is a gap). Last, closer steps and then every
+ * keyframe round each change found, the surest LOST_REFINE_MAX of them,
+ * so it is placed to the keyframe, not the step.
  */
 #ifndef LOST_JOB_H
 #define LOST_JOB_H
@@ -27,7 +27,8 @@
 #define LOST_SUB_MIN_W 40
 #define LOST_SUB_MIN_H 30
 #define LOST_REFINE_MAX 6
-#define LOST_REFINE_KEYS 400            /* keyframes looked at round one change, at most */
+#define LOST_REFINE_KEYS 400            /* keyframes looked at round one change in one pass, at most */
+#define LOST_CLOSE_US (120ull * 1000000ull)     /* wider than this: closer steps before every keyframe */
 #define LOST_STEP_MIN_US (2ull * 1000000ull)
 #define LOST_RANGE_MAX_US (31ull * 86400ull * 1000000ull)
 

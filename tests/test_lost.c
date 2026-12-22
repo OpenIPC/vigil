@@ -352,6 +352,24 @@ static void test_job(void)
               st.cand[0].after_us / 1e6);
     CHECK(st.decoded < 1440 + 2 + LOST_REFINE_KEYS, "keyframes decoded: %d", st.decoded);
 
+    /* steps of half an hour, as in a search of a month: still placed to
+     * the keyframe */
+    lost_req_t wide = r;
+    wide.step_us = 1800ull * 1000000ull;
+    CHECK(lost_job_start(&wide, err, sizeof err) == 0, "steps of half an hour");
+    wait_job(&st);
+    CHECK(st.state == LOST_DONE && st.n_cand == 1 && st.cand[0].after_us - st.cand[0].before_us <= 2 * GOP_US &&
+              st.cand[0].after_us == (600ull * 60 + 38) * 1000000ull,
+          "placed to the keyframe all the same (%d: %.0f..%.0f s)", st.n_cand, st.cand[0].before_us / 1e6,
+          st.cand[0].after_us / 1e6);
+    /* nothing recorded in the stretch: no answer, not "no change" */
+    lost_req_t none = r;
+    none.from_us = DAY_US;
+    none.to_us = DAY_US + 7200ull * 1000000ull;
+    CHECK(lost_job_start(&none, err, sizeof err) == 0, "a stretch without a recording");
+    wait_job(&st);
+    CHECK(st.state == LOST_FAILED && strstr(st.err, "nothing recorded"), "failed: %s", st.err);
+
     /* a small box: the main stream */
     lost_req_t small = r;
     small.box = (lost_box_t){ 0.5f, 0.5f, 0.02f, 0.02f };

@@ -871,6 +871,11 @@ static int frame_ask(int cam, long long t, int max_w, int max_h)
         }
     }
     int id = ++F.want_id;
+    if (!F.thread) {                        /* none to make it: said, not waited for */
+        F.done_id = id;
+        F.done_rc = -1;
+        snprintf(F.done_why, sizeof F.done_why, "out of memory");
+    }
     F.want_cam = cam;
     F.want_t = t;
     F.want_w = max_w;
