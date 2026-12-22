@@ -21,11 +21,13 @@ target_include_directories(test_vc8kd PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/x
 target_link_libraries(test_vc8kd PRIVATE vigil_core)
 add_test(NAME vc8kd COMMAND test_vc8kd)
 # Pictures of the past kept off the screen: the count, and the KMS platforms' mosaic.
-add_executable(test_catch_up test_catch_up.c ${CMAKE_SOURCE_DIR}/src/platform/drm/mosaic.c
-  ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
-target_include_directories(test_catch_up PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/drm ${CMAKE_SOURCE_DIR}/src/platform/pic)
-target_link_libraries(test_catch_up PRIVATE vigil_core)
-add_test(NAME catch_up COMMAND test_catch_up)
+if(NOT WIN32)                       # the mosaic is Linux's KMS
+  add_executable(test_catch_up test_catch_up.c ${CMAKE_SOURCE_DIR}/src/platform/drm/mosaic.c
+    ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
+  target_include_directories(test_catch_up PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/drm ${CMAKE_SOURCE_DIR}/src/platform/pic)
+  target_link_libraries(test_catch_up PRIVATE vigil_core)
+  add_test(NAME catch_up COMMAND test_catch_up)
+endif()
 # The FTP client and the uploads to FTP shares, against a small FTP
 # server of the test's own; the FTP share in the configuration.
 add_executable(test_ftp test_ftp.c)
