@@ -48,6 +48,12 @@ typedef struct {
     int    person;              /* someone in front of the thing */
     int    thing_dx;            /* the thing moved this far right */
     unsigned noise;             /* the sensor's noise, its seed (0: none) */
+    int    cu, cv;              /* the thing's colour (0, 0: the scene's) */
+    int    wu, wv;              /* the white balance drifted by */
+    int    red;                 /* the whole picture red: infrared let in without going to mono */
+    float  lamp;                /* a lamp lit at the right of the thing, how bright */
+    int    plain;               /* on a plain surface */
+    int    white;               /* and that washed out */
 } scene_t;
 
 static uint8_t clamp8(float f) { return f < 0 ? 0 : f > 255 ? 255 : (uint8_t)lrintf(f); }
@@ -57,6 +63,8 @@ static float base_luma(int x, int y, const scene_t *s)
     /* a wall with blocks of texture, a table's edge, the thing */
     float v = 90 + 40.0f * y / H + (float)(hash((uint32_t)(x / 10) * 7919u + (uint32_t)(y / 10)) % 50);
     if (y > 100) v = 150 + (float)(hash((uint32_t)(x / 6) * 31u + (uint32_t)(y / 6) * 17u) % 30);
+    if (s->plain) v = 130;
+    if (s->white) v = 250;
     int tx = x - s->thing_dx;
     if (s->thing && tx >= 150 && tx < 190 && y >= 80 && y < 110) v = ((tx / 5 + y / 5) & 1) ? 40 : 210;
     if (s->person && x >= 140 && x < 200 && y >= 40 && y < 180) v = 70 + (float)((x * 3 + y) % 23);
@@ -71,12 +79,17 @@ static void render(const scene_t *s, pic_t *p)
             if (s->night) v = 0.45f * v + 60;               /* IR: flatter, lit by the camera */
             float shade = 1 - s->shade * (1 - (float)x / W);
             v = v * s->gain * shade + s->offset;
+            if (s->lamp > 0) v += s->lamp * expf(-((float)((x - 205) * (x - 205) + (y - 85) * (y - 85))) / 900.0f);
             if (s->noise) v += (float)(hash((uint32_t)(y * W + x) ^ s->noise) % 9) - 4;
             p->y[y * W + x] = clamp8(v);
         }
     for (int i = 0; i < (W / 2) * (H / 2); ++i) {
-        p->u[i] = s->night ? 128 : (uint8_t)(110 + i % 7);
-        p->v[i] = s->night ? 128 : (uint8_t)(140 + i % 5);
+        int x = i % (W / 2) * 2 - s->dx - s->thing_dx, y = i / (W / 2) * 2 - s->dy;
+        int thing = s->thing && x >= 150 && x < 190 && y >= 80 && y < 110;
+        int u = 122 + i % 7 + s->wu + (thing ? s->cu : 0) + (s->red ? -25 : 0);
+        int v = 130 + i % 5 + s->wv + (thing ? s->cv : 0) + (s->red ? 70 : 0);
+        p->u[i] = s->night ? 128 : clamp8((float)u);
+        p->v[i] = s->night ? 128 : clamp8((float)v);
     }
 }
 
@@ -141,12 +154,72 @@ static void test_compare(void)
     CHECK(lost_structure(&ref, n) > 0.6f, "the thing's shape at night: %.3f", lost_structure(&ref, n));
 }
 
+/* Colour, where there is some; and light that falls on one side only. */
+static void test_colour(void)
+{
+    scene_t s = day();
+    s.cu = -20;
+    s.cv = 45;                                  /* a red thing */
+    lost_sample_t ref = *sample(&s);
+    CHECK(!ref.mono && !ref.tint && ref.colour, "a red thing in a picture of ordinary colours");
+    s.noise = 9;
+    CHECK(score_of(&ref, &s) < 0.05f, "the same red thing: %.3f", score_of(&ref, &s));
+    s.wu = 9;
+    s.wv = -7;
+    s.gain = 0.6f;
+    CHECK(score_of(&ref, &s) < 0.08f, "the white balance drifted, dimmer: %.3f", score_of(&ref, &s));
+    scene_t o = day();
+    CHECK(score_of(&ref, &o) > 0.25f, "a grey one of the same shape in its place: %.3f", score_of(&ref, &o));
+    o.cu = 45;
+    o.cv = -20;
+    CHECK(score_of(&ref, &o) > 0.4f, "a blue one: %.3f", score_of(&ref, &o));
+    /* a grey thing: its colour says nothing either way */
+    s = day();
+    ref = *sample(&s);
+    s.wu = 12;
+    s.wv = 10;
+    CHECK(score_of(&ref, &s) < 0.08f, "a grey thing, the white balance drifted: %.3f", score_of(&ref, &s));
+    lost_cmp_t c;
+    lost_compare(&ref, sample(&s), &c);
+    CHECK(c.colour == LOST_NO_COLOUR, "not judged by its colour (%.2f)", c.colour);
+    s.thing = 0;
+    CHECK(score_of(&ref, &s) > 0.3f, "a grey thing taken: %.3f", score_of(&ref, &s));
+    /* a red picture is a mode of its own */
+    s = day();
+    s.red = 1;
+    CHECK(sample(&s)->tint && !sample(&s)->mono, "a picture red all over");
+
+    /* the evening: a fifth of the contrast left, noise over it */
+    s = day();
+    ref = *sample(&s);
+    s.gain = 0.2f;
+    s.offset = 8;
+    s.noise = 11;
+    CHECK(score_of(&ref, &s) < 0.12f, "nearly dark: still there: %.3f", score_of(&ref, &s));
+    s.thing = 0;
+    CHECK(score_of(&ref, &s) > 0.23f, "nearly dark, taken: %.3f", score_of(&ref, &s));
+    /* a lamp lit beside it */
+    s = day();
+    s.lamp = 160;
+    CHECK(score_of(&ref, &s) < 0.12f, "a lamp lit beside it: %.3f", score_of(&ref, &s));
+    /* on a plain desk: nothing in the ring but noise */
+    s = day();
+    s.plain = 1;
+    ref = *sample(&s);
+    s.noise = 13;
+    CHECK(score_of(&ref, &s) < 0.05f, "on a plain desk: %.3f", score_of(&ref, &s));
+    s.thing = 0;
+    CHECK(score_of(&ref, &s) > 0.25f, "taken from a plain desk: %.3f", score_of(&ref, &s));
+    s.white = 1;
+    CHECK(score_of(&ref, &s) > 0.25f, "taken, the desk washed out to white: %.3f", score_of(&ref, &s));
+}
+
 /* A day of samples a minute apart: `ev(minute, scene)` changes the scene. */
 typedef void (*ev_fn)(int minute, scene_t *s);
 
-static int run_day(ev_fn ev, int minutes, int gap_from, int gap_to, lost_cand_t *out, int max, int *switches)
+static int run_day_ref(const scene_t *at0, ev_fn ev, int minutes, int gap_from, int gap_to, lost_cand_t *out, int max, int *switches)
 {
-    scene_t s = day();
+    scene_t s = *at0;
     lost_sample_t ref = *sample(&s);
     lost_scan_t *sc = lost_scan_new(&ref, NULL);
     for (int m = 0; m < minutes; ++m) {
@@ -167,6 +240,12 @@ static int run_day(ev_fn ev, int minutes, int gap_from, int gap_to, lost_cand_t 
     return n;
 }
 
+static int run_day(ev_fn ev, int minutes, int gap_from, int gap_to, lost_cand_t *out, int max, int *switches)
+{
+    scene_t s = day();
+    return run_day_ref(&s, ev, minutes, gap_from, gap_to, out, max, switches);
+}
+
 static void ev_none(int m, scene_t *s) { (void)m; (void)s; }
 static void ev_taken(int m, scene_t *s) { if (m >= 600) s->thing = 0; }
 static void ev_people(int m, scene_t *s) { if (m % 97 == 5 || m % 211 == 30) s->person = 1; }
@@ -184,6 +263,21 @@ static void ev_taken_at_switch(int m, scene_t *s)
 }
 /* dragged out of the box a pixel a minute: no two samples far apart */
 static void ev_slide(int m, scene_t *s) { if (m >= 600) s->thing_dx = m - 600 < 80 ? m - 600 : 80; }
+/* every evening red for hours, the lamps on, as a camera with its
+ * infrared filter open; taken in the red */
+static void ev_red(int m, scene_t *s) { s->red = m < 360 || m >= 1000; }
+static void ev_red_taken(int m, scene_t *s)
+{
+    ev_red(m, s);
+    if (m >= 1200) s->thing = 0;
+}
+static void ev_swapped(int m, scene_t *s)       /* a red thing, from 10:00 a grey one like it */
+{
+    if (m < 600) {
+        s->cu = -20;
+        s->cv = 45;
+    }
+}
 static void ev_shaky(int m, scene_t *s)
 {
     s->dx = (int)(hash((uint32_t)m) % 5) - 2;
@@ -235,6 +329,19 @@ static void test_scan(void)
     n = run_day(ev_taken_at_switch, 1440, -1, -1, c, LOST_CAND_MAX, NULL);
     CHECK(n >= 1 && c[0].kind == LOST_MODE && c[0].after_us == 1200 * 60000000ull,
           "taken at the switch: a change across it (%d, %d)", n, n ? c[0].kind : 0);
+    /* red at night: a mode of its own, with its own reference */
+    n = run_day(ev_red, 1440, -1, -1, c, LOST_CAND_MAX, &sw);
+    CHECK(n == 0 && sw == 2, "red at night, the thing there: no change (%d, %d switches)", n, sw);
+    n = run_day(ev_red_taken, 1440, -1, -1, c, LOST_CAND_MAX, NULL);
+    CHECK(n == 1 && c[0].kind == LOST_GONE && !c[0].mono && c[0].after_us == 1200 * 60000000ull,
+          "taken in the red: gone at 20:00 (%d)", n);
+    /* another one of another colour in its place */
+    scene_t red = day();
+    red.cu = -20;
+    red.cv = 45;
+    n = run_day_ref(&red, ev_swapped, 1440, -1, -1, c, LOST_CAND_MAX, NULL);
+    CHECK(n == 1 && c[0].kind == LOST_GONE && c[0].after_us == 600 * 60000000ull,
+          "a grey one put in its place at 10:00: gone (%d)", n);
 }
 
 static void test_edges(void)
@@ -410,6 +517,7 @@ static void test_job(void)
 int main(void)
 {
     test_compare();
+    test_colour();
     test_scan();
     test_edges();
     test_job();

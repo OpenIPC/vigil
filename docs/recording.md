@@ -1585,26 +1585,38 @@ neural engine is needed.
 
 **What is compared.** The box and a ring round it (the box grown by a
 quarter of its size each side) are read from a decoded keyframe as 48 x
-48 cells of mean luma, the box the middle 32 x 32 (`src/app/lost_pic.c`;
-pixels stay outside the core), with whether the picture has colour (an
-infrared night picture has none). Two such compare by structure, not
-brightness: the luma's correlation with the mean and contrast taken out,
-and the gradients' correlation, half each. The box is matched up to two
-cells either way, for a camera that shakes. The ring compares the same
-way, unshifted; light that changes (the sun, a lamp, the camera's
-exposure) changes the ring as much as the box, a thing taken changes the
-box alone, so the score is the box's change less 0.8 of the ring's.
+48 cells of mean luma and colour, the box the middle 32 x 32
+(`src/app/lost_pic.c`; pixels stay outside the core).
+
+- *Shape.* Not brightness but detail: each cell, smoothed with its
+  neighbours, less the mean of those within 5 cells, over their spread. A
+  lamp lit on one side, a shadow's edge or the evening's low contrast then
+  change little. Two boxes' likeness is their detail's correlation (0.7)
+  and its gradients' (0.3), matched up to two cells either way, for a
+  camera that shakes.
+- *The ring* compares the same way, unshifted, its detail taken among its
+  own cells only. Light that changes changes the ring as much as the box,
+  a thing taken changes the box alone, so the score is the box's change
+  less 0.7 of the ring's.
+- *Colour*, where the thing has one: how its cells differ from the ring's
+  median colour, so a white balance that drifts takes nothing away. Other
+  colours add to the score, the same ones cut it to 0.3 of itself. A grey
+  thing, or one no more coloured than what is round it, is judged by its
+  shape alone, and a cell washed out to white has no colour to compare.
 
 **What counts as a change.** The samples go in time order; a score above
-0.22 is unlike the reference, below 0.12 like it, between them neither.
+0.25 is unlike the reference, below 0.12 like it, between them neither.
 Two references are kept per colour mode: the picture drawn on, and the
 newest sample like it, so the light drifting through the day never adds
 up to a change. A change counts when it lasts 90 s (at least two
 samples): someone standing in front of the thing for a minute is no
-change. The other colour mode's reference is its first picture while the
-thing was there; day and night pictures are never compared, but when the
-box's gradients across a switch do not match either, the switch is a
-change of its own (`day_night`), for a look.
+change. The colour modes are a picture with colour, one with none
+(infrared), and one all of a colour (a camera that lets infrared in at
+night without going to black and white shows its light as red). Another
+mode's reference is its first picture while the thing was there; pictures
+of two modes are never compared, but when the box's gradients across a
+switch do not match either, the switch is a change of its own
+(`day_night`), for a look.
 
 **The search.** The reference is decoded on the sub-stream where the box
 is at least 40 x 30 of its pixels (a quarter of the main stream's
@@ -1634,13 +1646,32 @@ about 0.11 s in all. A day at a keyframe a minute, 170 s; an hour, 31 s;
 three and a half days at one every 7 minutes, 56 s: each placed a red
 car's leaving to the same two seconds.
 
-**Its limits.** It compares shapes, not colours: on that car park another
-car, parked in the same spot at the same angle, was reported as the first
-one `back`. In the dark, with little contrast, scores fall between like
-and unlike: there it missed that second car leaving at night. The
-thresholds come from that one scene and made-up ones, and no infrared
-camera has been searched yet; `GET /api/v1/record/lost?trace=1` gives
-every step's score.
+**How it does.** The numbers were set on made-up scenes
+(`tests/test_lost.c`) and on three days of two cameras, a picture every 5
+to 17 minutes: the car park, five of its cars searched for from 13
+pictures, and a yard whose lamps turn the picture red, yellow and white at
+night. Things were also taken out of the pictures by hand, by copying the
+ground beside them over them. Before colour and detail were compared, then
+with them:
+
+| | Shape of the luma alone | Detail and colour |
+| --- | --- | --- |
+| Cars coming and going, found | 11 of 22 | 21 of 22 |
+| Things taken out by hand, found within 4 hours | 51 of 102 | 70 of 102 |
+| Changes reported on 8 things that never moved | 6 | 1 |
+| The same, 7 harder places (a house front half floodlit, a tree, a table under a lamp) | 71 | 22 |
+
+The first three rows' scenes set the numbers; the last row's were looked
+at only to choose between settings that did as well on the others.
+
+**Its limits.** Another thing of the same colour and much the same shape in
+the same place counts as the first one `back`: another red car did. A
+thing hidden behind another for longer than 90 s is reported gone, then
+back. A lamp that lights half the box or bleaches it still gives a false
+change now and then. A thing taken when the scene no longer looks as it
+did in the picture drawn on (snow melted since, night after day) is the
+one most often missed: draw it on a picture close to when it went.
+`GET /api/v1/record/lost?trace=1` gives every step's score.
 
 ## Detection boxes and activity grids
 

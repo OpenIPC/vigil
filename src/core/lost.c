@@ -9,22 +9,125 @@
 
 #define IDX(x, y) ((y) * LOST_G + (x))
 
-/* Defaults, from made-up pictures (tests/test_lost.c) and recordings of
- * the boards' cameras: a thing's box taken away scores 0.3 and more, the
- * same scene in other light under 0.1. */
-#define T_HI 0.22f
+/* The numbers below were set on made-up pictures (tests/test_lost.c) and
+ * on three days of two cameras' recordings: a car park's cars coming and
+ * going, and a yard whose lamps turn the picture red and white at night,
+ * with things taken out of it by hand (docs/recording.md, "Lost things"). */
+#define T_HI 0.25f
 #define T_LO 0.12f
 /* The ring's share taken off the box's change: under one, so a thing
  * drawn tightly (part of it in the ring) still counts. */
-#define RING_K 0.8f
+#define RING_K 0.7f
 /* The boxes' structure across a day/night switch: below this, a change. */
 #define MODE_STRUCT 0.35f
-/* A box with this little contrast (luma's standard deviation, of 255) is
- * flat: its correlation means nothing. */
-#define FLAT_SD 2.0f
+/* Shapes are compared by their detail: a cell's luma less the mean of
+ * those within DETAIL_R of it, over their spread. A lamp lit beside the
+ * box, a shadow's edge or the evening's low contrast then change little;
+ * DETAIL_C keeps the noise of a plain surface from being blown up to
+ * detail. DETAIL_GAIN only spreads it over a byte. */
+#define DETAIL_R 5
+#define DETAIL_C 12.0f
+#define DETAIL_GAIN 40.0f
+/* The gradients' share in the shapes' likeness, the detail's the rest. */
+#define GRAD_W 0.3
+/* A box whose detail spreads less than this is flat: its correlation
+ * means nothing. */
+#define FLAT_SD 3.0f
+/* Luma from here up is washed out (a limited-range picture's white):
+ * the cell has no colour of its own left. */
+#define WHITE_L 235
+/* Colour. A thing's colours are how its cells differ from the ring's
+ * median colour, so that a white balance that drifts takes nothing away.
+ * They count in full from COL_FULL (rms) and not at all below COL_NONE,
+ * and only where they stand out from the ring's own by COL_OUT: beside a
+ * lamp everything has a colour, and another one an hour later. */
+#define COL_NONE 8.0f
+#define COL_FULL 14.0f
+#define COL_OUT 1.2f
+/* Likeness COL_OTHER and under: other colours, up to COL_K a unit added
+ * to the change; COL_SAME and over: the same thing in other light, the
+ * change cut to COL_SAME_K of it. COL_NOISE (a cell's squares) keeps two
+ * greys from being told apart by their noise. */
+#define COL_OTHER 0.6f
+#define COL_K 0.9f
+#define COL_SAME 0.85f
+#define COL_SAME_K 0.3f
+#define COL_NOISE 36.0
+
+static int in_box(int x, int y)
+{
+    return x >= LOST_OFF && x < LOST_OFF + LOST_IN && y >= LOST_OFF && y < LOST_OFF + LOST_IN;
+}
+
+/* The mean of each cell and its neighbours: a sensor's noise at night is
+ * as strong as a dark thing's shape, but not the same from cell to cell. */
+static void smooth(const lost_sample_t *s, uint8_t out[LOST_G * LOST_G])
+{
+    for (int y = 0; y < LOST_G; ++y)
+        for (int x = 0; x < LOST_G; ++x) {
+            int sum = 0, n = 0;
+            for (int j = y ? y - 1 : 0; j <= y + 1 && j < LOST_G; ++j)
+                for (int i = x ? x - 1 : 0; i <= x + 1 && i < LOST_G; ++i)
+                    if (s->in[IDX(i, j)] && (in_box(x, y) || !in_box(i, j))) {
+                        sum += s->l[IDX(i, j)];
+                        ++n;
+                    }
+            out[IDX(x, y)] = (uint8_t)(n ? (sum + n / 2) / n : 0);
+        }
+}
+
+/* Sums over every rectangle from the corner: a rectangle's mean and
+ * spread in the same few steps whatever its size. */
+enum { SUM_N = LOST_G + 1 };
+typedef struct {
+    uint32_t n[SUM_N * SUM_N], v[SUM_N * SUM_N], vv[SUM_N * SUM_N];
+} sums_t;
+
+static void sums_of(const lost_sample_t *s, const uint8_t m[LOST_G * LOST_G], int box, sums_t *t)
+{
+    memset(t, 0, sizeof *t);
+    for (int y = 0; y < LOST_G; ++y)
+        for (int x = 0; x < LOST_G; ++x) {
+            int k = (y + 1) * SUM_N + x + 1, i = IDX(x, y);
+            uint32_t on = s->in[i] && (box || !in_box(x, y)), v = on ? m[i] : 0;
+            t->n[k] = on + t->n[k - 1] + t->n[k - SUM_N] - t->n[k - SUM_N - 1];
+            t->v[k] = v + t->v[k - 1] + t->v[k - SUM_N] - t->v[k - SUM_N - 1];
+            t->vv[k] = v * v + t->vv[k - 1] + t->vv[k - SUM_N] - t->vv[k - SUM_N - 1];
+        }
+}
+
+/* The cells' luma made their detail (DETAIL_*). The ring's is taken among
+ * the ring's own cells: a thing's edge would else be detail there too,
+ * and gone with it, as if the light had changed. */
+static void detail(lost_sample_t *s)
+{
+    uint8_t m[LOST_G * LOST_G];
+    sums_t all, ring;
+    smooth(s, m);
+    sums_of(s, m, 1, &all);
+    sums_of(s, m, 0, &ring);
+    for (int y = 0; y < LOST_G; ++y)
+        for (int x = 0; x < LOST_G; ++x) {
+            int i = IDX(x, y);
+            if (!s->in[i]) continue;
+            const sums_t *t = in_box(x, y) ? &all : &ring;
+            int x0 = x < DETAIL_R ? 0 : x - DETAIL_R, y0 = y < DETAIL_R ? 0 : y - DETAIL_R;
+            int x1 = x + DETAIL_R >= LOST_G ? LOST_G : x + DETAIL_R + 1;
+            int y1 = y + DETAIL_R >= LOST_G ? LOST_G : y + DETAIL_R + 1;
+            int a = y0 * SUM_N + x0, b = y0 * SUM_N + x1, c = y1 * SUM_N + x0, d = y1 * SUM_N + x1;
+            float n = (float)(t->n[d] - t->n[b] - t->n[c] + t->n[a]);      /* the cell itself at least */
+            float mean = (float)(t->v[d] - t->v[b] - t->v[c] + t->v[a]) / n;
+            float var = (float)(t->vv[d] - t->vv[b] - t->vv[c] + t->vv[a]) / n - mean * mean;
+            float v = 128 + DETAIL_GAIN * (m[i] - mean) / (sqrtf(var > 0 ? var : 0) + DETAIL_C);
+            s->l[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+}
 
 void lost_sample_finish(lost_sample_t *s)
 {
+    for (int i = 0; i < LOST_G * LOST_G; ++i)
+        if (s->in[i] && s->l[i] >= WHITE_L) s->in[i] = LOST_CELL_WHITE;
+    detail(s);
     for (int y = 0; y < LOST_G; ++y)
         for (int x = 0; x < LOST_G; ++x) {
             int i = IDX(x, y);
@@ -38,8 +141,8 @@ void lost_sample_finish(lost_sample_t *s)
 
 /* Likeness of a's cells [x0, x1) x [y0, y1) and b's shifted by (dx, dy),
  * as a dissimilarity 0..1, or -1 with too few cells inside the picture to
- * tell. The mean of the luma's ZNCC and the gradients' correlation, each
- * -1..1. */
+ * tell: the detail's ZNCC and the gradients' correlation, each -1..1,
+ * weighted. */
 static float dissim(const lost_sample_t *a, const lost_sample_t *b, int dx, int dy, int x0, int y0, int x1, int y1)
 {
     double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, g_ab = 0, g_aa = 0, g_bb = 0;
@@ -77,7 +180,7 @@ static float dissim(const lost_sample_t *a, const lost_sample_t *b, int dx, int 
     if (g_aa < gfloor && g_bb < gfloor) gc = 1;
     else if (g_aa < gfloor || g_bb < gfloor) gc = 0;
     else gc = g_ab / sqrt(g_aa * g_bb);
-    double sim = 0.5 * zncc + 0.5 * gc;
+    double sim = (1 - GRAD_W) * zncc + GRAD_W * gc;
     float d = (float)((1 - sim) / 2);
     return d < 0 ? 0 : d > 1 ? 1 : d;
 }
@@ -107,6 +210,70 @@ static float ring_change(const lost_sample_t *ref, const lost_sample_t *s)
     return d[(n - 1) / 2];                      /* the lower median */
 }
 
+/* The histogram's median, a bin's index less 128. */
+static int hist_median(const int h[256], int n)
+{
+    int k = 0;
+    for (int a = h[0]; a * 2 < n && k < 255; a += h[k]) ++k;
+    return k - 128;
+}
+
+/* The ring's median colour, what the light and the white balance give
+ * everything; returns how far its cells are from it (rms). A white cell
+ * shows none. */
+static float ring_colour(const lost_sample_t *s, int *mu, int *mv)
+{
+    int hu[256] = { 0 }, hv[256] = { 0 }, n = 0;
+    for (int y = 0; y < LOST_G; ++y)
+        for (int x = 0; x < LOST_G; ++x) {
+            int i = IDX(x, y);
+            if (s->in[i] != LOST_CELL_IN || in_box(x, y)) continue;
+            ++hu[s->u[i] + 128];
+            ++hv[s->v[i] + 128];
+            ++n;
+        }
+    *mu = *mv = 0;
+    if (n < 64) return 0;                       /* no ring to go by: the colours as they are */
+    *mu = hist_median(hu, n);
+    *mv = hist_median(hv, n);
+    double e = 0;
+    for (int k = 0; k < 256; ++k) {
+        double du = k - 128 - *mu, dv = k - 128 - *mv;
+        e += hu[k] * du * du + hv[k] * dv * dv;
+    }
+    return (float)sqrt(e / n);
+}
+
+/* The boxes' colours' likeness, s's shifted by (dx, dy), and how much the
+ * reference's count (*weight, 0..1); LOST_NO_COLOUR: not to be judged by. */
+static float colour_like(const lost_sample_t *ref, const lost_sample_t *s, int dx, int dy, float *weight)
+{
+    *weight = 0;
+    if (!ref->colour || !s->colour || ref->mono || s->mono || ref->tint || s->tint) return LOST_NO_COLOUR;
+    int au, av, bu, bv, n = 0;
+    float around = ring_colour(ref, &au, &av);
+    ring_colour(s, &bu, &bv);
+    double aa = 0, bb = 0, ab = 0;
+    for (int y = LOST_OFF; y < LOST_OFF + LOST_IN; ++y)
+        for (int x = LOST_OFF; x < LOST_OFF + LOST_IN; ++x) {
+            int i = IDX(x, y), j = IDX(x + dx, y + dy);
+            if (ref->in[i] != LOST_CELL_IN || s->in[j] != LOST_CELL_IN) continue;
+            double ua = ref->u[i] - au, va = ref->v[i] - av, ub = s->u[j] - bu, vb = s->v[j] - bv;
+            aa += ua * ua + va * va;
+            bb += ub * ub + vb * vb;
+            ab += ua * ub + va * vb;
+            ++n;
+        }
+    if (n < LOST_IN * LOST_IN / 2) return LOST_NO_COLOUR;
+    aa /= n;
+    bb /= n;
+    ab /= n;
+    float strong = (float)sqrt(aa);
+    if (strong <= COL_NONE || strong < COL_OUT * around) return LOST_NO_COLOUR;
+    *weight = strong >= COL_FULL ? 1 : (strong - COL_NONE) / (COL_FULL - COL_NONE);
+    return (float)((ab + COL_NOISE) / sqrt((aa + COL_NOISE) * (bb + COL_NOISE)));
+}
+
 void lost_compare(const lost_sample_t *ref, const lost_sample_t *s, lost_cmp_t *out)
 {
     float best = 2;
@@ -124,8 +291,12 @@ void lost_compare(const lost_sample_t *ref, const lost_sample_t *s, lost_cmp_t *
         }
     out->box = best;
     out->ring = ring_change(ref, s);
-    float sc = out->box - RING_K * out->ring;
-    out->score = sc < 0 ? 0 : sc;
+    float sc = out->box - RING_K * out->ring, w;
+    if (sc < 0) sc = 0;
+    out->colour = colour_like(ref, s, bdx, bdy, &w);
+    if (w > 0 && out->colour < COL_OTHER) sc += w * COL_K * (COL_OTHER - out->colour);
+    else if (w >= 1 && out->colour >= COL_SAME) sc *= COL_SAME_K;
+    out->score = sc > 1 ? 1 : sc;
     out->dx = bdx;
     out->dy = bdy;
 }
@@ -150,6 +321,9 @@ float lost_structure(const lost_sample_t *a, const lost_sample_t *b)
 
 enum { C_LIKE, C_UNLIKE, C_UNSURE };
 enum { S_UNKNOWN = -1 };
+/* The colour modes, each with a reference of its own: their pictures are
+ * lit differently, and are not compared. */
+enum { M_COLOUR, M_MONO, M_TINT, N_MODES };
 
 typedef struct {
     lost_cand_t   c;
@@ -158,10 +332,10 @@ typedef struct {
 
 struct lost_scan {
     lost_opts_t   o;
-    lost_sample_t ref[2];               /* per colour mode: colour, night */
-    int           have_ref[2];
-    lost_sample_t last_like[2];         /* the newest sample like the reference */
-    int           have_last[2];
+    lost_sample_t ref[N_MODES];         /* per colour mode */
+    int           have_ref[N_MODES];
+    lost_sample_t last_like[N_MODES];         /* the newest sample like the reference */
+    int           have_last[N_MODES];
     int           state;                /* S_UNKNOWN, C_LIKE, C_UNLIKE: the change that lasted */
     uint64_t      stable_t;             /* the newest sample of that state */
     int           run_cls;              /* the run against it: C_LIKE / C_UNLIKE, or S_UNKNOWN */
@@ -170,14 +344,16 @@ struct lost_scan {
     int           run_n, run_gap;
     double        run_sum;
     int           gap;                  /* nothing recorded since the last sample */
-    int           last_mono;            /* the mode in force; -1: no sample yet */
-    int           mono_seen;            /* samples in a row of the other mode */
-    uint64_t      mono_t0;              /* the first of them */
+    int           mode;                 /* the mode in force; -1: no sample yet */
+    int           other_seen;           /* samples in a row of the other mode */
+    uint64_t      other_t0;             /* the first of them */
     uint64_t      last_t;
     int           samples, gaps, switches;
     cand_t        cand[LOST_CAND_MAX];
     int           n_cand;
 };
+
+static int mode_of(const lost_sample_t *s) { return s->mono ? M_MONO : s->tint ? M_TINT : M_COLOUR; }
 
 lost_scan_t *lost_scan_new(const lost_sample_t *ref, const lost_opts_t *o)
 {
@@ -188,13 +364,13 @@ lost_scan_t *lost_scan_new(const lost_sample_t *ref, const lost_opts_t *o)
     s->o.t_lo = o && o->t_lo > 0 ? o->t_lo : T_LO;
     if (s->o.t_lo > s->o.t_hi) s->o.t_lo = s->o.t_hi;
     s->o.persist_us = o && o->persist_us ? o->persist_us : LOST_PERSIST_US;
-    int m = ref->mono ? 1 : 0;
+    int m = mode_of(ref);
     s->ref[m] = *ref;
     s->have_ref[m] = 1;
     int st = o ? o->start : LOST_START_UNKNOWN;
     s->state = st == LOST_START_LIKE ? C_LIKE : st == LOST_START_UNLIKE ? C_UNLIKE : S_UNKNOWN;
     s->run_cls = S_UNKNOWN;
-    s->last_mono = -1;
+    s->mode = -1;
     return s;
 }
 
@@ -227,35 +403,36 @@ int lost_scan_feed(lost_scan_t *s, uint64_t t_us, const lost_sample_t *smp, floa
         return LOST_CLS_GAP;
     }
     ++s->samples;
-    int m = smp->mono ? 1 : 0;
+    int m = mode_of(smp);
     int gap = s->gap;
     s->gap = 0;
     /* a switch is two pictures of the other mode in a row: one odd
      * picture (a car's lights, a flash) is skipped, not a switch */
     uint64_t switch_t = t_us;
-    if (s->last_mono >= 0 && s->last_mono != m) {
-        if (++s->mono_seen == 1) s->mono_t0 = t_us;
-        if (s->mono_seen < 2) return LOST_CLS_SKIP;
-        switch_t = s->mono_t0;
+    if (s->mode >= 0 && s->mode != m) {
+        if (++s->other_seen == 1) s->other_t0 = t_us;
+        if (s->other_seen < 2) return LOST_CLS_SKIP;
+        switch_t = s->other_t0;
     }
-    s->mono_seen = 0;
-    if (s->last_mono >= 0 && s->last_mono != m) {
+    s->other_seen = 0;
+    if (s->mode >= 0 && s->mode != m) {
         ++s->switches;
+        int was = s->mode;
         /* A mode with no reference yet takes its first picture while the
          * thing is there; the two modes' pictures are not compared, but
          * when the box's shape is not the other's either, that is said. */
-        if (!s->have_ref[m] && s->state == C_LIKE && s->have_ref[!m]) {
+        if (!s->have_ref[m] && s->state == C_LIKE && s->have_ref[was]) {
             s->ref[m] = *smp;
             s->have_ref[m] = 1;
-            float st = lost_structure(s->have_last[!m] ? &s->last_like[!m] : &s->ref[!m], smp);
+            float st = lost_structure(s->have_last[was] ? &s->last_like[was] : &s->ref[was], smp);
             if (st < MODE_STRUCT)
-                add_cand(s, LOST_MODE, s->last_t, switch_t, (MODE_STRUCT - st) / (MODE_STRUCT + 1) * 0.5f, gap, m,
-                         &s->ref[!m]);
+                add_cand(s, LOST_MODE, s->last_t, switch_t, (MODE_STRUCT - st) / (MODE_STRUCT + 1) * 0.5f, gap,
+                         m == M_MONO, &s->ref[was]);
         }
         /* a run across a switch is not one change */
         s->run_cls = S_UNKNOWN;
     }
-    s->last_mono = m;
+    s->mode = m;
     s->last_t = t_us;
     if (!s->have_ref[m]) return LOST_CLS_SKIP;  /* gone in the other mode: wait for it again */
 
@@ -302,8 +479,8 @@ int lost_scan_feed(lost_scan_t *s, uint64_t t_us, const lost_sample_t *smp, floa
             /* a thing back: as sure as the gone one was unlike */
             float sure = cls == C_UNLIKE ? mean : s->o.t_hi - mean + s->o.t_lo;
             if (sure > 1) sure = 1;
-            add_cand(s, cls == C_UNLIKE ? LOST_GONE : LOST_BACK, s->run_before, s->run_t0, sure, s->run_gap, m,
-                     &s->ref[m]);
+            add_cand(s, cls == C_UNLIKE ? LOST_GONE : LOST_BACK, s->run_before, s->run_t0, sure, s->run_gap,
+                     m == M_MONO, &s->ref[m]);
         }
         s->state = cls;
         s->stable_t = t_us;

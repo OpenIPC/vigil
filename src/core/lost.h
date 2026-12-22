@@ -41,32 +41,46 @@
 #define LOST_PERSIST_US (90ull * 1000000ull)   /* a change lasts this long to count */
 #define LOST_CAND_MAX 32
 
+/* A cell: outside the picture, in it, in it but washed out to white
+ * (its shape is what is left there, its colour is gone). */
+enum { LOST_CELL_OUT, LOST_CELL_IN, LOST_CELL_WHITE };
+
 /* The box, fractions of the picture (0..1). */
 typedef struct {
     float x, y, w, h;
 } lost_box_t;
 
 typedef struct {
-    uint8_t l[LOST_G * LOST_G];         /* mean luma a cell */
+    uint8_t l[LOST_G * LOST_G];         /* mean luma a cell; once finished, its detail: how far
+                                         * it is from the cells round it, 128 the same */
+    int8_t  u[LOST_G * LOST_G], v[LOST_G * LOST_G];     /* its colour, 0, 0: grey */
     int16_t gx[LOST_G * LOST_G], gy[LOST_G * LOST_G];
-    uint8_t in[LOST_G * LOST_G];        /* the cell is inside the picture */
+    uint8_t in[LOST_G * LOST_G];        /* LOST_CELL_* */
     uint8_t mono;                       /* no colour: a night picture */
+    uint8_t tint;                       /* the whole picture in one strong colour (infrared on
+                                         * a sensor that shows it red) */
+    uint8_t colour;                     /* u, v are filled */
     uint8_t valid;
 } lost_sample_t;
 
-/* A sample's gradients, once its cells (l, in) and mono are filled: the
- * picture is read outside the core (src/app/lost_pic.c, which pixels
- * never leave). Marks it valid. */
+/* A sample's detail and gradients, once its cells (l, u, v, in) and what
+ * is known of the picture's colour are filled: the picture is read
+ * outside the core (src/app/lost_pic.c, which pixels never leave). Once
+ * a sample: `l` is changed. Marks it valid. */
 void lost_sample_finish(lost_sample_t *s);
 
+#define LOST_NO_COLOUR (-2.0f)
 typedef struct {
     float box, ring;                    /* dissimilarity 0 (same) .. 1 */
-    float score;                        /* the box's change less the ring's share, 0..1 */
+    float colour;                       /* the box's colours' likeness, -1..1; LOST_NO_COLOUR:
+                                         * not to be judged by */
+    float score;                        /* the box's change less the ring's share, 0..1; more
+                                         * for other colours, less for the same */
     int   dx, dy;                       /* the shift that matched best */
 } lost_cmp_t;
 void lost_compare(const lost_sample_t *ref, const lost_sample_t *s, lost_cmp_t *out);
 /* The gradients' likeness of the two boxes alone, -1..1: what a picture
- * of the other colour mode still shares. */
+ * of another colour mode still shares. */
 float lost_structure(const lost_sample_t *a, const lost_sample_t *b);
 
 enum {
