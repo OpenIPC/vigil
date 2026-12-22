@@ -37,6 +37,7 @@
 #include "mp4.h"
 #include "rec_place.h"
 #include "rec_pool.h"
+#include "ai_img.h"
 #include "sps.h"
 #include "vg_io.h"
 #include "audio_fmt.h"
@@ -1324,11 +1325,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         if (!fresh && cfg->images_pct && files >= id.want && statvfs(p->dir, &fs) == 0) {
             uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize, avail = (uint64_t)fs.f_bavail * fs.f_frsize;
             uint64_t res = rec_pool_reserve(total) + others_of(p, total);
-            if (avail < res)
+            uint64_t room = ai_img_room(total, (uint64_t)fs.f_bfree * fs.f_frsize, avail);
+            if (avail < res && room < total / 100 * cfg->images_pct)
                 rec_note("%s: the pool keeps its %u chunks; the event images' share (%u %%) has what is free "
                          "beside them, %llu MiB", p->dir, files, cfg->images_pct,
-                         (unsigned long long)((avail + total / 100 * cfg->images_pct > res
-                                               ? avail + total / 100 * cfg->images_pct - res : 0) >> 20));
+                         (unsigned long long)(room >> 20));
         }
         if (want < 2 && files < 2) {
             errno = ENOSPC;

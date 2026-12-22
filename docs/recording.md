@@ -1491,9 +1491,11 @@ vigil-images/
     index               a line per detection, appended
     pics                the day's pictures, appended: each detection's
                         whole frame, as the camera sent it, then its target
+    pics.1, pics.2 ...  the next ones: a pack is a sixteenth of the room,
+                        1 to 64 MiB
 ```
 
-A day's pictures are one file, not a file each: a plate camera's
+A day's pictures are a few files, not a file each: a plate camera's
 17,000 pictures a day would take as many inodes (a disk made with an
 inode per 4 MiB ran out in a week) and, on exFAT, a cluster each. Days
 written before the pack (`000012-f.jpg`, `000012-t.jpg`, a file each)
@@ -1504,8 +1506,9 @@ ms), camera, kind (`plate`, `human`, `face`, `vehicle`), the pictures kept
 (1 the frame, 2 the target), each picture's bytes, width and height, the
 target's box in the frame (x y w h), confidence, plate colour, the
 camera's object id, the plate, the camera's word for the detection, the
-unconfirmed mark, the frame's offset in the day's pack (the target right
-after it; -1 or none: a file each). A
+unconfirmed mark, the frame's offset in its pack plus the pack's number
+<< 40 (the target right after it; -1 or none: a file each). A pack's
+number is not used again that day. A
 detection's id is its day and seq (`20261129000012`): the API and the
 screen go from an id to its day's index and its files without listing a
 directory. A line torn by a power cut (no newline) is not read, and the
@@ -1520,18 +1523,22 @@ logs' and the snapshots' room (`rec_pool_cfg_t.images_pct`, `others_of`);
 every recording target keeps it, since the images move to the next one
 when the first goes. A pool made before the share is **not** made
 smaller (its chunks are not shrunk or dropped): the share is then what is
-free beside it, at most `images_pct`, never past the pool's reserve. The
+free beside it, at most `images_pct`, never past the pool's reserve (2 %
+of the disk; 1 % where the filesystem itself holds back 2 % or more, as
+ext4 does for root: the disk is then far from full anyway). The
 pool's mount says so (`the pool keeps its N chunks; the event images'
 share (1 %) has what is free beside them, M MiB`), and so does the
 status (`images.why`, the Storage page). When a detection's pictures
-would pass that limit, the oldest day goes whole, its files and its
-directory (a ring by day), never the day being written; one that does not
-fit beside today's alone is not kept (`dropped`). The same for the
+would pass that limit, the oldest pack goes, whichever day's: today's
+too when a busy day fills the room alone, so the newest pictures are
+always kept. A day goes, with its directory, when its last pack does;
+until then its lines stay, without pictures. Only a detection larger than
+all of the room is not kept (`dropped`). For the
 disk's files (inodes): the pictures are small, tens of KiB, so a disk
 with few inodes runs out of files before bytes (one made with an inode
 per 4 MiB had 119264 on 500 GB, a week of a plate camera's pictures).
 While fewer than 2 % of the disk's files (256 at least) would be left
-for the rest, the oldest day goes; a filesystem that does not count
+for the rest, the oldest day goes, never the day being written; a filesystem that does not count
 files is not limited so.
 
 **Restarts.** The days file holds each day's bytes and count; at start
@@ -1567,8 +1574,8 @@ the images share would change all of that for no gain in room; the two
 sit side by side on the disk, each with its own limit.
 
 **Tests.** `test_rec` (`test_images_store`: the index, the ids, a torn
-line, a restart with and without the days file, the ring by day and a day
-that does not fit; `test_pool_images_share`: a new pool leaving the
+line, a restart with and without the days file, the oldest day going;
+`test_images_ring`: a day larger than the room keeps its newest pictures; `test_pool_images_share`: a new pool leaving the
 share, an older one not made smaller; the AI searches tying plates and
 events to their pictures); `test_core` (the push records and their
 pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and

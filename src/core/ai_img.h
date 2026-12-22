@@ -16,7 +16,9 @@
  *     2026/11/29/
  *       index               a line per detection, appended (below)
  *       pics                the day's pictures, appended: each detection's
- *                           frame, then its target, where its line says
+ *                           frame, then its target, where its line says;
+ *       pics.1, pics.2 ...  the next packs, each a sixteenth of the room
+ *                           (1 to 64 MiB)
  *       000012-f.jpg        (days written before the pack: detection 12's
  *       000012-t.jpg         frame and target, a file each)
  *
@@ -25,11 +27,11 @@
  * target's bytes, width and height (each), the box (x y w h, in the
  * frame's pixels), confidence, plate colour, object id, plate, the
  * camera's word for it, the unconfirmed mark, the frame's offset in the
- * pack (-1 or none: a file each). A torn last line (a power cut) has no
+ * pack plus the pack's number << 40 (-1 or none: a file each). A torn last line (a power cut) has no
  * newline and is not read; the pictures are written before their line,
  * so a cut leaves at most bytes in the pack no line points to. A file a
  * picture would cost thousands of inodes a day (a plate camera's 17,000)
- * and on exFAT a cluster each; a pack is two files a day. A detection's id is its day and seq,
+ * and on exFAT a cluster each; packs are a few files a day. A detection's id is its day and seq,
  * YYYYMMDD * 1000000 + seq, so it leads to its file without listing a
  * directory.
  *
@@ -37,7 +39,9 @@
  * which a pool made or grown on that disk leaves free (rec_pool.h's
  * images_pct). An older pool is not made smaller: the share is what is
  * free beside it, and the status says so. When the pictures would take
- * more, the oldest day goes, whole (a ring by day).
+ * more, the oldest pack goes, whichever day's, today's too; a day with
+ * its last one. The lines of a pack gone stay with their day, without
+ * pictures.
  *
  * The camera's connection hands a detection to ai_img_report (any
  * thread): its plate to plate.h, its kind to cam_events.h, its pictures
@@ -69,7 +73,7 @@ typedef struct {
     ai_box_t  box;
     int       conf, color;              /* -1 not said */
     int       unconfirmed;              /* a plate: the camera's unconfirmed guess */
-    int64_t   pack_off;                 /* the frame in the day's pack, the target after it; -1 a file each */
+    int64_t   pack_off;                 /* the frame in the day's pack (its number << 40), the target after it; -1 a file each */
     char      object[AI_TEXT], plate[AI_TEXT], detect[AI_DETECT];
 } ai_img_rec_t;
 
@@ -123,7 +127,10 @@ typedef struct {
     uint64_t      used;
     int           dirty;                /* days not written since a change */
     int64_t       saved_ms;
-    unsigned      days_gone;            /* days removed for room since open */
+    unsigned      days_gone, packs_gone;    /* days, and packs of a day that stays, removed for room since open */
+    int           pack_ymd, pack;       /* the day written into (0: to be looked at) and its pack */
+    uint64_t      pack_len;
+    uint64_t      pack_max;             /* a pack's size; 0 by the room. Tests set it */
     /* The disk's files (inodes), all and those left; NULL: statvfs. The
      * pictures are small: a disk made with few inodes (an ext4 with an
      * inode per 4 MiB) runs out of files long before bytes. Tests set it. */
@@ -147,13 +154,19 @@ int  ai_img_open(ai_img_store_t *s, const char *root, char *err, size_t cap);
 void ai_img_close(ai_img_store_t *s);
 /* Keep a detection (r->time_ms, cam, kind, ... set; id, pics and the
  * lengths filled here) with its pictures (NULL or 0 length: none), the
- * oldest days removed first while the store would pass `limit` bytes or
- * the disk is short of files (ai_img_files_short).
- * 0, or -1 with `err` (errno ENOSPC: it does not fit beside today's). */
+ * oldest packs removed first while the store would pass `limit` bytes, the
+ * oldest days (not this one) while the disk is short of files
+ * (ai_img_files_short). 0, or -1 with `err` (errno ENOSPC: no room). */
 int  ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
                 size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);
 /* The days file now when it changed (and `force`, or a minute since). */
 void ai_img_save(ai_img_store_t *s, int force, int64_t now_ms);
+
+/* What the pictures may still take of a disk with `bfree` bytes free, of
+ * which `avail` are anyone's: what is beside rec_pool's reserve, or half
+ * of it where the filesystem itself holds back as much (ext4's 5 % for
+ * root): the disk is far from full then. */
+uint64_t ai_img_room(uint64_t total, uint64_t bfree, uint64_t avail);
 
 /* How much the share may take on `root`'s disk: `pct` of it, at most
  * what is free there beside the reserve (rec_pool's) and what the
