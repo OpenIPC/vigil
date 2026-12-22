@@ -13586,6 +13586,19 @@ static void fake_pstop(void)
     g_preal->stop();
 }
 
+/* The day's answer: 0 the source's own, 1 not come yet, -1 failed; how
+ * often it was asked for. */
+static int g_pday_hold, g_pday_asked;
+static unsigned fake_pday_query(const int *chs, int n, long long from, long long to)
+{
+    ++g_pday_asked;
+    return g_preal->day_query(chs, n, from, to);
+}
+static int fake_pday_result(unsigned id, ui_play_day_t *out)
+{
+    return g_pday_hold > 0 ? 0 : g_pday_hold < 0 ? -1 : g_preal->day_result(id, out);
+}
+
 /* Quick playback's seekbar, shown (its bar: -30 s, pause, +30 s, the
  * seekbar, the time, close). */
 static lv_obj_t *quick_seekbar(void)
@@ -13608,6 +13621,8 @@ static void test_playback_page(void)
     src.volume = fake_pvolume;
     src.status = fake_pstatus;
     src.stop = fake_pstop;
+    src.day_query = fake_pday_query;
+    src.day_result = fake_pday_result;
     ui_play_set_source(&src);
     if (g_kbd[1] < 0 && pipe(g_kbd) == 0) {
         fcntl(g_kbd[0], F_SETFL, O_NONBLOCK);
@@ -13678,6 +13693,23 @@ static void test_playback_page(void)
     CHECK(tl_pixel(AT(13, 31, 0), 0) == VG_COLOR_TRACK_MOTION, "every kind shown again");
     key(KEY_ESC);
     run(100);
+
+    /* Today asked for again as it grows: the tracks stay as they were
+     * until the answer comes, and when it fails. */
+    for (int hold = 1; hold >= -1; hold -= 2) {
+        g_pday_hold = hold;
+        int asked = g_pday_asked;
+        run(11000);
+        CHECK(g_pday_asked > asked, "today asked for again (%d)", g_pday_asked - asked);
+        lv_obj_invalidate(lv_screen_active());  /* drawn again, as a moving playhead does */
+        run(50);
+        CHECK(tl_pixel(AT(13, 0, 1), 0) == VG_COLOR_REC && tl_pixel(AT(14, 25, 0), 0) == VG_COLOR_TRACK_HUMAN,
+              "the tracks stay while the answer %s (%06x)", hold > 0 ? "is awaited" : "failed",
+              tl_pixel(AT(13, 0, 1), 0));
+    }
+    g_pday_hold = 0;
+    run(11000);
+    CHECK(wait_pixel(AT(13, 0, 1), 0, VG_COLOR_REC), "and after the next answer");
 
     /* Files: the chosen camera's segments of the day (record.block), as a
      * recorder lists them; recorded before the marks, each span is one,

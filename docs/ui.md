@@ -1482,8 +1482,9 @@ panel and taller rows, had 960x548).
   moment (a plate) is at least 2 px wide. 24 h shows the whole day, the
   others a window that follows the playhead. A click seeks; a drag shows
   where it would go and seeks on release. The wheel over them zooms.
-  While today is shown, its spans are read again every 10 s. Playing past
-  midnight moves the page to the next day.
+  While today is shown, its spans are read again every 10 s; the tracks
+  stay as they were until the new ones come. Playing past midnight moves
+  the page to the next day.
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
   [recording.md](recording.md#event-images)), a card in the panel under
