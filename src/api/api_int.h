@@ -39,6 +39,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *me
 /* /api/v1/network/p2p[/<name>]: the Camex networks joined (api_p2p.c); 0
  * when `uri` is not one of them. */
 int api_p2p_request(struct mg_connection *conn, const char *uri, const char *method);
+int api_rtmp_request(struct mg_connection *conn, const char *uri, const char *method);
 
 /* /api/v1/system/config/..., /api/v1/system/reset (api_backup.c); 0 when
  * `uri` is not one of them. */

@@ -428,9 +428,10 @@ static void cal_show(pg_t *g)
     cal_marks(g);
 }
 
-static void day_ask(pg_t *g)
+/* The same cameras' same day asked for again: what is shown stays until
+ * the answer (a busy disk's takes a second or more). */
+static void day_again(pg_t *g)
 {
-    g->have_day = 0;
     g->q_wait = 0;
     if (!g->src->day_query || !g->n) {
         lv_obj_invalidate(g->tl);
@@ -441,6 +442,13 @@ static void day_ask(pg_t *g)
     g->q_id = g->src->day_query(chs, g->n, g->day0, g->day1);
     g->q_wait = 1;
     g->q_due = lv_tick_get() + DAY_REFRESH_MS;
+}
+
+/* Other cameras or another day: nothing shown until the answer. */
+static void day_ask(pg_t *g)
+{
+    g->have_day = 0;
+    day_again(g);
 }
 
 static void view_follow(pg_t *g, long long pos, int force);
@@ -1590,14 +1598,14 @@ static void poll_cb(lv_timer_t *t)
         int r = g->src->day_result(g->q_id, g->day);
         if (r) {
             g->q_wait = 0;
-            g->have_day = r > 0;
+            if (r > 0) g->have_day = 1;     /* failed: what was shown stays */
             all_merge(g);
             cams_sync(g);
             lv_obj_invalidate(g->tl);
         }
     }
     /* Today grows while it is recorded. */
-    if (!g->q_wait && g->n && now_ms() < g->day1 && (int32_t)(lv_tick_get() - g->q_due) >= 0) day_ask(g);
+    if (!g->q_wait && g->n && now_ms() < g->day1 && (int32_t)(lv_tick_get() - g->q_due) >= 0) day_again(g);
     if (!g->started || !g->src->status) {
         transport_sync(g);
         return;
@@ -2022,6 +2030,11 @@ static void build(pg_t *g)
     hal_ui_hole(&g->hole, &g->hole_opa);
 
     lv_obj_t *scr = p->scr;
+    /* With alpha holes (not a colour key) the screen under the tiles must
+     * be transparent too, as the live view's, or its background covers
+     * the video: on an XM8536E (ARGB1555 UI) the playback decoded into
+     * its VO channel and the page showed the background. */
+    if (g->hole_opa < LV_OPA_COVER) lv_obj_set_style_bg_opa(scr, LV_OPA_TRANSP, 0);
     g->video = lv_obj_create(scr);
     ui_plain(g->video);
     ui_inert(g->video);

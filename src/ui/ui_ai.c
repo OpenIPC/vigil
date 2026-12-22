@@ -558,6 +558,18 @@ static void img_key(unsigned long long img, int pics, int pic, char *out, size_t
     else if (cap) out[0] = 0;
 }
 
+/* An event's or a plate's picture in a list: the camera's (img_key), else
+ * the snapshot taken, else the recording's, made as the row is shown: a
+ * camera that only says "motion" sends none. */
+static void row_key(unsigned long long img, int pics, int pic, const char *snap, int recorded, int cam, long long t,
+                    char *out, size_t cap)
+{
+    img_key(img, pics, pic, out, cap);
+    if (out[0]) return;
+    if (snap[0]) snprintf(out, cap, "%s", snap);
+    else if (recorded) snprintf(out, cap, "rec:%d:%lld:all", cam, t);
+}
+
 static void thumb_icon(thumb_t *t)
 {
     lv_obj_center(ui_icon(t->box, t->icon, t->color));
@@ -1219,11 +1231,10 @@ static void results_build(srch_t *k)
         lv_obj_add_event_cb(row, row_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
         /* What the camera sent with it (the plate, the person; else its
-         * frame), else the picture taken when it began, else the kind's
-         * icon. */
+         * frame), else the picture taken when it began, else the
+         * recording's, else the kind's icon. */
         char key[72];
-        img_key(ev->img, ev->img_pics, 0, key, sizeof key);
-        if (!key[0]) snprintf(key, sizeof key, "%s", ev->snapshot);
+        row_key(ev->img, ev->img_pics, 0, ev->snapshot, ev->recorded, ev->cam, ev->time, key, sizeof key);
         thumb_make(&g_ev_thumb[r], row, THUMB_W, THUMB_H, key, type_icon(ev->type), type_color(ev->type));
         if (ev->img && ev->img_pics) thumb_clickable(&g_ev_thumb[r], k->s, ev_view_cb, i);
         lv_obj_t *col = vbox(row);
@@ -1551,11 +1562,11 @@ static void pl_build(plates_t *k)
         lv_obj_add_event_cb(row, pl_play_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
         /* The car and its plate, as the camera sent them, side by side;
-         * else the picture taken as it was read; else the icon. */
+         * else the picture taken as it was read; else the recording's;
+         * else the icon. */
         char key[72];
         int both = p->img && (p->img_pics & UI_AI_PIC_FULL) && (p->img_pics & UI_AI_PIC_TARGET);
-        img_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, key, sizeof key);
-        if (!key[0]) snprintf(key, sizeof key, "%s", p->snapshot);
+        row_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, p->snapshot, p->recorded, p->cam, p->time, key, sizeof key);
         thumb_make(&g_pl_thumb[r][0], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
         if (p->img && p->img_pics) thumb_clickable(&g_pl_thumb[r][0], k->s, pl_view_cb, i);
         if (both) {
@@ -1977,16 +1988,16 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     int tw = SUM_TW + 2 * UI_PX(3) + SUM_GAP, tht = SUM_TH + SUM_CAP_H + 2 * UI_PX(3) + SUM_GAP;
     k->cols = (sw - NAV_W - 2 * VG_SPACE_XL) / tw;
-    k->rows = (sh - SUM_TOP) / tht;
     if (k->cols < 1) k->cols = 1;
-    if (k->rows < 1) k->rows = 1;
-    while (k->cols * k->rows > SUM_PAGE_MAX) --k->rows;
 
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = hbox(f);
     ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
     k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, sum_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    k->rows = (sh - SUM_TOP - ui_chan_pick_fit(k->cam_dd)) / tht;
+    if (k->rows < 1) k->rows = 1;
+    while (k->cols * k->rows > SUM_PAGE_MAX) --k->rows;
     lv_obj_t *r2 = hbox(f);
     ui_label(r2, "Day", VG_FONT_MD_LV, UI_C(TEXT));
     k->day_dd = ui_set_dropdown(s, r2, SUM_DAYS, g_s.day, 180);
@@ -2699,6 +2710,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     (void)l;
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, heat_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     lv_obj_t *r2 = hbox(pane);
     ui_label(r2, "Period", VG_FONT_MD_LV, UI_C(TEXT));
     k->period_dd = ui_set_dropdown(s, r2, HEAT_PERIODS, g_h.period, 180);
@@ -2715,7 +2727,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
-    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST;
+    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST - more;
     if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
     k->box_w = w & ~1;
     k->box_h = k->box_w * 9 / 16;
@@ -3110,6 +3122,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");
     lv_obj_add_event_cb(rf, stats_cb, LV_EVENT_CLICKED, k);
+    int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     k->wait_at = pane;
     wait_init(&k->wait, s, pane);       /* "Loading..." under the choices while it counts */
     k->tiles = hbox(pane);
@@ -3126,7 +3139,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     }
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     k->chart_w = sw - NAV_W - 2 * VG_SPACE_XL - CHART_ROOM;
-    k->chart_h = sh - CHART_REST;
+    k->chart_h = sh - CHART_REST - more;
     k->chart = lv_obj_create(pane);
     ui_plain(k->chart);
     lv_obj_set_size(k->chart, k->chart_w, k->chart_h);
@@ -3160,9 +3173,768 @@ static void stats_close(void *st)
     free(k);
 }
 
+/* ---- Lost things ------------------------------------------------------------------------- */
+
+/* When did a thing go (docs/recording.md "Lost things"): one camera's
+ * recording, a picture of it to find a moment the thing is there (a still
+ * decoded on the side: no player), a box drawn round it, then the search
+ * in vigild, its changes surest first with the pictures before and after;
+ * a click plays from just before. The slider under the picture is the
+ * day: green where it was recorded, the day's events over it, the changes
+ * found in orange. */
+/* The picture takes what the page has, 16:9: its width less the column of
+ * the search and its changes, its height less the cameras' rows over it
+ * (36 of them wrap: measured) and the day and the steps under it. */
+#define LO_COL_W   UI_PX(290)
+#define LO_BAR_H   UI_PX(36)           /* the hours' labels over the day's track */
+#define LO_LBL_H   UI_PX(14)
+#define LO_TW      ((LO_COL_W - UI_PX(26)) / 2)     /* a change's pictures, side by side */
+#define LO_TH      (LO_TW * 9 / 16)
+#define LO_SPANS   512
+#define LO_EVENTS  400
+#define LO_ASK_MS  250                  /* a picture asked this long after the last step */
+#define LO_LEAD_S  3                    /* a change played from this long before it */
+#define LO_MIN     0.02f                /* a box narrower or lower than this, of the picture: a slip */
+
+static struct {
+    int       init, ch;
+    int       way, len;                 /* what to search: LO_WAY's, LO_LEN's */
+    long long t;                        /* the moment shown, Unix s */
+} g_lq;
+
+/* What to search: which way from the picture drawn on, and how long (each
+ * way, for Around). */
+enum { LO_AFTER, LO_BEFORE, LO_AROUND };
+static const char *const LO_WAY = "After\nBefore\nAround";
+static const char *const LO_LEN = "1 hour\n3 hours\n6 hours\n12 hours\n24 hours\n3 days\n7 days\n30 days";
+static const int LO_LEN_H[] = { 1, 3, 6, 12, 24, 72, 168, 720 };
+#define LO_LEN_DEF 2
+
+/* The stretch chosen, [from, to): at most 31 days, nothing after now. */
+static void lo_range(long long *from, long long *to)
+{
+    long long len = LO_LEN_H[g_lq.len] * 3600LL, now = now_s();
+    *from = g_lq.way == LO_AFTER ? g_lq.t : g_lq.t - len;
+    /* to the picture itself and a little more: what is there at its end */
+    *to = g_lq.way == LO_BEFORE ? g_lq.t + 120 : g_lq.t + len;
+    if (*to > now) *to = now;
+    if (*from < 0) *from = 0;
+    if (*to - *from > 31LL * 86400) *from = *to - 31LL * 86400;
+}
+
+typedef struct {
+    ui_set_t      *s;
+    int            chans[UI_REC_CAMS], n_chans;
+    long long      day0;                /* the slider's day: local midnight */
+    int            pw, ph;              /* the picture's room */
+    lv_obj_t      *cam_dd, *day_lbl, *pic, *img, *note, *bar, *time_lbl, *status, *way, *len, *go, *stop, *list;
+    lv_image_dsc_t dsc;
+    lv_area_t      prect;               /* the picture inside `pic` */
+    int            have_pic, frame_id, frame_wait;
+    uint32_t       ask_at;              /* lv_tick: ask for the picture then (0: asked) */
+    int            has_box, dragging;
+    float          x0, y0, x1, y1;      /* the box, fractions of the picture */
+    int            bar_drag;
+    /* the day: recorded spans and events, asked on the jobs' worker */
+    int            job;
+    long long      sp[2 * LO_SPANS];
+    int            n_sp;
+    ui_ai_event_t *ev;
+    int            n_ev;
+    /* the search */
+    ui_lost_t      l;
+    int            built_n, built_state;
+    thumb_t        th[UI_LOST_MAX][2];
+    lv_timer_t    *timer;
+} lo_t;
+
+static lo_t *g_lo;
+
+typedef struct {
+    int            cam;
+    long long      from, to;
+    long long      sp[2 * LO_SPANS];
+    int            n_sp;
+    ui_ai_event_t *ev;
+    int            n_ev;
+} lo_job_t;
+
+static int lo_load_run(void *arg)
+{
+    lo_job_t *j = arg;
+    j->n_sp = AI()->spans ? AI()->spans(j->cam, j->from, j->to, j->sp, LO_SPANS) : -1;
+    j->n_ev = AI()->search ? AI()->search(1ull << (j->cam - 1), 0, j->from, j->to, j->ev, LO_EVENTS) : -1;
+    if (j->n_ev > LO_EVENTS) j->n_ev = LO_EVENTS;
+    return 0;
+}
+
+static void lo_load_drop(void *arg)
+{
+    lo_job_t *j = arg;
+    free(j->ev);
+    free(j);
+}
+
+static void lo_load(lo_t *k)
+{
+    if (k->job > 0 && AI()->job_cancel) AI()->job_cancel(k->job);
+    k->job = 0;
+    k->n_sp = k->n_ev = 0;
+    lo_job_t *j = calloc(1, sizeof *j);
+    if (!j || !(j->ev = calloc(LO_EVENTS, sizeof *j->ev))) {
+        free(j);
+        return;
+    }
+    j->cam = g_lq.ch + 1;
+    j->from = k->day0;
+    j->to = midnight((time_t)(k->day0 + 36 * 3600));
+    if (AI()->job_start) k->job = AI()->job_start(lo_load_run, j, lo_load_drop);
+    if (k->job <= 0) {                  /* no worker: in place */
+        k->job = 0;
+        lo_load_run(j);
+        memcpy(k->sp, j->sp, sizeof k->sp);
+        k->n_sp = j->n_sp > 0 ? j->n_sp : 0;
+        memcpy(k->ev, j->ev, sizeof *j->ev * (size_t)(j->n_ev > 0 ? j->n_ev : 0));
+        k->n_ev = j->n_ev > 0 ? j->n_ev : 0;
+        lo_load_drop(j);
+    } else {
+        lv_obj_set_user_data(k->bar, j);  /* the job's, read when it is done */
+    }
+    lv_obj_invalidate(k->bar);
+}
+
+static void lo_time_text(lo_t *k)
+{
+    char b[48], d[32];
+    time_t t = (time_t)g_lq.t;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    strftime(b, sizeof b, "%H:%M:%S", &tm);
+    lv_label_set_text(k->time_lbl, b);
+    t = (time_t)k->day0;
+    localtime_r(&t, &tm);
+    strftime(d, sizeof d, "%a %d %b %Y", &tm);
+    lv_label_set_text(k->day_lbl, d);
+}
+
+/* The moment shown: `t`, its day the slider's; the picture asked for a
+ * moment later (a step after a step asks once). */
+static void lo_set_time(lo_t *k, long long t)
+{
+    long long now = now_s();
+    if (t > now) t = now;
+    if (t < 0) t = 0;
+    g_lq.t = t;
+    long long d0 = midnight((time_t)t);
+    if (d0 != k->day0) {
+        k->day0 = d0;
+        lo_load(k);
+    }
+    lo_time_text(k);
+    k->ask_at = lv_tick_get() + LO_ASK_MS;
+    if (!k->ask_at) k->ask_at = 1;
+    lv_obj_invalidate(k->bar);
+}
+
+static void lo_step_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k) return;
+    lo_set_time(k, g_lq.t + (long long)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void lo_day_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k) return;
+    int d = (int)(intptr_t)lv_event_get_user_data(e);
+    time_t t = (time_t)k->day0;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    tm.tm_mday += d;
+    tm.tm_isdst = -1;
+    long long nd = (long long)mktime(&tm);
+    lo_set_time(k, nd + (g_lq.t - k->day0));
+}
+
+static void lo_cam_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k) return;
+    (void)e;
+    int sel = ui_chan_pick_get(k->cam_dd);
+    if (sel < 0 || sel >= k->n_chans) return;
+    g_lq.ch = k->chans[sel];
+    k->has_box = 0;                     /* drawn on the other camera's picture */
+    lo_load(k);
+    lo_set_time(k, g_lq.t);
+    lv_obj_invalidate(k->pic);
+}
+
+/* ---- the picture and the box ---- */
+
+static void lo_frac(lo_t *k, lv_point_t p, float *x, float *y)
+{
+    lv_area_t a;
+    lv_obj_get_coords(k->pic, &a);
+    int w = lv_area_get_width(&k->prect), h = lv_area_get_height(&k->prect);
+    float fx = (float)(p.x - a.x1 - k->prect.x1) / (w > 0 ? w : 1), fy = (float)(p.y - a.y1 - k->prect.y1) / (h > 0 ? h : 1);
+    *x = fx < 0 ? 0 : fx > 1 ? 1 : fx;
+    *y = fy < 0 ? 0 : fy > 1 ? 1 : fy;
+}
+
+static void lo_pic_draw_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k || (!k->has_box && !k->dragging)) return;
+    lv_area_t a;
+    lv_obj_get_coords(k->pic, &a);
+    int w = lv_area_get_width(&k->prect), h = lv_area_get_height(&k->prect);
+    float x0 = k->x0 < k->x1 ? k->x0 : k->x1, x1 = k->x0 < k->x1 ? k->x1 : k->x0;
+    float y0 = k->y0 < k->y1 ? k->y0 : k->y1, y1 = k->y0 < k->y1 ? k->y1 : k->y0;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_TRANSP;
+    d.border_color = UI_C(WARN);
+    d.border_width = UI_PX(3) > 2 ? UI_PX(3) : 2;
+    d.border_opa = LV_OPA_COVER;
+    lv_area_t b = { a.x1 + k->prect.x1 + (int32_t)(x0 * w), a.y1 + k->prect.y1 + (int32_t)(y0 * h),
+                    a.x1 + k->prect.x1 + (int32_t)(x1 * w), a.y1 + k->prect.y1 + (int32_t)(y1 * h) };
+    lv_draw_rect(lv_event_get_layer(e), &d, &b);
+}
+
+static void lo_go_sync(lo_t *k);
+
+static void lo_pic_press_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    lv_indev_t *in = lv_indev_active();
+    if (!k || !in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) {
+        lo_frac(k, p, &k->x0, &k->y0);
+        k->x1 = k->x0;
+        k->y1 = k->y0;
+        k->dragging = 1;
+        k->has_box = 0;
+    } else if (k->dragging) {
+        lo_frac(k, p, &k->x1, &k->y1);
+        if (c != LV_EVENT_PRESSING) {
+            k->dragging = 0;
+            float bw = k->x1 > k->x0 ? k->x1 - k->x0 : k->x0 - k->x1, bh = k->y1 > k->y0 ? k->y1 - k->y0 : k->y0 - k->y1;
+            k->has_box = bw >= LO_MIN && bh >= LO_MIN;
+            if (!k->has_box) ui_toast(UI_TOAST_WARN, "Drag a box round the thing on the picture");
+            lo_go_sync(k);
+        }
+    }
+    lv_obj_invalidate(k->pic);
+}
+
+static void lo_frame_poll(lo_t *k)
+{
+    if (!AI()->frame_ask) return;
+    if (k->ask_at && (int32_t)(lv_tick_get() - k->ask_at) >= 0) {
+        k->ask_at = 0;
+        k->frame_id = AI()->frame_ask(g_lq.ch + 1, g_lq.t, k->pw, k->ph);
+        k->frame_wait = 1;
+        lv_label_set_text(k->note, "Getting the picture...");
+        lv_obj_remove_flag(k->note, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!k->frame_wait) return;
+    ui_pic_t p;
+    char why[96] = "";
+    int rc = AI()->frame_get(k->frame_id, &p, why, sizeof why);
+    if (rc == 0) return;
+    k->frame_wait = 0;
+    if (rc < 0) {
+        char b[160];
+        snprintf(b, sizeof b, "No picture at this moment: %s", why[0] ? why : "nothing recorded");
+        lv_label_set_text(k->note, b);
+        lv_obj_remove_flag(k->note, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+        k->have_pic = 0;
+        lo_go_sync(k);
+        return;
+    }
+    pic_dsc(&k->dsc, &p);
+    lv_image_set_src(k->img, &k->dsc);
+    /* as large as the room, its shape kept: a small sub-stream's too */
+    int dw = k->pw, dh = p.w > 0 ? (int)((long long)k->pw * p.h / p.w) : k->ph;
+    if (dh > k->ph) {
+        dh = k->ph;
+        dw = p.h > 0 ? (int)((long long)k->ph * p.w / p.h) : k->pw;
+    }
+    int x0 = (k->pw - dw) / 2, y0 = (k->ph - dh) / 2;
+    lv_obj_set_pos(k->img, x0, y0);
+    lv_obj_set_size(k->img, dw, dh);
+    lv_image_set_inner_align(k->img, LV_IMAGE_ALIGN_STRETCH);
+    lv_obj_remove_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(k->note, LV_OBJ_FLAG_HIDDEN);
+    k->prect = (lv_area_t){ x0, y0, x0 + dw - 1, y0 + dh - 1 };
+    k->have_pic = 1;
+    lo_go_sync(k);
+    lv_obj_invalidate(k->pic);
+}
+
+/* ---- the slider: the day ---- */
+
+static int lo_x_of(lv_area_t *a, long long day0, long long t)
+{
+    long long w = lv_area_get_width(a) - 1;
+    long long d = t - day0;
+    if (d < 0) d = 0;
+    if (d > 86400) d = 86400;
+    return a->x1 + (int)(d * w / 86400);
+}
+
+static void lo_rect(lv_layer_t *layer, int x1, int y1, int x2, int y2, lv_color_t c)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = c;
+    d.bg_opa = LV_OPA_COVER;
+    lv_area_t r = { x1, y1, x2 < x1 ? x1 : x2, y2 };
+    lv_draw_rect(layer, &d, &r);
+}
+
+static void lo_bar_draw_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k) return;
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(k->bar, &a);
+    int ty = a.y1 + LO_LBL_H + UI_PX(2), by = a.y2 - UI_PX(2);
+    lo_rect(layer, a.x1, ty, a.x2, by, UI_C(CHIP));
+    long long d1 = k->day0 + 86400;
+    for (int i = 0; i < k->n_sp; ++i) {
+        long long f = k->sp[2 * i], t = k->sp[2 * i + 1];
+        if (t <= k->day0 || f >= d1) continue;
+        lo_rect(layer, lo_x_of(&a, k->day0, f), ty, lo_x_of(&a, k->day0, t), by, UI_C(REC));
+    }
+    for (int i = 0; i < k->n_ev; ++i) {
+        const ui_ai_event_t *ev = &k->ev[i];
+        if (ev->time < k->day0 || ev->time >= d1) continue;
+        int x = lo_x_of(&a, k->day0, ev->time);
+        lo_rect(layer, x, ty, x, ty + (by - ty) / 3, lv_color_hex(type_color(ev->type)));
+    }
+    if (k->l.ch == g_lq.ch)
+        for (int i = 0; i < k->l.n; ++i) {
+            long long t = k->l.c[i].after_ms / 1000;
+            if (t < k->day0 || t >= d1) continue;
+            int x = lo_x_of(&a, k->day0, t);
+            lo_rect(layer, x - 1, ty, x + 1, by, UI_C(WARN));
+        }
+    /* what would be searched: a line under the day's track */
+    long long f, t;
+    lo_range(&f, &t);
+    if (t > k->day0 && f < d1)
+        lo_rect(layer, lo_x_of(&a, k->day0, f), by - UI_PX(4), lo_x_of(&a, k->day0, t), by, UI_C(ACCENT));
+    /* the hours, labelled every three */
+    lv_draw_label_dsc_t ld;
+    lv_draw_label_dsc_init(&ld);
+    ld.color = UI_C(TEXT2);
+    ld.font = VG_FONT_SM_LV;
+    for (int h = 0; h < 24; h += 3) {
+        int x = lo_x_of(&a, k->day0, k->day0 + h * 3600);
+        if (h) lo_rect(layer, x, ty, x, ty + UI_PX(4), UI_C(TEXT2));
+        char b[8];
+        snprintf(b, sizeof b, "%02d", h);
+        ld.text = b;
+        ld.text_local = 1;
+        lv_area_t la = { x + UI_PX(2), a.y1, x + UI_PX(30), a.y1 + LO_LBL_H };
+        lv_draw_label(layer, &ld, &la);
+    }
+    int x = lo_x_of(&a, k->day0, g_lq.t);
+    lo_rect(layer, x - 1, ty - UI_PX(2), x + 1, a.y2, UI_C(ACCENT));
+}
+
+static void lo_bar_press_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    lv_indev_t *in = lv_indev_active();
+    if (!k || !in) return;
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    lv_area_t a;
+    lv_obj_get_coords(k->bar, &a);
+    long long w = lv_area_get_width(&a) - 1, d = p.x - a.x1;
+    if (d < 0) d = 0;
+    if (d > w) d = w;
+    lo_set_time(k, k->day0 + (w > 0 ? d * 86399 / w : 0));
+}
+
+static void lo_bar_key_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    if (!k) return;
+    uint32_t key = lv_event_get_key(e);
+    if (key == LV_KEY_LEFT) lo_set_time(k, g_lq.t - 60);
+    else if (key == LV_KEY_RIGHT) lo_set_time(k, g_lq.t + 60);
+}
+
+/* ---- the search and its changes ---- */
+
+static void lo_go_sync(lo_t *k)
+{
+    int running = k->l.state == UI_LOST_RUNNING;
+    if (k->has_box && k->have_pic) lv_obj_remove_state(k->go, LV_STATE_DISABLED);
+    else lv_obj_add_state(k->go, LV_STATE_DISABLED);
+    /* one place for the two: Search, or Stop while it runs */
+    if (running) {
+        lv_obj_add_flag(k->go, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(k->stop, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(k->go, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(k->stop, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void lo_go_cb(lv_event_t *e)
+{
+    (void)e;
+    lo_t *k = g_lo;
+    if (!k || !k->has_box) return;
+    long long at = g_lq.t, from, to;
+    lo_range(&from, &to);
+    if (to <= from + 60) {
+        ui_toast(UI_TOAST_WARN, "Nothing to search after this moment yet");
+        return;
+    }
+    ui_ai_area_t b = { k->x0 < k->x1 ? k->x0 : k->x1, k->y0 < k->y1 ? k->y0 : k->y1,
+                       k->x0 < k->x1 ? k->x1 - k->x0 : k->x0 - k->x1, k->y0 < k->y1 ? k->y1 - k->y0 : k->y0 - k->y1 };
+    char err[160] = "";
+    if (AI()->lost_start(g_lq.ch + 1, &b, at, from, to, err, sizeof err) < 0) {
+        ui_toast(UI_TOAST_BAD, "Lost things: %s", err);
+        return;
+    }
+    k->built_n = k->built_state = -1;
+    AI()->lost_status(&k->l);
+    lo_go_sync(k);
+}
+
+static void lo_what_cb(lv_event_t *e)
+{
+    (void)e;
+    lo_t *k = g_lo;
+    if (!k) return;
+    g_lq.way = (int)lv_dropdown_get_selected(k->way);
+    g_lq.len = (int)lv_dropdown_get_selected(k->len);
+    lv_obj_invalidate(k->bar);
+}
+
+static void lo_stop_cb(lv_event_t *e)
+{
+    (void)e;
+    if (AI()->lost_cancel) AI()->lost_cancel();
+}
+
+static void lo_play_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!k || i < 0 || i >= k->l.n) return;
+    if (!AI()->play) {
+        ui_not_yet("Playback");
+        return;
+    }
+    AI()->play(k->l.ch, k->l.c[i].before_ms / 1000 - LO_LEAD_S);
+}
+
+static void lo_show_cb(lv_event_t *e)
+{
+    lo_t *k = g_lo;
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!k || i < 0 || i >= k->l.n) return;
+    if (k->l.ch != g_lq.ch) {
+        g_lq.ch = k->l.ch;
+        for (int c = 0; c < k->n_chans; ++c)
+            if (k->chans[c] == g_lq.ch) ui_chan_pick_set(k->cam_dd, c);
+        lo_load(k);
+    }
+    lo_set_time(k, k->l.c[i].after_ms / 1000);
+}
+
+static const char *lo_kind(int kind)
+{
+    return kind == UI_LOST_GONE ? "Gone" : kind == UI_LOST_BACK ? "Back" : "Day/night";
+}
+
+static void lo_rows(lo_t *k)
+{
+    if (AI()->pictures_drop) AI()->pictures_drop();
+    lv_obj_clean(k->list);
+    memset(k->th, 0, sizeof k->th);
+    for (int i = 0; i < k->l.n; ++i) {
+        lv_obj_t *r = lv_obj_create(k->list);
+        ui_plain(r);
+        lv_obj_add_style(r, &ui_st_panel, 0);
+        lv_obj_set_style_pad_all(r, VG_SPACE_XS, 0);
+        lv_obj_set_style_pad_row(r, VG_SPACE_XS, 0);
+        lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_layout(r, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_COLUMN);
+        char when[48], cap[120];
+        when_text(k->l.c[i].after_ms / 1000, when, sizeof when);
+        snprintf(cap, sizeof cap, "%s  %s", lo_kind(k->l.c[i].kind), when);
+        ui_label(r, cap, VG_FONT_SM_LV, UI_C(TEXT));
+        if (k->l.c[i].gap || k->l.c[i].night)
+            ui_label(r, k->l.c[i].gap ? "In a gap of the recording" : "At night", VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *pics = hbox(r);
+        lv_obj_set_style_pad_column(pics, VG_SPACE_XS, 0);
+        char key[64];
+        snprintf(key, sizeof key, "rec:%d:%lld:%s", k->l.ch + 1, k->l.c[i].before_ms / 1000, k->l.box);
+        thumb_make(&k->th[i][0], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
+        snprintf(key, sizeof key, "rec:%d:%lld:%s", k->l.ch + 1, k->l.c[i].after_ms / 1000, k->l.box);
+        thumb_make(&k->th[i][1], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
+        lv_obj_t *br = hbox(r);
+        lv_obj_t *pl = ui_set_button(k->s, br, LV_SYMBOL_PLAY, "Play");
+        lv_obj_add_event_cb(pl, lo_play_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *sh = ui_set_button(k->s, br, NULL, "Show");
+        lv_obj_add_event_cb(sh, lo_show_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+}
+
+static void lo_status_poll(lo_t *k)
+{
+    if (!AI()->lost_status) return;
+    AI()->lost_status(&k->l);
+    const ui_lost_t *l = &k->l;
+    if (l->state == UI_LOST_IDLE) return;
+    char b[200], cam[48];
+    ui_chan_ref(l->ch, cam, sizeof cam);
+    int pct = l->total ? l->done * 100 / l->total : 0;
+    switch (l->state) {
+    case UI_LOST_RUNNING:
+        if (!strcmp(l->phase, "refine"))
+            snprintf(b, sizeof b, "%s: looking closer at %d change%s...", cam, l->n, l->n == 1 ? "" : "s");
+        else if (!strcmp(l->phase, "scan")) snprintf(b, sizeof b, "%s: searching... %d%%", cam, pct);
+        else snprintf(b, sizeof b, "%s: reading the picture drawn on...", cam);
+        break;
+    case UI_LOST_DONE:
+        if (l->n) snprintf(b, sizeof b, "%s: %d change%s found, surest first.", cam, l->n, l->n == 1 ? "" : "s");
+        else snprintf(b, sizeof b, "%s: no change found, it looks the same throughout.", cam);
+        break;
+    case UI_LOST_FAILED: snprintf(b, sizeof b, "%s: the search failed: %s", cam, l->err); break;
+    default: snprintf(b, sizeof b, "%s: stopped at %d%%; %d change%s found.", cam, pct, l->n, l->n == 1 ? "" : "s");
+    }
+    lv_label_set_text(k->status, b);
+    if (l->state != k->built_state) lo_go_sync(k);
+    if (l->n != k->built_n || (l->state != k->built_state && l->state != UI_LOST_RUNNING)) {
+        lo_rows(k);
+        lv_obj_invalidate(k->bar);
+    }
+    k->built_n = l->n;
+    k->built_state = l->state;
+}
+
+static void lo_poll_cb(lv_timer_t *t)
+{
+    lo_t *k = lv_timer_get_user_data(t);
+    lo_frame_poll(k);
+    if (k->job > 0 && AI()->job_poll) {
+        int rc = 0, pct = 0;
+        int r = AI()->job_poll(k->job, &rc, &pct);
+        if (r != 0) {
+            lo_job_t *j = lv_obj_get_user_data(k->bar);
+            if (r > 0 && j) {
+                memcpy(k->sp, j->sp, sizeof k->sp);
+                k->n_sp = j->n_sp > 0 ? j->n_sp : 0;
+                k->n_ev = j->n_ev > 0 ? j->n_ev : 0;
+                memcpy(k->ev, j->ev, sizeof *k->ev * (size_t)k->n_ev);
+                lo_load_drop(j);
+            }
+            lv_obj_set_user_data(k->bar, NULL);
+            k->job = 0;
+            lv_obj_invalidate(k->bar);
+        }
+    }
+    lo_status_poll(k);
+    for (int i = 0; i < k->l.n && i < UI_LOST_MAX; ++i) {
+        thumb_poll(&k->th[i][0]);
+        thumb_poll(&k->th[i][1]);
+    }
+}
+
+static lv_obj_t *lo_btn(lo_t *k, lv_obj_t *row, const char *t, lv_event_cb_t cb, intptr_t v)
+{
+    lv_obj_t *b = ui_set_button(k->s, row, NULL, t);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)v);
+    return b;
+}
+
+static void *lo_open(ui_set_t *s, lv_obj_t *pane)
+{
+    ui_set_hide_actions(s);
+    if (!AI() || !AI()->lost_start || !AI()->frame_ask) {
+        ui_set_note(pane, "This vigild searches no recordings for lost things.", UI_C(TEXT2));
+        return NULL;
+    }
+    lo_t *k = calloc(1, sizeof *k);
+    if (!k || !(k->ev = calloc(LO_EVENTS, sizeof *k->ev))) {
+        free(k);
+        return NULL;
+    }
+    k->s = s;
+    g_lo = k;
+    k->built_n = k->built_state = -1;
+    k->n_chans = cameras(k->chans, UI_REC_CAMS);
+    if (!k->n_chans) {
+        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
+        return k;
+    }
+    if (!g_lq.init) {
+        g_lq.init = 1;
+        g_lq.ch = k->chans[0];
+        g_lq.t = now_s() - 3600;
+        g_lq.len = LO_LEN_DEF;
+    }
+    int sel = 0;
+    for (int i = 0; i < k->n_chans; ++i)
+        if (k->chans[i] == g_lq.ch) sel = i;
+    g_lq.ch = k->chans[sel];
+
+    lv_obj_t *f = filters(pane);
+    lv_obj_t *r1 = hbox(f);
+    lv_obj_set_width(r1, LV_PCT(100));
+    ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
+    ui_chan_pick_fit(k->cam_dd);
+    lv_obj_add_event_cb(k->cam_dd, lo_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    lv_obj_update_layout(pane);
+    lv_area_t fa;
+    lv_obj_get_coords(f, &fa);
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    int room = sh - fa.y2 - LO_BAR_H - VG_SIZE_BUTTON - 5 * VG_SPACE_LG;
+    k->pw = sw - NAV_W - 2 * VG_SPACE_XL - LO_COL_W - VG_SPACE_LG;
+    k->ph = k->pw * 9 / 16;
+    if (k->ph > room) {
+        k->ph = room;
+        k->pw = k->ph * 16 / 9;
+    }
+
+    lv_obj_t *main = hbox(pane);
+    lv_obj_set_width(main, LV_PCT(100));
+    lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_t *left = vbox(main);
+    k->pic = lv_obj_create(left);
+    ui_plain(k->pic);
+    lv_obj_set_size(k->pic, k->pw, k->ph);
+    lv_obj_set_style_bg_color(k->pic, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(k->pic, LV_OPA_COVER, 0);
+    lv_obj_add_flag(k->pic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(k->pic, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_event_cb(k->pic, lo_pic_draw_cb, LV_EVENT_DRAW_POST, NULL);
+    lv_obj_add_event_cb(k->pic, lo_pic_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(k->pic, lo_pic_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(k->pic, lo_pic_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(k->pic, lo_pic_press_cb, LV_EVENT_PRESS_LOST, NULL);
+    k->img = lv_image_create(k->pic);
+    ui_inert(k->img);
+    lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
+    k->note = ui_label(k->pic, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_center(k->note);
+    k->prect = (lv_area_t){ 0, 0, k->pw - 1, k->ph - 1 };
+    /* the day */
+    k->bar = lv_obj_create(left);
+    ui_plain(k->bar);
+    lv_obj_set_size(k->bar, k->pw, LO_BAR_H);
+    lv_obj_add_flag(k->bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(k->bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_style(k->bar, &ui_st_focus, LV_STATE_FOCUS_KEY);
+    lv_obj_add_event_cb(k->bar, lo_bar_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(k->bar, lo_bar_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(k->bar, lo_bar_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(k->bar, lo_bar_key_cb, LV_EVENT_KEY, NULL);
+    lv_group_add_obj(ui_set_group(s), k->bar);
+    lv_obj_t *steps = hbox(left);
+    lv_obj_set_width(steps, k->pw);
+    lv_obj_set_style_pad_column(steps, VG_SPACE_XS, 0);
+    lo_btn(k, steps, LV_SYMBOL_LEFT, lo_day_cb, -1);
+    k->day_lbl = ui_label(steps, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lo_btn(k, steps, LV_SYMBOL_RIGHT, lo_day_cb, 1);
+    lv_obj_t *fill = lv_obj_create(steps);
+    ui_plain(fill);
+    lv_obj_set_size(fill, 1, 1);
+    lv_obj_set_flex_grow(fill, 1);
+    lo_btn(k, steps, "-10m", lo_step_cb, -600);
+    lo_btn(k, steps, "-1m", lo_step_cb, -60);
+    lo_btn(k, steps, "-10s", lo_step_cb, -10);
+    k->time_lbl = ui_label(steps, "", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_tnum(k->time_lbl);
+    lo_btn(k, steps, "+10s", lo_step_cb, 10);
+    lo_btn(k, steps, "+1m", lo_step_cb, 60);
+    lo_btn(k, steps, "+10m", lo_step_cb, 600);
+
+    /* the search, and what it found: a column beside the picture */
+    lv_obj_t *right = vbox(main);
+    lv_obj_set_flex_grow(right, 1);
+    lv_obj_t *go = hbox(right);
+    lv_obj_set_width(go, LV_PCT(100));
+    lv_obj_set_style_pad_column(go, VG_SPACE_XS, 0);
+    k->way = ui_set_dropdown(s, go, LO_WAY, g_lq.way, 90);
+    k->len = ui_set_dropdown(s, go, LO_LEN, g_lq.len, 100);
+    lv_obj_set_flex_grow(k->way, 1);
+    lv_obj_set_flex_grow(k->len, 1);
+    lv_obj_add_event_cb(k->way, lo_what_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(k->len, lo_what_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    k->go = ui_set_button(s, go, NULL, TR(S_SEARCH));
+    ui_btn_accent(k->go);
+    lv_obj_add_event_cb(k->go, lo_go_cb, LV_EVENT_CLICKED, NULL);
+    k->stop = ui_set_button(s, go, NULL, "Stop");
+    lv_obj_add_event_cb(k->stop, lo_stop_cb, LV_EVENT_CLICKED, NULL);
+    k->status = ui_label(right, "Find a moment the thing is there, drag a box round it on the picture, then Search.",
+                         VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_label_set_long_mode(k->status, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(k->status, LV_PCT(100));
+    k->list = lv_obj_create(right);
+    ui_plain(k->list);
+    lv_obj_set_size(k->list, LV_PCT(100), k->ph - UI_PX(20));
+    lv_obj_set_layout(k->list, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(k->list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(k->list, VG_SPACE_XS, 0);
+    lv_obj_add_flag(k->list, LV_OBJ_FLAG_SCROLLABLE);
+
+    k->day0 = -1;
+    lo_set_time(k, g_lq.t);
+    k->ask_at = lv_tick_get();          /* the first picture at once */
+    if (!k->ask_at) k->ask_at = 1;
+    lo_go_sync(k);
+    k->timer = lv_timer_create(lo_poll_cb, POLL_MS / 2, k);
+    lo_poll_cb(k->timer);
+    return k;
+}
+
+static void lo_close(void *st)
+{
+    lo_t *k = st;
+    if (g_lo == k) g_lo = NULL;
+    if (!k) return;
+    if (k->timer) lv_timer_delete(k->timer);
+    if (k->job > 0 && AI()->job_cancel) AI()->job_cancel(k->job);   /* its drop frees the job's arg */
+    if (AI()->frame_drop) AI()->frame_drop();
+    if (AI()->pictures_drop) AI()->pictures_drop();
+    free(k->ev);
+    free(k);
+}
+
+int ui_ai_lost_areas(lv_area_t *pic, lv_area_t *bar)
+{
+    if (!g_lo || !g_lo->pic) return -1;
+    lv_obj_get_coords(g_lo->pic, pic);
+    pic->x1 += g_lo->prect.x1;
+    pic->y1 += g_lo->prect.y1;
+    pic->x2 = pic->x1 + lv_area_get_width(&g_lo->prect) - 1;
+    pic->y2 = pic->y1 + lv_area_get_height(&g_lo->prect) - 1;
+    lv_obj_get_coords(g_lo->bar, bar);
+    return 0;
+}
+
 /* ======================================================================================= */
 
-static ui_set_item_t g_items[6];
+static ui_set_item_t g_items[7];
 
 void ui_ai_open(int first)
 {
@@ -3177,6 +3949,7 @@ void ui_ai_open(int first)
         { "Heatmap", &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
         { "Activity", &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
         { "Face search", &ui_icon_nav_faces, face_open, NULL, NULL, NULL, face_close },
+        { "Lost things", &ui_icon_nav_lost, lo_open, NULL, NULL, NULL, lo_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open("AI", g_items, (int)(sizeof items / sizeof items[0]), first);

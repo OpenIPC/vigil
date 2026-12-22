@@ -7,6 +7,9 @@
  *   rtsp      RTSP, RTP over TCP, `path` (source_rtsp.c)
  *   netip     Xiongmai NETIP / DVRIP, `channel` and `stream` (source_netip.c)
  *   dahua     Dahua's private protocol, `channel` and `stream` (source_dahua.c)
+ *   hikvision its RTSP by `channel` and `stream`, ISAPI (source_hik.c)
+ *   rtmp      a stream played from an RTMP server, `path` /app/stream;
+ *   rtmps     the same in TLS (source_rtmp.c)
  *   capture   local video input `channel` (source_capture.c, through
  *             hal_capture.h)
  *
@@ -171,7 +174,7 @@ void netip_media_feed(source_t *s, const uint8_t *body, size_t len, au_emit_fn e
  * (GB2312 from old firmwares) as '?', cut on a character. */
 void source_clean_name(const char *in, char *out, size_t cap);
 
-/* "rtsp, netip, dahua, capture" — for usage text. */
+/* "rtsp, netip, dahua, hikvision, rtmp, rtmps, capture" — for usage text. */
 const char *source_schemes(void);
 
 #endif /* SOURCE_H */

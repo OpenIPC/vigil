@@ -4,8 +4,8 @@
  * Never mixed: the channel chosen (audio_out_select, from the UI: the
  * camera full screen, or the tile the user picked) is the one heard. Its
  * frames come from an audio tap (stream_tap.h) into a short queue; a
- * thread of its own decodes them (audio_dec.h), resamples to 48 kHz
- * stereo (resample.h) and writes them to the platform (hal_audio.h), or,
+ * thread of its own decodes them (audio_dec.h), resamples them where the
+ * output's format (hal_audio_pick) differs (resample.h) and writes them to the platform (hal_audio.h), or,
  * for tests and boards without sound, to a WAV file. Nothing here waits
  * on a camera, and a camera never waits on it: a full queue drops the
  * oldest frame, an output that fails is closed and opened again later.
@@ -18,7 +18,7 @@
 
 #include "vg_types.h"
 
-#define AUDIO_OUT_RATE    48000
+#define AUDIO_OUT_RATE    48000     /* the WAV file's, and an output's that answers nothing usable */
 #define AUDIO_OUT_MAX_MS  400
 
 /* Start its thread: to the platform's output, or, `wav` given, into that

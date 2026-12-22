@@ -114,8 +114,8 @@ typedef struct {
 typedef struct {
     int      clock;
     uint64_t anchor_pts;
-    int64_t  anchor_tick, last_p, last_dur, last_end, last_raw, avg, sum_int;
-    int      n_int, bframes;
+    int64_t  anchor_tick, last_p, last_dur, last_end, last_raw, avg, sum_int, avg_next;
+    int      n_int, hole, bframes;
 } rec_wclock_t;
 
 /* An audio frame handed to the writer: the camera's sound as the source
@@ -142,8 +142,9 @@ typedef struct {
     uint64_t   anchor_pts;
     int64_t    anchor_tick;
     int64_t    last_p, last_dur, last_end;
-    int64_t    last_raw, avg, sum_int;      /* the camera's last time; the average interval */
-    int        n_int;                       /* intervals measured for the first average */
+    int64_t    last_raw, avg;               /* the camera's last time; the average interval */
+    int64_t    sum_int, avg_next;           /* the intervals being measured; an average to be confirmed */
+    int        n_int, hole;                 /* ... how many; one of them a second or more */
     int        bframes;                     /* seen: its times are taken as they are */
     /* the open chunk */
     int        open;

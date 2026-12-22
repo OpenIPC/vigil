@@ -8,7 +8,8 @@
  * Authorization header for a snapshot), each escaped the way that
  * protocol needs. So a password may hold any character but NUL.
  *
- *   protocol   "rtsp" | "netip" | "dahua" | "hikvision" | "capture"; "": no camera
+ *   protocol   "rtsp" | "netip" | "dahua" | "hikvision" | "rtmp" | "rtmps" | "capture";
+ *              "": no camera
  *   host, port the camera (port 0: the protocol's own, cam_default_port)
  *   user, password   one login for everything vigil asks of the camera
  *   channel    NETIP, Dahua and Hikvision: the device's channel (an NVR's
@@ -17,8 +18,10 @@
  *              detection, settings); capture: the local input
  *   stream     NETIP, Dahua and Hikvision: "main" or "sub", the stream of
  *              `channel` taken as this camera's main stream ("" is "main")
- *   path       RTSP: the request path and query of the main stream
- *   sub_path   RTSP: the sub-stream's; "": none (NETIP, Dahua and
+ *   path       RTSP: the request path and query of the main stream; RTMP:
+ *              the application and the stream, /live/cam1 (a query after
+ *              the stream goes with it, ?token=...)
+ *   sub_path   RTSP, RTMP: the sub-stream's; "": none (NETIP, Dahua and
  *              Hikvision derive theirs: the same channel's sub-stream)
  *   Hikvision: `port` is its RTSP port (554), whose /Streaming/Channels/N0S
  *              carries the video (hik_proto.h); ISAPI, for the rest, is on
@@ -59,9 +62,11 @@ typedef struct {
     char transport[8];              /* Dahua: "auto" ("": the same), "dvrip", "dhip" (dahua_ctl.h) */
 } cam_addr_t;
 
-/* "rtsp", "netip", "dahua", "hikvision", "capture": 1; anything else 0. */
+/* "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "capture": 1;
+ * anything else 0. */
 int cam_protocol_known(const char *protocol);
-/* 554, 34567, 37777, 554 (Hikvision's RTSP); 0 for capture and the unknown. */
+/* 554, 34567, 37777, 554 (Hikvision's RTSP), 1935, 443; 0 for capture and
+ * the unknown. */
 int cam_default_port(const char *protocol);
 /* The port connected to: a->port, else the protocol's. */
 int cam_port(const cam_addr_t *a);
@@ -99,6 +104,7 @@ void cam_addr_snapshot_url(const cam_addr_t *a, char *out, size_t cap);
  * fields (protocol, host, port, user, password, channel, stream, path),
  * the other fields left alone:
  *   rtsp://[user[:pass]@]host[:port]/path?query
+ *   rtmp://host[:port]/app/stream[?query], rtmps://...
  *   netip://[user[:pass]@]host[:port]/[?ch=N&stream=main|extra]
  *   dahua://[user[:pass]@]host[:port]/[?ch=N&stream=main|sub]
  *   hikvision://[user[:pass]@]host[:port]/[?ch=N&stream=main|sub]

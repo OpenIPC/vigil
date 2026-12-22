@@ -417,6 +417,11 @@ void      ui_chan_pick_need(lv_obj_t *row, int has_first, const int *chans, int 
 void      ui_chan_pick_add_last(lv_obj_t *row, const char *text);
 int       ui_chan_pick_get(lv_obj_t *row);
 void      ui_chan_pick_set(lv_obj_t *row, int sel);
+/* A ui_chan_pick or ui_chan_multi row wider than the room its line has
+ * (36 cameras on a 1280 wide screen) wrapped into it: called once the
+ * line's other widgets are made. One that fits is left as it is. Returns
+ * how much higher the row became, for a page that sizes what is under it. */
+int       ui_chan_pick_fit(lv_obj_t *row);
 /* The same row to tick any number of channels: each square on or off by
  * a click, `all` ("All"; NULL: none) after them ticks every one, or none
  * when every one was, and is lit while every one is. Bit i of `on`,

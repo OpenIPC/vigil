@@ -749,6 +749,8 @@ static const char *scheme_word(const char *proto)
     if (!strcmp(proto, "dahua")) return "Dahua";
     if (!strcmp(proto, "hikvision")) return "Hikvision";
     if (!strcmp(proto, "rtsp")) return "RTSP";
+    if (!strcmp(proto, "rtmp")) return "RTMP";
+    if (!strcmp(proto, "rtmps")) return "RTMPS";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
 }
@@ -3477,9 +3479,10 @@ static void setpw_open(chans_t *c)
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
 static const char *const k_manual_opts =
-    "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP";
+    "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\n"
+    "RTMPS server";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
-                                     UI_MANUAL_HIK, UI_MANUAL_RTSP };
+                                     UI_MANUAL_HIK, UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS };
 
 static uint32_t manual_index(int kind)
 {
@@ -3490,7 +3493,8 @@ static uint32_t manual_index(int kind)
 
 static int manual_port(int kind)
 {
-    return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : kind == UI_MANUAL_DAHUA_TCP ? 37777 : 554;
+    return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : kind == UI_MANUAL_DAHUA_TCP ? 37777
+         : kind == UI_MANUAL_RTMP ? 1935 : kind == UI_MANUAL_RTMPS ? 443 : 554;
 }
 
 typedef struct {
@@ -3500,7 +3504,7 @@ typedef struct {
     char           proto_text[48];  /* proto's own text (LVGL keeps the pointer) */
     lv_obj_t      *kb;
     lv_obj_t      *proto, *host, *port, *user, *pass, *devch, *mainp, *subp, *target, *name;
-    lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint;
+    lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint, *row_user, *row_pass;
     lv_obj_t      *transport, *row_transport;  /* Dahua's own protocol: Auto, DHIP, DVRIP */
     lv_obj_t      *test, *save, *result, *detail;
     lv_timer_t    *timer;
@@ -3539,7 +3543,7 @@ static void man_close(ui_page_t *p)
  * paths only for it. */
 static void man_rows(man_t *m)
 {
-    int rtsp = m->kind == UI_MANUAL_RTSP;
+    int rtsp = m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS;
     if (rtsp) lv_obj_add_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     if (m->kind == UI_MANUAL_DAHUA_TCP) lv_obj_remove_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
@@ -3549,6 +3553,13 @@ static void man_rows(man_t *m)
         if (rtsp) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
     }
+    /* An RTMP server takes no login (a token goes in the path). */
+    int rtmp = m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS;
+    lv_obj_t *login[] = { m->row_user, m->row_pass };
+    for (int i = 0; i < 2; ++i) {
+        if (rtmp) lv_obj_add_flag(login[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(login[i], LV_OBJ_FLAG_HIDDEN);
+    }
     static const char *const hint[] = {
         "Main and sub-stream over NETIP (sub-stream: stream=extra).",
         "The streams are asked from the camera (GetProfiles, GetStreamUri).",
@@ -3556,6 +3567,8 @@ static void man_rows(man_t *m)
         "A path (/stream1) or a whole rtsp:// URL for each stream.",
         "Dahua's own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.",
         "RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.",
+        "A stream an RTMP server plays: /live/cam1 (a token after ?); no login. 1935.",
+        "The same over TLS, the server's certificate checked. 443.",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -3876,8 +3889,8 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     m->port_hint = ui_label(r, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(m->port_hint, 1);
     lv_label_set_long_mode(m->port_hint, LV_LABEL_LONG_WRAP);
-    m->user = field(man_row(m, "User", NULL), p, m->kb, user, 320, 0, NULL, 63);
-    r = man_row(m, "Password", NULL);
+    m->user = field(man_row(m, "User", &m->row_user), p, m->kb, user, 320, 0, NULL, 63);
+    r = man_row(m, "Password", &m->row_pass);
     m->pass = field(r, p, m->kb, pass, 320, 1, NULL, 127);
     if (edit && !strcmp(pass, "***")) {
         m->pass_hint = ui_label(r, "the stored one; clear it to type another", VG_FONT_SM_LV, UI_C(TEXT2));

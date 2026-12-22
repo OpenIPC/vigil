@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
 #include "kvm_enc.h"
 
 #define MCU      16
@@ -23,18 +27,28 @@ int kvm_enc_init(kvm_enc_t *e, unsigned w, unsigned h)
     if (!w || !h || (w | h) & 1) return -1;
     e->w = w;
     e->h = h;
-    e->prev = malloc((size_t)w * h * 3 / 2);
-    e->dirty = malloc((size_t)((w + MCU - 1) / MCU) * ((h + MCU - 1) / MCU));
-    if (!e->prev || !e->dirty) {
+    size_t blocks = (size_t)((w + MCU - 1) / MCU) * ((h + MCU - 1) / MCU);
+    e->sent = malloc(blocks * sizeof *e->sent);
+    e->now = malloc(blocks * sizeof *e->now);
+    e->dirty = malloc(blocks);
+    if (!e->sent || !e->now || !e->dirty) {
         kvm_enc_free(e);
         return -1;
+    }
+    uint64_t s = 0x76696769;        /* splitmix64: any fixed keys do */
+    for (int i = 0; i < KVM_SUM_KEYS; ++i) {
+        uint64_t z = s += 0x9e3779b97f4a7c15ull;
+        z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ z >> 27) * 0x94d049bb133111ebull;
+        e->key[i] = (uint32_t)(z >> 32);
     }
     return 0;
 }
 
 void kvm_enc_free(kvm_enc_t *e)
 {
-    free(e->prev);
+    free(e->sent);
+    free(e->now);
     free(e->dirty);
     memset(e, 0, sizeof *e);
 }
@@ -45,59 +59,70 @@ typedef struct {
 
 static unsigned umin(unsigned a, unsigned b) { return a < b ? a : b; }
 
-/* The planes of e->prev as a picture. */
-static jpeg_planes_t prev_planes(const kvm_enc_t *e)
+/* Rows of a block into its sums: two words from p, two from q (a row of
+ * luma, or one of each chroma), keyed and multiplied across. The same
+ * sums with NEON as without. */
+#ifdef __ARM_NEON
+typedef uint64x2_t sums_t;
+static inline sums_t sums_zero(void) { return vdupq_n_u64(0); }
+static inline void sum_row(sums_t *a, sums_t *b, const unsigned char *p, const unsigned char *q, const uint32_t *k)
 {
-    unsigned char *y = e->prev, *u = y + (size_t)e->w * e->h, *v = u + (size_t)(e->w / 2) * (e->h / 2);
-    return (jpeg_planes_t){ y, u, v, e->w, e->h, e->w, e->w / 2 };
+    uint32x2_t m = vreinterpret_u32_u8(vld1_u8(p)), n = vreinterpret_u32_u8(vld1_u8(q));
+    *a = vmlal_u32(*a, vadd_u32(m, vld1_u32(k)), vadd_u32(n, vld1_u32(k + 2)));
+    *b = vmlal_u32(*b, vadd_u32(m, vld1_u32(k + 4)), vadd_u32(n, vld1_u32(k + 6)));
 }
-
-static uint64_t ld64(const unsigned char *p)
+static inline uint64_t sums_end(sums_t s) { return vgetq_lane_u64(s, 0) + vgetq_lane_u64(s, 1); }
+#else
+typedef uint64_t sums_t;
+static inline sums_t sums_zero(void) { return 0; }
+static inline void sum_row(sums_t *a, sums_t *b, const unsigned char *p, const unsigned char *q, const uint32_t *k)
 {
-    uint64_t v;
-    memcpy(&v, p, 8);
-    return v;
+    uint32_t m[2], n[2];
+    memcpy(m, p, 8);
+    memcpy(n, q, 8);
+    for (int i = 0; i < 2; ++i) {
+        *a += (uint64_t)(m[i] + k[i]) * (n[i] + k[i + 2]);
+        *b += (uint64_t)(m[i] + k[i + 4]) * (n[i] + k[i + 6]);
+    }
 }
+static inline uint64_t sums_end(sums_t s) { return s; }
+#endif
 
-/* Every block of the screen, every frame: a whole block is compared as
- * 64-bit words ORed together, no branch or call per row (memcmp per row
- * was most of an idle zero channel's time). Blocks at the right edge, of
- * odd widths, keep memcmp. */
-static int block_changed(const kvm_enc_t *e, const jpeg_planes_t *p, unsigned bx, unsigned by)
+/* A block's sums: NH (UMAC's hash: keyed words multiplied in pairs), two
+ * of them, so two blocks that differ have the same ones about once in
+ * 2^64; a multiply for each 4 bytes, and half the memory read that
+ * comparing with a kept picture takes. A block the picture's edge cuts
+ * is summed as if zeros went on. */
+static kvm_sum_t block_sum(const kvm_enc_t *e, const jpeg_planes_t *p, unsigned bx, unsigned by)
 {
-    jpeg_planes_t q = prev_planes(e);
     unsigned x0 = bx * MCU, y0 = by * MCU, w = umin(MCU, e->w - x0), h = umin(MCU, e->h - y0);
-    if (w == MCU) {
-        uint64_t d = 0;
-        for (unsigned r = 0; r < h; ++r) {
-            const unsigned char *a = p->y + (size_t)(y0 + r) * p->ys + x0, *b = q.y + (size_t)(y0 + r) * q.ys + x0;
-            d |= (ld64(a) ^ ld64(b)) | (ld64(a + 8) ^ ld64(b + 8));
-        }
+    const unsigned char *y = p->y + (size_t)y0 * p->ys + x0;
+    const unsigned char *u = p->u + (size_t)(y0 / 2) * p->cs + x0 / 2, *v = p->v + (size_t)(y0 / 2) * p->cs + x0 / 2;
+    unsigned ys = p->ys, cs = p->cs;
+    unsigned char cut[MCU * MCU * 3 / 2];
+    if (w < MCU || h < MCU) {
+        unsigned char *cu = cut + MCU * MCU, *cv = cu + MCU * MCU / 4;
+        memset(cut, 0, sizeof cut);
+        for (unsigned r = 0; r < h; ++r) memcpy(cut + r * MCU, y + (size_t)r * ys, w);
         for (unsigned r = 0; r < h / 2; ++r) {
-            size_t a = (size_t)(y0 / 2 + r) * p->cs + x0 / 2, b = (size_t)(y0 / 2 + r) * q.cs + x0 / 2;
-            d |= (ld64(p->u + a) ^ ld64(q.u + b)) | (ld64(p->v + a) ^ ld64(q.v + b));
+            memcpy(cu + r * MCU / 2, u + (size_t)r * cs, w / 2);
+            memcpy(cv + r * MCU / 2, v + (size_t)r * cs, w / 2);
         }
-        return d != 0;
+        y = cut, u = cu, v = cv;
+        ys = MCU, cs = MCU / 2;
     }
-    for (unsigned r = 0; r < h; ++r)
-        if (memcmp(p->y + (size_t)(y0 + r) * p->ys + x0, q.y + (size_t)(y0 + r) * q.ys + x0, w)) return 1;
-    for (unsigned r = 0; r < h / 2; ++r) {
-        size_t a = (size_t)(y0 / 2 + r) * p->cs + x0 / 2, b = (size_t)(y0 / 2 + r) * q.cs + x0 / 2;
-        if (memcmp(p->u + a, q.u + b, w / 2) || memcmp(p->v + a, q.v + b, w / 2)) return 1;
-    }
-    return 0;
+    sums_t a = sums_zero(), b = a;
+    const uint32_t *k = e->key;
+    for (unsigned r = 0; r < MCU; ++r, k += 4) sum_row(&a, &b, y + (size_t)r * ys, y + (size_t)r * ys + 8, k);
+    for (unsigned r = 0; r < MCU / 2; ++r, k += 4) sum_row(&a, &b, u + (size_t)r * cs, v + (size_t)r * cs, k);
+    return (kvm_sum_t){ sums_end(a), sums_end(b) };
 }
 
-static void copy_part(const kvm_enc_t *e, const jpeg_planes_t *p, const part_t *r)
+/* A part sent: its blocks' sums are now the browser's. */
+static void part_sent(kvm_enc_t *e, unsigned bw, const part_t *r)
 {
-    jpeg_planes_t q = prev_planes(e);
-    for (unsigned i = 0; i < r->h; ++i)
-        memcpy((unsigned char *)q.y + (size_t)(r->y + i) * q.ys + r->x, p->y + (size_t)(r->y + i) * p->ys + r->x, r->w);
-    for (unsigned i = 0; i < r->h / 2; ++i) {
-        size_t a = (size_t)(r->y / 2 + i) * q.cs + r->x / 2, b = (size_t)(r->y / 2 + i) * p->cs + r->x / 2;
-        memcpy((unsigned char *)q.u + a, p->u + b, r->w / 2);
-        memcpy((unsigned char *)q.v + a, p->v + b, r->w / 2);
-    }
+    for (unsigned y = r->y / MCU; y * MCU < r->y + r->h; ++y)
+        for (unsigned x = r->x / MCU; x * MCU < r->x + r->w; ++x) e->sent[y * bw + x] = e->now[y * bw + x];
 }
 
 static void put16(unsigned char *p, unsigned v)
@@ -157,8 +182,10 @@ int kvm_enc_frame(kvm_enc_t *e, const jpeg_planes_t *pic, int quality, unsigned 
     unsigned bw = (e->w + MCU - 1) / MCU, bh = (e->h + MCU - 1) / MCU, changed = 0;
     for (unsigned by = 0; by < bh; ++by)
         for (unsigned bx = 0; bx < bw; ++bx) {
-            unsigned char d = !e->have || block_changed(e, pic, bx, by);
-            e->dirty[by * bw + bx] = d;
+            size_t i = (size_t)by * bw + bx;
+            kvm_sum_t n = e->now[i] = block_sum(e, pic, bx, by), o = e->have ? e->sent[i] : n;
+            unsigned char d = !e->have || n.a != o.a || n.b != o.b;
+            e->dirty[i] = d;
             changed += d;
         }
     if (!changed) return 0;
@@ -203,7 +230,7 @@ int kvm_enc_frame(kvm_enc_t *e, const jpeg_planes_t *pic, int quality, unsigned 
         put16(b.p + at + 6, parts[i].h);
         put32(b.p + at + 8, (uint32_t)jl);
     }
-    for (int i = 0; i < n; ++i) copy_part(e, pic, &parts[i]);
+    for (int i = 0; i < n; ++i) part_sent(e, bw, &parts[i]);
     e->have = 1;
     b.p[0] = 'F';
     b.p[1] = (unsigned char)full;

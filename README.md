@@ -56,16 +56,16 @@ graphics; plain Linux / cloud hosts are part of the design.
 | Platform | Hardware | Role | Status |
 |---|---|---|---|
 | [`hi3536dv100`](docs/platforms/hisilicon.md#hi3536dv100-nvr) | HiSilicon Hi3536DV100 NVRs | decode + HDMI + record | verified on hardware |
-| [`rockchip`](docs/platforms/rockchip.md) | RK3588 (Orange Pi 5 / 5 Plus, …) | decode + HDMI + record | verified on hardware (HDMI monitor, unplug and replug, headless) |
+| [`rockchip`](docs/platforms/rockchip.md) | RK3588 (Orange Pi 5 / 5 Plus, …) | decode + HDMI + sound + record | verified on hardware (HDMI monitor, unplug and replug, headless); the HDMI sound (ALSA) compiled only, not yet on hardware |
 | [`hi3520dv200`](docs/platforms/hisilicon.md#hi3520dv200-nvr-and-a-dvr-with-analog-inputs) | HiSilicon Hi3520DV200 NVRs and DVRs | decode (H.264) + HDMI; analog capture + encode | NVR verified on hardware; DVR: 4x AHD 720P capture, display and encoding verified through the vendor's NVP6134 driver; vigil's own chip driver, the other formats, hybrid, sub-streams, snapshots and recording of the inputs not yet |
 | [`hi3521a`](docs/platforms/hisilicon.md#hi3521a-hi3521a-and-hi3520dv300) | HiSilicon Hi3521A and Hi3520DV300 NVRs and DVRs | decode (H.264) + HDMI/VGA; analog capture + encode | experimental: cross-built, UI in qemu only; nothing on hardware |
 | [`hi3521dv100`](docs/platforms/hisilicon.md#hi3521dv100-hi3521dv100-and-hi3520dv400) | HiSilicon Hi3521DV100 and Hi3520DV400 NVRs and DVRs | decode (H.264, H.265) + HDMI/VGA; analog capture + encode | experimental: cross-built, UI in qemu only; nothing on hardware |
 | [`hi3521dv100`, model `hi3536cv100`](docs/platforms/hisilicon.md#hi3536cv100-nvr) | HiSilicon Hi3536CV100 NVRs | decode (H.264, H.265) + HDMI/VGA | experimental: cross-built; in qemu the decoders decode, no VPSS there to show them; nothing on hardware |
-| [`intel`](docs/platforms/intel.md) | x86 boxes with Intel graphics (Celeron J6412, …) | decode (GPU) + HDMI + record | verified on hardware (J6412 and i3-N300: four cameras decoded on the GPU, composed, recorded, shown on the monitor with the UI and the mouse pointer); up to 36 cameras run only on an earlier revision ([intel.md](docs/platforms/intel.md)) |
+| [`intel`](docs/platforms/intel.md) | x86 boxes with Intel graphics (Celeron J6412, …) | decode (GPU) + HDMI + sound + record | verified on hardware (J6412 and i3-N300: four cameras decoded on the GPU, composed, recorded, shown on the monitor with the UI and the mouse pointer); up to 36 cameras run only on an earlier revision ([intel.md](docs/platforms/intel.md)); the HDMI/DP sound (ALSA) compiled only, not yet on hardware |
 | [`sigmastar`](docs/platforms/sigmastar.md) | SigmaStar SSR621Q NVRs (infinity2m) | decode + HDMI/VGA + record | experimental, qemu only |
-| [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + record; NA51068 DVRs' analog inputs live | experimental, qemu only (NA51103, NA51068) |
-| [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D NVRs | HDMI/VGA menus + sound + record; no decoder yet | experimental |
-| [`generic`](docs/platforms/generic.md) | any Linux host | record only | CI-tested |
+| [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + sound (HDMI, line out) + record; NA51068 DVRs' analog inputs live | experimental: runs on an NT98321 DVR and an NT98332 NVR; their sound plays into both outputs and nobody has listened to it yet |
+| [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D and XM8536E NVRs | HDMI/VGA menus + sound + record; H.265 and H.264 cameras live in the tiles, B pictures included, NVR snapshots at full size (seen on an XM8536E; the XM8536D's decoder has known faults, #100) | experimental |
+| [`generic`](docs/platforms/generic.md) | any Linux host | record (+ sound through ALSA, optional) | CI-tested |
 
 ## Quick start (any Linux host)
 
@@ -93,6 +93,8 @@ For a board, see its page under [docs/platforms](docs/platforms/).
 - [RTSP server](docs/rtsp.md): the cameras' streams and their recordings to other clients.
 - [P2P](docs/p2p.md): joining Camex networks, OpenIPC's own tunnel, to reach the
   recorder from elsewhere.
+- [RTMP](docs/rtmp.md): the cameras' streams pushed to YouTube, Twitch or a media
+  server, and cameras played from an RTMP server.
 - [Recording](docs/recording.md): the design of how video is stored, indexed, played and exported.
 - [ONVIF server](docs/onvif.md): what VMS see, logins and permissions,
   the recordings (Profile G), WS-Discovery.

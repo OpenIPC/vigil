@@ -2017,6 +2017,7 @@ static void acts_editor(rules_t *p, rule_t *r, const char *src)
     box = ui_set_row(sec, "PTZ camera", "Goes to the preset when the alarm starts.");
     p->dd_ptz = ui_chan_pick(box, ui_set_group(s), "None", p->cams, p->n_cams, sel);
     ui_chan_pick_need(p->dd_ptz, 1, p->cams, p->n_cams, UI_CAP_PTZ);
+    ui_chan_pick_fit(p->dd_ptz);
     lv_obj_t *hb = ui_set_hbox(box);
     ui_label(hb, "preset", VG_FONT_MD_LV, UI_C(TEXT2));
     p->ta_preset = ui_set_text(s, hb, r->ptz_preset, 31, 120);

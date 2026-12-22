@@ -463,9 +463,11 @@ typedef struct {
 
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
  * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777);
- * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80). */
+ * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80);
+ * RTMP, RTMPS: a stream played from an RTMP server, its paths. */
 typedef enum {
-    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK
+    UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK,
+    UI_MANUAL_RTMP, UI_MANUAL_RTMPS
 } ui_manual_kind_t;
 
 typedef struct {
@@ -602,6 +604,20 @@ typedef struct {
     char      peers[UI_P2P_PEERS][32];  /* "CAM-b" */
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
+
+/* An RTMP push (vigil.yaml's rtmp_push list, rtmp_push.h): its state. */
+#define UI_RTMP_MAX 8
+enum { UI_RTMP_OFF, UI_RTMP_WAITING, UI_RTMP_CONNECTING, UI_RTMP_LIVE, UI_RTMP_ERROR };
+typedef struct {
+    char      name[24];
+    int       state;                /* UI_RTMP_* */
+    char      message[192];         /* the error, or what it waits for */
+    int       retry_in;
+    char      server[160];          /* never the key */
+    char      video[24], audio[64];
+    unsigned  kbps, dropped, reconnects;
+    long long bytes, live_s;
+} ui_rtmp_state_t;
 
 /* LLDP (mgmt_lldp.h): the interfaces announced on, the neighbours heard. */
 #define UI_LLDP_IFS        8
@@ -1097,6 +1113,11 @@ typedef struct {
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
 
+    /* RTMP: each saved push's state in their order (the count); what the
+     * build has (rtmps://, the AAC encoder) */
+    int  (*rtmp_states)(ui_rtmp_state_t *out, int max);
+    void (*rtmp_caps)(int *tls, int *aac);
+
     /* LLDP now (NULL: not in this build) */
     void (*lldp)(ui_lldp_t *out);
 } ui_mgmt_t;
@@ -1335,6 +1356,28 @@ typedef struct {
     unsigned  events;
 } ui_ai_stats_t;
 
+/* Lost things (AI > Lost things; docs/recording.md "Lost things"): when
+ * did a thing go, searched in one camera's recording for a box drawn on
+ * its picture. */
+#define UI_LOST_MAX 12
+enum { UI_LOST_IDLE, UI_LOST_RUNNING, UI_LOST_DONE, UI_LOST_FAILED, UI_LOST_CANCELLED };
+enum { UI_LOST_GONE = 1, UI_LOST_BACK, UI_LOST_DAYNIGHT };
+typedef struct {
+    int       state;                    /* UI_LOST_* */
+    int       ch;                       /* 0-based */
+    char      box[12];                  /* x, y, w, h as 8 hex digits of 0..255 of the picture */
+    char      phase[12];                /* "reference", "scan", "refine" */
+    int       done, total;
+    long long from_ms, to_ms;
+    char      err[96];
+    int       n;
+    struct {
+        int       kind;                 /* UI_LOST_GONE, ... */
+        long long before_ms, after_ms;  /* the last picture as it was, the first as it became */
+        int       gap, night;
+    } c[UI_LOST_MAX];
+} ui_lost_t;
+
 typedef struct {
     /* The camera of channel `ch` (0-based) read again, or `want` written
      * to it (only from Save, after the user said yes): queued, the
@@ -1405,6 +1448,28 @@ typedef struct {
     /* Not wanted any more: a count stops at its next day; drop(arg) when
      * it ends (on the worker; at once when it had). */
     void (*job_cancel)(int id);
+    /* A recording's whole picture to find a moment in (Lost things): camera
+     * `cam` (1-based) at `t` (Unix s; its first keyframe from there, within
+     * 10 s), at most max_w x max_h, decoded off this thread. Asked: a
+     * number; the one asked before is forgotten. frame_get: 1 with `out`
+     * (kept until the next 1 or frame_drop), 0 still coming, -1 none (with
+     * `why`: nothing recorded then, no decoder). NULL: none in this build. */
+    int  (*frame_ask)(int cam, long long t, int max_w, int max_h);
+    /* Camera `cam`'s (1-based) recorded spans in [from, to) (Unix s),
+     * either stream, as from, to pairs into out[2 * max]: how many, or -1
+     * (no recording disk). Reads the store: from the jobs' worker. */
+    int  (*spans)(int cam, long long from, long long to, long long *out, int max);
+    int  (*frame_get)(int id, ui_pic_t *out, char *why, size_t cap);
+    void (*frame_drop)(void);
+    /* Lost things: camera `cam`'s (1-based) recording searched from `from`
+     * to `to` (Unix s) for when `box` (fractions of the picture), drawn on
+     * its picture at `at`, changed. 0, or -1 with `err` (one runs already,
+     * no decoder for recordings). The search goes on in vigild; status and
+     * cancel as named. NULL: none in this build. */
+    int  (*lost_start)(int cam, const ui_ai_area_t *box, long long at, long long from, long long to, char *err,
+                       size_t cap);
+    void (*lost_status)(ui_lost_t *out);
+    void (*lost_cancel)(void);
 } ui_ai_t;
 
 /* ---- a camera's own settings (Channels -> Camera settings) --------------------------- */

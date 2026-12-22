@@ -293,6 +293,67 @@ def run(vigild, h264, h265, tmp, procs):
           "media on it at once: an H.264 640x360 I-frame first, Annex-B, then 29 more (%d)" % len(fr))
     m.close()
 
+    # ---- XMEye's first word: a claim with the session 0x0001869F asks
+    # whether the device encrypts. 103 says no, the number given back; then
+    # the app logs in on the same connection, without waiting to be told.
+    offer = 0x0001869F
+    x = Conn(port)
+    x.send(1413, monitor_req(offer, "Claim", 0, "Main"), session=offer)
+    x.send(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Xm030", "UserName": "viewer", "PassWord": sofia("secret")})
+    head = HDR.unpack(x.exact(20))
+    r = json.loads(x.exact(head[7]).rstrip(b"\x00\x0a"))
+    check(head[6] == 1414 and head[2] == offer and r == {"Name": "OPMonitor", "Ret": 103, "SessionID": "0x0001869F"},
+          "an offer to encrypt: 103, its number given back (%s)" % r)
+    rid, data, _ = x.msg()
+    r = json.loads(data.rstrip(b"\x00\x0a"))
+    x.session = int(r.get("SessionID", "0"), 16)
+    check(rid == 1001 and r.get("Ret") == 100 and x.session not in (0, offer), "then logs in on the same connection (%s)" % r)
+    b = Conn(port)
+    b.session = x.session
+    b.reply(1413, monitor_req(x.session, "Claim", 0, "Main"))
+    x.reply(1410, monitor_req(x.session, "Start", 0, "Main"))
+    fr = b.frames(3)
+    check(len(fr) == 3 and fr[0][0] == "I", "and plays, unencrypted, on a second one")
+    # Asked on the logged-in connection too, and by each kind of media.
+    for msgid, name in ((1413, "OPMonitor"), (1424, "OPPlayBack"), (1434, "OPTalk")):
+        x.send(msgid, {"Name": name, "SessionID": "0x0001869F", name: {"Action": "Claim"}}, session=offer)
+        rid, data, _ = x.msg()
+        r = json.loads(data.rstrip(b"\x00\x0a"))
+        check(rid == msgid + 1 and r.get("Ret") == 103 and r.get("SessionID") == "0x0001869F",
+              "%s offered on the logged-in connection: 103 (%s)" % (name, r))
+    rid, r = x.get(1006, "KeepAlive")
+    check(r.get("Ret") == 100, "which goes on")
+    x.close()
+    b.close()
+    x = Conn(port)
+    x.send(1020, {"Name": "SystemInfo", "SessionID": "0x0001869F"})     # the number in the JSON alone
+    rid, data, _ = x.msg()
+    check(json.loads(data.rstrip(b"\x00\x0a")).get("Ret") == 103, "anything else offered before a login: 103")
+    rid, r = x.login("viewer", "secret")
+    check(r.get("Ret") == 100, "and the login after it")
+    x.close()
+
+    # XMEye's split of nine: a main stream each, all at once, and not one
+    # refused (a refusal makes the app log out and start all over). A login
+    # for each two of them, one of each camera there is here.
+    nine, logins = [], []
+    for i in range(9):
+        if i % 2 == 0:
+            x = Conn(port)
+            x.login("viewer", "secret")
+            logins.append(x)
+        b = Conn(port)
+        b.session = x.session
+        rid, r = b.reply(1413, monitor_req(x.session, "Claim", i % 2, "Main"))
+        x.reply(1410, monitor_req(x.session, "Start", i % 2, "Main"))
+        nine.append((b, r.get("Ret")))
+    check([ret for _, ret in nine] == [100] * 9, "nine main streams at once: every claim taken (%s)" %
+          [ret for _, ret in nine])
+    got = [len(b.frames(5)) if ret == 100 else 0 for b, ret in nine]
+    check(got == [5] * 9, "and every one plays (%s)" % got)
+    for b in [b for b, _ in nine] + logins:
+        b.close()
+
     # ---- live on a second connection (CMS, XMEye)
     a = Conn(port)
     a.login("viewer", "secret")

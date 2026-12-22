@@ -79,6 +79,25 @@ if(PKG_CONFIG_FOUND AND (NOT CMAKE_CROSSCOMPILING OR DEFINED ENV{PKG_CONFIG_LIBD
   pkg_check_modules(MBEDCRYPTO QUIET IMPORTED_TARGET mbedcrypto)
 endif()
 add_library(vigil_mbedcrypto INTERFACE)
+# rtmps:// (docs/rtmp.md) through mbedTLS's TLS: libmbedtls and libmbedx509,
+# the same package, optional. Linked before libmbedcrypto, which they need:
+# a linker that drops a library nothing before it used (--as-needed) would
+# otherwise leave TLS's crypto calls unresolved.
+option(VIGIL_TLS "rtmps:// with mbedTLS (libmbedtls, libmbedx509), when found" ON)
+set(VIGIL_HAVE_TLS OFF)
+if(VIGIL_TLS)
+  find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h)
+  find_library(MBEDTLS_LIBRARY NAMES mbedtls)
+  find_library(MBEDX509_LIBRARY NAMES mbedx509)
+  if(MBEDTLS_INCLUDE_DIR AND MBEDTLS_LIBRARY AND MBEDX509_LIBRARY)
+    target_include_directories(vigil_mbedcrypto INTERFACE ${MBEDTLS_INCLUDE_DIR})
+    target_link_libraries(vigil_mbedcrypto INTERFACE ${MBEDTLS_LIBRARY} ${MBEDX509_LIBRARY})
+    set(VIGIL_HAVE_TLS ON)
+    message(STATUS "TLS (rtmps://): mbedTLS ${MBEDTLS_LIBRARY}")
+  else()
+    message(STATUS "TLS (rtmps://): off (no libmbedtls / libmbedx509)")
+  endif()
+endif()
 if(TARGET PkgConfig::MBEDCRYPTO)
   target_link_libraries(vigil_mbedcrypto INTERFACE PkgConfig::MBEDCRYPTO)
 else()
@@ -114,6 +133,8 @@ add_library(vigil_core STATIC
   src/core/det_box.c
   src/core/loiter.c
   src/core/day_sum.c
+  src/core/lost.c
+  src/core/lost_job.c
   src/core/face_emb.c
   src/core/log.c
   src/core/ai_img.c
@@ -156,6 +177,7 @@ add_library(vigil_core STATIC
   src/core/logs.c
   src/core/md5.c
   src/core/mem_budget.c
+  src/core/blkq.c
   src/core/nvr_budget.c
   src/core/mp4.c
   src/core/nas_up.c
@@ -206,6 +228,11 @@ add_library(vigil_core STATIC
   src/core/rec_pre.c
   src/core/rec_sched.c
   src/core/resample.c
+  src/core/aac_enc.c
+  src/core/rtmp_client.c
+  src/core/rtmp_proto.c
+  src/core/rtmp_push.c
+  src/core/vg_conn.c
   src/core/rec_store.c
   src/core/rec_depth.c
   src/core/seg_writer.c
@@ -220,6 +247,8 @@ add_library(vigil_core STATIC
   src/core/tar.c
   src/core/vg_random.c
   src/core/sps.c
+  src/core/h264_hdr.c
+  src/core/h265_hdr.c
   src/core/source/av_sync.c
   src/core/source/rtp_audio.c
   src/core/source/rtp_depay.c
@@ -229,6 +258,7 @@ add_library(vigil_core STATIC
   src/core/source/source_netip.c
   src/core/source/source_dahua.c
   src/core/source/source_hik.c
+  src/core/source/source_rtmp.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
 target_link_libraries(vigil_core PUBLIC vigil_arch cjson vigil_yaml vigil_mbedcrypto Threads::Threads m)
@@ -264,6 +294,26 @@ if(VIGIL_OPUS)
     message(STATUS "Opus decoding: libopus ${OPUS_LIBRARY}")
   else()
     message(STATUS "Opus decoding: off (no libopus: opus/opus.h, libopus)")
+  endif()
+endif()
+
+# RTMP (docs/rtmp.md): AAC encoding for the pushes through vo-aacenc
+# (Apache-2.0), optional: without it a camera's G.711 goes as silence.
+# (rtmps://'s TLS is found with libmbedcrypto, above.)
+option(VIGIL_VOAAC "Encode AAC (vo-aacenc) for the RTMP pushes, when found" ON)
+if(VIGIL_HAVE_TLS)
+  target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_TLS)
+endif()
+if(VIGIL_VOAAC)
+  find_path(VOAAC_INCLUDE_DIR vo-aacenc/voAAC.h)
+  find_library(VOAAC_LIBRARY NAMES vo-aacenc)
+  if(VOAAC_INCLUDE_DIR AND VOAAC_LIBRARY)
+    target_include_directories(vigil_core PRIVATE ${VOAAC_INCLUDE_DIR})
+    target_link_libraries(vigil_core PUBLIC ${VOAAC_LIBRARY})
+    target_compile_definitions(vigil_core PRIVATE VIGIL_HAVE_VOAAC)
+    message(STATUS "AAC encoding (RTMP): vo-aacenc ${VOAAC_LIBRARY}")
+  else()
+    message(STATUS "AAC encoding (RTMP): off (no vo-aacenc: vo-aacenc/voAAC.h, libvo-aacenc)")
   endif()
 endif()
 
@@ -401,8 +451,10 @@ if(NOT VIGIL_PLATFORM_DETECT)
 endif()
 
 # Pictures as every platform's decoders and scalers hand them out
-# (semi-planar 4:2:0) into hal_pic_t: shared, SoC-neutral.
-list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c)
+# (semi-planar 4:2:0) into hal_pic_t, and the UI scaled into a display
+# plane (px_scale.h): shared, SoC-neutral.
+list(APPEND VIGIL_PLATFORM_SOURCES ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c
+  ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
 list(APPEND VIGIL_PLATFORM_INCLUDES ${CMAKE_SOURCE_DIR}/src/platform/pic)
 
 add_library(vigil_platform OBJECT ${VIGIL_PLATFORM_SOURCES})
@@ -415,12 +467,12 @@ if(VIGIL_PLATFORM_DETECT)
   target_include_directories(vigil_platform PRIVATE src/platform/motion)
 endif()
 
-set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/tile_motion.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
+set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/lost_pic.c src/app/lost_src.c src/app/tile_motion.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
     src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
-set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c src/ui/ui_set_models.c
+set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_rtmp.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c src/ui/ui_set_models.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
     src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c src/ui/ui_detect.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)))
@@ -448,7 +500,7 @@ foreach(_f au_blk au_norm gop_cache rec_pre stream_tap yolo yunet)
 endforeach()
 list(APPEND _hot_sources ${CMAKE_SOURCE_DIR}/src/api/web_live.c)
 foreach(_f ${VIGIL_PLATFORM_SOURCES})
-  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$|/sp420\\.c$")
+  if(_f MATCHES "/hal_ui_[^/]*\\.c$|_ui_scale\\.c$|/sp420\\.c$|/alsa_pick\\.c$")
     list(APPEND _hot_sources ${_f})
   endif()
 endforeach()

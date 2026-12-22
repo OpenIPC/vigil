@@ -148,6 +148,11 @@ static const hal_mode_budget_t g_mode_budget = {
     .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
     .mmz_step_mb = 8,
     .os_min_mb = 64,                /* Linux and vigild with the UI */
+    /* A fresh board's osmem=32M is set to this at start: vigild with two
+     * cameras ran out of memory at 32M and ran at 96M (hi3521a,
+     * hi3520dv200); 128M leaves the recordings' buffers room. Not run on
+     * a hi3536dv100 board this way yet. */
+    .os_mb = 128,
     .verified = k_verified,
 };
 #else
@@ -768,6 +773,9 @@ int hal_dec_send(int ch, const vg_au_t *au)
     };
     return HI_MPI_VDEC_SendStream(ch, &s, SEND_TIMEOUT_MS) == HI_SUCCESS ? 0 : -1;
 }
+
+/* The pictures of the past show here, fast, for a moment. */
+void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
 
 void hal_dec_reset(int ch)
 {
@@ -1476,6 +1484,14 @@ int hal_audio_set_volume(unsigned volume, int mute)
     if (g_audio.up) ao_volume();
     pthread_mutex_unlock(&g_audio.lock);
     return 0;
+}
+
+/* A fixed output format whatever the camera's (hal_audio.h). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_rate, (void)src_channels;
+    *rate = 48000;
+    *channels = 2;
 }
 
 int hal_audio_open(unsigned rate, unsigned channels)

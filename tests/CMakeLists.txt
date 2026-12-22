@@ -5,22 +5,43 @@ add_executable(test_core test_core.c ${CMAKE_SOURCE_DIR}/src/platform/sigmastar/
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_pic.c
                ${CMAKE_SOURCE_DIR}/src/platform/pic/sp420.c
                ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common/hi_mmz.c
-               ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_ui_scale.c)
+               ${CMAKE_SOURCE_DIR}/src/platform/pic/px_scale.c)
 target_include_directories(test_core PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/sigmastar
                            ${CMAKE_SOURCE_DIR}/src/platform/hisilicon/common
                            ${CMAKE_SOURCE_DIR}/src/platform/pic
                            ${CMAKE_SOURCE_DIR}/src/platform/novatek)
 target_link_libraries(test_core PRIVATE vigil_core)
 add_test(NAME core COMMAND test_core ${CMAKE_CURRENT_SOURCE_DIR}/data)
+
+# The XM8536D decoder's H.265 register images against a working decoder's
+# on the board (tests/vc8kd_vectors.h): pure code, run on the host.
+add_executable(test_vc8kd test_vc8kd.c ${CMAKE_SOURCE_DIR}/src/platform/xiongmai/vc8kd_h265.c
+               ${CMAKE_SOURCE_DIR}/src/platform/xiongmai/vc8kd_h264.c)
+target_include_directories(test_vc8kd PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/xiongmai ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_vc8kd PRIVATE vigil_core)
+add_test(NAME vc8kd COMMAND test_vc8kd)
 # The FTP client and the uploads to FTP shares, against a small FTP
 # server of the test's own; the FTP share in the configuration.
 add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
+# Lost things: the box's comparison, the scan, the search over a made-up recording.
+add_executable(test_lost test_lost.c ${PROJECT_SOURCE_DIR}/src/app/lost_pic.c)
+target_include_directories(test_lost PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(test_lost PRIVATE vigil_core m)
+add_test(NAME lost COMMAND test_lost)
+
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
-add_executable(test_audio test_audio.c)
+# With the ALSA output's choices (plain C; alsa_out.c itself needs libasound).
+add_executable(test_audio test_audio.c ${CMAKE_SOURCE_DIR}/src/platform/alsa/alsa_pick.c)
+target_include_directories(test_audio PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/alsa)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The Novatek sound's pure parts (gain, mono, its devices) and the line out's resampling.
+add_executable(test_nvt_audio test_nvt_audio.c ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_audio_pcm.c)
+target_include_directories(test_nvt_audio PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/novatek)
+target_link_libraries(test_nvt_audio PRIVATE vigil_core m)
+add_test(NAME nvt_audio COMMAND test_nvt_audio)
 # Talking to the cameras: G.711, XM's talk messages, the back channel's
 # SDP, the sessions with fake backends.
 add_executable(test_talk test_talk.c)
@@ -409,6 +430,20 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(audio_e2e PROPERTIES SKIP_RETURN_CODE 77)
+    # A camera's sound played through ALSA (generic built with libasound):
+    # alsa-lib's file plugin as the card, volume and mute on the PCM.
+    if(VIGIL_HAVE_ALSA)
+      add_test(NAME alsa_e2e
+               COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alsa_test.py $<TARGET_FILE:vigild>
+                       ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    endif()
+    # RTMP: pushes to ffmpeg playing the servers (H.264 with the camera's
+    # G.711 as AAC, silence, none; H.265 with its AAC; rtmps:// through
+    # socat, a certificate refused) and cameras pulled from it (docs/rtmp.md).
+    add_test(NAME rtmp_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/rtmp_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(rtmp_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     # Snapshots: the cameras' own (NETIP, ONVIF, a URL), the API's logins
     # (Digest too), the ONVIF server's GetSnapshotUri, pictures on events,
     # mailed, and the directory's cap.

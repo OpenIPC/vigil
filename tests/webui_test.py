@@ -633,6 +633,29 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("(() => { window.confirm = () => true;"
              " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
         check(wait_for(lambda: file_config().get("p2p") == [], 8), "browser: P2P network removed")
+        # RTMP: a push added through its form (every channel in its list),
+        # listed with its state; its key sealed; removed after the question
+        c.js("location.hash = '#/settings/network/rtmp'")
+        check(c.wait("[...document.querySelectorAll('.pane p')].some(p => p.textContent === 'No pushes yet.')", 10),
+              "browser: RTMP, no pushes yet")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add').click()")
+        c.wait("!!document.querySelector('.row[data-path=\"rtmp_push.url\"] input')")
+        n_opts = c.js("document.querySelector('.row[data-path=\"rtmp_push.channel\"] select').options.length")
+        c.js("(() => { const set = (k, v) => { document.querySelector('.row[data-path=\"rtmp_push.' + k + '\"] input').value = v; };"
+             " set('name', 'youtube'); set('url', 'rtmp://a.rtmp.youtube.com/live2'); set('key', 'abcd-efgh-ijkl');"
+             " document.querySelector('.row[data-path=\"rtmp_push.channel\"] select').value = '2';"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Save').click(); })()")
+        listed = c.wait("[...document.querySelectorAll('.pane td')].some(t => t.textContent === 'youtube')", 10)
+        fc = file_config() if listed else {}
+        pushes = fc.get("rtmp_push", [])
+        check(listed and [x.get("name") for x in pushes] == ["youtube"] and pushes[0].get("channel") == 2 and
+              int(n_opts or 0) >= 2 and "abcd-efgh" not in open(cfg_path).read(),
+              "browser: RTMP push added (channel 2 of %s), listed, its key sealed" % n_opts)
+        if shots:
+            c.shot(os.path.join(shots, "webui-rtmp-1280x800.png"))
+        c.js("(() => { window.confirm = () => true;"
+             " [...document.querySelectorAll('.pane button')].find(b => b.textContent === 'Remove').click(); })()")
+        check(wait_for(lambda: file_config().get("rtmp_push") == [], 8), "browser: RTMP push removed")
         # Webhooks: one added through its form, listed; its token sealed; removed after the question
         c.js("location.hash = '#/settings/network/hooks'")
         check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No webhook yet/.test(p.textContent))", 10),
@@ -1115,11 +1138,35 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... Search finds today's recordings, every span chosen")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
-        # AI, the screen's six pages (ai.js)
+        # AI, the screen's seven pages (ai.js)
         c.js("location.hash = '#/ai'")
         check(c.wait("location.hash === '#/settings/ai/events' && [...document.querySelectorAll('aside a')].map(a => a.textContent).join() ==="
-                     " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search'", 10),
-              "browser: #/ai opens AI > Event search, the screen's six pages")
+                     " 'Event search,Day summary,Licence plates,Heatmap,Activity,Face search,Lost things'", 10),
+              "browser: #/ai opens AI > Event search, the screen's seven pages")
+        # Lost things: the picture to draw on, its day, the searches (no box yet: off)
+        c.js("location.hash = '#/settings/ai/lost/1/' + (Math.floor(Date.now() / 1000) - 60)")
+        check(c.wait("document.querySelectorAll('.ai-lost canvas').length === 2 && [...document.querySelectorAll('.ai-lost button')]"
+                     ".some(b => b.textContent === 'Search' && b.disabled)", 10),
+              "browser: AI > Lost things: the picture, the day, Search waiting for a box")
+        # A box drawn to the picture's very corner is searched, in 255ths
+        # still inside. The picture is made up here: this platform decodes none.
+        c.js("""(async () => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36; cv.getContext('2d').fillRect(0, 0, 9, 9);
+                const pic = await new Promise((r) => cv.toBlob(r)), f = window.fetchReal = window.fetch;
+                window.lostBox = '';
+                window.fetch = (u, o) => { u = String(u.url || u); const m = u.match(/record.lost.*box=([0-9a-f]+)/); if (m) window.lostBox = m[1];
+                  return u.includes('/ai/frame') ? Promise.resolve(new Response(pic, { status: 200 })) : f(u, o); };
+                [...document.querySelectorAll('.ai-lost button')].find((b) => b.textContent === '-1m').click(); })()""")
+        c.wait("document.querySelector('.ai-lost canvas').width === 64", 10)
+        c.js("""(() => { const v = document.querySelector('.ai-lost canvas'), b = v.getBoundingClientRect();
+                const e = (n, x, y, o) => o.dispatchEvent(new PointerEvent(n, { clientX: b.left + b.width * x, clientY: b.top + b.height * y, bubbles: true }));
+                e('pointerdown', .5, .5, v); e('pointermove', 1, 1, v); e('pointerup', 1, 1, document);
+                [...document.querySelectorAll('.ai-lost button')].find((x) => x.textContent === 'Search').click(); })()""")
+        check(c.wait("/^[0-9a-f]{8}$/.test(window.lostBox)", 5) and
+              (lambda b: b[0] + b[2] <= 255 and b[1] + b[3] <= 255 and b[2] > 100)(bytes.fromhex(c.js("window.lostBox"))),
+              "browser: ... a box to the corner is searched, inside the picture (%s)" % c.js("window.lostBox"))
+        c.js("window.fetch = window.fetchReal")
+        c.js("location.hash = '#/settings/ai/events'")
+        c.wait("location.hash === '#/settings/ai/events' && document.querySelector('.pane') && !document.querySelector('.ai-lost')", 10)
         # the screen's chips (ui_ai.c KIND_CHIPS), none chosen being All; its When
         check(c.wait("(() => { const r = [...document.querySelectorAll('.pane .chpick')]; return r.length === 2 &&"
                      " [...r[1].children].map(b => b.textContent).join() === 'All,Motion,People,Vehicles,Lines,Intrusion,Loitering,Other' &&"
@@ -1144,6 +1191,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
               c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const b = [...r.querySelectorAll('button')].find(x => /Back up/.test(x.textContent)),"
                    " t = r.cells[3].textContent; return b && (/alarm log only$/.test(t) || b.disabled === /not recorded$/.test(t)); })"),
               "browser: ... no Back up of every result; a row's Back up greyed when not recorded")
+        check(c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const p = r.querySelector('.ai-th'), t = r.cells[3].textContent,"
+                   " s = p && p.tagName === 'IMG' ? p.getAttribute('src') : ''; return p && (/ recorded$/.test(t) && !/not recorded$/.test(t) ? s !== '' :"
+                   " !/ai\\/thumb/.test(s)); })"),
+              "browser: ... a recorded event has a picture, the recording's when no other")
         check(c.wait("[...document.querySelectorAll('.pane button')].find(b => /Draw on the picture/.test(b.textContent)).disabled &&"
                      " /Anywhere \\(one camera to draw\\)/.test(document.querySelector('.pane').textContent)", 5),
               "browser: Area: anywhere, drawn only for one camera")
@@ -1528,7 +1579,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "camera": [("channels", "Channels")],
             "network": [("ethernet", "Ethernet"), ("wifi", "Wi-Fi"), ("lte", "LTE"), ("ports", "Ports"), ("ddns", "DDNS"), ("upnp", "UPnP"),
                         ("smtp", "SMTP"), ("telegram", "Telegram"), ("hooks", "Webhooks"), ("alarm", "Alarm center"), ("qos", "QoS"),
-                        ("lldp", "LLDP"), ("p2p", "P2P")],
+                        ("lldp", "LLDP"), ("p2p", "P2P"), ("rtmp", "RTMP")],
             "storage": [("basic", "Basic"), ("schedule", "Schedule"), ("recmode", "Record Mode"), ("disks", "Disk Manager"), ("raid", "RAID"),
                         ("groups", "Disk Groups"), ("quota", "Disk Quota"), ("maintenance", "Disk Maintenance"), ("nas", "Network Storage")],
             "system": [("general", "General"), ("api", "HTTP API"), ("zero", "Zero channel")],
@@ -1551,7 +1602,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 50 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 51 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()

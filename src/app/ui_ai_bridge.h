@@ -25,6 +25,12 @@ typedef int (*ui_ai_thumb_fn)(int cam1, time_t t, const uint8_t *box, unsigned c
                               size_t cap);
 void ui_ai_set_thumb(ui_ai_thumb_fn fn);
 
+/* A recording's whole picture (Lost things' frame_ask; the app's is
+ * rec_thumb.h's rec_thumb_frame): as it. Called on a thread of its own. */
+typedef int (*ui_ai_frame_fn)(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                              size_t *len, unsigned *w, unsigned *h, char *err, size_t cap);
+void ui_ai_set_frame(ui_ai_frame_fn fn);
+
 /* The pictures' owners (ui_ai_t.picture's cache): the AI page's,
  * PLAYBACK's (ui_play_src_t.picture), which opens on top of it, and the
  * Channels page's reorder window (ui_model_t.chan_picture). */

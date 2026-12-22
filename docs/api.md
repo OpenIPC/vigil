@@ -106,14 +106,14 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, one per channel at most | `[]` | In tile order: the first is CAM1. |
-| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, or a local video input of a DVR board. `""`: an empty slot, no camera. |
+| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
 | `cameras[].host` | string, ≤ 127 | `""` | The camera's address or host name, nothing else (no `/ ? # @`, spaces, brackets). Required for an enabled camera but `capture` (error at `cameras[N].host`). |
-| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777). |
+| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443). |
 | `cameras[].user` | string, ≤ 63 | `""` | One login for everything vigil asks of the camera: its streams, sub-stream, snapshot, PTZ, talk, settings, ONVIF. Empty: `admin` for NETIP and Dahua, none for RTSP. |
 | `cameras[].password` | string, ≤ 127, secret | `""` | The user's password. `***` in the API, sealed in the file ([Camera passwords](#camera-passwords)). |
 | `cameras[].channel` | integer 0..255 | 0 | NETIP and Dahua: the device's channel, from 0 (an NVR's or an encoder's inputs); `capture`: the local input N. |
 | `cameras[].stream` | `main`, `sub` | `main` | NETIP and Dahua: the channel's stream taken as the camera's main stream; `sub` leaves it without a sub-stream. |
-| `cameras[].path` | request path, starts with `/` | `""` | RTSP: the main stream's path and query (`/stream1`, `/cam/realmonitor?channel=1&subtype=0`); empty: `/`. No spaces (write `%20`). |
+| `cameras[].path` | request path, starts with `/` | `""` | RTSP: the main stream's path and query (`/stream1`, `/cam/realmonitor?channel=1&subtype=0`); empty: `/`. RTMP: the application and the stream (`/live/cam1`, a token after `?`). No spaces (write `%20`). |
 | `cameras[].sub_path` | request path | `""` | RTSP: the sub-stream's, for small tiles; empty: none, the main stream everywhere. NETIP and Dahua derive theirs (the same channel's sub-stream). |
 | `cameras[].name` | string, ≤ 31 | `""` | Shown in the status and on the tile instead of the host. |
 | `cameras[].enabled` | boolean | `true` | A disabled camera keeps its tile (and its CAMn number), empty. |
@@ -143,7 +143,7 @@ defaults, commented.
 | `record.sub_share` | integer 0..90 | 0 | Set here or in the file only (no page has it). Percent of a full pool the recorded sub-streams keep; the main streams keep the rest, and each kind loses its own oldest video inside its part, so the sub-streams outlive the main ones. 0: no split, the oldest video goes first whichever stream it is ([recording.md](recording.md#sub-streams)). |
 | `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MiB, and the busiest get less when they do not fit). 0: from the event. |
 | `record.post_s` | integer 0..3600 | 10 | Motion-only hours: a recording goes on this long after the camera's last detection ends. An alarm rule's record action keeps its own `alarm_actions.record_post`; the later end counts. Events closer than `pre_s` + `post_s` are one recording. |
-| `record.images_pct` | integer 0..20 | 1 | The share of the recording disk kept for the pictures the cameras send with their AI detections (`vigil-images` beside the recording directory; [recording.md](recording.md#event-images)). A pool made or grown leaves it free; an older pool is not made smaller (the share is then what is free beside it). The oldest day goes when they would take more. 0: none kept. |
+| `record.images_pct` | integer 0..20 | 1 | The share of the recording disk kept for the pictures the cameras send with their AI detections (`vigil-images` beside the recording directory; [recording.md](recording.md#event-images)). A pool made or grown leaves it free; an older pool is not made smaller (the share is then what is free beside it). The oldest pictures go when they would take more. 0: none kept. |
 | `snapshot.path` | absolute path, no `.` or `..` | `""` | Where snapshots are kept, on a disk or a USB stick (judged like `record.path`). Empty: next to `record.path` (`/mnt/sda1/rec` → `/mnt/sda1/snapshots`; inside it when its parent is not on the disk). |
 | `snapshot.source` | `auto`, `camera`, `nvr` | `auto` | Where the screen's and the events' pictures come from ([Snapshots](#snapshots)). |
 | `snapshot.max_mb` | integer 0..1000000 | 1024 | The snapshot directory's size; the oldest go past it. 0: no limit (the disk's own space is the limit). |
@@ -245,6 +245,14 @@ defaults, commented.
 | `lldp.interfaces` | interface names, comma separated | `""` | Where to announce; empty: every wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels). |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
+| `rtmp_push[]` | array, up to 8 | `[]` | The cameras' streams pushed to RTMP servers ([rtmp.md](rtmp.md), [RTMP](#rtmp)). Needs the `network` and `system` permissions, as the alarms' pictures do. |
+| `rtmp_push[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label. |
+| `rtmp_push[].enabled` | boolean | `true` | Push it. |
+| `rtmp_push[].channel` | integer 1.. | 1 | The channel pushed. |
+| `rtmp_push[].stream` | `main`, `sub` | `main` | Its stream, as the camera sends it. |
+| `rtmp_push[].url` | `rtmp://` or `rtmps://host[:port]/app`; required | | The server, without the key. |
+| `rtmp_push[].key` | text; required, secret | | The stream key: `***` in answers, sealed in the file; `***` sent back keeps it for the same entry (by name; a renamed one by its address) on the same server (host, port and `rtmps`), and is refused otherwise. |
+| `rtmp_push[].audio` | `camera`, `silent`, `off` | `camera` | The sound, as AAC: the camera's (encoded from G.711 or Opus), silence, or no track. |
 | `p2p[]` | array, up to 8 | `[]` | Camex networks this recorder joins, a camex client each ([p2p.md](p2p.md), [P2P](#p2p)). |
 | `p2p[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label; the API names the entry by it. |
 | `p2p[].enabled` | boolean | `true` | Run its client. |
@@ -624,7 +632,7 @@ runs only where the Mode in force leaves room (`GET
 | SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written); the Console's pictures show the video (the mosaic on screen read back), not run on a board | no (software) |
 | Intel | not yet (VPP → VA-API encoder not written); the Console's pictures show the video (the mosaic on screen, `vaGetImage`), not run on a box | no (software) |
-| Xiongmai | none (no decoder in its HAL yet: the Console shows the menus over black and says so) | no (software) |
+| Xiongmai | none (no encoder driven; the video layer is not read back: the Console shows the menus over black and says so) | no (software) |
 | Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most the screen's size and 1920x1080 (1280x720 where the HDAL memory has no room for the larger encoder pool), multiples of 8; where the library or driver refuses the write-back, no stream (`why` says so); H.265 streamed on an NT98332 board at 1280x720 and 1920x1080, the latter with open_flcd300-drv sharing LCD310's line FIFO (OpenIPC/opennovatek#27; before it the write-back wrote nothing at 1080p) | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | Novatek (NA51068) | none: its open display driver has no write-back, so no stream (`why` says so) | `hd_videoenc` JPEG by user push, the picture copied into the encoder's 16x16 macroblock tiles (`HD_VIDEO_PXLFMT_YUV420_MB`; software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264; `=2`: MJPEG only) | no |
@@ -767,7 +775,11 @@ of request it does not serve is logged once (`netip server: ...`).
   connection. A start may come before its claim. A `Stop` closes the
   media connection; so does the session's logout or loss. Session ids are
   random (31 bits), and a claim is taken only from the address that
-  logged in; any other gets `Ret 105` and the connection ends.
+  logged in; any other gets `Ret 105` and the connection ends. The one
+  exception is `0x0001869F` (99999), which XMEye claims with first of all:
+  it asks whether the device encrypts. vigil does not: `Ret 103`, the
+  number given back, and the connection stays for the login that follows
+  on it.
 - *python-dvr, vigil's own NETIP source*: claim and start on the logged-in
   connection, the media on it right after the start, which gets no answer
   (a reply among the media would be read as a frame).
@@ -780,8 +792,10 @@ its high bits, the frame rate, width/8, height/8, XM's packed local time,
 the length), `00 00 01 FD` and the length for the others; the payload is
 the camera's access unit as vigil records it (Annex-B, a keyframe with
 its parameter sets), never re-encoded. A stream starts at a keyframe.
-Each stream has its own queue (1 MiB for a main stream, 256 KiB for a
-sub-stream; 16 streams and 6 MiB at most, claims beyond get `Ret 103`): a
+Up to 16 streams at once, claims beyond get `Ret 103`. What waits for a
+client is queued, at most 1 MiB of a main stream and 256 KiB of a
+sub-stream, all together within a share of the board's RAM (1/32, 1.25 to
+6 MiB; while over half of that is taken, each stream its part of it): a
 client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
 
@@ -1551,6 +1565,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
 | `GET /api/v1/ai/summary` | A camera's day as tiles, a person, vehicle, face, plate, animal or loitering each, repeats folded ([Detection](#detection)). |
 | `GET /api/v1/ai/thumb` | A recording's picture of a moment, around a box: a Day summary tile's. |
+| `GET /api/v1/ai/frame?camera=&time=&w=&h=` | A recording's whole picture of a moment (the first keyframe of the camera's sub-stream, else its main stream, within 10 s of `time`), JPEG, at most `w` x `h` (default 960x540, never larger than it was recorded): the picture Lost things draws the box on. `404` nothing recorded then. |
 | `POST /api/v1/ai/faces/search` | Faces found again by likeness: of a face kept, or a picture sent ([Detection](#detection)). |
 | `GET /api/v1/ai/plates` | Licence plates read, by part of the plate, camera and time ([Licence plates](#licence-plates)). |
 | `POST /api/v1/channels/<n>/plates` | A plate read by channel n's camera, reported from outside. |
@@ -1832,6 +1847,7 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `PUT /api/v1/network/lte` | `{"profile"}`: `wlandev` = that modem profile, for the next boot. |
 | `GET /api/v1/network/services` | The last DDNS update, mail, alarm post and Telegram message (`ddns`, `smtp`, `alarm`, `telegram`: `{"enabled", "last", "ok", "result"}`), `hooks` (each webhook set: `{"name", "enabled", "last", "ok", "result"}`, `last` 0 when none was sent since vigild started), `upnp` (`"active": false`), `p2p` (`{"available", "networks", "connected"}`: camex on the image, the networks listed, those connected), and whether `curl` is there. |
 | `GET`, `POST /api/v1/network/p2p`; `GET`, `PUT`, `DELETE /api/v1/network/p2p/<name>` | The Camex networks joined, each with its client's state: [P2P](#p2p). |
+| `GET /api/v1/network/rtmp` | The RTMP pushes' states: [RTMP](#rtmp). |
 | `GET /api/v1/network/lldp` | LLDP: `enabled`; `interfaces` announced on (`name`, `sending`, `last_sent`, `error` when not); `neighbors` heard (`interface`, `chassis_id`, `port_id`, `port_description`, `system_name`, `system_description`, `management_address`, `capabilities`, `enabled_capabilities` as text, `vlan` when given, `ttl`, `expires_in`, `first_seen`). What a neighbour sends is shown as printable ASCII only. |
 | `POST /api/v1/network/ddns/update`, `/network/smtp/test`, `/network/telegram/test` | `202`: an update now, a test mail, a test Telegram message with the settings in force. |
 | `POST /api/v1/network/hooks/<name>/test` | `202`: a test request to that webhook with the settings in force (`state` and `event` `test`, camera 0); `404` for no such hook. |
@@ -1872,6 +1888,30 @@ and `GET /api/v1/jobs/7` says how it goes:
 | `POST /api/v1/system/firmware/check` | `202`: fetch the manifest and look this board's builds up, in the background. |
 | `GET`/`POST /api/v1/system/firmware/upgrade` | The upgrade's state; start one from an upload, a build or channel, or an archive on a disk. |
 | `POST /api/v1/system/firmware/upgrade/confirm`, `/cancel`, `/dismiss` | Go on from `ready`; cancel before the flash; forget a finished one. `confirm` and `cancel` take `{"started": t}`, the upgrade's `started`: only that upgrade, `409` when another waits (a question asked about one never acts on another); without it, whichever waits. |
+
+### RTMP
+
+The pushes of `rtmp_push[]` ([rtmp.md](rtmp.md)) are set through
+`/api/v1/config/rtmp_push` (the whole list; `network` and `system`
+permissions). A change applies at once: only the pushes changed connect
+again.
+
+`GET /api/v1/network/rtmp` (`network`):
+
+```json
+{ "tls": true, "aac_encoder": true,
+  "push": [ { "name": "youtube", "state": "live", "message": "rtmp://a.rtmp.youtube.com/live2",
+              "server": "rtmp://a.rtmp.youtube.com/live2", "video": "H.265 2560x1440",
+              "audio": "AAC 48 kHz from G.711A 8000 Hz mono", "kbps": 4520, "bytes": 1250000000,
+              "live_s": 2220, "dropped": 12, "reconnects": 0 } ] }
+```
+
+`tls` and `aac_encoder` say what this build has. `state` is `off`,
+`waiting` (the channel's stream is not running), `connecting`, `live` or
+`error` (`message` why, `retry_in` seconds to the next try). `dropped`
+counts the frames dropped this connection for a network slower than the
+stream; `reconnects` the connections made again since vigild started.
+The key is never in it.
 
 ### P2P
 
@@ -1934,7 +1974,11 @@ system. U-Boot is never written.
 
 `online` is `{"running": false, "checked": null}` until a check ran. A board
 the manifest does not list yet has `"builds": []` and `nightly`/`latest`
-null. `builds` are newest first (at most 20, `more` counts the rest); per
+null. A lite build of a SoC no longer built lite (the glibc boards,
+ultimate only: hi3536dv100, hi3521a, ssr621q, ...) is offered its
+ultimate builds, as sysupgrade moves it: `platform` is then
+`<soc>_ultimate` and `to_ultimate` true; only when the manifest lists no
+lite build of it at all. `builds` are newest first (at most 20, `more` counts the rest); per
 build the split NOR package where one is published. `archives`: `*.tgz`
 named like release archives (`openipc.<soc>-…`, `<soc>_…`) in the
 directories mounted under `/mnt` and one level below, this board's SoC
@@ -2214,7 +2258,9 @@ sets, and the current mode's `split_changes` is true. Applying it again
 reboots. A mode in force that leaves the encoder no room keeps the stream
 off too.
 
-`auto_split`, where the platform splits its memory through osmem on a
+`auto_split`, where the platform splits its memory through osmem (or, not
+split per mode, sets a share too small for vigild: the Novatek DVRs, Xiongmai,
+the HiSilicon NVRs) on a
 system vigild manages: what the check at start did (`mode.auto_split`,
 [architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
 (switched off), `checking`, `fits` (the split in force is the mode's),
@@ -2551,12 +2597,12 @@ a `channel`, that one alone (an NVR's input picked by hand):
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp` |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays) |
 | `address` | IPv4 address or host name |
-| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554 |
-| `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters |
+| `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554, 1935, 443 |
+| `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters; not used for `rtmp`, `rtmps` |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
-| `main`, `sub` | `rtsp` only: the main and the (optional) sub-stream's paths (`/stream1`); an `rtsp://` URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
+| `main`, `sub` | `rtsp`, `rtmp`, `rtmps` only: the main and the (optional) sub-stream's paths (`/stream1`, `/live/cam1`); an `rtsp://` (`rtmp://`, `rtmps://`) URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
 
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),
@@ -3376,6 +3422,9 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 | `GET /api/v1/record/fragments?camera=&stream=&from=&count=&cont=&base=` | `count` (1..64, default 4) fragments (`moof`+`mdat`), from the one holding `from` back to its keyframe, or with `cont=1` from the first starting at or after `from`. Their decode times are seconds since `base` (default: local midnight of `from`, in `X-Vigil-Base`), so requests one after another make one timeline; `X-Vigil-Next` is where the next request starts (`cont=1`). `X-Vigil-Format-Change: 1`: the video after these is of another format (or another sound: a chunk of its own): ask for a new init there. `keys=1`: keyframes only, for fast playback: each fragment that starts with a keyframe as a fragment of that picture alone, lasting the whole fragment, with no sound (take the init with `audio=0`); the others left out. `audio=0`: the sound hidden (a `free` box), to go with an init taken with `audio=0`. `X-Vigil-Stream`: the stream they are of. `stream=auto`: Auto's at `from`, up to where the other stream takes over: `X-Vigil-Next` there, with `X-Vigil-Format-Change: 1` when it is the other's (ask for its init there, `stream=auto`); a player sees which in `X-Vigil-Stream` and asks for a new init when it is not the one it has. |
 | `GET /api/v1/record/export.mp4?camera=&stream=&from=&to=&gaps=&layout=frag` | The range as one fragmented MP4, made while it is sent (`Content-Length` known ahead, `Content-Disposition` `CAM1_YYYYmmdd_HHMMSS.mp4`, `CAM1_sub_…` for a sub-stream): the init segment with an edit list that starts the picture at `from` and the durations filled in, a segment index (`sidx`: each fragment's size and time, for a player to know the length and seek), then the fragments from the keyframe at or before `from` to the one holding `to`. `gaps=keep` (default) keeps the gaps on the clock; `remove` plays the spans one after the other; `split` answers `{"files": [{"from", "to", "url"}]}`, one export per span. A change of format inside the range ends the file there (`X-Vigil-Format-Change`). `layout=faststart` is not there yet (`501`). `404`: no video in the range. The camera's sound, when it was recorded, is the file's second track, whatever its codec (G.711 too: players other than browsers take it). |
 | `DELETE /api/v1/record/recordings?camera=&stream=&from=&to=` | Frees the chunks of the camera (0 or none: every camera) and `stream` (`main`, `sub`; none: both) wholly inside the range: `{"freed": n}`. Needs `storage`. |
+| `POST /api/v1/record/lost?camera=&at=&box=&from=&to=&step=&stream=` | When did a thing go ([recording.md](recording.md#lost-things)): `box` drawn on camera `camera`'s recorded picture at `at` (x, y, w, h as 8 hex digits, 0..ff each of the picture, as `/ai/thumb` takes), the recording from `from` to `to` (at most 31 days) searched at a keyframe every `step` s (2..3600, default 60) on `stream` (`auto`, the default: the sub-stream where the box is big enough there; `main`, `sub`). Answers as `GET`. `409` while one runs, `501` where the platform decodes no picture on the side. Needs `playback`. |
+| `GET /api/v1/record/lost` | The search: `state` (`idle`, `running`, `done`, `failed`, `cancelled`), what was asked (`camera`, `box`, `at`, `from`, `to`, `step`), `stream` searched with its `width` and `height`, `phase` while it runs (`reference`, `scan`, `refine`), `done` of `total` steps, `decoded` keyframes, `samples`, `gaps`, `day_night_switches`, `elapsed_ms`, `error`, and `changes`, surest first: `kind` (`gone`, `back`, `day_night`), `before` (the last picture as it was) and `after` (the first as it became), `score` (0..1), `gap` (nothing recorded between the two), `night`. |
+| `DELETE /api/v1/record/lost` | Stops the search; the changes found so far stay. |
 | `POST /api/v1/record/takeover?target=` | Another recorder's pool (a target's `state` `read-only` with `foreign`, not by its role) becomes this one's: every such target, or the one named; its recordings stay and play, and are overwritten oldest first like ours once the disk is full. Answered with the status; logged as `rec_takeover`. `409` when there is none. Needs `storage`. |
 
 ```sh

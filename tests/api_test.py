@@ -622,7 +622,7 @@ def main():
                               "nas", "ddns", "upnp", "smtp", "telegram", "hooks", "samples",
                               "alarm", "alarm_rules", "alarm_actions", "time", "reboot", "watchdog", "ui", "display", "live", "api", "web", "zero_channel",
                               "discovery", "onvif_server",
-                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p", "models"} and seg and seg[0]["min"] == 10 and
+                              "qos", "lldp", "rtsp_server", "netip_server", "network", "ip_aliases", "p2p", "rtmp_push", "models"} and seg and seg[0]["min"] == 10 and
               seg[0]["max"] == 3600 and seg[0]["live"], "schema: sections and limits")
         uif = [f for f in secs.get("display", {}).get("fields", []) if f["key"] == "ui_format"]
         check(uif and uif[0]["default"] == "argb8888" and uif[0].get("values") == ["argb8888", "argb1555"] and

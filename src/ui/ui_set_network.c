@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_network.c — Network: Ethernet, Wi-Fi, LTE, Ports, DDNS, UPnP,
- * SMTP, Telegram, Alarm center, QoS, LLDP, P2P (docs/management.md).
+ * SMTP, Telegram, Alarm center, QoS, LLDP, P2P, RTMP (docs/management.md).
  *
  * Ethernet and Wi-Fi change the system through the model's management
  * calls (jobs); an Ethernet change is undone unless "Keep" is pressed
@@ -1660,7 +1660,7 @@ static void hooks_close(void *st)
 
 static void free_st(void *st) { free(st); }
 
-static ui_set_item_t g_items[13];
+static ui_set_item_t g_items[14];
 
 void ui_network_open(int first)
 {
@@ -1678,6 +1678,7 @@ void ui_network_open(int first)
         { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
         { TR(S_LLDP), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },
         { TR(S_P2P), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
+        { TR(S_RTMP), &ui_icon_nav_rtmp, ui_rtmp_open, NULL, NULL, NULL, ui_rtmp_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_NETWORK), g_items, (int)(sizeof items / sizeof items[0]), first);

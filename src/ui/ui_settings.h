@@ -49,6 +49,8 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
 void ui_network_open(int first);
 /* Network > P2P (ui_set_p2p.c): the Camex networks joined. */
 void *ui_p2p_open(ui_set_t *s, lv_obj_t *pane);
+void *ui_rtmp_open(ui_set_t *s, lv_obj_t *pane);
+void  ui_rtmp_close(void *st);
 void  ui_p2p_close(void *st);
 void ui_storage_open(int first);
 void ui_sysset_open(int first);
@@ -81,6 +83,8 @@ void  ui_models_close(void *st);
  * it is not shown. */
 enum { UI_AI_SEARCH, UI_AI_SUMMARY, UI_AI_PLATES, UI_AI_HEATMAP, UI_AI_ACTIVITY, UI_AI_FACES };
 void ui_ai_open(int first);
+/* Lost things' picture and day on the screen (tests): 0, or -1 not shown. */
+int  ui_ai_lost_areas(lv_area_t *pic, lv_area_t *bar);
 int  ui_ai_viewer_open(void);
 int  ui_ai_heat_area(lv_area_t *out);
 /* Event search's area window is open (the tests'). */

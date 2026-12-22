@@ -24,6 +24,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
      * the network's and the alarm rules' (system) both, so a network-only
      * account cannot send them to a place of its own. */
     { "telegram", PERM_NETWORK | PERM_SYSTEM }, { "hooks", PERM_NETWORK | PERM_SYSTEM },
+    /* The cameras' streams sent to a server: as the alarms' pictures. */
+    { "rtmp_push", PERM_NETWORK | PERM_SYSTEM },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "lldp", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     /* What leaves the recorder for the OpenIPC Club, and its key. */
     { "samples", PERM_NETWORK },
@@ -63,6 +65,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
         return PERM_SYSTEM;
     }
     /* Recordings: playing and exporting them; freeing or taking a pool over is storage work. */
+    /* A lost thing's search reads the recordings only: playback, whatever the method. */
+    if (at(uri, "/api/v1/record/lost")) return PERM_PLAYBACK;
     if (at(uri, "/api/v1/record"))
         return get ? PERM_PLAYBACK : PERM_STORAGE;
     /* The alarm log is what the live view shows as it happens (events,

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Generate tests/h264_vectors.h: small H.264 streams from libx264 and what
+test_core expects of them (h264_hdr.c), taken from ffmpeg's trace_headers
+bitstream filter, which prints every syntax element with its bit length:
+each picture's slice type, frame_num, picture order count, and the bit
+lengths of its POC fields and of dec_ref_pic_marking() (what the hardware
+is told to skip); and the display order.
+
+Run at generation time only (the tests never run ffmpeg):
+    tests/h264_vectors.py [ffmpeg] > tests/h264_vectors.h
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+FFMPEG = sys.argv[1] if len(sys.argv) > 1 else "ffmpeg"
+
+# name, size, frames, ffmpeg options, what it covers
+STREAMS = [
+    ("main_p", "64x48", 8, ["-profile:v", "main", "-bf", "0", "-refs", "3", "-g", "30", "-crf", "51"],
+     "Main, CABAC, IDR then P pictures, three references, POC type 2"),
+    ("baseline", "64x48", 6, ["-profile:v", "baseline", "-refs", "1", "-g", "4", "-crf", "51"],
+     "Baseline, CAVLC, an IDR every four pictures"),
+    ("high_b", "64x48", 16, ["-profile:v", "high", "-bf", "3", "-b_strategy", "0", "-refs", "3", "-g", "16",
+                              "-x264-params", "b-pyramid=normal", "-crf", "51"],
+     "High, 8x8 transforms, B pictures out of order with a pyramid (memory management operations)"),
+]
+
+POC = re.compile(r"(pic_order_cnt_lsb|delta_pic_order_cnt_bottom|delta_pic_order_cnt\[[01]\])$")
+MARK = re.compile(r"(no_output_of_prior_pics_flag|long_term_reference_flag|adaptive_ref_pic_marking_mode_flag|"
+                  r"memory_management_control_operation|difference_of_pic_nums_minus1|long_term_pic_num|"
+                  r"long_term_frame_idx|max_long_term_frame_idx_plus1)(\[\d+\])?$")
+
+
+def trace(path):
+    """trace_headers' units: (title, [(name, nbits, value)])."""
+    r = subprocess.run([FFMPEG, "-hide_banner", "-i", path, "-c", "copy", "-bsf:v", "trace_headers",
+                        "-f", "null", "-"], capture_output=True, text=True)
+    units, cur = [], None
+    for line in r.stderr.splitlines():
+        m = re.match(r"\[trace_headers @ [^\]]*\] (.*)$", line)
+        if not m:
+            continue
+        body = m.group(1)
+        e = re.match(r"(\d+)\s+(\S+)\s+([01]+) = (-?\d+)$", body)
+        if e:
+            if cur is not None:
+                cur[1].append((e.group(2), len(e.group(3)), int(e.group(4))))
+        elif not body.startswith("Packet:"):
+            cur = (body, [])
+            units.append(cur)
+    return units
+
+
+def field(els, name, default=None):
+    for (n, _, v) in els:
+        if n == name:
+            return v
+    return default
+
+
+def pictures(units):
+    sps, pps, out = {}, {}, []
+    prev_ref_msb = prev_ref_lsb = 0
+    for title, els in units:
+        if title == "Sequence Parameter Set":
+            sps = {n: v for (n, _, v) in els}
+        if title == "Picture Parameter Set":
+            pps = {n: v for (n, _, v) in els}
+        if not title.startswith("Slice Header") or field(els, "first_mb_in_slice") != 0:
+            continue
+        nal_type = field(els, "nal_unit_type")
+        ref_idc = field(els, "nal_ref_idc")
+        poc_bits = sum(nb for (n, nb, _) in els if POC.match(n))
+        mark_bits = sum(nb for (n, nb, _) in els if MARK.match(n))
+        fn = field(els, "frame_num")
+        ptype = sps["pic_order_cnt_type"]
+        if ptype == 0:
+            ml = 1 << (sps["log2_max_pic_order_cnt_lsb_minus4"] + 4)
+            lsb = field(els, "pic_order_cnt_lsb")
+            if nal_type == 5:
+                prev_ref_msb = prev_ref_lsb = 0
+            if lsb < prev_ref_lsb and prev_ref_lsb - lsb >= ml // 2:
+                msb = prev_ref_msb + ml
+            elif lsb > prev_ref_lsb and lsb - prev_ref_lsb > ml // 2:
+                msb = prev_ref_msb - ml
+            else:
+                msb = prev_ref_msb
+            poc = msb + lsb + min(0, field(els, "delta_pic_order_cnt_bottom", 0))
+            if ref_idc:
+                prev_ref_msb, prev_ref_lsb = msb, lsb
+        elif ptype == 2:
+            # within one IDR period, frame_num not wrapping (the streams are short)
+            poc = 0 if nal_type == 5 else 2 * fn - (0 if ref_idc else 1)
+        else:
+            raise SystemExit("POC type 1: not generated here")
+        out.append(dict(type=nal_type, ref=ref_idc, slice_type=field(els, "slice_type") % 5, frame_num=fn,
+                        poc=poc, poc_bits=poc_bits, mark_bits=mark_bits))
+    return out
+
+
+def c_bytes(name, data):
+    lines = [f"static const uint8_t {name}[{len(data)}] = {{"]
+    for i in range(0, len(data), 16):
+        lines.append("    " + ", ".join(f"0x{b:02x}" for b in data[i:i + 16]) + ",")
+    lines.append("};")
+    return "\n".join(lines)
+
+
+def main():
+    out = ["/* SPDX-License-Identifier: GPL-3.0-or-later */",
+           "/* h264_vectors.h — generated by tests/h264_vectors.py from libx264 streams and",
+           " * ffmpeg's trace_headers; do not edit. */",
+           "",
+           "typedef struct {",
+           "    uint8_t type, ref, slice_type;",
+           "    uint16_t frame_num;",
+           "    int32_t poc;",
+           "    uint16_t poc_bits, mark_bits;",
+           "} h264v_pic_t;",
+           ""]
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, size, frames, opts, what in STREAMS:
+            path = os.path.join(tmp, name + ".h264")
+            subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                            "-i", f"testsrc=size={size}:rate=25", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                            "-frames:v", str(frames)] + opts + ["-f", "h264", path], cwd=tmp, check=True,
+                           capture_output=True)
+            data = open(path, "rb").read()
+            pics = pictures(trace(path))
+            out.append(f"/* {what} ({size}, {' '.join(opts)}) */")
+            out.append(c_bytes(f"h264v_{name}", data))
+            out.append(f"static const h264v_pic_t h264v_{name}_pics[{len(pics)}] = {{")
+            for p in pics:
+                out.append(f"    {{ {p['type']}, {p['ref']}, {p['slice_type']}, {p['frame_num']}, {p['poc']}, "
+                           f"{p['poc_bits']}, {p['mark_bits']} }},")
+            out.append("};")
+            out.append("")
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()

@@ -243,15 +243,43 @@ static const afe_caps_t caps_4 = {
 
 /* DEV_ID 0xA0, REV_ID 0x00 (p61); the driver takes 0xA0 with any REV_ID
  * as the 2-port 6158C (nvp6158_common.h). */
+/* The audio for the board's sound (afe_audio_out): the driver's
+ * nvp6158_audio_init(recmaster 1, pbmaster 0, 16 channels, 8 kHz,
+ * 16-bit), nvp6158_audio.c:47-107, as its start-up calls it
+ * (nvp6158_drv.c:770). Bank 1, as the NVP6168's (afe_nvp6168.c): 0x07
+ * record master at 8 kHz, 0x13 playback slave, 0x08 16 TDM channels,
+ * 0x06 the cascade stage, 0x23 = 0x10 the DAC playing the playback
+ * input, 0x38 bit 4 pulsed. Not run on an NVP6158C. */
+static int audio_out(afe_dev_t *d, int idx, int n)
+{
+    (void)n;
+    static const uint8_t stage[4] = { 0x3A, 0x38, 0x38, 0x39 };
+    static const afe_reg_t head[] = {
+        { 1, 0x94, 0x00 }, { 1, 0x00, 0x02 }, { 1, 0x08, 0x03 },
+    };
+    static const afe_reg_t body[] = {
+        { 1, 0x07, 0x80 }, { 1, 0x13, 0x00 },
+        { 1, 0x01, 0x09 }, { 1, 0x02, 0x09 }, { 1, 0x03, 0x09 }, { 1, 0x04, 0x09 }, { 1, 0x05, 0x09 },
+        { 1, 0x22, 0x08 }, { 1, 0x23, 0x10 }, { 1, 0x31, 0x09 }, { 1, 0x47, 0x07 }, { 1, 0x49, 0x00 },
+        { 1, 0x44, 0x00 }, { 1, 0x32, 0xF0 }, { 1, 0x94, 0x40 }, { 1, 0x38, 0x18 },
+    };
+    int rc = nvp_wr_table(d, head, sizeof head / sizeof head[0]);
+    if (!rc) rc = nvp_wr(d, 1, 0x06, stage[idx < 4 ? idx : 3]);
+    if (!rc) rc = nvp_wr_table(d, body, sizeof body / sizeof body[0]);
+    if (rc) return rc;
+    nvp_sleep(d, 30);
+    return nvp_wr(d, 1, 0x38, 0x08);
+}
+
 const afe_driver_t afe_nvp6158 = {
     .chip = AFE_CHIP_NVP6158, .id_bank = 0, .dev_id = 0xA0, .caps = &caps,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = nvp_uni_port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .audio_out = audio_out,
 };
 const afe_driver_t afe_nvp6158_4p = {
     .chip = AFE_CHIP_NVP6158_4P, .id_bank = 0, .dev_id = 0xA1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = nvp_uni_port_rate,
-    .detect = detect, .video_loss = nvp_uni_video_loss,
+    .detect = detect, .video_loss = nvp_uni_video_loss, .audio_out = audio_out,
 };

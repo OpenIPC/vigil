@@ -164,6 +164,8 @@ static cJSON *online_json(const fw_build_t *cur)
         add_str_or_null(o, "error", on->error);
         cJSON_AddStringToObject(o, "manifest", on->url);
         cJSON_AddStringToObject(o, "platform", on->index.key);
+        /* a lite build whose SoC is built ultimate only: its ultimate offered */
+        cJSON_AddBoolToObject(o, "to_ultimate", on->index.to_ultimate);
         cJSON_AddBoolToObject(o, "listed", on->index.listed);
         static const char *const CH[] = { "nightly", "latest" };
         for (int i = 0; i < 2; ++i) {

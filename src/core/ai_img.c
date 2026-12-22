@@ -29,6 +29,11 @@
 #define HEADROOM    (16ull << 20)       /* left free on the disk beside the reserve */
 #define SAVE_MS     60000
 #define LOOK_S      5
+/* A day's pictures go into packs of a sixteenth of the room, so that the
+ * oldest can go a pack at a time. */
+#define PACK_MIN    (1ull << 20)
+#define PACK_MAX    (64ull << 20)
+#define PACK_SHIFT  40                  /* ai_img_rec_t.pack_off: the pack's number above the offset */
 #define SEEN        32
 #define SEEN_BARE_S 5                   /* a detection with no id or plate: the same within */
 
@@ -65,6 +70,15 @@ static void day_dir(const char *root, int ymd, char *out, size_t cap)
 {
     snprintf(out, cap, "%s/%04d/%02d/%02d", root, ymd / 10000, ymd / 100 % 100, ymd % 100);
 }
+
+/* Pack `k` of day dir `d`: "pics", then "pics.1", ... */
+static void pack_path(const char *d, int k, char *out, size_t cap)
+{
+    if (k > 0) snprintf(out, cap, "%s/pics.%d", d, k);
+    else snprintf(out, cap, "%s/pics", d);
+}
+
+static int pack_of(int64_t pack_off) { return pack_off < 0 ? -1 : (int)(pack_off >> PACK_SHIFT); }
 
 int ai_img_dir(const char *rec_path, int allow_rootfs, char *out, size_t cap)
 {
@@ -157,7 +171,8 @@ static char *slurp(const char *path, size_t max, size_t *len)
     return b;
 }
 
-int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out)
+/* The day's lines as they are, whether their pictures are still there. */
+static int day_lines(const char *root, int ymd, ai_img_rec_t **out)
 {
     *out = NULL;
     char path[320];
@@ -186,6 +201,27 @@ int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out)
     }
     free(b);
     *out = r;
+    return n;
+}
+
+int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out)
+{
+    int n = day_lines(root, ymd, out), k = -1, there = 0;
+    char d[300], path[340];
+    day_dir(root, ymd, d, sizeof d);
+    for (int i = 0; i < n; ++i) {
+        ai_img_rec_t *r = &(*out)[i];
+        if (r->pack_off < 0) continue;
+        if (pack_of(r->pack_off) != k) {
+            k = pack_of(r->pack_off);
+            pack_path(d, k, path, sizeof path);
+            there = access(path, F_OK) == 0;
+        }
+        if (there) continue;
+        r->pics = 0;                            /* gone for room; the line stays */
+        r->full_len = r->target_len = 0;
+        r->pack_off = -1;
+    }
     return n;
 }
 
@@ -223,9 +259,10 @@ int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out,
     char path[340];
     off_t at = 0;
     if (r->pack_off >= 0) {
-        day_dir(root, ai_img_id_day(r->id), path, sizeof path);
-        strncat(path, "/pics", sizeof path - strlen(path) - 1);
-        at = (off_t)r->pack_off + (pic == AI_PIC_TARGET && (r->pics & AI_PIC_FULL) ? (off_t)r->full_len : 0);
+        char d[300];
+        day_dir(root, ai_img_id_day(r->id), d, sizeof d);
+        pack_path(d, pack_of(r->pack_off), path, sizeof path);
+        at = (off_t)(r->pack_off & ((1ll << PACK_SHIFT) - 1)) + (pic == AI_PIC_TARGET && (r->pics & AI_PIC_FULL) ? (off_t)r->full_len : 0);
     } else if (ai_img_path(root, r->id, pic, path, sizeof path) < 0) {
         return -1;
     }
@@ -307,6 +344,37 @@ static ai_img_day_t *day_add(ai_img_store_t *s, int ymd)
     ++s->n_days;
     s->dirty = 1;
     return &s->days[at];
+}
+
+/* The first and the last pack of day `ymd`: 0, or -1 none (then *last is
+ * the last there was, by its lines; -1 there was none). A pack's number
+ * is not used again: the lines of one gone still have it. */
+static int pack_scan(const char *root, int ymd, int *first, int *last)
+{
+    char d[300];
+    day_dir(root, ymd, d, sizeof d);
+    *first = *last = -1;
+    DIR *dir = opendir(d);
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        if (strncmp(e->d_name, "pics", 4)) continue;
+        int k = 0;
+        if (e->d_name[4]) {
+            const char *num = e->d_name + 5;
+            size_t l = strlen(num);
+            if (e->d_name[4] != '.' || !l || l > 6 || strspn(num, "0123456789") != l || (k = atoi(num)) < 1) continue;
+        }
+        if (*first < 0 || k < *first) *first = k;
+        if (k > *last) *last = k;
+    }
+    if (dir) closedir(dir);
+    if (*first >= 0) return 0;
+    ai_img_rec_t *r;
+    int n = day_lines(root, ymd, &r);
+    for (int i = 0; i < n; ++i)
+        if (pack_of(r[i].pack_off) > *last) *last = pack_of(r[i].pack_off);
+    free(r);
+    return -1;
 }
 
 /* A day counted from its index: the pictures' bytes, the lines'. */
@@ -479,10 +547,42 @@ static void day_remove(ai_img_store_t *s, int i)
         }
     }
     s->used -= s->days[i].bytes < s->used ? s->days[i].bytes : s->used;
+    if (s->pack_ymd == ymd) s->pack_ymd = 0;
     memmove(&s->days[i], &s->days[i + 1], (size_t)(s->n_days - i - 1) * sizeof *s->days);
     --s->n_days;
     s->dirty = 1;
     ++s->days_gone;
+}
+
+/* The oldest day's oldest pack gone, or that day whole when it has no
+ * other (`ymd`, the day being written, stays: its lines and numbers).
+ * 0, or -1: nothing more to remove. */
+static int oldest_remove(ai_img_store_t *s, int ymd)
+{
+    if (!s->n_days) return -1;
+    ai_img_day_t *day = &s->days[0];
+    int first, last;
+    int have = pack_scan(s->root, day->ymd, &first, &last) == 0;
+    if (day->ymd != ymd && (!have || first == last)) {
+        day_remove(s, 0);
+        return 0;
+    }
+    if (!have) return -1;
+    char d[300], path[340];
+    day_dir(s->root, day->ymd, d, sizeof d);
+    pack_path(d, first, path, sizeof path);
+    struct stat st;
+    if (stat(path, &st) < 0 || unlink(path) < 0) return -1;
+    uint64_t b = (uint64_t)st.st_size < day->bytes ? (uint64_t)st.st_size : day->bytes;
+    day->bytes -= b;
+    s->used -= b < s->used ? b : s->used;
+    s->dirty = 1;
+    ++s->packs_gone;
+    if (s->pack_ymd == day->ymd && first == last) {     /* the one written into: the next number */
+        s->pack = last + 1;
+        s->pack_len = 0;
+    }
+    return 0;
 }
 
 static int write_all(int fd, const void *p, size_t len)
@@ -495,12 +595,37 @@ static int write_all(int fd, const void *p, size_t len)
     return 0;
 }
 
-/* Append `a` then `b` to day dir `d`'s pack: 0 with *off where `a`
- * starts, or -1 with the pack as it was (a part written cut off). */
-static int pack_append(const char *d, const void *a, size_t al, const void *b, size_t bl, int64_t *off)
+/* The pack day `ymd`'s next pictures (`need` bytes) go into: its last, or
+ * a new one when that would pass `max`. */
+static void pack_choose(ai_img_store_t *s, int ymd, uint64_t need, uint64_t max)
 {
-    char path[320];
-    snprintf(path, sizeof path, "%s/pics", d);
+    if (s->pack_ymd != ymd) {
+        int first, last;
+        char d[300], path[340];
+        struct stat st;
+        s->pack_len = 0;
+        if (pack_scan(s->root, ymd, &first, &last) == 0) {
+            s->pack = last;
+            day_dir(s->root, ymd, d, sizeof d);
+            pack_path(d, last, path, sizeof path);
+            if (stat(path, &st) == 0) s->pack_len = (uint64_t)st.st_size;
+        } else {
+            s->pack = last + 1;
+        }
+        s->pack_ymd = ymd;
+    }
+    if (s->pack_len && s->pack_len + need > max) {
+        ++s->pack;
+        s->pack_len = 0;
+    }
+}
+
+/* Append `a` then `b` to day dir `d`'s pack `k`: 0 with *off where `a`
+ * starts, or -1 with the pack as it was (a part written cut off). */
+static int pack_append(const char *d, int k, const void *a, size_t al, const void *b, size_t bl, int64_t *off)
+{
+    char path[340];
+    pack_path(d, k, path, sizeof path);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
     off_t end = lseek(fd, 0, SEEK_END);
@@ -565,13 +690,13 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     int ymd = ai_img_day_of(r->time_ms);
     char line[LINE_MAX_];
     uint64_t need = (uint64_t)full_len + target_len + LINE_MAX_;
-    /* The oldest days go while it would not fit, never the day it goes
-     * into: the ring is by day. */
-    while (s->used + need > limit && s->n_days && s->days[0].ymd != ymd) day_remove(s, 0);
+    /* The oldest pictures go while it would not fit, today's too: the
+     * newest are the ones looked for. Not for one that never would. */
+    while (need <= limit && s->used + need > limit && oldest_remove(s, ymd) == 0) { }
     if (s->used + need > limit) {
         errno = ENOSPC;
-        snprintf(err, cap, "no room: %llu of %llu bytes taken, all today's", (unsigned long long)s->used,
-                 (unsigned long long)limit);
+        snprintf(err, cap, "no room: %llu of %llu bytes taken, %llu more needed", (unsigned long long)s->used,
+                 (unsigned long long)limit, (unsigned long long)need);
         return -1;
     }
     /* the same for the disk's files: a picture each, the day's directory */
@@ -606,11 +731,15 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     r->pack_off = -1;
     if (full_len || target_len) {
         int64_t off;
-        if (pack_append(d, full, full_len, target, target_len, &off) < 0) {
+        uint64_t max = s->pack_max ? s->pack_max : limit / 16 < PACK_MIN ? PACK_MIN : limit / 16 > PACK_MAX ? PACK_MAX : limit / 16;
+        pack_choose(s, ymd, (uint64_t)full_len + target_len, max);
+        if (pack_append(d, s->pack, full, full_len, target, target_len, &off) < 0) {
             snprintf(err, cap, "cannot write into %s: %s", d, strerror(errno));
+            s->pack_ymd = 0;                    /* looked at again */
             return -1;
         }
-        r->pack_off = off;
+        s->pack_len = (uint64_t)off + full_len + target_len;
+        r->pack_off = (int64_t)s->pack << PACK_SHIFT | off;
         r->pics = (full_len ? AI_PIC_FULL : 0) | (target_len ? AI_PIC_TARGET : 0);
         r->full_len = (uint32_t)full_len;
         r->target_len = (uint32_t)target_len;
@@ -638,17 +767,25 @@ int ai_img_retell(uint64_t told_limit, uint64_t told_share, uint64_t limit, uint
     return d >= told_limit / 10;
 }
 
+uint64_t ai_img_room(uint64_t total, uint64_t bfree, uint64_t avail)
+{
+    uint64_t keep = rec_pool_reserve(total);
+    if (bfree > avail && bfree - avail >= keep) keep /= 2;
+    keep += HEADROOM;
+    return avail > keep ? avail - keep : 0;
+}
+
 uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share)
 {
     if (share) *share = 0;
     struct statvfs fs;
     if (pct <= 0 || statvfs(root, &fs) < 0) return 0;
-    uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize, avail = (uint64_t)fs.f_bavail * fs.f_frsize;
-    uint64_t sh = total / 100 * (uint64_t)pct, keep = rec_pool_reserve(total) + HEADROOM;
+    uint64_t total = (uint64_t)fs.f_blocks * fs.f_frsize;
+    uint64_t sh = total / 100 * (uint64_t)pct;
     const char *cap = getenv("VIGIL_IMAGES_MB_MAX");
     if (cap && atoi(cap) > 0 && sh > ((uint64_t)atoi(cap) << 20)) sh = (uint64_t)atoi(cap) << 20;
     if (share) *share = sh;
-    uint64_t room = used + (avail > keep ? avail - keep : 0);
+    uint64_t room = used + ai_img_room(total, (uint64_t)fs.f_bfree * fs.f_frsize, (uint64_t)fs.f_bavail * fs.f_frsize);
     return sh < room ? sh : room;
 }
 

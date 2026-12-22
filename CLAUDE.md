@@ -97,6 +97,10 @@ comments; options override the file.
   (`docs/detection.md`, "Loitering"). `day_sum.c`: a camera's day as
   tiles, repeats folded by kind, place and time (AI > Day summary); their
   pictures of recordings made and cached by `src/app/rec_thumb.c`.
+  `lost.c`, `lost_job.c`: when a thing went, a box drawn on a recorded
+  picture searched for in the camera's recording (`docs/recording.md`,
+  "Lost things"); its keyframes decoded and read at the box in
+  `src/app/lost_src.c` and `lost_pic.c`.
 - `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
   read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
@@ -106,6 +110,10 @@ comments; options override the file.
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC
   majestic's own feed (`plate_majestic.c`, field names not confirmed).
+- `src/core/rtmp_*.c` — RTMP (`docs/rtmp.md`): the wire formats, pure
+  (`rtmp_proto.c`), a connection (`rtmp_client.c`, over `vg_conn.c`: TCP or
+  TLS through mbedTLS), the cameras' streams pushed to servers
+  (`rtmp_push.c`, their sound as AAC through `aac_enc.c`, vo-aacenc).
 - `src/core/key_req.c` — asking a camera for a keyframe when something
   waits for one (a tile, a server's client, a stream joined mid-GOP),
   rather than for its GOP to end: the limits per stream, the wire formats
@@ -125,7 +133,8 @@ comments; options override the file.
   (`rtsp_client`, `rtp_depay`), NETIP, Dahua's private protocol
   (`source_dahua.c`; the packets and DHAV in `src/core/dahua_proto.c`, a
   connection in `dahua_ctl.c`), Hikvision (`source_hik.c`: RTSP plus ISAPI,
-  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), `capture:N`. A new protocol is one
+  `hik_proto.c`, `hik_isapi.c`; `docs/hikvision.md`), RTMP played from a server
+  (`source_rtmp.c`; `docs/rtmp.md`), `capture:N`. A new protocol is one
   `source_<name>.c` listed in `source.c`.
 - `src/hal/` — the platform contract, declarations only.
 - `src/arch/` — what the core asks of the OS beyond POSIX, declarations
@@ -151,6 +160,12 @@ comments; options override the file.
   `src/platform/x86/` by the x86 platforms: `av_dec.c`, the decoder
   through libavcodec's hwaccel whatever the device (the platform opens
   it and takes each picture).
+- `src/platform/alsa/` — the cameras' sound through ALSA (libasound,
+  `libasound2-dev`): `rockchip` and `intel` (their HDMI/DP cards, the
+  monitor's chosen by its ELD and connector; `$VIGIL_ALSA_DEVICE`
+  overrides), `generic` optionally (`VIGIL_ALSA`, only where
+  `$VIGIL_ALSA_DEVICE` names a device); `alsa_pick.c`, its choices,
+  pure and unit-tested.
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
@@ -287,5 +302,8 @@ what the next line does.
   OpenIPC images with `yaml-cli`), and so does **libmbedcrypto** (mbedTLS,
   Apache-2.0: `libmbedtls-dev`; on OpenIPC images `mbedtls-openipc`), the
   AES-GCM that seals the passwords in vigil's files (`src/core/secret.c`,
-  `docs/security.md`). A new setting is a row in `src/core/config_schema.c`, not
+  `docs/security.md`). Optional, from the system too: **libmbedtls** and **libmbedx509**
+  (the same package) for `rtmps://`, and **vo-aacenc** (Apache-2.0,
+  `libvo-aacenc-dev`; on OpenIPC images `vo-aacenc`) for the RTMP pushes'
+  AAC (`docs/rtmp.md`). A new setting is a row in `src/core/config_schema.c`, not
   hand-written JSON code.

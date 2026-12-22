@@ -3,17 +3,21 @@
  *
  * Output sample n is at position n*M in the input upsampled by L: input
  * sample k = n*M / L, phase p = n*M % L, and
- *   y = sum_j h[p + j*L] * x[k - j],  j = 0 .. RESAMPLE_TAPS - 1,
- * h the prototype low-pass at the upsampled rate (L * RESAMPLE_TAPS taps,
- * gain L). The last taps-1 input samples are kept between calls. The
- * same rate in and out is a copy. */
+ *   y = sum_j h[p + j*L] * x[k - j],  j = 0 .. T - 1,
+ * h the prototype low-pass at the upsampled rate (L * T taps, gain L).
+ * T is RESAMPLE_TAPS up; down by a factor M/L above 1 it is that many times
+ * longer (at most RESAMPLE_TAPS_MAX): the cut-off is then the output's
+ * Nyquist frequency at the input's rate, and 24 taps there leave the band
+ * above it half through (48 kHz to an 8 kHz line out: 5 kHz came out
+ * 13 dB down, folded to 3 kHz; 144 taps stop it). The last T-1 input
+ * samples are kept between calls. The same rate in and out is a copy. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "resample.h"
 
-#define T        RESAMPLE_TAPS
+#define T_MAX    RESAMPLE_TAPS_MAX
 #define L_MAX    1024
 #define CUTOFF   0.90           /* of the lower rate's Nyquist frequency */
 #define BETA     7.0            /* Kaiser: about 70 dB down in the stop band */
@@ -21,8 +25,9 @@
 
 struct resampler {
     unsigned L, M, in_ch, out_ch;
+    unsigned T;                 /* taps a phase */
     float   *h;                 /* L phases of T taps, phase-major: h[p*T + j] */
-    float    hist[2][T - 1];    /* the last input samples, oldest first */
+    float    hist[2][T_MAX - 1];    /* the last input samples, oldest first */
     unsigned long long rel;     /* the next output's position, L units past the first new input */
     float   *w;                 /* hist + a block, per channel */
     size_t   w_cap;
@@ -62,6 +67,10 @@ resampler_t *resample_new(unsigned in_rate, unsigned out_rate, unsigned in_ch, u
         free(r);
         return NULL;
     }
+    unsigned down = (r->M + r->L - 1) / r->L;
+    r->T = RESAMPLE_TAPS * (down < 1 ? 1 : down);
+    if (r->T > T_MAX) r->T = T_MAX;
+    const unsigned T = r->T;
     size_t n = (size_t)r->L * T;
     r->h = malloc(n * sizeof *r->h);
     if (!r->h) {
@@ -102,6 +111,7 @@ static int16_t clip(float v)
 
 size_t resample_run(resampler_t *r, const int16_t *in, size_t n, int16_t *out, size_t cap)
 {
+    const unsigned T = r->T;
     if (r->L == 1 && r->M == 1) {
         /* The same rate (Opus at 48 kHz): only the channels change. */
         size_t got = n < cap ? n : cap;

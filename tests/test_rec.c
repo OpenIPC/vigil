@@ -2127,6 +2127,91 @@ static void test_bframes(void)
     rm_rf(dir);
 }
 
+/* Times that are only when each picture arrived (NETIP), in bursts and
+ * late: the recorded durations are even all the same. `fps` pictures a
+ * second from T0; at[i], when picture i arrives. */
+static void even_times(const char *what, const uint64_t *at, int n, unsigned fps, int from, int max_uneven)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/even", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 16, 2);
+    mount_full(&p, &cfg);
+    for (int i = 0; i < n; ++i) {
+        int key = i % (int)fps == 0;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = g_h264.au[key ? 0 : 1 + i % 20].p,
+                       .len = g_h264.au[key ? 0 : 1 + i % 20].len, .pts_us = at[i], .key = key };
+        rec_au_t *a = rec_au_from(0, 0, &au, at[i], 0);
+        rec_pool_put(&p, a);
+        free(a);
+    }
+    rec_pool_unmount(&p);
+    mount_full(&p, &cfg);
+    rec_chunk_t c;
+    rec_frag_t *fr;
+    int nf = rec_pool_frags(&p, 0, &c, &fr), k = 0, uneven = 0;
+    char path[700];
+    rec_pool_chunk_path(&p, 0, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    static uint8_t mb[8192];
+    unsigned lo = 90000, hi = 0;
+    double sum = 0;
+    for (int f = 0; f < nf; ++f) {
+        mp4_moof_t m;
+        if (pread(fd, mb, sizeof mb, fr[f].off) <= 0 || mp4_moof_parse(mb, rec_be32(mb), &m) < 0) break;
+        for (uint32_t i = 0; i < m.n; ++i, ++k) {
+            mp4_sample_t x;
+            mp4_moof_sample(mb, &m, i, &x);
+            sum += x.dur;
+            if (k < from) continue;
+            if (x.dur < lo) lo = x.dur;
+            if (x.dur > hi) hi = x.dur;
+            uneven += x.dur < 90000 / fps / 2 || x.dur > 90000 / fps * 2;
+        }
+    }
+    CHECK(k > n - 2 * (int)fps && uneven <= max_uneven,
+          "%s: %d of %d pictures, %d not near %u ms (%u to %u ms), %.1f s in all", what, k, n, uneven, 1000 / fps, lo / 90,
+          hi / 90, sum / 90000);
+    CHECK(fabs(sum / 90000 - (double)(at[n - 1] - at[0]) / 1e6) < 2.2, "%s: as long as it took (%.1f of %.1f s)", what,
+          sum / 90000, (double)(at[n - 1] - at[0]) / 1e6);
+    close(fd);
+    free(fr);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
+}
+
+static void test_even_times(void)
+{
+    enum { N = 1200, FPS = 20 };
+    static uint64_t at[N];
+    const uint64_t d = 1000000 / FPS;
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)i * d + (uint64_t)(i * 7919 % 13) * 1000;
+    even_times("a little late each", at, N, FPS, 60, 0);
+    /* once, a second's worth together; then as before */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i >= 200 && i < 220 ? 220 : i) * d + (uint64_t)i;
+    even_times("one burst", at, N, FPS, 60, 0);
+    /* always: twenty together, once a second */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i / 20 * 20 + 20) * d + (uint64_t)(i % 20) * 300;
+    even_times("always in bursts", at, N, FPS, 100, 0);
+    /* a slow link: a keyframe takes it 0.7 s, what waited comes behind it */
+    uint64_t t = T0;
+    for (int i = 0; i < N; ++i) {
+        uint64_t cap = T0 + (uint64_t)i * d, took = i % 20 ? 9000 : 700000;
+        t = (t > cap ? t : cap) + took;
+        at[i] = t;
+    }
+    even_times("behind large keyframes", at, N, FPS, 100, 0);
+    /* nothing for 3 s: the hole stays a hole, even on both sides */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i < 600 ? i : i + 60) * d;
+    even_times("a hole of 3 s", at, N, FPS, 60, 1);
+    /* night: the camera goes from 20 to 10 a second */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i < 600 ? i : 600 + (i - 600) * 2) * d;
+    even_times("20, then 10 a second", at, N, FPS, 60, N);
+}
+
 /* ---- pre and post event recording ------------------------------------------------------ */
 
 /* AU i of a clip at t_us; `pad` grows it with filler to about that many
@@ -3587,19 +3672,23 @@ static void test_images_store(void)
     CHECK(stat(path, &st) < 0 && ai_img_get(root, 20261126000000ull, &g) < 0, "its directory and files removed");
     snprintf(path, sizeof path, "%s/2026/11", root);
     CHECK(stat(path, &st) == 0, "the month stays while it has days");
-    /* Today's alone over the limit: refused, nothing of today removed. */
+    /* One that would not fit in all of the room: refused, nothing removed. */
     r = img_rec(d3 + 1000, 1, AI_KIND_PLATE, "BIG001");
-    uint64_t before = s.used;
-    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 30000, d3, err, sizeof err);
-    CHECK(rc < 0 && errno == ENOSPC && s.n_days == 1 && s.days[0].ymd == 20261128,
-          "no room beside today's: refused (%s), the older day gone first", err);
-    (void)before;
+    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 20000, d3, err, sizeof err);
+    CHECK(rc < 0 && errno == ENOSPC && s.n_days == 2, "larger than the room: refused (%s), nothing removed for it", err);
+    /* Room for one: today's older one goes, the new one is kept. */
+    rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 30000, d3, err, sizeof err);
+    n = ai_img_day_read(root, 20261128, &all);
+    CHECK(rc == 0 && s.n_days == 1 && s.days[0].ymd == 20261128 && n == 2 && !all[0].pics && !strcmp(all[0].plate, "LAST01") &&
+              all[1].pics == AI_PIC_BOTH && r.id == 20261128000001ull,
+          "today's oldest gone for the newest, its line stays (%s, %d)", err, n);
+    free(all);
     ai_img_close(&s);
     /* No days file (lost, or an older version): rebuilt from the directories. */
     snprintf(path, sizeof path, "%s/days", root);
     unlink(path);
     CHECK(ai_img_open(&s, root, err, sizeof err) == 0 && s.n_days == 1 && s.days[0].ymd == 20261128 &&
-              s.days[0].n == 1 && s.used > 23000,
+              s.days[0].n == 2 && s.used > 23000 && s.used < 24000,
           "rebuilt from the directories: %d days, %llu bytes", s.n_days, (unsigned long long)s.used);
     ai_img_close(&s);
 
@@ -3613,6 +3702,115 @@ static void test_images_store(void)
               ai_img_match(list, 4, 1, AI_KIND_PLATE, 1000000, 30000, "K777OO") < 0 &&
               ai_img_match(list, 4, 1, AI_KIND_FACE, 1000000, 30000, NULL) < 0,
           "an event's pictures by camera, kind, time and plate");
+}
+
+/* Picture `i` of test_images_ring: its own bytes. */
+static void ring_pic(uint8_t *b, size_t len, int i)
+{
+    for (size_t k = 0; k < len; ++k) b[k] = (uint8_t)(i * 37 + (int)k * 11);
+}
+
+/* How many of day `ymd`'s have their pictures, those the last ones, each
+ * its own; -1 when not so. */
+static int ring_kept(const char *root, int ymd, size_t fl, size_t tl)
+{
+    static uint8_t want[20000];
+    ai_img_rec_t *all;
+    int n = ai_img_day_read(root, ymd, &all), kept = 0;
+    for (int i = 0; i < n && kept >= 0; ++i) {
+        if (!all[i].pics) {
+            if (kept) kept = -1;
+            continue;
+        }
+        uint8_t *f = NULL, *t = NULL;
+        size_t fn = 0, tn = 0;
+        int seq = ai_img_id_seq(all[i].id);
+        int ok = ai_img_read(root, &all[i], AI_PIC_FULL, &f, &fn) == 0 && ai_img_read(root, &all[i], AI_PIC_TARGET, &t, &tn) == 0 &&
+                 fn == fl && tn == tl;
+        ring_pic(want, fl, seq);
+        ok = ok && !memcmp(f, want, fl);
+        ring_pic(want, tl, seq + 1000);
+        ok = ok && !memcmp(t, want, tl);
+        free(f);
+        free(t);
+        kept = ok ? kept + 1 : -1;
+    }
+    free(all);
+    return kept;
+}
+
+/* A day that fills all of the room (seen: 1.1 GB of a busy street by
+ * noon, and nothing kept after it): its oldest pictures go, a pack at a
+ * time, and the newest are kept. */
+static void test_images_ring(void)
+{
+    char root[700], err[200] = "", path[800];
+    snprintf(root, sizeof root, "%s/vigil-images-ring", g_work);
+    rm_rf(root);
+    ai_img_store_t s;
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0, "open: %s", err);
+    s.pack_max = 50000;                     /* two of 23 KB a pack */
+    static uint8_t full[20000], crop[3000];
+    uint64_t limit = 200000;
+    int64_t d1 = day_ms(2026, 12, 21, 23), d2 = day_ms(2026, 12, 22, 8);
+    int bad = 0, over = 0, seq = 0;
+#define RING_PUT(t, i)                                                                                           \
+    do {                                                                                                         \
+        ai_img_rec_t r = img_rec((t) + (i) * 1000, 1, AI_KIND_HUMAN, NULL);                                       \
+        ring_pic(full, sizeof full, i);                                                                          \
+        ring_pic(crop, sizeof crop, (i) + 1000);                                                                 \
+        bad += ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, t, err, sizeof err) < 0 ||        \
+               ai_img_id_seq(r.id) != (i);                                                                       \
+        over += s.used > limit;                                                                                  \
+    } while (0)
+    for (int i = 0; i < 5; ++i) RING_PUT(d1, i);
+    for (; seq < 5; ++seq) RING_PUT(d2, seq);
+    int k1 = ring_kept(root, 20261221, sizeof full, sizeof crop);
+    CHECK(!bad && !over && s.n_days == 2 && k1 >= 2 && k1 < 5 && ring_kept(root, 20261222, sizeof full, sizeof crop) == 5,
+          "the day before loses its oldest only: %d of 5 left (%s)", k1, err);
+    for (; seq < 60; ++seq) RING_PUT(d2, seq);
+    int k = ring_kept(root, 20261222, sizeof full, sizeof crop);
+    CHECK(!bad && !over && s.n_days == 1 && k >= 6 && k <= 8, "one day over all of the room: the last %d of 60 kept (%d refused, %d "
+          "over; %s)", k, bad, over, err);
+    /* a restart, with the days file and without: counted the same, and on */
+    for (int round = 0; round < 2; ++round) {
+        uint64_t used = s.used;
+        ai_img_close(&s);
+        if (round) {
+            snprintf(path, sizeof path, "%s/days", root);
+            unlink(path);
+        }
+        CHECK(ai_img_open(&s, root, err, sizeof err) == 0 && s.used == used && s.days[0].n == (uint32_t)seq,
+              "counted again: %llu bytes (%llu)", (unsigned long long)s.used, (unsigned long long)used);
+        s.pack_max = 50000;
+        for (int e = seq + 11; seq < e; ++seq) RING_PUT(d2, seq);
+        k = ring_kept(root, 20261222, sizeof full, sizeof crop);
+        CHECK(!bad && !over && k >= 6 && k <= 8, "after a restart: the last %d of %d (%s)", k, seq, err);
+    }
+    /* Every pack gone, then a restart: a gone one's number is not taken,
+     * or its lines would show the new pictures. */
+    ai_img_close(&s);
+    for (int i = 0; i < 200; ++i) {
+        snprintf(path, sizeof path, i ? "%s/2026/12/22/pics.%d" : "%s/2026/12/22/pics", root, i);
+        unlink(path);
+    }
+    CHECK(ai_img_open(&s, root, err, sizeof err) == 0, "open: %s", err);
+    s.pack_max = 50000;
+    RING_PUT(d2, seq);
+    k = ring_kept(root, 20261222, sizeof full, sizeof crop);
+    CHECK(!bad && k == 1, "only the new one has pictures: %d", k);
+#undef RING_PUT
+    ai_img_close(&s);
+    rm_rf(root);
+
+    /* What they may take of a disk: beside the reserve (2 %), half of it
+     * where the filesystem holds back as much itself. */
+    uint64_t gb = 1ull << 30, h = 16ull << 20;
+    CHECK(ai_img_room(1000 * gb, 30 * gb, 30 * gb) == 10 * gb - h && ai_img_room(1000 * gb, 20 * gb, 20 * gb) == 0,
+          "the room beside the reserve");
+    CHECK(ai_img_room(1000 * gb, 70 * gb, 20 * gb) == 10 * gb - h && ai_img_room(1000 * gb, 25 * gb, 20 * gb) == 0 &&
+              ai_img_room(1000 * gb, 60 * gb, 10 * gb) == 0,
+          "... and where 5 %% is held back for root");
 }
 
 /* A pool made beside the images' share leaves it free; one made before
@@ -3702,6 +3900,7 @@ int main(int argc, char **argv)
     test_ai_events();
     test_plates_store();
     test_images_store();
+    test_images_ring();
     test_images_files();
     test_pool_images_share();
     test_pool_target_size();
@@ -3711,6 +3910,7 @@ int main(int argc, char **argv)
     test_sub_streams();
     test_rebuild();
     test_bframes();
+    test_even_times();
     test_send_keys();
     test_export_day();
     test_pool_audio();

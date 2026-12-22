@@ -576,6 +576,7 @@ static void *sched_open(ui_set_t *s, lv_obj_t *pane)
     sc->cam = ui_set_chan_pick(s, top, NULL, 0, 0);
     ui_chan_pick_add_last(sc->cam, TR(S_ALL));
     lv_obj_add_event_cb(sc->cam, cam_cb, LV_EVENT_VALUE_CHANGED, sc);
+    ui_chan_pick_fit(sc->cam);
     top = ui_set_hbox(pane);
     static const ui_str_t tab_text[TABS] = { S_RECORD, S_SNAPSHOT };
     for (int t = 0; t < TABS; ++t) {
@@ -3530,6 +3531,8 @@ static void win_sync(nas_win_t *w)
     show_if(row_of(w->opts), nfs);
     for (int u = 0; u < 2; ++u)
         for (int r = 0; r < 2; ++r) show_if(w->up_rows[u][r], ftp);
+    /* laid out only once shown */
+    for (int u = 0; ftp && u < 2; ++u) ui_chan_pick_fit(w->up_cams[u]);
     enable_if(w->user, !guest);
     enable_if(w->pass, !guest);
     lv_obj_t *ul = lv_obj_get_child(row_of(w->user), 0), *pl = lv_obj_get_child(row_of(w->pass), 0);

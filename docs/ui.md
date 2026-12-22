@@ -61,7 +61,7 @@ live view                  tiles over the whole screen, clock in a corner
       |                    four tracks
       +-> AI               settings screen: Event search (by camera, kind,
       |                    time, area), Day summary, Licence plates,
-      |                    Heatmap, Activity, Face search
+      |                    Heatmap, Activity, Face search, Lost things
       +-> ALARM            settings screen: Live alarms, Camera events,
       |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -73,7 +73,8 @@ live view                  tiles over the whole screen, clock in a corner
       |    +-> a camera    Manual add's window, filled in ("Edit CAM3"); More
       |                    settings...: the camera form (address, login, name, ...)
       +-> NETWORK          settings screen: Ethernet, Wi-Fi, LTE, Ports, DDNS,
-      |                    UPnP, SMTP, Telegram, Webhooks, Alarm center, QoS, LLDP, P2P
+      |                    UPnP, SMTP, Telegram, Webhooks, Alarm center, QoS, LLDP, P2P,
+      |                    RTMP
       +-> STORAGE          settings screen: Basic, Schedule, Record Mode,
       |                    Disk Manager, RAID, Disk Groups, Disk Quota,
       |                    Disk Maintenance, Network Storage
@@ -453,7 +454,9 @@ serves them.
 
 ### Sound
 
-On a board that plays sound (SigmaStar; `hal_caps()->audio_out`)
+On a board that plays sound (HiSilicon, SigmaStar, Xiongmai; Novatek, on
+HDMI and the line out; Rockchip and Intel through ALSA where there is an
+HDMI/DP sound device; `hal_caps()->audio_out`)
 one camera is heard at a time, never two mixed (`src/core/audio_out.c`):
 
 - every camera is muted at first, full screen too;
@@ -691,7 +694,20 @@ ID, mesh peers (direct or via the server) and restarts; Add, Edit and
 Remove, Remove asked first. Add and Edit open a window: Name, Server,
 Port, Network name (dots; left as it is, the stored one is kept), Server
 key, Client ID (both optional), Enabled. Without camex on the image the
-page says P2P is not available.
+page says P2P is not available. *RTMP*: the cameras' streams pushed to RTMP
+servers (`rtmp_push`, [rtmp.md](rtmp.md)): a table of name, channel (with
+its name, "sub" for a sub-stream) and state (live with its rate, the
+server's own words for an error and the seconds to the next try, waiting
+for the camera, off), refreshed every second; under it the selected one's
+server, what it sends (the video, the sound), how much in how long, the
+frames dropped for a slow network and the connections made again; Add,
+Edit and Remove, Remove asked first. Add and Edit open a window: Name,
+Channel (every channel), Stream (Main, Sub), Server, Stream key (dots;
+left as it is, the stored one is kept), Sound (the camera's, silence,
+none), Enabled. A build without rtmps:// or without the AAC encoder says
+so above the table.
+
+![Network, RTMP: a push live, one refused by its server, one off](../tests/ui/network_rtmp.png)
 
 ![Network, Webhooks: three hooks, their last requests, one off](../tests/ui/network_webhooks.png)
 
@@ -1466,8 +1482,9 @@ panel and taller rows, had 960x548).
   moment (a plate) is at least 2 px wide. 24 h shows the whole day, the
   others a window that follows the playhead. A click seeks; a drag shows
   where it would go and seeks on release. The wheel over them zooms.
-  While today is shown, its spans are read again every 10 s. Playing past
-  midnight moves the page to the next day.
+  While today is shown, its spans are read again every 10 s; the tracks
+  stay as they were until the new ones come. Playing past midnight moves
+  the page to the next day.
 - **An event's pictures**: with the pointer on an event the camera sent
   pictures with (a NETIP camera's AI push: a plate, a person, a face;
   [recording.md](recording.md#event-images)), a card in the panel under
@@ -1553,7 +1570,10 @@ newest first, five a page, each with its picture, when, the camera, the
 kind, how long, and whether it was recorded. The picture is what the
 camera sent with the detection (`cameras[].ai_push`: the person, the face,
 the plate; else the frame), else the one taken when it began (its
-Snapshot week's event rows), else the kind's icon. A click (or Play) opens
+Snapshot week's event rows), else the recording's of that moment, made as
+the row is shown ([recording.md](recording.md#day-summary-pictures)): a
+camera that only reports motion sends none, and nothing is saved for it;
+else (not recorded) the kind's icon. A click (or Play) opens
 PLAYBACK ([above](#playback)) on its camera from `record.pre_s` (5 s)
 before it; **Back up** copies it, from
 those seconds before to `record.post_s` (10 s) after, to the first USB disk
@@ -1616,6 +1636,31 @@ yet).
 
 ![AI, Face search: the faces like the one picked](../tests/ui/ai_faces.png)
 
+**Lost things.** When did a thing go ([recording.md](recording.md#lost-things)):
+a camera (its square, on rows of their own: up to 36), and the
+recording's picture of a
+moment to find the thing in, as large as the page has room for, decoded
+on the side (no player: one still, the newest asked for). Under it the day: green where it was recorded, the
+day's events over it in their kind's colour, the hours labelled; a click
+or a drag there (Left and Right with the focus on it: a minute) goes to
+that moment; under it the day (**<** and **>**) and the time, **-10m** ..
+**+10m** a step from it. A box dragged round
+the thing on the picture, then in the column beside it what to search,
+**After**, **Before** or **Around** the moment and how long, **1 hour** to
+**30 days** (6 hours first; the stretch underlined on the day), and
+**Search** (off until a box is drawn; **Stop** while it
+runs). The search runs in vigild (one at a time; it goes on when the page
+is left, and the page shows it again): how far it is, then its changes,
+surest
+first, each **Gone**, **Back** or **Day/night** with its time (said when
+it fell in a gap of the recording, or at night), the recording's picture
+before and after round the box, **Play** (PLAYBACK from 3 s before) and
+**Show** (the moment on this page). The changes are marked on the day in
+orange.
+
+![AI, Lost things: the moment found, the box drawn](../tests/ui/ai_lost.png)
+![AI, Lost things: the change found, before and after](../tests/ui/ai_lost_found.png)
+
 **Licence plates.** The plates the cameras read
 ([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;
 empty for all; `?` any one character), the cameras as chips, a time as
@@ -1625,7 +1670,8 @@ Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
 with its pictures: the car and the plate side by side as the camera sent
 them (a NETIP camera's AI push), else the picture taken as it was read
-(the Snapshot week's AI row), else the plate icon; the plate large, when, the
+(the Snapshot week's AI row), else the recording's of that moment, else
+the plate icon; the plate large, when, the
 camera, its country and confidence when the camera gave them, and whether
 it was recorded; Play and Back up as the event search's (from
 `record.pre_s` before it). A click on the car or the plate opens them

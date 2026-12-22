@@ -17,6 +17,9 @@
 //                    spot's click searches its events there
 //   Activity         counts per hour or day in five series, per camera;
 //                    line crossings by the hour of the day
+//   Lost things      when did a thing go: a recorded picture of a moment,
+//                    a box drawn round the thing, the search and its
+//                    changes (POST /api/v1/record/lost)
 //
 // A camera's own detection (what it detects and where) is set in its camera
 // form, #/camset/<n>/detection (detPage below, channels.js). The recorder's
@@ -386,11 +389,13 @@
   const kindItems = () => KIND_CHIPS.map(([t, ks]) => [t, ks, '']);
   const imgSrc = (id, kind) => '/api/v1/ai/images/' + encodeURIComponent(id) + '/image' + (kind ? '?kind=' + kind : '');
   // A result's picture: what the camera sent (`kind`, else its target, else
-  // its frame), else the snapshot taken, else nothing. The camera's own
+  // its frame), else the snapshot taken, else the recording's (GET
+  // /api/v1/ai/thumb, made as it is shown), else nothing. The camera's own
   // opens the viewer; a click elsewhere on the row plays.
   function thumb(e, kind) {
     const mine = e.image && (e.pictures || []).length;
-    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot) : null;
+    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot)
+      : e.recorded ? '/api/v1/ai/thumb?camera=' + e.camera + '&time=' + Math.floor(e.time) : null;
     if (!src) return h('span.ai-th');
     const im = h('img.ai-th', { src, alt: '', loading: 'lazy' });
     if (mine) {
@@ -1036,6 +1041,195 @@
   }
 
 
+  // ---- Lost things ----------------------------------------------------------------------------
+  // The screen's (ui_ai.c, lo_*): a camera's recording, its picture of a
+  // moment to find the thing in (GET /api/v1/ai/frame: a still, no
+  // player), the day under it (GET /api/v1/record/spans: recorded, its
+  // events) to click or step through, a box dragged round the thing, then
+  // the search in vigild (POST /api/v1/record/lost, followed with GET) and
+  // its changes, surest first, the pictures before and after; Play plays
+  // from just before, Show goes there here. #/ai/lost/<camera>/<time>: at
+  // that moment.
+  const LO_KIND = { gone: 'Gone', back: 'Back', day_night: 'Day/night' };
+  async function lostPage(pane, args) {
+    const cfg = await camList();
+    const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
+    if (!cams.length) { pane.appendChild(h('p.muted', 'No camera yet: add one under Camera.')); return null; }
+    let cam = Number(args && args[0]) || cams[0].n;
+    if (!cams.some((x) => x.n === cam)) cam = cams[0].n;
+    let t = Number(args && args[1]) || Math.floor(Date.now() / 1000) - 3600;
+    const camSel = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    camSel.value = String(cam);
+    const dayLbl = h('span'), timeLbl = h('b.tnum');
+    const prevDay = h('button', { type: 'button' }, '‹'), nextDay = h('button', { type: 'button' }, '›');
+    const cv = h('canvas.ai-cv.ai-lost-cv', { width: 1280, height: 720 }), bar = h('canvas.ai-lost-day', { width: 640, height: 36 });
+    const steps = [[-600, '-10m'], [-60, '-1m'], [-10, '-10s'], [10, '+10s'], [60, '+1m'], [600, '+10m']]
+      .map(([d, l]) => h('button', { type: 'button', on: { click: () => setTime(t + d) } }, l));
+    const opt = ([v, l]) => h('option', { value: String(v) }, l);
+    const way = h('select', { title: 'Which way from this picture' }, [['after', 'After'], ['before', 'Before'], ['around', 'Around']].map(opt));
+    const len = h('select', { title: 'How long (each way, for Around)' }, [[1, '1 hour'], [3, '3 hours'], [6, '6 hours'], [12, '12 hours'], [24, '24 hours'], [72, '3 days'], [168, '7 days'], [720, '30 days']].map(opt));
+    len.value = '6';
+    // the stretch chosen: at most 31 days, nothing after now
+    const range = () => {
+      const s = Number(len.value) * 3600, b = Math.min(Math.floor(Date.now() / 1000), way.value === 'before' ? t + 120 : t + s);
+      return [Math.max(0, way.value === 'after' ? t : t - s, b - 31 * 86400), b];
+    };
+    const goB = h('button.primary', { type: 'button', on: { click: () => search() } }, 'Search');
+    const status = h('p.muted', 'Find a moment the thing is there, drag a box round it on the picture, then Search.');
+    const stopB = h('button', { type: 'button', style: { display: 'none' } }, 'Stop'), list = h('div.ai-lost-list');
+    pane.append(F.kv([['Camera', camSel]]),
+      h('div.ai-lost', h('div', cv, bar, h('div.acts', prevDay, dayLbl, nextDay, h('span', { style: { flex: '1' } }), steps.slice(0, 3), timeLbl, steps.slice(3))),
+        h('div', h('div.ai-lost-go', way, len, goB, stopB), status, list)));
+    let img = null, nopic = 'Getting the picture...', box = null, from = null, day0 = 0, spans = [], events = [], gen = 0, l = null, timer = 0, shown = '';
+    const midnight = (s) => { const d = new Date(s * 1000); d.setHours(0, 0, 0, 0); return Math.floor(d.getTime() / 1000); };
+    const addDays = (s, n) => { const d = new Date(s * 1000); d.setDate(d.getDate() + n); return Math.floor(d.getTime() / 1000); };
+    const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--vg-color-accent').trim() || '#2d8cf0';
+    const warn = () => getComputedStyle(document.documentElement).getPropertyValue('--vg-color-warn').trim() || '#f0a020';
+    function paint() {
+      // px: a pixel of the screen, in the picture's
+      const x = cv.getContext('2d'), W = cv.width, H = cv.height, px = W / (cv.clientWidth || W);
+      x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+      if (img) x.drawImage(img, 0, 0, W, H);
+      else { x.fillStyle = '#9aa3af'; x.font = Math.round(14 * px) + 'px sans-serif'; x.textAlign = 'center'; x.fillText(nopic, W / 2, H / 2); x.textAlign = 'start'; }
+      if (!box) return;
+      x.strokeStyle = warn(); x.lineWidth = 3 * px;
+      x.strokeRect(box[0] * W, box[1] * H, box[2] * W, box[3] * H);
+    }
+    function paintDay() {
+      // as wide as it is shown: its labels keep their shape
+      if (bar.clientWidth && bar.width !== bar.clientWidth) bar.width = bar.clientWidth;
+      const x = bar.getContext('2d'), W = bar.width, H = bar.height, ty = 15, xs = (s) => Math.max(0, Math.min(W - 1, (s - day0) * (W - 1) / 86400));
+      x.clearRect(0, 0, W, H);
+      x.fillStyle = 'rgba(128,128,128,.25)'; x.fillRect(0, ty, W, H - ty);
+      x.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vg-color-rec').trim() || '#2e9e5b';
+      for (const s of spans) x.fillRect(xs(s.from), ty, Math.max(1, xs(s.to) - xs(s.from)), H - ty);
+      for (const e of events) { x.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(COLOR[e.type] || EVC('other')).trim() || '#888'; x.fillRect(xs(e.time), ty, 1, (H - ty) / 3); }
+      x.fillStyle = '#9aa3af'; x.font = '11px sans-serif';
+      for (let hh = 0; hh < 24; hh += 3) { const px = xs(day0 + hh * 3600); if (hh) x.fillRect(px, ty, 1, 4); x.fillText(pad(hh), px + 2, 11); }
+      if (l && l.camera === cam) { x.fillStyle = warn(); for (const c of l.changes || []) if (c.after >= day0 && c.after < day0 + 86400) x.fillRect(xs(c.after) - 1, ty, 3, H - ty); }
+      const [ra, rb] = range();
+      x.fillStyle = accent();
+      if (rb > day0 && ra < day0 + 86400) x.fillRect(xs(ra), H - 4, Math.max(1, xs(rb) - xs(ra)), 4);
+      x.fillRect(xs(t) - 1, ty - 2, 3, H - ty + 2);
+    }
+    async function loadDay() {
+      const my = ++gen;
+      spans = []; events = [];
+      const r = await VG.api('GET', '/record/spans?camera=' + cam + '&stream=auto&from=' + day0 + '&to=' + (day0 + 86400));
+      if (my !== gen || !r.ok) { paintDay(); return; }
+      spans = r.data.spans || [];
+      events = spans.flatMap((s) => s.events || []);
+      paintDay();
+    }
+    let picTimer = 0, picGen = 0;
+    function setTime(nt) {
+      const now = Math.floor(Date.now() / 1000);
+      t = Math.max(0, Math.min(now, Math.floor(nt)));
+      const d0 = midnight(t);
+      if (d0 !== day0) { day0 = d0; loadDay(); }
+      const d = new Date(t * 1000);
+      timeLbl.textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      dayLbl.textContent = new Date(day0 * 1000).toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+      paintDay();
+      clearTimeout(picTimer);
+      picTimer = setTimeout(loadPic, 250);
+    }
+    async function loadPic() {
+      const my = ++picGen;
+      nopic = 'Getting the picture...';
+      const q = await VG.raw('GET', '/ai/frame?camera=' + cam + '&time=' + t + '&w=1280&h=720');
+      if (my !== picGen) return;
+      if (!q || !q.ok) { img = null; nopic = 'No picture at this moment: nothing recorded then'; paint(); sync(); return; }
+      const u = URL.createObjectURL(await q.blob());
+      const im = new Image();
+      im.onload = () => { if (my === picGen) { img = im; cv.width = im.naturalWidth; cv.height = im.naturalHeight; paint(); sync(); } URL.revokeObjectURL(u); };
+      im.onerror = () => { URL.revokeObjectURL(u); };
+      im.src = u;
+    }
+    const at = (e, el) => { const b = el.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), Math.max(0, Math.min(1, (e.clientY - b.top) / b.height))]; };
+    // pointer events: a finger draws too
+    cv.onpointerdown = (e) => { from = at(e, cv); box = [from[0], from[1], 0, 0]; paint(); };
+    cv.onpointermove = (e) => {
+      if (!from) return;
+      const p = at(e, cv);
+      box = [Math.min(from[0], p[0]), Math.min(from[1], p[1]), Math.abs(p[0] - from[0]), Math.abs(p[1] - from[1])];
+      paint();
+    };
+    const up = () => {
+      if (from && box && (box[2] < 0.02 || box[3] < 0.02)) { box = null; VG.toast('Drag a box round the thing on the picture', 'bad'); paint(); }
+      from = null;
+      sync();
+    };
+    document.addEventListener('pointerup', up);
+    let barDown = false;
+    const barAt = (e) => setTime(day0 + Math.round(at(e, bar)[0] * 86399));
+    bar.onpointerdown = (e) => { barDown = true; barAt(e); };
+    bar.onpointermove = (e) => { if (barDown) barAt(e); };
+    const barUp = () => { barDown = false; };
+    document.addEventListener('pointerup', barUp);
+    function sync() {
+      const running = l && l.state === 'running';
+      goB.disabled = !box || !img;
+      goB.style.display = running ? 'none' : '';
+      stopB.style.display = running ? '' : 'none';
+    }
+    async function search() {
+      if (!box) return;
+      const [a, b] = range();
+      if (b <= a + 60) { VG.toast('Nothing to search after this moment yet', 'bad'); return; }
+      // in 255ths, never past the edge: x and w each round up at it
+      const q = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+      const x = Math.min(254, q(box[0])), y = Math.min(254, q(box[1]));
+      const bx = [x, y, Math.max(1, Math.min(255 - x, q(box[2]))), Math.max(1, Math.min(255 - y, q(box[3])))].map((v) => pad(v.toString(16))).join('');
+      const r = await VG.api('POST', '/record/lost?camera=' + cam + '&at=' + t + '&box=' + bx + '&from=' + a + '&to=' + b);
+      if (!r.ok) { VG.toast('Lost things: ' + VG.why(r), 'bad'); return; }
+      l = r.data;
+      follow();
+    }
+    stopB.onclick = async () => { const r = await VG.api('DELETE', '/record/lost'); if (r.ok) { l = r.data; show(); } };
+    function show() {
+      if (!l || l.state === 'idle') return;
+      const pct = l.total ? Math.floor(l.done * 100 / l.total) : 0, n = (l.changes || []).length, s = n === 1 ? '' : 's', c = 'CAM' + l.camera + ': ';
+      status.textContent = c + (l.state === 'running' ? (l.phase === 'refine' ? 'looking closer at ' + n + ' change' + s + '...' : l.phase === 'scan' ? 'searching... ' + pct + ' %' : 'reading the picture drawn on...')
+        : l.state === 'done' ? (n ? n + ' change' + s + ' found, surest first.' : 'no change found, it looks the same throughout.')
+        : l.state === 'failed' ? 'the search failed: ' + (l.error || '') : 'stopped at ' + pct + ' %; ' + n + ' change' + s + ' found.');
+      const key = l.state + ':' + (l.changes || []).map((x) => x.after).join(',');
+      if (key !== shown) {
+        shown = key;
+        list.textContent = '';
+        for (const ch of l.changes || []) {
+          const pic = (s2) => h('img.ai-lost-pic', { src: '/api/v1/ai/thumb?camera=' + l.camera + '&time=' + Math.floor(s2) + '&box=' + l.box, alt: '', loading: 'lazy' });
+          list.appendChild(h('div.ai-lost-row',
+            h('div', h('b', (LO_KIND[ch.kind] || ch.kind) + '  '), when(ch.after),
+              ch.gap ? h('div.muted', 'In a gap of the recording') : ch.night ? h('div.muted', 'At night') : null),
+            h('div.ai-lost-pics', pic(ch.before), pic(ch.after)),
+            h('div', h('div.acts', h('button', { type: 'button', on: { click: () => VG.go('#/playback/' + l.camera + '/' + Math.max(0, Math.floor(ch.before) - 3)) } }, icon('play'), ' Play'),
+                h('button', { type: 'button', on: { click: () => { if (cam !== l.camera) { cam = l.camera; camSel.value = String(cam); day0 = 0; } setTime(ch.after); } } }, 'Show')))));
+        }
+      }
+      sync();
+      paintDay();
+    }
+    async function follow() {
+      clearTimeout(timer);
+      if (!pane.isConnected) return;
+      const r = await VG.api('GET', '/record/lost');
+      if (r.ok) { l = r.data; show(); }
+      if (l && l.state === 'running') timer = setTimeout(follow, 700);
+    }
+    way.onchange = len.onchange = paintDay;
+    camSel.onchange = () => { cam = Number(camSel.value); box = null; day0 = 0; setTime(t); paint(); };
+    prevDay.onclick = () => setTime(addDays(day0, -1) + (t - day0));
+    nextDay.onclick = () => setTime(addDays(day0, 1) + (t - day0));
+    paint();
+    setTime(t);
+    follow();
+    sync();
+    window.addEventListener('resize', paintDay);
+    return () => { window.removeEventListener('resize', paintDay); clearTimeout(timer); clearTimeout(picTimer); document.removeEventListener('pointerup', up); document.removeEventListener('pointerup', barUp); };
+  }
+
+
   // The camera's own detection is in its camera form (channels.js).
   VG.aiDetPage = detPage;
   VG.aiDrawArea = drawArea;     // Recorder events' Loitering (alarm.js)
@@ -1045,4 +1239,5 @@
   VG.subpage({ group: 'ai', id: 'heatmap', title: 'Heatmap', perm: 'playback', render: heatPage, order: 40, icon: 'adjust' });
   VG.subpage({ group: 'ai', id: 'faces', title: 'Face search', perm: 'playback', render: facesPage, order: 60, icon: 'face' });
   VG.subpage({ group: 'ai', id: 'activity', title: 'Activity', perm: 'playback', render: activityPage, order: 50, icon: 'pie' });
+  VG.subpage({ group: 'ai', id: 'lost', title: 'Lost things', perm: 'playback', render: lostPage, order: 70, icon: 'lost' });
 }());

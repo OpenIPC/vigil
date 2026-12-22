@@ -611,13 +611,15 @@ static long ms_since(const struct timespec *t)
 /* Session s has just been given the decoder in the middle of a GOP: feed
  * it the GOP so far, the current AU being its last. Returns 0, or -1 if
  * the platform dropped one (then the next keyframe, as after any drop).
- * The platform decodes the pictures as fast as it can, so the picture
- * runs fast up to the present for a moment. It takes a GOP in a few ms
+ * The platform decodes the pictures as fast as it can and keeps them off
+ * the screen up to the present, where it can (hal_dec_catch_up): shown,
+ * the picture runs fast for a moment. It takes a GOP in a few ms
  * where its queue has room; one that makes each picture wait for room
  * (Rockchip: up to 100 ms) is given up after REPLAY_MS, under dec_lock
  * as it runs, and at a stop. */
 #define REPLAY_MS 500
-static int dec_replay(channel_t *c, sess_t *s)
+#define REPLAY_SHOWN 3          /* this many at once are not seen to run */
+static int dec_replay_all(channel_t *c, sess_t *s)
 {
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -639,6 +641,15 @@ static int dec_replay(channel_t *c, sess_t *s)
     vg_log("CAM%d%s: decoding from the GOP so far: %u pictures, %zu KiB in %ld ms", c->idx + 1,
            s->id == S_SUB ? " sub" : "", s->gop.n, s->gop.len >> 10, ms_since(&t0));
     return 0;
+}
+
+static int dec_replay(channel_t *c, sess_t *s)
+{
+    int hide = s->gop.n > REPLAY_SHOWN;
+    if (hide) hal_dec_catch_up(c->idx, 1);
+    int rc = dec_replay_all(c, s);
+    if (hide) hal_dec_catch_up(c->idx, 0);
+    return rc;
 }
 
 /* One AU of session s, for the decoder. The session the tile wants takes
@@ -1623,6 +1634,8 @@ static void slot_teardown(channel_t *c)
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
 static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
+/* An RTMP server is not the camera: its ONVIF is asked only when set. */
+static int is_rtmp(const channel_t *c) { return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps"); }
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
@@ -1655,7 +1668,8 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
                 ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c)));
+                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
+                                             (!is_rtmp(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);

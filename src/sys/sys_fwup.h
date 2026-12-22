@@ -70,6 +70,7 @@ typedef struct {
 
 typedef struct {
     char       key[48];             /* the platform looked up: ssr621q_lite */
+    int        to_ultimate;         /* a lite build whose SoC is built ultimate only: its ultimate offered */
     char       nightly[64], latest[64];    /* the channels' builds, "" */
     int        n;                   /* this platform's builds, newest first */
     fw_offer_t b[FW_OFFERS];

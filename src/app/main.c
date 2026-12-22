@@ -50,6 +50,8 @@
 #include "recdet.h"
 #include "loiter.h"
 #include "rec_thumb.h"
+#include "lost_job.h"
+#include "lost_src.h"
 #include "api.h"
 #ifdef VIGIL_JPEG_DEC
 #include "jpeg_dec.h"
@@ -99,6 +101,7 @@
 #include "detect.h"
 #include "cam_io.h"
 #include "onvif_events.h"
+#include "rtmp_push.h"
 #include "rtsp_server.h"
 #include "secret.h"
 #include "sys.h"
@@ -490,16 +493,18 @@ static void servers_quiet(void)
     if (q == g_servers_quiet) return;
     if (q) {
         rtsp_server_stop();
+        rtmp_push_stop();
         netip_server_stop();
         onvif_stop();
         disc_scan_stop();
-        vg_log("firmware upgrade: the RTSP, ONVIF and NETIP servers stopped");
+        vg_log("firmware upgrade: the RTMP pushes and the RTSP, ONVIF and NETIP servers stopped");
     } else {
         vigil_config_t *c = malloc(sizeof *c);
         if (c) {
             config_get(c);
             onvif_start();
             netip_server_start(&c->netip_server, hal_caps()->name);
+            rtmp_push_apply(c);
             rtsp_server_start();
             free(c);
         }
@@ -912,6 +917,7 @@ static void apply_config_(void)
     apply_output_adj(&c->display, 0);
     channels_set_aspect(video_aspect(c->display.video_aspect));
     if (!g_servers_quiet) rtsp_server_apply();
+    if (!g_servers_quiet) rtmp_push_apply(c);
     apply_zero(c);
     g_applied_gen = gen;
     config_mark_applied(gen);
@@ -1310,6 +1316,40 @@ int main(int argc, char **argv)
     else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
     if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
     oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
+    /* The memory split first (mgmt.h, "the split set at start"): a board
+     * that boots Linux with too little (a fresh one's osmem=32M) cannot
+     * bring its platform up at all, so the split is set and the board
+     * rebooted before anything else starts, on every platform whose
+     * budget says how much Linux needs. The zero channel's stream is not
+     * counted here (its encoder is the platform's, not up yet): with one
+     * set, this check only raises a share below the least vigild runs in,
+     * as on a platform not split per mode, and the check after the stream
+     * starts sets the exact split, so the two never set different ones. */
+    {
+        hal_mode_budget_t tmpb, floor;
+        const hal_mode_budget_t *bb = chmode_budget(hal_caps(), CHANNEL_MAX, &tmpb);
+        if (bb->split && cfg->zero_channel.stream) {
+            floor = *bb;
+            floor.split = 0;
+            floor.os_mb = 0;
+            bb = &floor;
+        }
+        mgmt_auto_t a;
+        if (mgmt_mode_auto(bb, cfg->mode.auto_split, &a) == MGMT_AUTO_REBOOTING) {
+            vg_log("memory split: rebooting now, before the platform starts");
+            /* reboot only tells init: S95vigil stop ends vigild on its way
+             * down; nothing is started meanwhile */
+            int ran = mgmt_power_run(MGMT_POWER_REBOOT) == 0;
+            for (int i = 0; ran && i < 600 && !g_stop; ++i) usleep(100 * 1000);
+            if (ran && g_stop) {
+                logs_stop();
+                log_to_syslog_stop();
+                return 0;
+            }
+            vg_log("memory split: %s; starting with the split in force",
+                   ran ? "no reboot after a minute" : "the reboot failed");
+        }
+    }
     /* The hardware watchdog (wdog.h), armed before the platform comes up,
      * so a board that hangs in its init resets too: "start" stands for the
      * main loop until that turns. */
@@ -1399,6 +1439,10 @@ int main(int argc, char **argv)
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
         api_set_thumb(rec_thumb_get);
+        api_set_frame(rec_thumb_frame);
+        /* the lost-things search decodes recordings where the platform
+         * decodes a picture on the side (docs/recording.md "Lost things") */
+        if (caps->dec_still) lost_job_set_sampler(lost_src_sample);
         api_set_outputs(app_alarm_outs);
 #ifdef VIGIL_JPEG_DEC
         api_set_jpeg_dec(jpeg_dec_xrgb);
@@ -1443,13 +1487,19 @@ int main(int argc, char **argv)
         onvif_start();                  /* the same */
         netip_server_start(&running->netip_server, caps->name);     /* the same */
         rtsp_server_start();            /* the same */
+        rtmp_push_apply(running);       /* the pushes to RTMP servers (docs/rtmp.md) */
         apply_zero(running);
-        /* The memory split the mode in force needs, set and rebooted for
-         * once on a fresh board (mgmt.h): after apply_zero, which says
-         * whether the zero channel's stream counts in it. */
+        /* The split again where the zero channel's stream counts in it
+         * (the check at start could not count it): after apply_zero, which
+         * says whether it does. */
         {
             hal_mode_budget_t tmpb;
-            mgmt_mode_auto_start(chmode_budget(caps, CHANNEL_MAX, &tmpb), running->mode.auto_split);
+            chmode_zero_t z;
+            const hal_mode_budget_t *bb = chmode_budget(caps, CHANNEL_MAX, &tmpb);
+            /* the exact split here wherever the check at start only
+             * raised the least (the stream set, whether or not it runs) */
+            if (bb->split && (zero_stream_wanted(&z) || running->zero_channel.stream))
+                mgmt_mode_auto_start(bb, running->mode.auto_split);
         }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */
@@ -1475,11 +1525,13 @@ int main(int argc, char **argv)
         }
         mgmt_fw_quiet_hook(0);
         stop_zero();
+        rtmp_push_stop();
         rtsp_server_stop();
         netip_server_stop();
         onvif_stop();
         web_stop();
         api_stop();
+        lost_job_stop();                /* after the API: none started anew; it decodes on the side */
         tile_motion_stop();
         recdet_stop();                  /* before the alarms: it reports into them */
         alarm_stop();

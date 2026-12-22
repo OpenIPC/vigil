@@ -35,6 +35,8 @@
 #include "aspect.h"
 #include "autoreboot.h"
 #include "health.h"
+#include "h264_hdr.h"
+#include "h265_hdr.h"
 #include "au_norm.h"
 #include "au_blk.h"
 #include "gop_cache.h"
@@ -81,13 +83,17 @@
 #include "tar.h"
 #include "vg_random.h"
 #include "rtp_depay.h"
+#include "aac_enc.h"
+#include "audio_fmt.h"
+#include "rtmp_proto.h"
 #include "source.h"
 #include "sstar_geom.h"
 #include "hi_mmz.h"
 #include "hi_pic.h"
 #include "sp420.h"
-#include "nvt_ui_scale.h"
+#include "px_scale.h"
 #include "nvt_gs.h"
+#include "blkq.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
@@ -280,6 +286,758 @@ static void test_sps(void)
               (cut.width == T[i].w && cut.height == T[i].h), "%s: cut short", T[i].file);
         free(b);
     }
+}
+
+/* ---- H.265 stream side of a stateless decoder (h265_hdr.c) ------------------ */
+
+#include "h265_vectors.h"
+
+/* Feeds a whole Annex-B stream the way a platform would: each first slice
+ * checked against the trace's values, decoded at once, pictures output as
+ * h265_output() allows, then flushed. Returns the pictures seen. */
+typedef struct {
+    int32_t out[64];
+    unsigned n_out, n_pic, n_skip;
+    int errors;
+} h265_run_t;
+
+static void h265_check_pic(const char *name, unsigned i, const h265_ctx_t *c, const h265v_pic_t *e)
+{
+    const h265_pic_t *p = &c->pic;
+    CHECK(p->nal_type == e->type && p->temporal_id == e->tid && p->slice_type == e->slice_type,
+          "%s pic %u: type %u tid %u slice %u", name, i, p->nal_type, p->temporal_id, p->slice_type);
+    CHECK(p->poc == e->poc, "%s pic %u: POC %d, want %d", name, i, p->poc, e->poc);
+    CHECK(p->hdr_skip_bits == e->skip, "%s pic %u: hdr_skip_bits %u, want %u", name, i, p->hdr_skip_bits, e->skip);
+    CHECK(p->st_rps_bits == e->st_bits, "%s pic %u: st_rps_bits %u, want %u", name, i, p->st_rps_bits, e->st_bits);
+    CHECK(p->st.num_negative == e->n_s0 && p->st.num_positive == e->n_s1, "%s pic %u: RPS %u/%u",
+          name, i, p->st.num_negative, p->st.num_positive);
+    unsigned before = 0, after = 0, foll = 0;
+    for (unsigned k = 0; k < e->n_s0 && k < 8; ++k) {
+        CHECK(p->st.delta_poc_s0[k] == e->s0[k].delta && p->st.used_s0[k] == e->s0[k].used,
+              "%s pic %u: s0[%u] %d", name, i, k, p->st.delta_poc_s0[k]);
+        if (!e->s0[k].used) { ++foll; continue; }
+        CHECK(before < p->n_st_before && c->dpb.slot[p->st_before[before]].poc == e->poc + e->s0[k].delta,
+              "%s pic %u: StCurrBefore[%u]", name, i, before);
+        ++before;
+    }
+    for (unsigned k = 0; k < e->n_s1 && k < 8; ++k) {
+        CHECK(p->st.delta_poc_s1[k] == e->s1[k].delta && p->st.used_s1[k] == e->s1[k].used,
+              "%s pic %u: s1[%u] %d", name, i, k, p->st.delta_poc_s1[k]);
+        if (!e->s1[k].used) { ++foll; continue; }
+        CHECK(after < p->n_st_after && c->dpb.slot[p->st_after[after]].poc == e->poc + e->s1[k].delta,
+              "%s pic %u: StCurrAfter[%u]", name, i, after);
+        ++after;
+    }
+    CHECK(p->n_st_before == before && p->n_st_after == after && p->n_foll == foll && p->n_lt_curr == 0,
+          "%s pic %u: %u before, %u after, %u foll", name, i, p->n_st_before, p->n_st_after, p->n_foll);
+    CHECK(c->dpb.cur >= 0 && c->dpb.slot[c->dpb.cur].poc == e->poc, "%s pic %u: current slot", name, i);
+}
+
+static void h265_drain(h265_ctx_t *c, h265_run_t *r, int flush)
+{
+    int s;
+    while ((s = h265_output(c, flush)) >= 0)
+        if (r->n_out < 64) r->out[r->n_out++] = c->dpb.slot[s].poc;
+}
+
+/* `pics`: expected per picture, NULL not to check; `from`: start at
+ * the n-th VPS (a stream joined at a later IRAP). */
+static h265_run_t h265_run(const char *name, const uint8_t *data, size_t len, const h265v_pic_t *pics,
+                           unsigned n_pics, unsigned from)
+{
+    h265_ctx_t *c = malloc(sizeof *c);
+    h265_run_t r;
+    memset(&r, 0, sizeof r);
+    h265_init(c, 6);
+    size_t pos = 0, nl;
+    const uint8_t *n;
+    unsigned vps = 0, idx = 0;
+    while ((n = au_next_nal(data, len, &pos, &nl)) != NULL) {
+        int t = (n[0] >> 1) & 0x3f;
+        if (t == 32) ++vps;
+        if (vps <= from) {
+            if (t < 32) ++idx;
+            continue;
+        }
+        int rc = h265_nal(c, n, nl);
+        if (rc < 0) ++r.errors;
+        if (rc == H265_SKIP) { ++r.n_skip; ++idx; }
+        if (rc != H265_PICTURE) continue;
+        if (pics && idx < n_pics) h265_check_pic(name, idx, c, &pics[idx]);
+        ++idx;
+        ++r.n_pic;
+        h265_done(c, 1);
+        h265_drain(c, &r, 0);
+    }
+    h265_drain(c, &r, 1);
+    free(c);
+    return r;
+}
+
+/* ---- h264_hdr.c --------------------------------------------------------------- */
+
+#include "h264_vectors.h"
+
+/* Every picture of an x264 stream as trace_headers saw it: slice type,
+ * frame_num, POC, the bit lengths the hardware skips; then each shown
+ * once, in display order. */
+/* A gap in frame_num (a picture dropped from the Baseline stream, which
+ * has one reference and IDR, P, P, P, IDR, P): a loss without
+ * gaps_in_frame_num_allowed (H264_E_NOREF, decoding waits for the IDR);
+ * refused with it (H264_E_UNSUPPORTED: the platform says -2, the core
+ * takes the camera's other stream) rather than frozen until each IDR. */
+static void test_h264_frame_num_gap(void)
+{
+    h264_ctx_t *c = malloc(sizeof *c);
+    for (int allowed = 0; c && allowed < 2; ++allowed) {
+        h264_init(c, 8);
+        size_t pos = 0, nl;
+        const uint8_t *n;
+        unsigned pics = 0;
+        int got = 0;
+        while ((n = au_next_nal(h264v_baseline, sizeof h264v_baseline, &pos, &nl)) != NULL) {
+            unsigned t = n[0] & 0x1f;
+            if (t == 1 || t == 5) {
+                if (pics++ == 2) continue;          /* the third picture lost */
+            }
+            int rc = h264_nal(c, n, nl);
+            if (t == 7) c->sps[0].gaps_in_frame_num_allowed = (unsigned)allowed;
+            if (rc < 0 && !got) got = rc;
+        }
+        CHECK(got == (allowed ? H264_E_UNSUPPORTED : H264_E_NOREF),
+              "h264 frame_num gap, gaps %s: %d", allowed ? "allowed" : "not allowed", got);
+    }
+    free(c);
+
+    /* an access unit ending in a start code: the empty unit is skipped,
+     * never handed out (the XM8536E's decoders read its first byte) */
+    static const uint8_t tail[] = { 0, 0, 0, 1, 0x65, 0xaa, 0, 0, 1 }, two[] = { 0, 0, 1, 0, 0, 1, 0x41, 0x9a };
+    size_t pos = 0, nl = 0;
+    const uint8_t *n = au_next_nal(tail, sizeof tail, &pos, &nl);
+    CHECK(n == tail + 4 && nl == 2 && !au_next_nal(tail, sizeof tail, &pos, &nl), "annex-b: a trailing start code");
+    pos = 0;
+    n = au_next_nal(two, sizeof two, &pos, &nl);
+    CHECK(n == two + 6 && nl == 2 && !au_next_nal(two, sizeof two, &pos, &nl), "annex-b: two start codes in a row");
+}
+
+static void test_h264_streams(void)
+{
+    static const struct {
+        const char *name;
+        const uint8_t *data;
+        size_t len;
+        const h264v_pic_t *pics;
+        unsigned n;
+        unsigned reorder;           /* the stream's max_num_reorder_frames */
+    } S[] = {
+        { "main_p", h264v_main_p, sizeof h264v_main_p, h264v_main_p_pics,
+          sizeof h264v_main_p_pics / sizeof h264v_main_p_pics[0], 0 },
+        { "baseline", h264v_baseline, sizeof h264v_baseline, h264v_baseline_pics,
+          sizeof h264v_baseline_pics / sizeof h264v_baseline_pics[0], 0 },
+        { "high_b", h264v_high_b, sizeof h264v_high_b, h264v_high_b_pics,
+          sizeof h264v_high_b_pics / sizeof h264v_high_b_pics[0], 2 },
+    };
+    h264_ctx_t *c = malloc(sizeof *c);
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
+        h264_init(c, 8);
+        size_t pos = 0, nl;
+        const uint8_t *n;
+        unsigned idx = 0, n_out = 0, errors = 0;
+        int32_t out[64];
+        while ((n = au_next_nal(S[i].data, S[i].len, &pos, &nl)) != NULL) {
+            int rc = h264_nal(c, n, nl);
+            if (rc < 0) ++errors;
+            if (rc != H264_PICTURE) continue;
+            const h264_pic_t *p = &c->pic;
+            if (idx < S[i].n) {
+                const h264v_pic_t *w = &S[i].pics[idx];
+                CHECK(p->idr == (w->type == 5) && p->nal_ref_idc == w->ref && p->slice_type == w->slice_type &&
+                          p->frame_num == w->frame_num,
+                      "%s %u: idr %u ref %u type %u frame_num %u", S[i].name, idx, p->idr, p->nal_ref_idc,
+                      p->slice_type, p->frame_num);
+                CHECK(p->poc == w->poc, "%s %u: POC %d, the stream's %d", S[i].name, idx, (int)p->poc, (int)w->poc);
+                CHECK(p->poc_bits == w->poc_bits && p->marking_bits == w->mark_bits,
+                      "%s %u: POC fields %u bits, marking %u (the stream's %u, %u)", S[i].name, idx, p->poc_bits,
+                      p->marking_bits, w->poc_bits, w->mark_bits);
+                if (p->slice_type != 2) CHECK(p->n_list_p > 0, "%s %u: no references", S[i].name, idx);
+            }
+            ++idx;
+            h264_done(c, 1);
+            int sl;
+            while ((sl = h264_output(c, 0)) >= 0)
+                if (n_out < 64) out[n_out++] = c->dpb.slot[sl].poc_top;
+        }
+        int sl;
+        while ((sl = h264_output(c, 1)) >= 0)
+            if (n_out < 64) out[n_out++] = c->dpb.slot[sl].poc_top;
+        CHECK(errors == 0 && idx == S[i].n, "%s: %u pictures, %d errors", S[i].name, idx, errors);
+        CHECK(c->sps[0].max_num_reorder == S[i].reorder, "%s: reorder %u", S[i].name, c->sps[0].max_num_reorder);
+        /* each shown once, in display order (the IDRs restart the POCs) */
+        CHECK(n_out == S[i].n, "%s: %u output", S[i].name, n_out);
+        for (unsigned k = 1; k < n_out; ++k)
+            CHECK(out[k] > out[k - 1] || out[k] == 0, "%s: output %u is POC %d after %d", S[i].name, k, out[k],
+                  out[k - 1]);
+    }
+    free(c);
+}
+
+static void test_h265_streams(void)
+{
+    static const struct {
+        const char *name;
+        const uint8_t *data;
+        size_t len;
+        const h265v_pic_t *pics;
+        unsigned n;
+    } S[] = {
+        { "p_only", h265v_p_only, sizeof h265v_p_only, h265v_p_only_pics, 6 },
+        { "open_gop", h265v_open_gop, sizeof h265v_open_gop, h265v_open_gop_pics, 20 },
+        { "temporal", h265v_temporal, sizeof h265v_temporal, h265v_temporal_pics, 12 },
+    };
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
+        h265_run_t r = h265_run(S[i].name, S[i].data, S[i].len, S[i].pics, S[i].n, 0);
+        CHECK(r.errors == 0 && r.n_skip == 0 && r.n_pic == S[i].n, "%s: %u pictures, %d errors, %u skipped",
+              S[i].name, r.n_pic, r.errors, r.n_skip);
+        /* every picture shown once, in display (POC) order */
+        CHECK(r.n_out == S[i].n, "%s: %u output", S[i].name, r.n_out);
+        for (unsigned k = 0; k < r.n_out; ++k)
+            CHECK(r.out[k] == (int32_t)k, "%s: output %u is POC %d", S[i].name, k, r.out[k]);
+    }
+
+    /* The parameter sets as x265 wrote them (the trace's values). */
+    h265_ctx_t *c = malloc(sizeof *c);
+    h265_init(c, 6);
+    size_t pos = 0, nl;
+    const uint8_t *n;
+    while ((n = au_next_nal(h265v_p_only, sizeof h265v_p_only, &pos, &nl)) != NULL)
+        if (((n[0] >> 1) & 0x3f) >= 32) CHECK(h265_nal(c, n, nl) == H265_OK, "p_only: parameter set");
+    const h265_sps_t *s = &c->sps[0];
+    CHECK(s->valid && s->profile_idc == 1 && s->level_idc == 30 && s->chroma_format_idc == 1, "p_only: SPS");
+    /* 62x50 is coded as 64x56 with a conformance window in chroma units */
+    CHECK(s->width == 64 && s->height == 56 && s->conf_left == 0 && s->conf_right == 2 && s->conf_top == 0 &&
+          s->conf_bottom == 6, "p_only: %ux%u, window %u %u", s->width, s->height, s->conf_right, s->conf_bottom);
+    CHECK(s->bit_depth_luma == 8 && s->log2_max_poc_lsb == 8 && s->max_dec_pic_buffering == 3 &&
+          s->max_num_reorder == 0 && s->max_latency_increase == 1, "p_only: DPB sizes");
+    CHECK(s->log2_min_cb == 3 && s->log2_ctb == 5 && s->sao_enabled && !s->amp_enabled && !s->pcm_enabled &&
+          s->temporal_mvp_enabled && s->strong_intra_smoothing_enabled, "p_only: tools");
+    CHECK(c->pps[0].valid && c->pps[0].num_tile_columns == 1 && c->pps[0].column_width[0] == 2 &&
+          c->pps[0].row_height[0] == 2, "p_only: PPS");
+
+    /* Three sub-layers: the highest one's DPB sizes, after a VUI with HRD. */
+    h265_init(c, 6);
+    pos = 0;
+    while ((n = au_next_nal(h265v_temporal, sizeof h265v_temporal, &pos, &nl)) != NULL)
+        if (((n[0] >> 1) & 0x3f) >= 32) CHECK(h265_nal(c, n, nl) == H265_OK, "temporal: parameter set");
+    CHECK(c->sps[0].valid && c->sps[0].max_dec_pic_buffering == 5 && c->sps[0].max_num_reorder == 2 &&
+          c->sps[0].level_idc == 60 && c->sps[0].log2_ctb == 6, "temporal: SPS");
+
+    /* Scaling lists: on with the default ones... */
+    h265_init(c, 6);
+    pos = 0;
+    while ((n = au_next_nal(h265v_sl_default, sizeof h265v_sl_default, &pos, &nl)) != NULL)
+        CHECK(h265_nal(c, n, nl) >= 0, "sl_default");
+    s = &c->sps[0];
+    CHECK(s->scaling_list_enabled && !s->sps_scaling_list_data_present && !c->pps[0].scaling_list_data_present,
+          "sl_default: flags");
+    /* Tables 7-5 and 7-6, in coded order: their last entries, and the
+     * 32x32 DC */
+    CHECK(s->scaling_list[0][4][15] == 16 && s->scaling_list[1][0][63] == 115 && s->scaling_list[1][3][63] == 91 &&
+          s->scaling_list[3][0][10] == 17 && s->scaling_list[3][3][21] == 20 && s->scaling_dc[1][3] == 16,
+          "sl_default: lists");
+    /* ...and coded, some copied from another list or the default one */
+    h265_init(c, 6);
+    pos = 0;
+    while ((n = au_next_nal(h265v_sl_custom, sizeof h265v_sl_custom, &pos, &nl)) != NULL)
+        CHECK(h265_nal(c, n, nl) >= 0, "sl_custom");
+    s = &c->sps[0];
+    CHECK(s->scaling_list_enabled && s->sps_scaling_list_data_present, "sl_custom: flags");
+    for (unsigned size = 0; size < 4; ++size)
+        for (unsigned m = 0; m < 6; m += size == 3 ? 3 : 1) {
+            unsigned cnt = size ? 64 : 16;
+            CHECK(!memcmp(s->scaling_list[size][m], h265v_sl_custom_lists[size][m], cnt),
+                  "sl_custom: list %u/%u", size, m);
+            if (size >= 2)
+                CHECK(s->scaling_dc[size - 2][m] == h265v_sl_custom_dc[size - 2][m], "sl_custom: DC %u/%u", size, m);
+        }
+    free(c);
+
+    /* Joined at the second CRA: its RASL pictures refer to pictures never
+     * seen and are skipped; the rest decode and show in order, the next
+     * CRA's RASL pictures included. */
+    h265_run_t r = h265_run("open_gop/cra", h265v_open_gop, sizeof h265v_open_gop, NULL, 0, 1);
+    CHECK(r.errors == 0 && r.n_skip == 3 && r.n_pic == 12, "open_gop/cra: %u pictures, %u skipped, %d errors",
+          r.n_pic, r.n_skip, r.errors);
+    CHECK(r.n_out == 12 && r.out[0] == 8 && r.out[11] == 19, "open_gop/cra: output %u", r.n_out);
+    for (unsigned k = 1; k < r.n_out; ++k) CHECK(r.out[k] == r.out[k - 1] + 1, "open_gop/cra: order at %u", k);
+}
+
+/* A small bit writer for hand-made parameter sets and slice headers:
+ * what x265 never writes (tiles, long-term pictures, RPS sets in the SPS
+ * predicted from each other). */
+typedef struct { uint8_t b[512]; size_t bits; } h265_bw_t;
+
+static void bw_u(h265_bw_t *w, unsigned n, uint32_t v)
+{
+    while (n--) {
+        if (w->bits / 8 < sizeof w->b && ((v >> n) & 1)) w->b[w->bits / 8] |= (uint8_t)(0x80 >> (w->bits & 7));
+        ++w->bits;
+    }
+}
+
+static void bw_ue(h265_bw_t *w, uint32_t v)
+{
+    unsigned len = 0;
+    while ((v + 1) >> (len + 1)) ++len;
+    bw_u(w, len, 0);
+    bw_u(w, len + 1, v + 1);
+}
+
+static void bw_se(h265_bw_t *w, int32_t v) { bw_ue(w, v > 0 ? 2 * (uint32_t)v - 1 : 2 * (uint32_t)-v); }
+
+static void bw_start(h265_bw_t *w, unsigned type)
+{
+    memset(w, 0, sizeof *w);
+    bw_u(w, 16, type << 9 | 1);
+}
+
+/* rbsp_trailing_bits(), then emulation prevention bytes put in */
+static size_t bw_nal(h265_bw_t *w, uint8_t *out, size_t cap)
+{
+    bw_u(w, 1, 1);
+    while (w->bits & 7) bw_u(w, 1, 0);
+    size_t n = 0, zeros = 0;
+    for (size_t i = 0; i < w->bits / 8 && n + 2 < cap; ++i) {
+        if (zeros >= 2 && w->b[i] <= 3) { out[n++] = 3; zeros = 0; }
+        zeros = w->b[i] ? 0 : zeros + 1;
+        out[n++] = w->b[i];
+    }
+    return n;
+}
+
+static int bw_feed(h265_ctx_t *c, h265_bw_t *w)
+{
+    uint8_t nal[600];
+    size_t n = bw_nal(w, nal, sizeof nal);
+    return h265_nal(c, nal, n);
+}
+
+/* An SPS: 64x64, CTB 16 (4x4 CTBs), 8-bit POC LSB, SAO and TMVP on, three
+ * RPS sets (the second predicted from the first), two long-term
+ * pictures; `sps_id` and `chroma` for the out-of-range cases. */
+static void bw_sps(h265_bw_t *w, unsigned sps_id, unsigned chroma, unsigned ext)
+{
+    bw_start(w, 33);
+    bw_u(w, 4, 0);                  /* vps id */
+    bw_u(w, 3, 0);                  /* max_sub_layers_minus1 */
+    bw_u(w, 1, 1);
+    bw_u(w, 8, 1);                  /* profile space, tier, Main */
+    bw_u(w, 32, 0x60000000);
+    bw_u(w, 16, 0);
+    bw_u(w, 32, 0);
+    bw_u(w, 8, 93);
+    bw_ue(w, sps_id);
+    bw_ue(w, chroma);
+    if (chroma == 3) bw_u(w, 1, 0);
+    bw_ue(w, 64);
+    bw_ue(w, 64);
+    bw_u(w, 1, 0);                  /* conformance window */
+    bw_ue(w, 0);
+    bw_ue(w, 0);
+    bw_ue(w, 4);                    /* log2_max_pic_order_cnt_lsb_minus4 */
+    bw_u(w, 1, 1);
+    bw_ue(w, 4);                    /* max_dec_pic_buffering_minus1 */
+    bw_ue(w, 0);
+    bw_ue(w, 0);
+    bw_ue(w, 0);                    /* min CB 8 */
+    bw_ue(w, 1);                    /* CTB 16 */
+    bw_ue(w, 0);                    /* min TB 4 */
+    bw_ue(w, 2);                    /* max TB 16 */
+    bw_ue(w, 1);
+    bw_ue(w, 1);
+    bw_u(w, 1, 0);                  /* scaling lists */
+    bw_u(w, 1, 0);                  /* AMP */
+    bw_u(w, 1, 1);                  /* SAO */
+    bw_u(w, 1, 0);                  /* PCM */
+    bw_ue(w, 3);                    /* num_short_term_ref_pic_sets */
+    /* set 0: -1, -3 */
+    bw_ue(w, 2);
+    bw_ue(w, 0);
+    bw_ue(w, 0); bw_u(w, 1, 1);
+    bw_ue(w, 1); bw_u(w, 1, 1);
+    /* set 1: set 0 moved by -1: -1 (deltaRps itself), -2, -4 not used */
+    bw_u(w, 1, 1);
+    bw_u(w, 1, 1);                  /* delta_rps_sign */
+    bw_ue(w, 0);
+    bw_u(w, 1, 1);                  /* -1-1: used */
+    bw_u(w, 1, 0); bw_u(w, 1, 1);   /* -3-1: kept, not used */
+    bw_u(w, 1, 1);                  /* deltaRps: used */
+    /* set 2: -1, +2 */
+    bw_u(w, 1, 0);
+    bw_ue(w, 1);
+    bw_ue(w, 1);
+    bw_ue(w, 0); bw_u(w, 1, 1);
+    bw_ue(w, 1); bw_u(w, 1, 1);
+    bw_u(w, 1, 1);                  /* long_term_ref_pics_present_flag */
+    bw_ue(w, 2);
+    bw_u(w, 8, 0); bw_u(w, 1, 1);
+    bw_u(w, 8, 200); bw_u(w, 1, 0);
+    bw_u(w, 1, 1);                  /* sps_temporal_mvp_enabled_flag */
+    bw_u(w, 1, 0);
+    bw_u(w, 1, 0);                  /* VUI */
+    bw_u(w, 1, ext != 0);
+    if (ext) bw_u(w, 8, ext);
+}
+
+/* A PPS on SPS 0 with pic_output_flag and two extra slice header bits;
+ * tiles 3x2 given (1, 2, rest; 3, rest) or 3x3 uniform. */
+static void bw_pps(h265_bw_t *w, unsigned pps_id, unsigned sps_id, int uniform)
+{
+    bw_start(w, 34);
+    bw_ue(w, pps_id);
+    bw_ue(w, sps_id);
+    bw_u(w, 1, 0);
+    bw_u(w, 1, 1);                  /* output_flag_present_flag */
+    bw_u(w, 3, 2);                  /* num_extra_slice_header_bits */
+    bw_u(w, 2, 0);
+    bw_ue(w, 0);
+    bw_ue(w, 0);
+    bw_se(w, -3);                   /* init_qp_minus26 */
+    bw_u(w, 3, 0);
+    bw_se(w, 2);
+    bw_se(w, -2);
+    bw_u(w, 4, 0);
+    bw_u(w, 1, 1);                  /* tiles_enabled_flag */
+    bw_u(w, 1, 0);
+    bw_ue(w, 2);
+    bw_ue(w, uniform ? 2 : 1);
+    bw_u(w, 1, uniform != 0);
+    if (!uniform) {
+        bw_ue(w, 0);
+        bw_ue(w, 1);
+        bw_ue(w, 2);
+    }
+    bw_u(w, 1, 0);                  /* loop filter across tiles */
+    bw_u(w, 1, 1);
+    bw_u(w, 1, 1);                  /* deblocking control */
+    bw_u(w, 1, 0);
+    bw_u(w, 1, 0);
+    bw_se(w, 3);
+    bw_se(w, -6);
+    bw_u(w, 1, 0);
+    bw_u(w, 1, 0);
+    bw_ue(w, 1);
+    bw_u(w, 1, 0);
+    bw_u(w, 1, 0);
+}
+
+/* A first slice segment header up to the end of what is parsed, on PPS
+ * `pps`, and a byte of "slice data". */
+static void bw_slice(h265_bw_t *w, unsigned type, unsigned pps, unsigned slice_type, unsigned lsb)
+{
+    bw_start(w, type);
+    bw_u(w, 1, 1);
+    if (type >= 16 && type <= 23) bw_u(w, 1, 0);
+    bw_ue(w, pps);
+    bw_u(w, 2, 0);                  /* slice_reserved_flag x2 */
+    bw_ue(w, slice_type);
+    bw_u(w, 1, 1);                  /* pic_output_flag */
+    if (type != 19 && type != 20) bw_u(w, 8, lsb);
+}
+
+static void bw_slice_end(h265_bw_t *w, unsigned type)
+{
+    if (type != 19 && type != 20) bw_u(w, 1, 1);    /* slice_temporal_mvp_enabled_flag */
+    bw_u(w, 2, 2);                                  /* SAO luma on, chroma off */
+    bw_u(w, 16, 0xa5a5);
+}
+
+static void test_h265_handmade(void)
+{
+    h265_ctx_t *c = malloc(sizeof *c);
+    h265_bw_t w;
+    h265_init(c, 6);
+    bw_sps(&w, 0, 1, 0);
+    CHECK(bw_feed(c, &w) == H265_OK, "hand SPS");
+    const h265_sps_t *s = &c->sps[0];
+    CHECK(s->num_short_term_ref_pic_sets == 3 && s->num_long_term_ref_pics_sps == 2 &&
+          s->lt_ref_pic_poc_lsb_sps[1] == 200 && s->used_by_curr_pic_lt_sps[0] == 1, "hand SPS: sets");
+    const h265_strps_t *st = &s->st_rps[1];
+    CHECK(st->num_negative == 3 && st->num_positive == 0 && st->delta_poc_s0[0] == -1 && st->delta_poc_s0[1] == -2 &&
+          st->delta_poc_s0[2] == -4 && st->used_s0[0] && st->used_s0[1] && !st->used_s0[2],
+          "hand SPS: predicted set %u %d %d %d", st->num_negative, st->delta_poc_s0[0], st->delta_poc_s0[1],
+          st->delta_poc_s0[2]);
+    st = &s->st_rps[2];
+    CHECK(st->num_negative == 1 && st->num_positive == 1 && st->delta_poc_s0[0] == -1 && st->delta_poc_s1[0] == 2,
+          "hand SPS: set 2");
+
+    /* tiles: given sizes, the last column and row what is left of 4x4 CTBs */
+    bw_pps(&w, 0, 0, 0);
+    CHECK(bw_feed(c, &w) == H265_OK, "hand PPS 0");
+    const h265_pps_t *p = &c->pps[0];
+    CHECK(p->tiles_enabled && p->num_tile_columns == 3 && p->num_tile_rows == 2 && !p->uniform_spacing &&
+          p->column_width[0] == 1 && p->column_width[1] == 2 && p->column_width[2] == 1 &&
+          p->row_height[0] == 3 && p->row_height[1] == 1 && !p->loop_filter_across_tiles,
+          "hand PPS 0: tiles %u %u %u / %u %u", p->column_width[0], p->column_width[1], p->column_width[2],
+          p->row_height[0], p->row_height[1]);
+    CHECK(p->init_qp == 23 && p->cb_qp_offset == 2 && p->cr_qp_offset == -2 && p->beta_offset_div2 == 3 &&
+          p->tc_offset_div2 == -6 && p->log2_parallel_merge_level == 3 && p->num_extra_slice_header_bits == 2,
+          "hand PPS 0: fields");
+    /* uniform: (i + 1) * 4 / 3 - i * 4 / 3 (6-3) */
+    bw_pps(&w, 1, 0, 1);
+    CHECK(bw_feed(c, &w) == H265_OK, "hand PPS 1");
+    p = &c->pps[1];
+    CHECK(p->num_tile_columns == 3 && p->num_tile_rows == 3 && p->column_width[0] == 1 && p->column_width[1] == 1 &&
+          p->column_width[2] == 2 && p->row_height[2] == 2, "hand PPS 1: uniform tiles");
+
+    /* IDR: only pic_output_flag is skipped */
+    bw_slice(&w, 19, 0, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand IDR");
+    CHECK(c->pic.poc == 0 && c->pic.hdr_skip_bits == 1 && c->pic.pic_output_flag && c->pic.slice_sao_luma &&
+          !c->pic.slice_sao_chroma && c->pic.idr && c->pic.no_rasl_output, "hand IDR: skip %u", c->pic.hdr_skip_bits);
+    int slot0 = c->dpb.cur;
+    h265_done(c, 1);
+
+    /* POC 1: its own RPS, predicted from SPS set 0 (delta_idx_minus1 2)
+     * moved by -1, only deltaRps itself kept: {-1}; no long-term ones */
+    bw_slice(&w, 1, 0, 1, 1);
+    bw_u(&w, 1, 0);                 /* short_term_ref_pic_set_sps_flag */
+    bw_u(&w, 1, 1);
+    bw_ue(&w, 2);
+    bw_u(&w, 1, 1);
+    bw_ue(&w, 0);
+    bw_u(&w, 2, 0);
+    bw_u(&w, 2, 0);
+    bw_u(&w, 1, 1);
+    bw_ue(&w, 0);                   /* num_long_term_sps */
+    bw_ue(&w, 0);                   /* num_long_term_pics */
+    bw_slice_end(&w, 1);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand POC 1");
+    CHECK(c->pic.poc == 1 && c->pic.st_rps_bits == 11 && c->pic.lt_rps_bits == 2 && c->pic.hdr_skip_bits == 23 &&
+          c->pic.slice_temporal_mvp_enabled && c->pic.n_st_before == 1 && c->pic.st_before[0] == slot0,
+          "hand POC 1: st %u lt %u skip %u", c->pic.st_rps_bits, c->pic.lt_rps_bits, c->pic.hdr_skip_bits);
+    int slot1 = c->dpb.cur;
+    h265_done(c, 1);
+
+    /* POC 2: SPS set 1 by its index (2 bits): 1 and 0 used, -2 to keep
+     * but missing, which is not an error */
+    bw_slice(&w, 1, 0, 0, 2);
+    bw_u(&w, 1, 1);
+    bw_u(&w, 2, 1);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_slice_end(&w, 1);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand POC 2");
+    CHECK(c->pic.poc == 2 && c->pic.st_rps_sps_flag && c->pic.st_rps_idx == 1 && c->pic.st_rps_bits == 0 &&
+          c->pic.hdr_skip_bits == 14 && c->pic.n_st_before == 2 && c->pic.st_before[0] == slot1 &&
+          c->pic.st_before[1] == slot0 && c->pic.n_foll == 1, "hand POC 2: skip %u", c->pic.hdr_skip_bits);
+    int slot2 = c->dpb.cur;
+    h265_done(c, 1);
+
+    /* POC 3: {-1} coded, POC 0 long-term from the SPS's list, POC 1
+     * long-term kept (its LSB and an MSB cycle of 0) */
+    bw_slice(&w, 1, 0, 0, 3);
+    bw_u(&w, 1, 0);
+    bw_u(&w, 1, 0);                 /* inter_ref_pic_set_prediction_flag */
+    bw_ue(&w, 1);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0); bw_u(&w, 1, 1);
+    bw_ue(&w, 1);                   /* num_long_term_sps */
+    bw_ue(&w, 1);                   /* num_long_term_pics */
+    bw_u(&w, 1, 0);                 /* lt_idx_sps */
+    bw_u(&w, 1, 0);
+    bw_u(&w, 8, 1);                 /* poc_lsb_lt */
+    bw_u(&w, 1, 0);
+    bw_u(&w, 1, 1);
+    bw_ue(&w, 0);                   /* delta_poc_msb_cycle_lt */
+    bw_slice_end(&w, 1);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand POC 3");
+    CHECK(c->pic.poc == 3 && c->pic.st_rps_bits == 7 && c->pic.lt_rps_bits == 19 && c->pic.hdr_skip_bits == 36 &&
+          c->pic.num_lt == 2 && c->pic.n_st_before == 1 && c->pic.st_before[0] == slot2 && c->pic.n_lt_curr == 1 &&
+          c->pic.lt_curr[0] == slot0 && c->pic.n_foll == 1, "hand POC 3: st %u lt %u skip %u",
+          c->pic.st_rps_bits, c->pic.lt_rps_bits, c->pic.hdr_skip_bits);
+    CHECK(c->dpb.slot[slot0].ref == 2 && c->dpb.slot[slot1].ref == 2 && c->dpb.slot[slot2].ref == 1,
+          "hand POC 3: marking");
+    h265_done(c, 1);
+
+    /* POC 4: an empty RPS; nothing before it is a reference any more */
+    bw_slice(&w, 1, 0, 2, 4);
+    bw_u(&w, 1, 0);
+    bw_u(&w, 1, 0);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_slice_end(&w, 1);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand POC 4");
+    unsigned refs = 0;
+    for (unsigned k = 0; k < c->dpb.n_slots; ++k) refs += c->dpb.slot[k].ref != 0;
+    CHECK(refs == 0, "hand POC 4: %u references left", refs);
+    h265_done(c, 1);
+    int out[8], n_out = 0, sl;
+    while ((sl = h265_output(c, 1)) >= 0 && n_out < 8) out[n_out++] = c->dpb.slot[sl].poc;
+    CHECK(n_out == 5 && out[0] == 0 && out[4] == 4, "hand: %d output", n_out);
+    /* only POC 4 is left: a reference until a later RPS drops it */
+    for (unsigned k = 0; k < c->dpb.n_slots; ++k)
+        CHECK(!c->dpb.slot[k].used || (c->dpb.slot[k].poc == 4 && c->dpb.slot[k].ref == 1), "hand: slot %u", k);
+
+    /* POC 6 refers to POC 5, never decoded: not decodable, and the
+     * pictures after it wait for an IRAP */
+    bw_slice(&w, 1, 0, 1, 6);
+    bw_u(&w, 1, 0);
+    bw_u(&w, 1, 0);
+    bw_ue(&w, 1);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0); bw_u(&w, 1, 1);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_slice_end(&w, 1);
+    CHECK(bw_feed(c, &w) == H265_E_NOREF, "hand: missing reference");
+    CHECK(c->dpb.cur < 0 && !c->dpb.have_irap, "hand: waits for an IRAP");
+    CHECK(bw_feed(c, &w) == H265_SKIP, "hand: skipped until an IRAP");
+    bw_slice(&w, 19, 0, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_PICTURE, "hand: IDR again");
+    h265_done(c, 1);
+
+    /* Out-of-range ids and counts */
+    bw_sps(&w, 16, 1, 0);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "SPS id 16");
+    bw_pps(&w, 64, 0, 0);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "PPS id 64");
+    bw_pps(&w, 2, 16, 0);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "PPS on SPS 16");
+    bw_slice(&w, 19, 64, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "slice on PPS 64");
+    bw_slice(&w, 19, 5, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_E_MISSING, "slice on a PPS not seen");
+    bw_slice(&w, 19, 0, 3, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "slice_type 3");
+    /* a slice asking for an SPS RPS set the SPS does not have (idx 3 of 3) */
+    bw_slice(&w, 21, 0, 2, 9);
+    bw_u(&w, 1, 1);
+    bw_u(&w, 2, 3);
+    bw_ue(&w, 0);
+    bw_ue(&w, 0);
+    bw_slice_end(&w, 21);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "RPS index 3 of 3");
+    /* tiles wider than the picture: 5 columns of 4 CTBs */
+    bw_start(&w, 34);
+    bw_ue(&w, 3); bw_ue(&w, 0); bw_u(&w, 7, 0); bw_ue(&w, 0); bw_ue(&w, 0); bw_se(&w, 0); bw_u(&w, 3, 0);
+    bw_se(&w, 0); bw_se(&w, 0); bw_u(&w, 4, 0); bw_u(&w, 1, 1); bw_u(&w, 1, 0); bw_ue(&w, 4); bw_ue(&w, 0);
+    bw_u(&w, 1, 1); bw_u(&w, 1, 1); bw_u(&w, 6, 0); bw_ue(&w, 0); bw_u(&w, 2, 0);
+    CHECK(bw_feed(c, &w) == H265_OK, "PPS 3: parsed alone");
+    bw_slice(&w, 19, 3, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_E_STREAM, "PPS 3: 5 tile columns in 4 CTBs");
+    /* 4:4:4 and the range extension are refused, and so are slices on them */
+    bw_sps(&w, 1, 3, 0);
+    CHECK(bw_feed(c, &w) == H265_E_UNSUPPORTED, "4:4:4 SPS");
+    bw_sps(&w, 2, 1, 0x80);
+    CHECK(bw_feed(c, &w) == H265_E_UNSUPPORTED, "range extension SPS");
+    bw_pps(&w, 4, 1, 0);
+    CHECK(bw_feed(c, &w) == H265_OK, "PPS on the 4:4:4 SPS");
+    bw_slice(&w, 19, 4, 2, 0);
+    bw_slice_end(&w, 19);
+    CHECK(bw_feed(c, &w) == H265_E_UNSUPPORTED, "slice on the 4:4:4 SPS");
+    /* a NAL unit too short for its header, and a TemporalId of -1 */
+    uint8_t tiny[2] = { 0x26, 0x00 };
+    CHECK(h265_nal(c, tiny, 1) == H265_E_STREAM && h265_nal(c, tiny, 2) == H265_E_STREAM, "short NAL");
+    free(c);
+}
+
+/* Malformed input: every truncation of every unit, and units with bytes
+ * changed at random, fed after the stream's own parameter sets. Nothing
+ * may crash or read past a unit (run under ASan to see that). */
+static void test_h265_fuzz(void)
+{
+    static const struct { const uint8_t *d; size_t n; } S[] = {
+        { h265v_p_only, sizeof h265v_p_only },
+        { h265v_open_gop, sizeof h265v_open_gop },
+        { h265v_sl_custom, sizeof h265v_sl_custom },
+        { h265v_temporal, sizeof h265v_temporal },
+    };
+    h265_ctx_t *c = malloc(sizeof *c);
+    uint32_t seed = 12345;
+    unsigned runs = 0;
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
+        h265_init(c, 6);
+        size_t pos = 0, nl;
+        const uint8_t *n;
+        while ((n = au_next_nal(S[i].d, S[i].n, &pos, &nl)) != NULL) {
+            /* each unit cut short at every length (slices only up to the
+             * part that is parsed, plus a little) */
+            size_t max = nl > 96 ? 96 : nl;
+            for (size_t l = 0; l <= max; ++l) {
+                uint8_t *cut = malloc(l ? l : 1);
+                memcpy(cut, n, l);
+                h265_nal(c, cut, l);
+                free(cut);
+                h265_done(c, 1);
+                while (h265_output(c, 0) >= 0) {}
+                ++runs;
+            }
+            /* restore a good state for the next unit */
+            h265_nal(c, n, nl);
+            h265_done(c, 1);
+            for (int k = 0; k < 40; ++k) {
+                uint8_t buf[2048];
+                size_t l = nl < sizeof buf ? nl : sizeof buf;
+                memcpy(buf, n, l);
+                for (int f = 0; f < 1 + k % 4; ++f) {
+                    seed = seed * 1103515245u + 12345u;
+                    size_t at = (seed >> 8) % l;
+                    seed = seed * 1103515245u + 12345u;
+                    buf[at] ^= (uint8_t)(1u << ((seed >> 16) & 7));
+                    if (k & 1) buf[at] = (uint8_t)(seed >> 24);
+                }
+                if (k > 30) buf[0] = (uint8_t)((buf[0] & 0x81) | (k & 1 ? 0x42 : 0x44));   /* as an SPS, a PPS */
+                int rc = h265_nal(c, buf, l);
+                CHECK(rc >= H265_E_NOREF && rc <= H265_SKIP, "fuzz: result %d", rc);
+                if (rc == H265_PICTURE) {
+                    CHECK(c->dpb.cur >= 0 && (unsigned)c->dpb.cur < c->dpb.n_slots, "fuzz: slot");
+                    CHECK(c->pic.n_st_before + c->pic.n_st_after + c->pic.n_lt_curr <= 16, "fuzz: lists");
+                }
+                h265_done(c, k & 1);
+                while (h265_output(c, k % 3 == 0) >= 0) {}
+                /* the stream's own parameter sets back for the next try */
+                size_t p2 = 0, l2;
+                const uint8_t *m;
+                while ((m = au_next_nal(S[i].d, S[i].n, &p2, &l2)) != NULL && ((m[0] >> 1) & 0x3f) >= 32)
+                    h265_nal(c, m, l2);
+                ++runs;
+            }
+        }
+    }
+    /* units of random bytes, of each type that is parsed */
+    for (int k = 0; k < 20000; ++k) {
+        uint8_t buf[64];
+        size_t l = 2 + k % 62;
+        for (size_t j = 0; j < l; ++j) {
+            seed = seed * 1103515245u + 12345u;
+            buf[j] = (uint8_t)(seed >> 24);
+        }
+        static const uint8_t types[] = { 1, 0, 8, 19, 21, 16, 33, 34, 36 };
+        buf[0] = (uint8_t)(types[k % sizeof types] << 1);
+        buf[1] = (uint8_t)(1 + k % 3);
+        if (k % 500 == 0) {
+            size_t p2 = 0, l2;
+            const uint8_t *m;
+            h265_init(c, (unsigned)(k / 500 % 18));
+            while ((m = au_next_nal(h265v_open_gop, sizeof h265v_open_gop, &p2, &l2)) != NULL && ((m[0] >> 1) & 0x3f) >= 32)
+                h265_nal(c, m, l2);
+        }
+        int rc = h265_nal(c, buf, l);
+        CHECK(rc >= H265_E_NOREF && rc <= H265_SKIP, "fuzz: result %d", rc);
+        h265_done(c, k & 1);
+        while (h265_output(c, k % 5 == 0) >= 0) {}
+        ++runs;
+    }
+    CHECK(runs > 1000, "fuzz: %u runs", runs);
+    free(c);
 }
 
 /* ---- fragmented MP4 for the browser (mp4.c) ---------------------------------------- */
@@ -1283,7 +2041,7 @@ static void test_nal_scan(void)
 /* ---- the Novatek UI scale --------------------------------------------------- */
 
 /* The scale as it was (a 64-bit division per pixel and per differing
- * alpha), the reference nvt_scale_put must match pixel for pixel. */
+ * alpha), the reference px_scale_put must match pixel for pixel. */
 static inline uint32_t ref_mix(uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned fx, unsigned fy, int sh)
 {
     uint32_t t = ((a >> sh) & 255) * (256 - fx) + ((b >> sh) & 255) * fx;
@@ -1404,13 +2162,13 @@ static void test_ui_scale(void)
         { 1, 1, 3, 2 },
     };
     /* the 1-bit alpha's cut; colours 5 bits hold come out plain */
-    CHECK(nvt_px_1555(0, 0, 0) == 0 && nvt_px_1555(0x7FFFFFFFu, 1, 2) == 0, "ui 1555: below half alpha is the hole, 0");
+    CHECK(px_1555(0, 0, 0) == 0 && px_1555(0x7FFFFFFFu, 1, 2) == 0, "ui 1555: below half alpha is the hole, 0");
     {
         int plain = 1;
         for (unsigned y = 0; y < 4; ++y)
             for (unsigned x = 0; x < 4; ++x)
-                plain &= nvt_px_1555(0xFFFFFFFFu, x, y) == 0xFFFF && nvt_px_1555(0x80000000u, x, y) == 0x8000 &&
-                         nvt_px_1555(0xFF4A8CDEu, x, y) == (0x8000 | 9 << 10 | 17 << 5 | 27);
+                plain &= px_1555(0xFFFFFFFFu, x, y) == 0xFFFF && px_1555(0x80000000u, x, y) == 0x8000 &&
+                         px_1555(0xFF4A8CDEu, x, y) == (0x8000 | 9 << 10 | 17 << 5 | 27);
         CHECK(plain, "ui 1555: white, black and a colour of 5-bit levels are not dithered");
     }
     {
@@ -1419,7 +2177,7 @@ static void test_ui_scale(void)
         for (size_t k = 0; k < sizeof c / sizeof c[0]; ++k) {
             unsigned sum = 0;
             for (unsigned y = 0; y < 4; ++y)
-                for (unsigned x = 0; x < 4; ++x) sum += nvt_px_1555(0xFF000000u | c[k], x + 4, y + 8) & 31;
+                for (unsigned x = 0; x < 4; ++x) sum += px_1555(0xFF000000u | c[k], x + 4, y + 8) & 31;
             double avg = sum / 16.0 * 255 / 31, d = avg - c[k];
             CHECK(d > -8.3 && d < 8.3 && (d > -4.2 || c[k] < 8) && (d < 4.2 || c[k] > 247),
                   "ui 1555: %u dithers to %.1f on average", c[k], avg);
@@ -1428,21 +2186,21 @@ static void test_ui_scale(void)
     for (uint32_t v = 0; v < 1u << 20; ++v) {
         uint32_t px = v * 2654435761u ^ v << 12;
         unsigned x = v & 7, y = v >> 3 & 7;
-        if (nvt_px_1555(px, x, y) != ref_1555(px, x, y)) {
+        if (px_1555(px, x, y) != ref_1555(px, x, y)) {
             CHECK(0, "ui 1555: %08x at %u,%u differs from the reference", px, x, y);
             break;
         }
     }
-    nvt_scale_t sc = { 0 };
+    px_scale_t sc = { 0 };
     /* with the tables, then with no memory for them (each tap worked out
      * in place, the same pixels); each into ARGB8888 and ARGB1555 */
     size_t ng = sizeof g / sizeof g[0];
     for (size_t kk = 0; kk < 4 * ng; ++kk) {
         size_t k = kk % ng;
-        nvt_px_t fmt = kk / ng & 1 ? NVT_PX_ARGB1555 : NVT_PX_ARGB8888;
+        px_fmt_t fmt = kk / ng & 1 ? PX_ARGB1555 : PX_ARGB8888;
         if (k == 0 && kk == 2 * ng) {
-            nvt_scale_free(&sc);
-            nvt_scale_set_alloc_for_tests(no_alloc);
+            px_scale_free(&sc);
+            px_scale_set_alloc_for_tests(no_alloc);
         }
         unsigned w = g[k].w, h = g[k].h;
         int tw = g[k].tw, th = g[k].th;
@@ -1454,7 +2212,7 @@ static void test_ui_scale(void)
         memset(b, 0x5A, line * (size_t)th);
         /* the whole picture, then flushes of every size and place */
         ref_put(ui, w, h, a, line, (int)fmt, tw, th, 0, 0, (int)w - 1, (int)h - 1);
-        CHECK(nvt_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
+        CHECK(px_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, 0, 0, (int)w - 1, (int)h - 1) == 0, "ui scale: put");
         uint32_t r = 99;
         for (int f = 0; f < 60; ++f) {
             r = r * 1103515245u + 12345u;
@@ -1463,20 +2221,49 @@ static void test_ui_scale(void)
             int x1 = x0 + (int)((r >> 8) % (w - (unsigned)x0)), y1 = y0 + (int)((r >> 4) % (h - (unsigned)y0));
             ui_picture(ui, w, h, r);    /* the UI changed */
             ref_put(ui, w, h, a, line, (int)fmt, tw, th, x0, y0, x1, y1);
-            nvt_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, x0, y0, x1, y1);
+            px_scale_put(&sc, ui, w, h, b, line, fmt, tw, th, x0, y0, x1, y1);
         }
         size_t at = 0;
         while (at < line * (size_t)th && a[at] == b[at]) ++at;
         CHECK(at == line * (size_t)th, "ui scale %ux%u to %dx%d %s%s: first difference at byte %zu (row %zu)", w, h,
-              tw, th, fmt == NVT_PX_ARGB1555 ? "ARGB1555" : "ARGB8888", kk < 2 * ng ? "" : " without tables", at,
+              tw, th, fmt == PX_ARGB1555 ? "ARGB1555" : "ARGB8888", kk < 2 * ng ? "" : " without tables", at,
               at / line);
         free(ui);
         free(a);
         free(b);
     }
-    nvt_scale_set_alloc_for_tests(NULL);
-    nvt_scale_free(&sc);
+    px_scale_set_alloc_for_tests(NULL);
+    px_scale_free(&sc);
 
+    /* split as the XM8536E's HAL does (hal_ui_vo.c): px_scale_area's part,
+     * its rows in two px_scale_rect calls with tables of their own, the
+     * same bytes as px_scale_put */
+    {
+        unsigned w = 1280, h = 720;
+        int tw = 1920, th = 1080;
+        size_t line = (size_t)tw * 2;
+        uint32_t *ui = malloc((size_t)w * h * 4);
+        uint8_t *a = calloc(line, (size_t)th), *b = calloc(line, (size_t)th);
+        px_scale_t s1 = { 0 }, s2 = { 0 };
+        ui_picture(ui, w, h, 4242u);
+        int ok = ui && a && b;
+        for (int f = 0; ok && f < 3; ++f) {
+            int x0 = f ? 100 * f : 0, y0 = f ? 37 * f : 0, x1 = f ? 700 + f : (int)w - 1, y1 = f ? 500 - f : (int)h - 1;
+            int dx0, dy0, dx1, dy1;
+            px_scale_put(&sc, ui, w, h, a, line, PX_ARGB1555, tw, th, x0, y0, x1, y1);
+            px_scale_area(w, h, tw, th, x0, y0, x1, y1, &dx0, &dy0, &dx1, &dy1);
+            int mid = dy0 + (dy1 - dy0 + 1) / 2;
+            px_scale_rect(&s2, ui, w, h, b, line, PX_ARGB1555, tw, th, dx0, mid, dx1, dy1);
+            px_scale_rect(&s1, ui, w, h, b, line, PX_ARGB1555, tw, th, dx0, dy0, dx1, mid - 1);
+        }
+        CHECK(ok && memcmp(a, b, line * (size_t)th) == 0, "ui scale: area and rect in two halves = put");
+        px_scale_free(&s1);
+        px_scale_free(&s2);
+        px_scale_free(&sc);
+        free(ui);
+        free(a);
+        free(b);
+    }
 }
 
 /* ---- memory budgets ----------------------------------------------------------- */
@@ -1498,6 +2285,61 @@ static void test_gs_keep_frame(void)
     CHECK(!nvt_gs_keep_frame("") && !nvt_gs_keep_frame(NULL), "keep-frame: nothing read");
     CHECK(!nvt_gs_keep_frame("x keep-frame on: 1\n"), "keep-frame: only at a line's start");
     CHECK(nvt_gs_keep_frame("keep-frame on: frames copied 0\n"), "keep-frame: the first line");
+}
+
+/* Byte queues out of one budget: whole or nothing, in order across the
+ * blocks, given back as read, a share each while memory is short. */
+static void test_blkq(void)
+{
+    static blkq_pool_t pool = BLKQ_POOL_INIT;
+    enum { BUDGET = 32 * BLKQ_BLOCK, CAP = 24 * BLKQ_BLOCK };
+    static uint8_t in[CAP], out[CAP];
+    blkq_t a, b, c;
+    for (size_t i = 0; i < sizeof in; ++i) in[i] = (uint8_t)(i * 7 + (i >> 8));
+    blkq_open(&a, &pool, BUDGET, CAP);
+    CHECK(blkq_used(&pool) == 0, "blkq: an empty queue holds nothing");
+    /* frames of odd sizes, put in parts and read in others */
+    size_t w = 0, r = 0;
+    int bad = 0;
+    for (int k = 0; k < 4000; ++k) {
+        size_t n = (size_t)(k * 7919 % 50000) + 1, x = n / 3;
+        const blkq_part_t part[3] = { { in + w % 1000, x }, { in + w % 1000 + x, 0 }, { in + w % 1000 + x, n - x } };
+        uint32_t hdr[2] = { (uint32_t)n, (uint32_t)(w % 1000) };
+        const blkq_part_t h = { hdr, sizeof hdr };
+        bad += blkq_put(&a, &h, 1) < 0 || blkq_put(&a, part, 3) < 0;
+        w += n;
+        while (a.bytes > 100000 || (k % 5 == 0 && a.bytes)) {
+            uint32_t g[2];
+            blkq_get(&a, g, sizeof g);
+            for (size_t off = 0; off < g[0];) {
+                size_t l = g[0] - off < 8192 ? g[0] - off : 8192;
+                blkq_get(&a, out, l);
+                bad += memcmp(out, in + g[1] + off, l) != 0;
+                off += l;
+            }
+            r += g[0];
+        }
+    }
+    CHECK(!bad && w > r, "blkq: 4000 frames in order, whole (%d bad)", bad);
+    while (a.bytes) blkq_get(&a, out, a.bytes < 5000 ? a.bytes : 5000);
+    CHECK(blkq_used(&pool) == 0 && !a.blocks, "blkq: read out, all given back (%zu)", blkq_used(&pool));
+    /* its cap; nothing put when it does not fit */
+    const blkq_part_t most = { in, CAP - 1000 }, more = { in, 1001 };
+    CHECK(blkq_put(&a, &most, 1) == 0 && blkq_put(&a, &more, 1) < 0 && a.bytes == CAP - 1000, "blkq: at most its cap");
+    /* a stalled one takes no more than its share once half is gone; the others' go on */
+    const blkq_part_t frame = { in, 3 * BLKQ_BLOCK };
+    blkq_open(&b, &pool, BUDGET, CAP);
+    blkq_open(&c, &pool, BUDGET, CAP);
+    CHECK(blkq_put(&b, &frame, 1) == 0, "blkq: an empty queue takes a frame while there is any room");
+    int n = 1;
+    while (blkq_put(&b, &frame, 1) == 0) ++n;
+    CHECK(b.blocks * BLKQ_BLOCK <= BUDGET / 3 && n < 8, "blkq: then its share at most (%d frames, %zu blocks)", n, b.blocks);
+    blkq_close(&a);
+    CHECK(blkq_put(&c, &frame, 1) == 0 && blkq_put(&b, &frame, 1) == 0, "blkq: a closed one's room is the others'");
+    blkq_close(&b);
+    blkq_close(&c);
+    CHECK(blkq_used(&pool) == 0 && pool.queues == 0, "blkq: closed, all given back");
+    CHECK(blkq_put(&c, &frame, 1) < 0, "blkq: a closed one takes nothing");
 }
 
 static void test_mem_budget(void)
@@ -4069,6 +4911,9 @@ static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNE
  * cache: at a keyframe the camera's count is 0). */
 static int g_dec_first[CHANNEL_MAX], g_dec_bad_start[CHANNEL_MAX], g_dec_mid_gop[CHANNEL_MAX];
 static int g_dec_refuse[CHANNEL_MAX];       /* send says -2: opened, cannot take the stream */
+/* Between hal_dec_catch_up's on and off: how often, the pictures sent
+ * then, and one on or off out of turn. */
+static int g_dec_past[CHANNEL_MAX], g_dec_catches[CHANNEL_MAX], g_dec_caught[CHANNEL_MAX], g_dec_catch_bad[CHANNEL_MAX];
 static atomic_int g_cam_since_key[2];       /* the fake camera's, [0] main, [1] extra */
 
 static int dec_count(int *a, int ch)
@@ -4104,8 +4949,17 @@ int hal_dec_send(int ch, const vg_au_t *au)
     g_dec_sent[ch] += ok;
     if (ok && g_dec_first[ch]) g_dec_bad_start[ch] += !au->key;
     g_dec_first[ch] = 0;
+    g_dec_caught[ch] += ok && g_dec_past[ch];
     pthread_mutex_unlock(&g_dec_lock);
     return ok ? 0 : -1;
+}
+void hal_dec_catch_up(int ch, int on)
+{
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_catch_bad[ch] += g_dec_past[ch] == on || (on && !g_dec_open[ch]);
+    g_dec_past[ch] = on;
+    g_dec_catches[ch] += on;
+    pthread_mutex_unlock(&g_dec_lock);
 }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch)
@@ -4752,6 +5606,7 @@ static void test_channel_instant_switch(void)
     CHECK(view_is(0, "sub", 640), "2x2: the sub-stream");
     pthread_mutex_lock(&g_dec_lock);
     g_dec_mid_gop[0] = g_dec_bad_start[0] = 0;
+    g_dec_catches[0] = g_dec_caught[0] = g_dec_catch_bad[0] = 0;
     pthread_mutex_unlock(&g_dec_lock);
 
     int opens = dec_count(g_dec_opens, 0), ok = 1;
@@ -4775,6 +5630,10 @@ static void test_channel_instant_switch(void)
     CHECK(dec_count(g_dec_opens, 0) - opens >= 10 && mid >= 3,
           "decoders opened mid-GOP from the cache (%d of %d)", mid, dec_count(g_dec_opens, 0) - opens);
     CHECK(bad == 0, "every decoder started at a keyframe (%d did not)", bad);
+    int past = dec_count(g_dec_catches, 0), caught = dec_count(g_dec_caught, 0);
+    CHECK(past >= 3 && caught > 3 * past && !dec_count(g_dec_past, 0) && !dec_count(g_dec_catch_bad, 0),
+          "the GOP so far said to be past, what came after not (%d times, %d pictures, %d out of turn)", past, caught,
+          dec_count(g_dec_catch_bad, 0));
     CHECK(atomic_load(&g_cam.streaming[0]) == 1 && atomic_load(&g_cam.streaming[1]) == 1,
           "one connection per stream all along");
 
@@ -10100,6 +10959,261 @@ static void test_lldp(void)
     CHECK(lldp_parse(bad, sizeof sw, &nb) < 0, "lldp: another EtherType: refused");
 }
 
+/* RTMP's wire formats (rtmp_proto.h): addresses, AMF0, chunks both ways,
+ * FLV's tag bodies; AAC's silence and encoder (aac_enc.h). */
+static void rtmp_rx_all(rtmp_rx_t *rx, const uint8_t *p, size_t len, size_t step, rtmp_msg_t *out, int *n_out,
+                        uint8_t (*keep)[16384], int max)
+{
+    /* Fed `step` bytes more at a time: a chunk split anywhere waits. */
+    static uint8_t buf[65536];
+    size_t have = 0, at = 0;
+    while (at < len || have) {
+        size_t k = len - at < step ? len - at : step;
+        memcpy(buf + have, p + at, k);
+        have += k;
+        at += k;
+        for (;;) {
+            rtmp_msg_t m;
+            int done;
+            long used = rtmp_rx_feed(rx, buf, have, &m, &done);
+            if (used <= 0) break;
+            memmove(buf, buf + used, have - (size_t)used);
+            have -= (size_t)used;
+            if (done && *n_out < max) {
+                memcpy(keep[*n_out], m.data, m.len < 16384 ? m.len : 16384);
+                out[*n_out] = m;
+                out[*n_out].data = keep[*n_out];
+                ++*n_out;
+            }
+        }
+        if (!k) break;
+    }
+}
+
+static int g_aac_frames;
+static uint64_t g_aac_last;
+
+static void count_aac(void *user, const uint8_t *au, size_t len, uint64_t first)
+{
+    (void)user;
+    (void)au;
+    if (len > 0 && len < 2048) ++g_aac_frames;
+    g_aac_last = first;
+}
+
+static void test_rtmp(void)
+{
+    rtmp_url_t u;
+    char err[160];
+    CHECK(rtmp_url_parse("rtmp://a.rtmp.youtube.com/live2", "abcd-efgh", &u, err, sizeof err) == 0 && !u.tls &&
+              u.port == 1935 && !strcmp(u.host, "a.rtmp.youtube.com") && !strcmp(u.app, "live2") &&
+              !strcmp(u.stream, "abcd-efgh") && !strcmp(u.tc_url, "rtmp://a.rtmp.youtube.com/live2"),
+          "rtmp url: a service's server and key (%s %s %s)", u.app, u.stream, u.tc_url);
+    CHECK(rtmp_url_parse("rtmps://live-api-s.facebook.com:443/rtmp/", "FB-1?s_bl=1", &u, err, sizeof err) == 0 &&
+              u.tls && u.port == 443 && !strcmp(u.app, "rtmp") && !strcmp(u.stream, "FB-1?s_bl=1") &&
+              !strcmp(u.tc_url, "rtmps://live-api-s.facebook.com:443/rtmp"),
+          "rtmp url: rtmps with its port, a trailing slash, a key with a query (%s)", u.tc_url);
+    CHECK(rtmp_url_parse("rtmps://h/app", NULL, &u, err, sizeof err) < 0, "rtmp url: no stream without a key");
+    CHECK(rtmp_url_parse("rtmp://h:1936/live/sub/cam1?token=x", NULL, &u, err, sizeof err) == 0 && u.port == 1936 &&
+              !strcmp(u.app, "live/sub") && !strcmp(u.stream, "cam1?token=x"),
+          "rtmp url: the last element is the stream (%s / %s)", u.app, u.stream);
+    CHECK(rtmp_url_parse("rtmp://h/live/a/b?x=/y", NULL, &u, err, sizeof err) == 0 && !strcmp(u.app, "live/a") &&
+              !strcmp(u.stream, "b?x=/y"), "rtmp url: a slash in the query stays with the stream (%s / %s)", u.app,
+          u.stream);
+    CHECK(rtmp_url_parse("http://h/live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp://h:99999/live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp:///live", "k", &u, err, sizeof err) < 0 &&
+              rtmp_url_parse("rtmp://h", "k", &u, err, sizeof err) < 0,
+          "rtmp url: another scheme, a bad port, no host, no application refused");
+
+    /* AMF0: what a server answers. */
+    uint8_t b[512];
+    amf_w_t w = { b, 0, sizeof b, 0 };
+    amf_str(&w, "onStatus");
+    amf_num(&w, 0);
+    amf_null(&w);
+    amf_obj_begin(&w);
+    amf_key(&w, "level");
+    amf_str(&w, "error");
+    amf_key(&w, "nested");
+    amf_obj_begin(&w);
+    amf_key(&w, "code");
+    amf_str(&w, "not this one");
+    amf_obj_end(&w);
+    amf_key(&w, "list");
+    amf_array_begin(&w, 2);
+    amf_num(&w, 1);
+    amf_bool(&w, 1);
+    amf_key(&w, "code");
+    amf_str(&w, "NetStream.Publish.BadName");
+    amf_key(&w, "description");
+    amf_str(&w, "Stream key is in use");
+    amf_obj_end(&w);
+    amf_cmd_t c;
+    CHECK(!w.err && amf_cmd_parse(b, w.len, &c) == 0 && !strcmp(c.name, "onStatus") && c.txn == 0 &&
+              !strcmp(c.code, "NetStream.Publish.BadName") && !strcmp(c.desc, "Stream key is in use") && !c.has_num,
+          "amf: onStatus's code and description, a nested object's skipped (%s, %s)", c.code, c.desc);
+    w.len = 0;
+    amf_str(&w, "_result");
+    amf_num(&w, 4);
+    amf_null(&w);
+    amf_num(&w, 7);
+    CHECK(amf_cmd_parse(b, w.len, &c) == 0 && !strcmp(c.name, "_result") && c.txn == 4 && c.has_num && c.num == 7,
+          "amf: createStream's _result gives the stream (%g)", c.num);
+    CHECK(amf_cmd_parse(b, w.len - 3, &c) < 0, "amf: a command cut short is refused");
+    uint8_t tiny[8];
+    amf_w_t tw = { tiny, 0, sizeof tiny, 0 };
+    amf_str(&tw, "a long name");
+    CHECK(tw.err, "amf: no room is said, not overrun");
+
+    /* Chunks: a message packed at 128 and 4096 bytes a chunk, read back
+     * fed a few bytes at a time; an extended timestamp; Set Chunk Size
+     * taking effect for what follows. */
+    static uint8_t payload[10000], wire[40000];
+    static uint8_t keep[4][16384];
+    for (size_t i = 0; i < sizeof payload; ++i) payload[i] = (uint8_t)(i * 7 + 3);
+    for (int pass = 0; pass < 3; ++pass) {
+        size_t chunk = pass == 0 ? 128 : 4096;
+        uint32_t ts = pass == 2 ? 0x1234567u : 40;
+        size_t n = 0;
+        rtmp_rx_t rx;
+        rtmp_rx_init(&rx);
+        if (chunk != 128) {
+            uint8_t cs[4] = { 0, 0, (uint8_t)(chunk >> 8), (uint8_t)chunk };
+            n += rtmp_chunk_pack(wire + n, sizeof wire - n, 2, 0, RTMP_MSG_CHUNK_SIZE, 0, cs, 4, 128);
+        }
+        size_t k = rtmp_chunk_pack(wire + n, sizeof wire - n, 6, ts, RTMP_MSG_VIDEO, 1, payload, sizeof payload, chunk);
+        CHECK(k && k <= rtmp_chunk_room(sizeof payload, chunk), "rtmp chunks: packed within the room said (%zu)", k);
+        n += k;
+        rtmp_msg_t m[4];
+        int got = 0;
+        rtmp_rx_all(&rx, wire, n, pass == 1 ? 1 : 97, m, &got, keep, 4);
+        int vi = got - 1;
+        CHECK(vi >= 0 && m[vi].type == RTMP_MSG_VIDEO && m[vi].len == sizeof payload && m[vi].ts == ts &&
+                  m[vi].msid == 1 && !memcmp(m[vi].data, payload, sizeof payload) && rx.chunk == chunk,
+              "rtmp chunks: a 10000-byte message back whole at %zu a chunk, ts %u (%d messages)", chunk, ts, got);
+        rtmp_rx_free(&rx);
+    }
+    /* A second message on the same chunk stream with a type 3 header:
+     * the last delta again (5.3.1.2.4). */
+    {
+        static const uint8_t two[] = { 0x04, 0, 0, 20, 0, 0, 2, 8, 1, 0, 0, 0, 0xAA, 0xBB,      /* fmt 0, ts 20 */
+                                       0x44, 0, 0, 23, 0, 0, 2, 8, 0xCC, 0xDD,                     /* fmt 1, +23 */
+                                       0xC4, 0xEE, 0xFF };                                         /* fmt 3, +23 */
+        rtmp_rx_t rx;
+        rtmp_rx_init(&rx);
+        rtmp_msg_t m[4];
+        int got = 0;
+        rtmp_rx_all(&rx, two, sizeof two, 5, m, &got, keep, 4);
+        CHECK(got == 3 && m[0].ts == 20 && m[1].ts == 43 && m[2].ts == 66 && m[2].len == 2 && m[2].data[0] == 0xEE,
+              "rtmp chunks: type 1 and 3 headers add their delta (%u %u %u)", got > 0 ? m[0].ts : 0,
+              got > 1 ? m[1].ts : 0, got > 2 ? m[2].ts : 0);
+        rtmp_rx_free(&rx);
+    }
+
+    /* FLV video: a sequence header from each test stream's parameter
+     * sets, read back; an access unit without them, AUD or filler, and
+     * back to Annex-B with them in front. */
+    static const struct { const char *file; vg_codec_t c; } V[] = {
+        { "testsrc_640x360.h264", VG_CODEC_H264 },
+        { "testsrc_640x360.h265", VG_CODEC_H265 },
+    };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; ++i) {
+        size_t len, nl, pos = 0;
+        uint8_t *f = load(V[i].file, &len);
+        const uint8_t *nal;
+        size_t key_end = 0;
+        int seen_slice = 0;
+        while ((nal = au_next_nal(f, len, &pos, &nl)) != NULL) {
+            int ty = nal_type(V[i].c, nal);
+            int slice = V[i].c == VG_CODEC_H264 ? ty == 5 : ty >= 16 && ty <= 21;
+            if (seen_slice && !slice) break;
+            seen_slice |= slice;
+            key_end = pos;
+        }
+        rtmp_ps_t ps;
+        CHECK(rtmp_ps_from_au(V[i].c, f, key_end, &ps) == 0 && ps.n == (V[i].c == VG_CODEC_H265 ? 3 : 2),
+              "%s: the keyframe's parameter sets (%d)", V[i].file, ps.n);
+        static uint8_t seq[4096], au[200000], back[200000];
+        long sl = flv_video_seq(seq, sizeof seq, &ps);
+        flv_video_t v;
+        CHECK(sl > 5 && flv_video_parse(seq, (size_t)sl, &v) == 0 && v.codec == V[i].c && v.seq && v.key &&
+                  (V[i].c == VG_CODEC_H265 ? (seq[0] & 0x80) && !memcmp(seq + 1, "hvc1", 4) : seq[0] == 0x17),
+              "%s: sequence header (%s)", V[i].file, V[i].c == VG_CODEC_H265 ? "Enhanced RTMP hvc1" : "AVC");
+        rtmp_ps_t back_ps;
+        int nlen = 0;
+        int same = flv_record_ps(V[i].c, v.data, v.len, &back_ps, &nlen) == 0 && nlen == 4 && rtmp_ps_same(&ps, &back_ps);
+        CHECK(same, "%s: its record gives the parameter sets back", V[i].file);
+        uint8_t hd[8];
+        size_t hl = flv_video_head(hd, V[i].c, 1);
+        memcpy(au, hd, hl);
+        long n = flv_video_nals(au + hl, sizeof au - hl, V[i].c, f, key_end);
+        CHECK(n > 0 && flv_video_parse(au, hl + (size_t)n, &v) == 0 && v.key && !v.seq && v.codec == V[i].c &&
+                  v.len == (size_t)n, "%s: an access unit's tag", V[i].file);
+        long a = flv_nals_annexb(back, sizeof back, v.data, v.len, 4, &ps);
+        rtmp_ps_t again;
+        CHECK(a > n && rtmp_ps_from_au(V[i].c, back, (size_t)a, &again) == 0 && rtmp_ps_same(&ps, &again) &&
+                  flv_video_nals(au, sizeof au, V[i].c, back, (size_t)a) == n,
+              "%s: back to Annex-B with the parameter sets first, the same units", V[i].file);
+        CHECK(flv_nals_annexb(back, 10, v.data, v.len, 4, NULL) < 0 &&
+                  flv_nals_annexb(back, sizeof back, v.data, v.len - 1, 4, NULL) < 0,
+              "%s: short room or a cut unit refused", V[i].file);
+        if (V[i].c == VG_CODEC_H265) {
+            /* The older codec id 12, as Chinese servers send H.265: H.264's
+             * layout, an hvcC record. */
+            static uint8_t legacy[4096];
+            legacy[0] = 0x1C;
+            legacy[1] = 0;
+            legacy[2] = legacy[3] = legacy[4] = 0;
+            memcpy(legacy + 5, seq + 5, (size_t)sl - 5);
+            flv_video_t s2;
+            CHECK(flv_video_parse(legacy, (size_t)sl, &s2) == 0 && s2.codec == VG_CODEC_H265 && s2.seq && s2.key &&
+                      flv_record_ps(VG_CODEC_H265, s2.data, s2.len, &back_ps, &nlen) == 0 &&
+                      rtmp_ps_same(&ps, &back_ps), "flv: H.265 as codec id 12 read too");
+        }
+        free(f);
+    }
+    uint8_t vp[] = { 0x14, 0 };             /* VP6: not taken */
+    flv_video_t v;
+    CHECK(flv_video_parse(vp, sizeof vp, &v) == 0 && v.codec == VG_CODEC_NONE, "flv: another video codec is none");
+
+    /* FLV audio. */
+    uint8_t aseq[] = { 0xAF, 0, 0x14, 0x08 }, alaw[] = { 0x72, 1, 2, 3 }, mp3[] = { 0x2F, 1 };
+    flv_audio_t fa;
+    CHECK(flv_audio_parse(aseq, sizeof aseq, &fa) == 0 && fa.codec == VG_AUDIO_AAC && fa.seq && fa.len == 2,
+          "flv: AAC's sequence header");
+    CHECK(flv_audio_parse(alaw, sizeof alaw, &fa) == 0 && fa.codec == VG_AUDIO_PCMA && fa.rate == 8000 &&
+              fa.channels == 1 && fa.len == 3, "flv: G.711 A-law, 8 kHz mono");
+    CHECK(flv_audio_parse(mp3, sizeof mp3, &fa) == 0 && fa.codec == VG_AUDIO_NONE, "flv: MP3 is not taken");
+
+    /* AAC's silence, by the bit (ffmpeg decodes it: rtmp_e2e). */
+    const uint8_t *sil;
+    static const uint8_t mono[] = { 0x00, 0x00, 0x00, 0x07 }, stereo[] = { 0x20, 0, 0, 0, 0, 0, 0x0E };
+    CHECK(aac_silent(1, &sil) == sizeof mono && !memcmp(sil, mono, sizeof mono) && aac_silent(2, &sil) ==
+              sizeof stereo && !memcmp(sil, stereo, sizeof stereo) && aac_silent(6, &sil) == 0,
+          "aac: a silent access unit (an SCE, a CPE, then END)");
+    if (aac_enc_available()) {
+        char e[96];
+        aac_enc_t *enc = aac_enc_open(48000, 1, 64000, e, sizeof e);
+        static int16_t pcm[4800];
+        for (int i = 0; i < 4800; ++i) pcm[i] = (int16_t)(i % 48 < 24 ? 8000 : -8000);   /* 1 kHz */
+        g_aac_frames = 0;
+        g_aac_last = 1;
+        int ok = enc != NULL;
+        for (int k = 0; ok && k < 10; ++k) ok = aac_enc_push(enc, pcm, 4800, count_aac, NULL) == 0;
+        uint8_t asc[2] = { 0 }, want[2];
+        if (enc) aac_enc_asc(enc, asc);
+        aac_asc_make(2, 48000, 1, want);
+        /* 48000 samples: 46 whole frames, the 47th waits. */
+        CHECK(ok && !memcmp(asc, want, 2) && g_aac_frames == 46 && g_aac_last == 45 * 1024,
+              "aac: 1 s of a tone in 46 access units, counted by sample, LC 48 kHz mono (%d, %llu)", g_aac_frames,
+              (unsigned long long)g_aac_last);
+        aac_enc_close(enc);
+        CHECK(!aac_enc_open(44100, 3, 64000, e, sizeof e) && !aac_enc_open(7000, 1, 64000, e, sizeof e),
+              "aac: three channels, a rate outside the table refused (%s)", e);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -10112,11 +11226,18 @@ int main(int argc, char **argv)
     test_random_pool(keydir);
     test_export_pieces();
     test_sps();
+    test_h264_streams();
+    test_h264_frame_num_gap();
+    test_h265_streams();
+    test_h265_handmade();
+    test_h265_fuzz();
     test_mp4();
+    test_rtmp();
     test_au_norm();
     test_nal_scan();
     test_ui_scale();
     test_gs_keep_frame();
+    test_blkq();
     test_mem_budget();
     test_net_rx();
     test_gop_cache();

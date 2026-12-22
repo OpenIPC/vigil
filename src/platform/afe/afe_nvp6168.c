@@ -124,6 +124,45 @@ static int init(afe_dev_t *d)
     return rc;
 }
 
+/* The audio for the board's sound (afe_audio_out): the vendor driver's
+ * nvp6168_audio_init(recmaster 1, pbmaster 0, 16 channels, 8 kHz,
+ * 16-bit) and its nvp6158_audio_re_initialize (audio input, 8 kHz),
+ * 6158drv nvp6158_audio.c:109-168 and :209-241, as its start-up calls
+ * them (nvp6158_drv.c:770-772). Bank 1: 0x07 [7] record master, [3]
+ * 16 kHz; 0x13 the same for playback (slave: the SoC's port clocks it
+ * from the record side's lines); 0x08 = 3: 16 TDM channels out; 0x06 the
+ * cascade stage, which the vendor overwrites with 0x1B (one chip) for
+ * every chip of a cascade too; 0x22 the DAC's gain, 0x23 = 0x10 the DAC
+ * playing the playback input; 0x38 bit 4 pulsed: the audio block reset. */
+static int audio_out(afe_dev_t *d, int idx, int n)
+{
+    (void)n;
+    static const uint8_t stage[4] = { 0x1A, 0x18, 0x18, 0x19 };
+    static const afe_reg_t head[] = {
+        { 1, 0x94, 0x00 }, { 1, 0x08, 0x03 },
+    };
+    static const afe_reg_t body[] = {
+        { 1, 0x07, 0x80 }, { 1, 0x13, 0x00 },
+        { 1, 0x01, 0x09 }, { 1, 0x02, 0x09 }, { 1, 0x03, 0x09 }, { 1, 0x04, 0x09 }, { 1, 0x05, 0x09 },
+        { 1, 0x22, 0x08 }, { 1, 0x23, 0x10 }, { 1, 0x31, 0x0A }, { 1, 0x47, 0x01 }, { 1, 0x49, 0x88 },
+        { 1, 0x44, 0x00 }, { 1, 0x32, 0x00 }, { 1, 0x00, 0x02 }, { 1, 0x06, 0x1B }, { 1, 0x46, 0x10 },
+        { 1, 0x48, 0xD0 }, { 1, 0x94, 0x40 }, { 1, 0x38, 0x18 },
+    };
+    /* nvp6158_audio_re_initialize: 8 kHz record master, the audio input
+     * (NC_AD_AI, the driver's default) */
+    static const afe_reg_t tail[] = {
+        { 1, 0x38, 0x08 },
+        { 1, 0x07, 0x80 }, { 1, 0x00, 0x02 }, { 1, 0x31, 0x0A }, { 1, 0x46, 0x10 }, { 1, 0x58, 0x02 },
+        { 1, 0x62, 0x00 },
+    };
+    int rc = nvp_wr_table(d, head, sizeof head / sizeof head[0]);
+    if (!rc) rc = nvp_wr(d, 1, 0x06, stage[idx < 4 ? idx : 3]);
+    if (!rc) rc = nvp_wr_table(d, body, sizeof body / sizeof body[0]);
+    if (rc) return rc;
+    nvp_sleep(d, 30);
+    return nvp_wr_table(d, tail, sizeof tail / sizeof tail[0]);
+}
+
 /* Byte rates: the shared NVP6134C/6158C ones (afe_nvp6134.c uni_rate),
  * which have the real-time formats over 2M at 297 MB/s: Rockchip's start
  * code runs 1080P50/60, 3M25/30, 4M25/30, 5M20 and 8M15 1MUX_FHD with the
@@ -344,12 +383,12 @@ const afe_driver_t afe_nvp6168c = {
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
-    .coax_rate = coax_rate,
+    .coax_rate = coax_rate, .audio_out = audio_out,
 };
 const afe_driver_t afe_nvp6168 = {
     .chip = AFE_CHIP_NVP6168, .id_bank = 0, .dev_id = 0xC1, .caps = &caps_4,
     .init = init, .set_inputs = set_inputs,
     .set_port = set_port, .port_rate = port_rate, .ports_only = ports_only,
     .detect = detect, .video_loss = nvp_uni_video_loss, .detect_mode = detect_mode,
-    .coax_rate = coax_rate,
+    .coax_rate = coax_rate, .audio_out = audio_out,
 };

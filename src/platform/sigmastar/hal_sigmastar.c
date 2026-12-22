@@ -113,6 +113,8 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
  * pictures, or after this long: in emulation an MI_VDEC channel bound to
  * nothing decodes nothing, so it waits for the display; the old decoder's
  * last picture stays on the port until the new one's first. */
+#define CATCH_MS        1500        /* pictures of the past kept off the screen at most this long */
+#define CATCH_IDLE_MS   60          /* ... and none more came of those sent */
 #define TAKEOVER_PICS   2
 #define TAKEOVER_MS     500
 #define PORT_WAIT_MS    10000       /* the old picture at most this long */
@@ -202,6 +204,15 @@ static struct {
         unsigned long long mem;
         struct timespec  since;
     } nx;
+    /* Catching up (hal_dec_catch_up): `id` is bound to nothing and its
+     * pictures are taken and thrown away by catch_main until it has given
+     * all but the last of those sent. 1 being sent, 2 all sent. */
+    struct {
+        int              on, id;
+        atomic_uint      sent;
+        unsigned         got;
+        struct timespec  at, last;
+    } catch;
     int              too_big;       /* an AU over buf_size was reported */
     int              refused;       /* a refusal was reported (until one opens) */
     int              lost;          /* gone in a reset; reopened at a keyframe */
@@ -995,6 +1006,8 @@ static int vdec_make(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsig
 /* Locked. */
 static void vdec_free(int id)
 {
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        if (g_ch[ch].catch.on && g_ch[ch].catch.id == id) g_ch[ch].catch.on = 0;
     MI_VDEC_StopChn(id);
     MI_VDEC_DestroyChn(id);
     g_vdec_busy[id] = 0;
@@ -1113,6 +1126,109 @@ static void nx_swap(int ch)
     clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].port_checked);
     fprintf(stderr, "sigmastar: decoder %d: vdec %d bound %ld ms after the switch\n", ch, g_ch[ch].vdec,
             ms_since(&g_ch[ch].nx.since));
+}
+
+/* ---- catching up with the present, off the screen ------------------------------------------ */
+
+static pthread_cond_t g_catch_cv = PTHREAD_COND_INITIALIZER;
+static int            g_catch_up;       /* its thread runs; under g_lock */
+
+/* What the decoder has given, thrown away. Locked. */
+static void catch_drain(int ch)
+{
+    MI_SYS_ChnPort_t port = vdec_port(g_ch[ch].catch.id);
+    MI_SYS_BufInfo_t bi;
+    MI_SYS_BUF_HANDLE hb;
+    for (int i = 0; i < 4; ++i) {
+        memset(&bi, 0, sizeof bi);
+        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) != MI_SUCCESS) return;
+        MI_SYS_ChnOutputPortPutBuf(hb);
+        ++g_ch[ch].catch.got;
+        clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].catch.last);
+    }
+}
+
+/* On screen from here: at the present, or too long about it. Locked. */
+static void catch_done(int ch)
+{
+    int id = g_ch[ch].catch.id;
+    g_ch[ch].catch.on = 0;
+    grab_depth(id);
+    fprintf(stderr, "sigmastar: decoder %d: caught up off the screen: %u of %u pictures in %ld ms\n", ch,
+            g_ch[ch].catch.got, atomic_load(&g_ch[ch].catch.sent), ms_since(&g_ch[ch].catch.at));
+    if (g_ch[ch].nx.on && g_ch[ch].nx.vdec == id) {
+        nx_swap(ch);
+        return;
+    }
+    if (g_ch[ch].codec == VG_CODEC_NONE || g_ch[ch].vdec != id) return;
+    MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
+    MI_S32 rc = MI_SYS_BindChnPort(&src, &dst, 30, 30);
+    if (rc != MI_SUCCESS) {
+        fprintf(stderr, "sigmastar: decoder %d to the display 0x%x\n", ch, rc);
+        dec_teardown(ch);
+    }
+}
+
+static void *catch_main(void *arg)
+{
+    vg_thread_name("vdec-catch-up");
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    for (;;) {
+        int any = 0;
+        for (int ch = 0; ch < MAX_CH; ++ch) {
+            if (!g_ch[ch].catch.on) continue;
+            catch_drain(ch);
+            unsigned sent = atomic_load(&g_ch[ch].catch.sent), got = g_ch[ch].catch.got;
+            /* a picture the decoder made nothing of never comes */
+            int idle = got && ms_since(&g_ch[ch].catch.last) >= CATCH_IDLE_MS;
+            if ((g_ch[ch].catch.on == 2 && (got + 1 >= sent || idle)) || ms_since(&g_ch[ch].catch.at) >= CATCH_MS)
+                catch_done(ch);
+            else
+                any = 1;
+        }
+        if (!any) {
+            pthread_cond_wait(&g_catch_cv, &g_lock);
+            continue;
+        }
+        pthread_mutex_unlock(&g_lock);
+        struct timespec nap = { 0, 2 * 1000000 };
+        nanosleep(&nap, NULL);
+        pthread_mutex_lock(&g_lock);
+    }
+    return NULL;
+}
+
+void hal_dec_catch_up(int ch, int on)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    if (!on) {
+        if (g_ch[ch].catch.on == 1) g_ch[ch].catch.on = 2;
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    if (!g_catch_up) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, catch_main, NULL) == 0) {
+            pthread_detach(th);
+            g_catch_up = 1;
+        }
+    }
+    int id = g_ch[ch].nx.on ? g_ch[ch].nx.vdec : g_ch[ch].vdec;
+    if (g_catch_up && g_ch[ch].codec != VG_CODEC_NONE && !(g_ch[ch].catch.on && g_ch[ch].catch.id == id)) {
+        MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
+        if (!g_ch[ch].nx.on) MI_SYS_UnBindChnPort(&src, &dst);
+        MI_SYS_SetChnOutputPortDepth(&src, 3, 4);
+        g_ch[ch].catch.id = id;
+        g_ch[ch].catch.got = 0;
+        atomic_store(&g_ch[ch].catch.sent, 0);
+        clock_gettime(CLOCK_MONOTONIC, &g_ch[ch].catch.at);
+        g_ch[ch].catch.last = g_ch[ch].catch.at;
+        g_ch[ch].catch.on = 1;
+        pthread_cond_signal(&g_catch_cv);
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 /* (Re)create channel ch's decoder with a `buf`-byte bitstream buffer.
@@ -1338,7 +1454,7 @@ int hal_display_settling(int ch)
 {
     if (ch < 0 || ch >= MAX_CH) return 0;
     pthread_mutex_lock(&g_lock);
-    int r = g_ch[ch].veil && ms_since(&g_ch[ch].veil_at) < VEIL_MAX_MS;
+    int r = (g_ch[ch].veil && ms_since(&g_ch[ch].veil_at) < VEIL_MAX_MS) || g_ch[ch].catch.on;
     pthread_mutex_unlock(&g_lock);
     return r;
 }
@@ -1373,6 +1489,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     MI_S32 rc = MI_ERR_VDEC_BUF_FULL;
     for (int i = 0; i < SEND_TRIES && rc == MI_ERR_VDEC_BUF_FULL; ++i)
         rc = MI_VDEC_SendStream(id, &s, SEND_TIMEOUT_MS);
+    if (rc == MI_SUCCESS) atomic_fetch_add(&g_ch[ch].catch.sent, 1);
     /* Looked at with every picture sent while it waits: the new picture
      * shows at the old size until then. */
     if (g_ch[ch].port_wait && !nx && ms_since(&g_ch[ch].port_checked) >= PORT_CHECK_MS) {
@@ -1392,7 +1509,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
     }
     /* not while a decoder takes over: it is not settled before the swap */
     if (g_ch[ch].veil && !nx && ms_since(&g_ch[ch].veil_checked) >= PORT_CHECK_MS) veil_check(ch);
-    if (nx) {
+    if (nx && !g_ch[ch].catch.on) {
         MI_VDEC_ChnStat_t st;
         memset(&st, 0, sizeof st);
         if ((MI_VDEC_GetChnStat(id, &st) == MI_SUCCESS && st.u32DecodeStreamFrames >= TAKEOVER_PICS) ||
@@ -1811,7 +1928,8 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
     if (ch < 0 || ch >= MAX_CH) return -1;
     pthread_mutex_lock(&g_grab_lock);
     pthread_mutex_lock(&g_lock);
-    int vdec = g_ch[ch].vdec, on = g_ch[ch].codec != VG_CODEC_NONE;
+    /* not while it catches up: its pictures are of the past */
+    int vdec = g_ch[ch].vdec, on = g_ch[ch].codec != VG_CODEC_NONE && !g_ch[ch].catch.on;
     MI_SYS_ChnPort_t port = vdec_port(vdec);
     if (on && !g_grab) MI_SYS_SetChnOutputPortDepth(&port, 1, 4);
     pthread_mutex_unlock(&g_lock);
@@ -2100,6 +2218,14 @@ static int ao_open_dev(int dev, unsigned rate)
     if (r != MI_SUCCESS && !g_audio.told)
         fprintf(stderr, "sigmastar: MI_AO device %d at %u Hz: 0x%x\n", dev, rate, (unsigned)r);
     return r == MI_SUCCESS ? 0 : -1;
+}
+
+/* A fixed output format whatever the camera's (hal_audio.h). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_rate, (void)src_channels;
+    *rate = 48000;
+    *channels = 2;
 }
 
 int hal_audio_open(unsigned rate, unsigned channels)

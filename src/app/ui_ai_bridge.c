@@ -36,6 +36,9 @@
 #include "snap_where.h"
 #include "jpeg_dec.h"
 #include "log.h"
+#include "lost_job.h"
+#include "rec_read.h"
+#include "rec_store.h"
 #include "ui_ai_bridge.h"
 #include "ui_play.h"
 #include "ui_bridge.h"
@@ -145,6 +148,20 @@ static snap_dirs_t     g_snap_dirs;     /* written by the UI's thread under g_mu
 static ui_ai_jpeg_fn   g_jpeg;
 
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn) { g_jpeg = fn; }
+
+/* A page's picture of its camera (live:) one at a time: one of 4K is some
+ * 15 MiB while it is made and 2 to 4 as a JPEG, and a click on camera
+ * after camera (Heatmap) had as many as there are workers. */
+static pthread_mutex_t g_live_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* The page that asked has gone, or gone to another camera. */
+static int dropped(int owner, unsigned drops)
+{
+    pthread_mutex_lock(&g_mu);
+    int d = g_quit || drops != g_drops_of[owner];
+    pthread_mutex_unlock(&g_mu);
+    return d;
+}
 
 static ui_ai_thumb_fn g_thumb;
 void ui_ai_set_thumb(ui_ai_thumb_fn fn) { g_thumb = fn; }
@@ -311,11 +328,13 @@ static void *worker(void *arg)
              * decoder's first (local, at once for a channel on the screen),
              * else the camera's. */
             int now = job.key[0] == 'n';
-            for (int t = 0; t < 2 && ok < 0 && jpeg; ++t) {
+            if (!now) pthread_mutex_lock(&g_live_mu);
+            for (int t = 0; t < 2 && ok < 0 && jpeg && !dropped(ow, drops); ++t) {
                 unsigned char *j = NULL;
                 if (jpeg(ch, now ? !t : t, &j, &len) == 0) ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
                 free(j);
             }
+            if (!now) pthread_mutex_unlock(&g_live_mu);
         } else if (!strchr(job.key, '/')) {
             char path[400];
             ok = snap_find(&dirs, job.key, path, sizeof path);
@@ -804,12 +823,209 @@ static int face_search(int cam, long long time_ms, long long from, long long to,
  * event's start less record.pre_s), with the playback permission. */
 static void play(int ch, long long t) { ui_play_open(ch, t * 1000); }
 
+/* ---- Lost things: a recording's picture to find the moment in, the search ------------------ */
+
+/* One picture at a time on a thread of its own (a step through the day
+ * asks for the next before the last has come: only the newest is made),
+ * the one given kept until the next is given. */
+static ui_ai_frame_fn  g_frame;
+void ui_ai_set_frame(ui_ai_frame_fn fn) { g_frame = fn; }
+static pthread_mutex_t g_fr_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_fr_cv = PTHREAD_COND_INITIALIZER;
+static struct {
+    int       thread;                   /* its worker started */
+    int       want_id, want_cam, want_w, want_h;
+    long long want_t;
+    int       done_id, done_rc;         /* the newest made: 1 / -1 */
+    uint32_t *done_px;
+    int       done_w, done_h;
+    char      done_why[96];
+    uint32_t *given;                    /* the one the page shows */
+} F;
+
+static void *frame_main(void *arg)
+{
+    (void)arg;
+    vg_thread_name("ui-frame");
+    pthread_mutex_lock(&g_fr_mu);
+    for (;;) {
+        while (F.want_id == F.done_id) pthread_cond_wait(&g_fr_cv, &g_fr_mu);
+        int id = F.want_id, cam = F.want_cam, w = F.want_w, h = F.want_h;
+        long long t = F.want_t;
+        ui_ai_frame_fn fn = g_frame;
+        pthread_mutex_unlock(&g_fr_mu);
+        unsigned char *j = NULL;
+        size_t len = 0;
+        unsigned jw = 0, jh = 0;
+        char why[96] = "";
+        uint32_t *px = NULL;
+        int pw = 0, ph = 0, rc = -1;
+        if (!fn) snprintf(why, sizeof why, "this build makes no pictures of recordings");
+        else if (fn(cam, (time_t)t, 10, (unsigned)w, (unsigned)h, &j, &len, &jw, &jh, why, sizeof why) == 0)
+            rc = jpeg_dec_xrgb(j, len, w, h, &px, &pw, &ph) == 0 ? 1 : (snprintf(why, sizeof why, "not decoded"), -1);
+        free(j);
+        pthread_mutex_lock(&g_fr_mu);
+        free(F.done_px);                    /* made and never given: a newer one was asked */
+        F.done_id = id;
+        F.done_rc = rc;
+        F.done_px = px;
+        F.done_w = pw;
+        F.done_h = ph;
+        snprintf(F.done_why, sizeof F.done_why, "%s", why);
+    }
+    return NULL;
+}
+
+static int frame_ask(int cam, long long t, int max_w, int max_h)
+{
+    pthread_mutex_lock(&g_fr_mu);
+    if (!F.thread) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, frame_main, NULL) == 0) {
+            pthread_detach(th);
+            F.thread = 1;
+        }
+    }
+    int id = ++F.want_id;
+    if (!F.thread) {                        /* none to make it: said, not waited for */
+        F.done_id = id;
+        F.done_rc = -1;
+        snprintf(F.done_why, sizeof F.done_why, "out of memory");
+    }
+    F.want_cam = cam;
+    F.want_t = t;
+    F.want_w = max_w;
+    F.want_h = max_h;
+    pthread_cond_signal(&g_fr_cv);
+    pthread_mutex_unlock(&g_fr_mu);
+    return id;
+}
+
+static int frame_get(int id, ui_pic_t *out, char *why, size_t cap)
+{
+    pthread_mutex_lock(&g_fr_mu);
+    int rc = 0;
+    if (F.done_id == id && F.done_rc) {
+        rc = F.done_rc;
+        if (rc > 0) {
+            free(F.given);                  /* the one shown until now: replaced */
+            F.given = F.done_px;
+            F.done_px = NULL;
+            *out = (ui_pic_t){ F.done_w, F.done_h, F.given };
+        } else if (cap) {
+            snprintf(why, cap, "%s", F.done_why);
+        }
+        F.done_rc = 0;
+    } else if (F.done_id != id && F.want_id != id) {
+        rc = -1;                            /* asked again since */
+        if (cap) snprintf(why, cap, "asked again");
+    }
+    pthread_mutex_unlock(&g_fr_mu);
+    return rc;
+}
+
+static void frame_drop(void)
+{
+    pthread_mutex_lock(&g_fr_mu);
+    free(F.given);
+    F.given = NULL;
+    pthread_mutex_unlock(&g_fr_mu);
+}
+
+static int spans(int cam, long long from, long long to, long long *out, int max)
+{
+    rec_store_status_t *st = malloc(sizeof *st);
+    int ready = 0;
+    if (st) {
+        rec_store_status(st);
+        ready = st->state == RP_READY || st->state == RP_READONLY || st->state == RP_OFFLINE;
+        free(st);
+    }
+    rec_pool_t *p = ready ? rec_store_pool() : NULL;
+    if (!p || from < 0 || to <= from) return -1;
+    rec_span_t *sp = NULL;
+    int n = rec_q_spans(p, cam, REC_AUTO, (uint64_t)from * 1000000ull, (uint64_t)to * 1000000ull, &sp);
+    if (n < 0) return -1;
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i, ++k) {
+        out[2 * k] = (long long)(sp[i].from_us / 1000000ull);
+        out[2 * k + 1] = (long long)((sp[i].to_us + 999999ull) / 1000000ull);
+    }
+    free(sp);
+    return k;
+}
+
+static int lost_start(int cam, const ui_ai_area_t *box, long long at, long long from, long long to, char *err, size_t cap)
+{
+    lost_req_t r;
+    memset(&r, 0, sizeof r);
+    /* rounded to what the API and the pictures ("rec:" keys) say, so the
+     * box searched is the box shown */
+    lost_box_t b = { box->x, box->y, box->w, box->h };
+    uint8_t by[4];
+    char hx[12];
+    lost_box_bytes(&b, by);
+    if (!by[2]) by[2] = 1;
+    if (!by[3]) by[3] = 1;
+    if (by[0] + by[2] > 255) by[2] = (uint8_t)(255 - by[0]);
+    if (by[1] + by[3] > 255) by[3] = (uint8_t)(255 - by[1]);
+    snprintf(hx, sizeof hx, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
+    if (lost_box_parse(hx, &r.box) < 0) {
+        snprintf(err, cap, "draw a box round the thing");
+        return -1;
+    }
+    r.cam1 = cam;
+    r.stream = -1;
+    r.at_us = (uint64_t)at * 1000000ull;
+    r.from_us = from > 0 ? (uint64_t)from * 1000000ull : 0;
+    r.to_us = to > 0 ? (uint64_t)to * 1000000ull : 0;
+    /* a minute a step for a day; longer stretches, fewer: a day's worth */
+    uint64_t span_s = r.to_us > r.from_us ? (r.to_us - r.from_us) / 1000000ull : 0;
+    r.step_us = (span_s > 86400 ? (span_s + 1439) / 1440 : 60) * 1000000ull;
+    if (lost_job_start(&r, err, cap) < 0) return -1;
+    vg_log("lost: from AI > Lost things: CAM%d box %s", cam, hx);
+    return 0;
+}
+
+static void lost_status(ui_lost_t *out)
+{
+    lost_status_t *st = malloc(sizeof *st);
+    memset(out, 0, sizeof *out);
+    if (!st) return;
+    lost_job_status(st);
+    out->state = st->state == LOST_RUNNING ? UI_LOST_RUNNING : st->state == LOST_DONE ? UI_LOST_DONE
+                 : st->state == LOST_FAILED ? UI_LOST_FAILED : st->state == LOST_CANCELLED ? UI_LOST_CANCELLED
+                                                             : UI_LOST_IDLE;
+    out->ch = st->req.cam1 - 1;
+    uint8_t by[4];
+    lost_box_bytes(&st->req.box, by);
+    snprintf(out->box, sizeof out->box, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
+    snprintf(out->phase, sizeof out->phase, "%s", st->phase ? st->phase : "");
+    out->done = st->done;
+    out->total = st->total;
+    out->from_ms = (long long)(st->req.from_us / 1000);
+    out->to_ms = (long long)(st->req.to_us / 1000);
+    snprintf(out->err, sizeof out->err, "%s", st->err);
+    for (int i = 0; i < st->n_cand && out->n < UI_LOST_MAX; ++i) {
+        const lost_cand_t *c = &st->cand[i];
+        int k = out->n++;
+        out->c[k].kind = c->kind == LOST_GONE ? UI_LOST_GONE : c->kind == LOST_BACK ? UI_LOST_BACK : UI_LOST_DAYNIGHT;
+        out->c[k].before_ms = (long long)(c->before_us / 1000);
+        out->c[k].after_ms = (long long)(c->after_us / 1000);
+        out->c[k].gap = c->gap;
+        out->c[k].night = c->mono;
+    }
+    free(st);
+}
+
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
     .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .summary = summary, .face_ready = face_ready, .face_search = face_search, .image = image,
     .play = play,
     .job_start = job_start, .job_poll = job_poll, .job_cancel = job_cancel,
+    .frame_ask = frame_ask, .frame_get = frame_get, .frame_drop = frame_drop, .spans = spans,
+    .lost_start = lost_start, .lost_status = lost_status, .lost_cancel = lost_job_cancel,
 };
 
 const ui_ai_t *ui_ai_model(void) { return &k_ai; }

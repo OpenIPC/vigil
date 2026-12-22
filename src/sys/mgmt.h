@@ -188,9 +188,10 @@ int          mgmt_power_request(mgmt_power_t what);
 mgmt_power_t mgmt_power_pending(void);
 /* For the tests: nothing asked for again. */
 void         mgmt_power_clear(void);
-/* sync(), then busybox's reboot or poweroff. Returns only when that
- * failed (logged). */
-void         mgmt_power_run(mgmt_power_t what);
+/* sync(), then busybox's reboot or poweroff: 0 when it ran (busybox's
+ * only tells init, and returns), -1 when it failed (logged) or this is a
+ * fake system. */
+int          mgmt_power_run(mgmt_power_t what);
 
 /* ---- the recorder's Mode (Operation > Mode, /api/v1/system/mode; mgmt_mode.c) -------------------
  *

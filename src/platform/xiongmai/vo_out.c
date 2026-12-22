@@ -17,7 +17,10 @@
  * (place_tiles), once for all the tiles of a new layout (tiles_thread).
  *
  * The UI is ARGB8888 in two MMZ blocks, scaled to the output like the
- * video layer: vigil's screen is 1280x720 on every platform.
+ * video layer: vigil's screen is 1280x720 on every platform. The XM8536E's
+ * image layer reads at most 4096 bytes of a line (VO_IMG_LINE_MAX): there
+ * the UI is ARGB1555 instead, the same 1280x720, its one bit of alpha
+ * opaque through the layer's alpha1.
  *
  * The ioctls take 21 words, {dev, chn, -, -, values from word 4}. They are
  * read from openxiongmai's sources, at commit ec3b6f3, and go with them:
@@ -55,6 +58,12 @@
 #define VO_CSC_HDMI  0x40504f19u
 #define VO_CSC_VGA   0x40504f1au
 #define VO_EDID      0x824c4f1eu
+#define VO_CHN_ON    0x40504f03u
+#define VO_CHN_OFF   0x40504f04u
+#define VO_CHN_SHOW  0x40504f0du
+#define VO_CHN_HIDE  0x40504f0eu
+#define VO_BUF_GET   0x40504f1bu
+#define VO_BUF_PUT   0x40504f1cu
 
 /* open_vo's struct vo_edid, 0x24c bytes (the ioctl's size): the EDID as
  * read on the last hot-plug, all zero without a monitor. */
@@ -91,11 +100,18 @@ struct mmz_rec {
 #define MMZ_FLUSH  0x402c4d05u
 #define MMZ_CACHED 0x402c4d06u
 
+/* The longest line the XM8536E's image layer reads: a longer one wraps
+ * (its tail shown at the left), with no register to lift it. Seen on an
+ * NBD88X16S-KL-V3 with 1152- and 1280-pixel ARGB8888 lines; 1024 (4096
+ * bytes) is whole. */
+#define VO_IMG_LINE_MAX 4096
+
 typedef struct {
     vo_ui_buf_t buf;
     uint32_t  phys;
     void     *base;
     size_t    len;
+    uint32_t  cap;                          /* bytes the block holds */
 } ui_buf_t;
 
 /* The output modes, with the driver's sync indices (open_vo, xm8520d_vo.c's
@@ -119,7 +135,16 @@ typedef struct {
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int       g_fd = -1;
 static int       g_mode = -1;               /* k_modes index; -1 no output */
-static unsigned  g_w, g_h;                  /* the screen: the video layer */
+static unsigned  g_w, g_h;                  /* the screen (the UI's coordinates) */
+/* The video layer: the output's own size where the decoder scales every
+ * picture to its tile itself (vo_out_native_video), so the VO does not
+ * scale it again; else the screen's, scaled to the output. g_lock. */
+static int       g_native;
+static unsigned  g_lw, g_lh;
+/* open_vo takes the layer's block at the first layer set after a reset,
+ * sized for that layer, and never grows it: the XM8536E's first set is
+ * the largest mode's, so a native layer fits at any output. */
+static int       g_sized;
 static unsigned  g_out_w, g_out_h, g_out_hz;
 
 /* The tiles, set by the core's threads. Taken after g_lock. */
@@ -156,6 +181,14 @@ static struct {
     uint16_t pic[CUR_SIDE * CUR_SIDE];      /* that arrow, ARGB1555, 32 pixels a row */
     int      packed;                        /* the row length on the plane; 0: none */
 } g_cur;
+
+/* The channels' buffers, for the decoder (vdec_xm.c): a layer set up
+ * again frees them, so the decoder holds this while it has one. Taken
+ * after g_lock; the decoder takes it alone. */
+static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned  g_dec_on;                  /* bit ch: a decoder puts pictures there */
+static unsigned  g_chn_up;                  /* bit ch: enabled and shown in open_vo */
+static vg_rect_t g_win[VO_TILES];           /* each channel's window, as placed */
 
 /* The colour controls (Display -> Picture), kept across output modes:
  * left as open_vo set them until a setting other than standard. g_lock. */
@@ -201,10 +234,12 @@ static int vo_cmd(uint32_t cmd, uint32_t *r)
  * and flushed before it is shown. A block of that name left by an
  * earlier vigild that was killed (open_mmz keeps it) is taken again
  * rather than leaked. */
-static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
+static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h, unsigned bpp)
 {
     struct mmz_rec r;
-    uint32_t size = w * h * 4;
+    uint32_t size = w * h * bpp;
+    /* ARGB1555: room for the largest mode, drawn at the output's size */
+    if (bpp == 2 && k_modes[0].w * k_modes[0].h * 2 > size) size = k_modes[0].w * k_modes[0].h * 2;
     memset(&r, 0, sizeof r);
     snprintf(r.name, sizeof r.name, "%s", name);
     if (ioctl(g_mmz, MMZ_GET, &r) != 0 || !r.phys || r.size < size) {
@@ -225,9 +260,54 @@ static int ui_alloc(ui_buf_t *u, const char *name, unsigned w, unsigned h)
         u->base = NULL;
         return -1;
     }
-    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * 4, .width = w, .height = h };
+    u->cap = size;
+    u->buf = (vo_ui_buf_t){ .map = u->base, .pitch = w * bpp, .width = w, .height = h, .bpp = bpp, .gen = 1 };
     memset(u->base, 0, size);                   /* transparent */
     return 0;
+}
+
+/* Whether open_vo is the XM8536E's (its /proc/umap/vo names the driver). */
+static int vo_is_xm8536e(void)
+{
+    char line[128] = "";
+    FILE *f = fopen("/proc/umap/vo", "r");
+    if (!f) return 0;
+    int yes = fgets(line, sizeof line, f) && strstr(line, "xm8536e_vo");
+    fclose(f);
+    return yes;
+}
+
+/* The UI's bytes a pixel: ARGB8888 unless its line is longer than the
+ * XM8536E's image layer reads; an open_vo that refuses such a layer
+ * (ui_set_img's EINVAL) is answered in ARGB1555 too. */
+static unsigned ui_bpp(unsigned w)
+{
+    if (w * 4 <= VO_IMG_LINE_MAX || !vo_is_xm8536e()) return 4;
+    fprintf(stderr, "xiongmai: the UI in ARGB1555: the image layer reads %u bytes of a line, not %u\n",
+            VO_IMG_LINE_MAX, w * 4);
+    return 2;
+}
+
+/* The UI's buffers at mode m: ARGB1555 ones at the output's size where
+ * they hold it (vo_ui_buf_t), else the screen's; blank, with a new gen,
+ * when that changes. g_lock held. */
+static void ui_fit(unsigned m)
+{
+    for (int i = 0; i < 2; ++i) {
+        ui_buf_t *u = &g_ui[i];
+        if (!u->base) continue;
+        unsigned w = g_w, h = g_h;
+        if (u->buf.bpp == 2 && k_modes[m].w * k_modes[m].h * 2 <= u->cap) {
+            w = k_modes[m].w;
+            h = k_modes[m].h;
+        }
+        if (w == u->buf.width && h == u->buf.height && w * u->buf.bpp == u->buf.pitch) continue;
+        u->buf.width = w;
+        u->buf.height = h;
+        u->buf.pitch = w * u->buf.bpp;
+        u->buf.gen++;
+        memset(u->base, 0, u->cap);
+    }
 }
 
 static void ui_free(void)
@@ -258,13 +338,59 @@ static int ui_set_img(int i, unsigned m);
 static int picture_apply(void);
 static void cur_output(unsigned w, unsigned h);
 
-/* The part of its tile a channel covers. The VO cannot crop: fill fits. */
+/* The part of its tile a channel covers, on the video layer (the tile's
+ * screen rectangle scaled to the layer). The VO cannot crop: fill fits. */
 static vg_rect_t tile_window(const tile_t *t)
 {
-    return aspect_fit(&t->at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+    vg_rect_t at = t->at;
+    if (g_lw != g_w || g_lh != g_h) {
+        int x1 = (int)((int64_t)(at.x + at.w) * g_lw / g_w), y1 = (int)((int64_t)(at.y + at.h) * g_lh / g_h);
+        at.x = (int)((int64_t)at.x * g_lw / g_w);
+        at.y = (int)((int64_t)at.y * g_lh / g_h);
+        at.w = x1 - at.x;
+        at.h = y1 - at.y;
+    }
+    vg_rect_t w = aspect_fit(&at, t->how == VG_ASPECT_STRETCH ? (vg_ratio_t){ 0, 0 } : t->asp, 2);
+    /* The decoder's post-processor writes the window's size: on an
+     * NBD88X09S-KL it broke off pictures 426 wide (3x3) or 180 and 540 high
+     * (1+7), and ran into timeouts, where 640x360 and 320x180 came out
+     * whole. The window is cut to a multiple of 16 across and 8 down,
+     * centred in what it would have been. */
+    int aw = w.w & ~15, ah = w.h & ~7;
+    if (aw >= 16 && ah >= 8) {
+        w.x += (w.w - aw) / 2 & ~1;
+        w.y += (w.h - ah) / 2 & ~1;
+        w.w = aw;
+        w.h = ah;
+    }
+    return w;
 }
 
-/* A channel in the window of each tile in `which` (bit ch). g_lock held. */
+/* Channel ch enabled and shown, so a decoder can take its buffers; a
+ * channel's buffers are black until the first picture. g_vlock held. */
+static void chn_up(unsigned ch)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[1] = ch;
+    if (ioctl(g_fd, VO_CHN_ON, r) == 0 && ioctl(g_fd, VO_CHN_SHOW, r) == 0) g_chn_up |= 1u << ch;
+}
+
+/* Channel ch hidden and disabled: open_vo sets a layer up again only with
+ * none enabled. g_vlock held. */
+static void chn_down(unsigned ch)
+{
+    uint32_t r[21];
+    if (!(g_chn_up & 1u << ch)) return;
+    memset(r, 0, sizeof r);
+    r[1] = ch;
+    ioctl(g_fd, VO_CHN_HIDE, r);
+    ioctl(g_fd, VO_CHN_OFF, r);
+    g_chn_up &= ~(1u << ch);
+}
+
+/* A channel in the window of each tile in `which` (bit ch). g_lock and
+ * g_vlock held. */
 static void place_channels(unsigned which)
 {
     for (unsigned ch = 0; ch < VO_TILES; ++ch) {
@@ -285,8 +411,13 @@ static void place_channels(unsigned which)
         r[6] = (uint32_t)w.y;
         r[7] = (uint32_t)w.w;
         r[8] = (uint32_t)w.h;
-        if (vo_frame_cmd(VO_SET_CHN, r) == 0) g_room -= need;
-        else g_missing |= 1u << ch;
+        if (vo_frame_cmd(VO_SET_CHN, r) == 0) {
+            g_room -= need;
+            g_win[ch] = w;
+            if (g_dec_on & 1u << ch) chn_up(ch);
+        } else {
+            g_missing |= 1u << ch;
+        }
     }
 }
 
@@ -299,19 +430,39 @@ static int place_tiles(void)
     memcpy(g_on, g_tile, sizeof g_on);
     g_tdirty = 0;
     pthread_mutex_unlock(&g_tlock);
-    memset(r, 0, sizeof r);
-    r[4] = g_w;
-    r[5] = g_h;
-    r[8] = k_modes[g_mode].w;
-    r[9] = k_modes[g_mode].h;
     g_missing = 0;
-    g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
-    if (g_no_layer) return -1;
-    /* The layer's block, as the driver sizes it: three screens, the width
-     * rounded up. Tiles that overlap may not all fit. */
-    g_room = ((g_w + 383) & 0xfffffe80u) * g_h * 3 / 2 * 3;
-    place_channels((1u << VO_TILES) - 1);
-    return 0;
+    pthread_mutex_lock(&g_vlock);
+    for (unsigned ch = 0; ch < VO_TILES; ++ch) chn_down(ch);
+    if (!g_sized && vo_is_xm8536e()) {
+        memset(r, 0, sizeof r);
+        r[4] = r[8] = k_modes[0].w;
+        r[5] = r[9] = k_modes[0].h;
+        g_sized = vo_frame_cmd(VO_SET_LAYER, r) == 0;
+    }
+    for (int native = g_native;; native = 0) {
+        g_lw = native ? k_modes[g_mode].w : g_w;
+        g_lh = native ? k_modes[g_mode].h : g_h;
+        memset(r, 0, sizeof r);
+        r[4] = g_lw;
+        r[5] = g_lh;
+        r[8] = k_modes[g_mode].w;
+        r[9] = k_modes[g_mode].h;
+        g_no_layer = vo_frame_cmd(VO_SET_LAYER, r) != 0;
+        if (!g_no_layer || !native || (g_lw == g_w && g_lh == g_h)) break;
+        /* said once: a layer that fails both ways is tried again on
+         * every pass of tiles_thread */
+        static int told;
+        if (!told) fprintf(stderr, "xiongmai: no %ux%u video layer; the screen's, scaled\n", g_lw, g_lh);
+        told = 1;
+    }
+    if (!g_no_layer) {
+        /* The layer's block, as the driver sizes it: three screens, the
+         * width rounded up. Tiles that overlap may not all fit. */
+        g_room = ((g_lw + 383) & 0xfffffe80u) * g_lh * 3 / 2 * 3;
+        place_channels((1u << VO_TILES) - 1);
+    }
+    pthread_mutex_unlock(&g_vlock);
+    return g_no_layer ? -1 : 0;
 }
 
 /* The device at mode m, the video layer (the screen) scaled to it with the
@@ -330,6 +481,7 @@ static int output_up(unsigned m)
     g_ui_on = 0;
     g_mode = (int)m;
     if (place_tiles()) return -1;
+    ui_fit(m);
     if (g_ui_front >= 0 && ui_set_img(g_ui_front, m)) return -1;
     g_out_w = k_modes[m].w;
     g_out_h = k_modes[m].h;
@@ -337,8 +489,8 @@ static int output_up(unsigned m)
     /* a new timing may set the colour and the cursor plane back */
     picture_apply();
     cur_output(g_out_w, g_out_h);
-    fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, a %ux%u layer scaled to it\n", g_out_w, g_out_h,
-            g_out_hz, g_w, g_h);
+    fprintf(stderr, "xiongmai: output %ux%u@%u on HDMI+VGA, the video layer %ux%u%s\n", g_out_w, g_out_h,
+            g_out_hz, g_lw, g_lh, g_native ? "" : ", scaled to it");
     return 0;
 }
 
@@ -350,6 +502,9 @@ static void output_down(void)
     ioctl(g_fd, VO_IMG_OFF, r);
     g_ui_on = 0;
     cur_output(0, 0);
+    pthread_mutex_lock(&g_vlock);
+    for (unsigned ch = 0; ch < VO_TILES; ++ch) chn_down(ch);
+    pthread_mutex_unlock(&g_vlock);
     g_mode = -1;
     g_no_layer = 0;
     g_missing = 0;
@@ -376,8 +531,13 @@ static void *tiles_thread(void *arg)
         if (dirty) nanosleep(&(struct timespec){ 0, 20000000 }, NULL);
         pthread_mutex_lock(&g_lock);
         int up = g_mode >= 0;
-        if (up && (dirty || g_no_layer)) place_tiles();
-        else if (up && g_missing) place_channels(g_missing);
+        if (up && (dirty || g_no_layer)) {
+            place_tiles();
+        } else if (up && g_missing) {
+            pthread_mutex_lock(&g_vlock);
+            place_channels(g_missing);
+            pthread_mutex_unlock(&g_vlock);
+        }
         pthread_mutex_lock(&g_tlock);
         /* output_up places them: not after g_lock, or a change since then
          * would be forgotten */
@@ -829,9 +989,11 @@ int vo_out_open(unsigned w, unsigned h, const vg_mode_t *out)
     if (g_fd < 0) { perror("xiongmai: /dev/vo"); goto fail; }
     memset(r, 0, sizeof r);
     if (vo_cmd(VO_RESET, r)) goto fail;
+    g_sized = 0;
     g_mmz = open("/dev/mmz", O_RDWR | O_CLOEXEC);
     if (g_mmz < 0) { perror("xiongmai: /dev/mmz"); goto fail; }
-    if (ui_alloc(&g_ui[0], "vigil_ui0", w, h) || ui_alloc(&g_ui[1], "vigil_ui1", w, h)) goto fail;
+    unsigned bpp = ui_bpp(w);
+    if (ui_alloc(&g_ui[0], "vigil_ui0", w, h, bpp) || ui_alloc(&g_ui[1], "vigil_ui1", w, h, bpp)) goto fail;
     if (output_up(m)) {
         /* Without a display vigild does not start, and records nothing. */
         int safe = mode_index(&screen);
@@ -897,6 +1059,13 @@ vo_ui_buf_t *vo_ui_buf(int i)
     return &g_ui[i].buf;
 }
 
+/* Buffer i as it is, on the screen or not: to read from. */
+vo_ui_buf_t *vo_ui_buf_now(int i)
+{
+    if ((i != 0 && i != 1) || !g_ui[i].base) return NULL;
+    return &g_ui[i].buf;
+}
+
 /* The whole buffer: 7 ms for 1280x720 on an XM8536D. */
 static int ui_flush(ui_buf_t *u)
 {
@@ -913,15 +1082,40 @@ static int ui_flush(ui_buf_t *u)
 static int ui_set_img(int i, unsigned m)
 {
     uint32_t r[21];
+    int argb8888 = g_ui[i].buf.bpp == 4;
     memset(r, 0, sizeof r);
-    r[4] = 1;                                   /* ARGB8888 */
+    r[4] = (uint32_t)argb8888;                  /* 1 ARGB8888, 0 ARGB1555 */
     r[5] = g_ui[i].phys;
     r[6] = g_ui[i].buf.width;
     r[7] = g_ui[i].buf.height;
     r[10] = k_modes[m].w;
     r[11] = k_modes[m].h;
-    /* r[12], the effect word, 0: per-pixel alpha */
-    if (vo_frame_cmd(VO_SET_IMG, r)) return -1;
+    /* r[12], the effect word: ARGB8888 0, per-pixel alpha; ARGB1555 the
+     * alpha of a pixel with bit 15 set (alpha1, bits 23:16) opaque and of
+     * one without (alpha0, 15:8) clear. With alpha1 0 every pixel is
+     * transparent. */
+    if (!argb8888) r[12] = 0xffu << 16;
+    if (ioctl(g_fd, VO_SET_IMG, r) != 0) {
+        int e = errno;
+        if (argb8888 && e == EINVAL && g_ui[i].buf.width * 4 > VO_IMG_LINE_MAX) {
+            /* an open_vo that knows the limit and refuses the line: the
+             * UI goes on in ARGB1555, from blank buffers (hal_ui_vo.c
+             * draws all of it again when the format changes) */
+            fprintf(stderr, "xiongmai: open_vo refuses a %u-byte ARGB8888 line; the UI in ARGB1555\n",
+                    g_ui[i].buf.width * 4);
+            for (int k = 0; k < 2; ++k) {
+                vo_ui_buf_t *b = &g_ui[k].buf;
+                b->bpp = 2;
+                b->pitch = b->width * 2;
+                b->gen++;
+                memset(b->map, 0, g_ui[k].cap);
+            }
+            ui_fit(m);
+            return ui_set_img(i, m);
+        }
+        if (may_log()) fprintf(stderr, "xiongmai: vo ioctl 0x%08x: %s\n", VO_SET_IMG, strerror(e));
+        return -1;
+    }
     g_ui_at = now_ns();
     if (!g_ui_on) {
         memset(r, 0, sizeof r);
@@ -955,3 +1149,88 @@ int hal_display_set_tv(int standard, unsigned margin_pct)
 }
 
 void hal_display_set_ui_depth(int bits) { (void)bits; }
+
+/* ---- the channels' buffers, for the decoder (vdec_xm.c) -------------------------- */
+
+void vo_video_lock(void) { pthread_mutex_lock(&g_vlock); }
+void vo_video_unlock(void) { pthread_mutex_unlock(&g_vlock); }
+
+/* A decoder on channel ch (or none): its channel enabled and shown where
+ * its tile is placed, hidden (the background shows) without one. */
+void vo_chn_decoding(int ch, int on)
+{
+    if (ch < 0 || ch >= VO_TILES || g_fd < 0) return;
+    pthread_mutex_lock(&g_lock);
+    pthread_mutex_lock(&g_vlock);
+    if (on) {
+        g_dec_on |= 1u << ch;
+        if (g_mode >= 0 && !g_no_layer && g_on[ch].at.w > 0 && !(g_missing & 1u << ch) &&
+            !(g_chn_up & 1u << ch))
+            chn_up((unsigned)ch);
+    } else {
+        g_dec_on &= ~(1u << ch);
+        chn_down((unsigned)ch);
+    }
+    pthread_mutex_unlock(&g_vlock);
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* A free buffer of channel ch's (vo_video_lock held): 0, or -1 when the
+ * channel is not up or all three are taken or on screen. */
+int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
+{
+    uint32_t r[21];
+    if (ch < 0 || ch >= VO_TILES || !(g_chn_up & 1u << ch)) return -1;
+    memset(r, 0, sizeof r);
+    r[1] = (uint32_t)ch;
+    if (ioctl(g_fd, VO_BUF_GET, r) != 0) return -1;
+    /* open_vo gives the stride and the height, not the width (its buffers
+     * never have one set): the window's, as placed */
+    *b = (vo_chn_buf_t){ .y = r[4], .c = r[5], .stride = r[8], .w = (uint32_t)g_win[ch].w, .h = r[10],
+                         .cookie = r[14] };
+    if (!b->y || !b->h || !b->w || b->w > b->stride) {
+        /* taken all the same: it has to go back, or open_vo never sets a
+         * layer up again (it waits for buffers taken) */
+        vo_chn_buf_put(ch, b);
+        return -1;
+    }
+    return 0;
+}
+
+/* The buffer filled, shown from the next frame (vo_video_lock held, the
+ * same hold as its vo_chn_buf_get). open_vo has no way to give a buffer
+ * back unshown. */
+void vo_chn_buf_put(int ch, const vo_chn_buf_t *b)
+{
+    uint32_t r[21];
+    memset(r, 0, sizeof r);
+    r[1] = (uint32_t)ch;
+    r[14] = b->cookie;
+    ioctl(g_fd, VO_BUF_PUT, r);
+}
+
+int vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride)
+{
+    if (ch < 0 || ch >= VO_TILES) return -1;
+    pthread_mutex_lock(&g_vlock);
+    int up = (g_chn_up & 1u << ch) != 0 && g_win[ch].w > 0;
+    if (up) {
+        *w = (unsigned)g_win[ch].w;
+        *h = (unsigned)g_win[ch].h;
+        *stride = (*w + 15) & ~15u;             /* open_vo's: the window's width rounded to 16 */
+    }
+    pthread_mutex_unlock(&g_vlock);
+    return up ? 0 : -1;
+}
+
+void vo_out_native_video(int on)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_native != !!on) {
+        g_native = !!on;
+        if (g_mode >= 0 && place_tiles() == 0)
+            fprintf(stderr, "xiongmai: the video layer %ux%u%s\n", g_lw, g_lh,
+                    g_lw == k_modes[g_mode].w && g_lh == k_modes[g_mode].h ? ", the output's own" : ", scaled to it");
+    }
+    pthread_mutex_unlock(&g_lock);
+}

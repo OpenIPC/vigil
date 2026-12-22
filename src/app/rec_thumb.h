@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* rec_thumb.h — a recording's picture of a moment, around where a
  * detection was: the Day summary's tile for an event that has no picture
- * of its own (day_sum.h; GET /api/v1/ai/thumb, the screen's "rec:" key).
+ * of its own (day_sum.h; GET /api/v1/ai/thumb, the screen's "rec:" key),
+ * and Event search's and Licence plates' row for one, whole.
  *
  * Made lazily, the first time a tile is shown: the first keyframe of the
  * camera's sub-stream (its main stream when it recorded none) at or

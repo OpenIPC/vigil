@@ -3,8 +3,10 @@
  * open modules: the screen on HDMI and VGA (open_vo: vo_out.c) and one
  * camera's sound on HDMI and the line out (open_i2s, open_acodec).
  *
- * No decoder yet, so no picture in the tiles: the cameras are recorded,
- * listened to and set up on the screen (docs/platforms/xiongmai.md).
+ * The decoder (vdec_xm.c, the VC8000D through open_h265d): H.265 and
+ * H.264 into the tiles, on by default on the XM8536E and the XM8536D
+ * (VIGIL_XM_DECODER=off turns it off; docs/platforms/xiongmai.md,
+ * "Decoder").
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -22,23 +24,115 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "hal_zero.h"
+#include "vdec_xm.h"
 #include "vo_out.h"
 #include "vg_thread.h"
+
+/* The Mode's budget: only what the split at start needs. The MMZ is the
+ * RAM above the kernel's mem= (load_xiongmai), so a fresh board's
+ * osmem=32M leaves Linux too little for vigild: at start it is set to
+ * 145M, as an XM8536E (256 MB) runs it with four channels decoding. The
+ * XM8520D's boards have 128 MB (its load_xiongmai's own assumption): the
+ * least, 64M, there. */
+static hal_mode_budget_t g_mode_budget = {
+    .ip_max = VO_TILES,
+    .channels_max = VO_TILES,
+    .mem_mb = 256,
+    .os_min_mb = 64,
+    .os_mb = 145,
+};
+static pthread_once_t g_caps_once = PTHREAD_ONCE_INIT;
+
+static void caps_init(void)
+{
+    char line[128];
+    FILE *f = fopen("/etc/os-release", "r");
+    while (f && fgets(line, sizeof line, f))
+        if (!strncmp(line, "BUILD_PLATFORM=", 15) && !strncmp(line + 15 + (line[15] == '"'), "xm8520d", 7)) {
+            g_mode_budget.mem_mb = 128;
+            g_mode_budget.os_mb = 0;
+        }
+    if (f) fclose(f);
+}
 
 static hal_caps_t g_caps = {
     .name = "xiongmai", .display = 1,
     .max_channels = VO_TILES,
+    .mode = &g_mode_budget,
     .audio_out = 1,
     .picture = 1,                       /* open_vo's colour controls on HDMI and VGA */
 };
 
-const hal_caps_t *hal_caps(void) { return &g_caps; }
+const hal_caps_t *hal_caps(void)
+{
+    pthread_once(&g_caps_once, caps_init);
+    return &g_caps;
+}
+
+/* The Mode's NVR table (hal_mem_budget). open_mmz's zone is the video
+ * memory; every layout has the decoders' shared stream buffer, the video
+ * layer's block and the UI's two buffers, read from /proc/umap/mmz once
+ * they are made (mem_init). One decoder (vdec_h264.c, vdec_h265.c): its
+ * DPB slots, the references and two more, each the picture with its
+ * 64-aligned sides, at 58/32 bytes a pixel (H.264's: NV12 and 80 bytes a
+ * macroblock of motion vectors; H.265's, 51/32 with its smallest CTBs,
+ * fits under it), and its 4 KiB table buffer. Measured on an
+ * NBD88X16S-KL-V3: 800x448 with three slots took 1744 KiB, 704x576 with
+ * four 2532 KiB, as the rule gives. No analytics engine. With no decoder
+ * (max_decoders -1) no row decodes a camera. */
+static hal_mem_budget_t g_mem = {
+    .max_decoders = -1, .max_w = 1920, .max_h = 1080,
+    .dec = { .align = 64, .pics = 4, .pic_num = 58, .pic_den = 32, .pic_kb = 4, .work_kb = 4 },
+    .main_decoders = 1, .shown_only = 1, .rate_shown_only = 1,
+};
+
+/* /proc/umap/mmz: the zone's size and the blocks named in `names`, KiB. */
+static unsigned mmz_kb(const char *const *names, unsigned *zone_kb)
+{
+    FILE *f = fopen("/proc/umap/mmz", "r");
+    if (!f) return 0;
+    char line[160];
+    unsigned kb = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned k;
+        const char *paren = strchr(line, '(');
+        if (!paren || sscanf(paren + 1, "%uk", &k) != 1) continue;
+        if (!strncmp(line, "SIZE:", 5)) {
+            *zone_kb = k;
+            continue;
+        }
+        for (const char *const *n = names; *n; ++n)
+            if (strstr(line, *n)) kb += k;
+    }
+    fclose(f);
+    return kb;
+}
+
+static void mem_init(void)
+{
+    static const char *const base[] = { "vigil_vdec_stream", NULL };
+    static const char *const plane[] = { "vo_v_layer", NULL };
+    static const char *const gui[] = { "vigil_ui0", "vigil_ui1", NULL };
+    unsigned zone = 0;
+    g_mem.base_kb = mmz_kb(base, &zone);
+    g_mem.plane_kb = mmz_kb(plane, &zone);
+    g_mem.gui_kb = mmz_kb(gui, &zone);
+    g_mem.video_kb = zone;
+    g_mem.measured = zone != 0;
+    g_mem.max_decoders = g_caps.decoder ? VO_TILES : -1;
+    if (g_caps.decoder) {
+        g_mem.max_w = g_caps.dec_max_w;
+        g_mem.max_h = g_caps.dec_max_h;
+    }
+}
 
 /* ---- platform ---------------------------------------------------------------------- */
 
 int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
 {
     if (vo_out_open(w, h, out) < 0) return -1;
+    vdec_xm_init(&g_caps);
+    mem_init();
     /* the codec's input, where open_i2s has it */
     g_caps.audio_in = access("/dev/ai", R_OK) == 0;
     return 0;
@@ -50,22 +144,8 @@ void hal_keep_screen(void) { g_keep_screen = 1; }
 
 void hal_shutdown(void)
 {
+    vdec_xm_shutdown();
     if (!g_keep_screen) vo_out_close();
-}
-
-/* ---- decoder: none yet --------------------------------------------------------------- */
-
-int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
-int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
-void hal_dec_reset(int ch) { (void)ch; }
-void hal_dec_close(int ch) { (void)ch; }
-void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -1 }; }
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
-{
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "this platform decodes nothing");
-    return -1;
 }
 
 /* ---- capture: none (an NVR) ---------------------------------------------------------- */
@@ -93,14 +173,6 @@ int  hal_signal_now(int in) { (void)in; return HAL_SIG_AUTO; }
 int  hal_signal_set(int in, int sig) { (void)in; (void)sig; return -1; }
 int  hal_pic_set(int in, int which, int value) { (void)in; (void)which; (void)value; return -1; }
 void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
-/* The Mode's NVR table (hal_mem_budget): no decoder yet and no analytics
- * engine, so nothing is decoded in any row; the video memory counted is
- * the UI's two ARGB8888 buffers at 1920x1080 in the MMZ (vo_out.c), the
- * only part known (open_mmz says no total). Estimated. */
-static const hal_mem_budget_t g_mem = {
-    .video_kb = 2 * 1920 * 1080 * 4 / 1024, .gui_kb = 2 * 1920 * 1080 * 4 / 1024,
-    .max_decoders = -1, .max_w = 1920, .max_h = 1080,
-};
 const hal_mem_budget_t *hal_mem_budget(void) { return &g_mem; }
 
 /* ---- display ------------------------------------------------------------------------- */
@@ -293,6 +365,14 @@ int hal_audio_set_volume(unsigned volume, int mute)
     return 0;
 }
 
+/* A fixed output format whatever the camera's (hal_audio.h). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_rate, (void)src_channels;
+    *rate = 48000;
+    *channels = 2;
+}
+
 int hal_audio_open(unsigned rate, unsigned channels)
 {
     if (rate != 48000 || channels != 2) return -1;
@@ -440,13 +520,13 @@ int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 void hal_zero_caps(hal_zero_caps_t *c)
 {
     memset(c, 0, sizeof *c);
-    c->why = "the XM8536D has no video encoder";
+    c->why = "this platform drives no video encoder";
 }
 
 int hal_zero_start(const hal_zero_cfg_t *cfg, hal_cap_cb cb, void *user, char *why, size_t cap)
 {
     (void)cfg, (void)cb, (void)user;
-    snprintf(why, cap, "the XM8536D has no video encoder");
+    snprintf(why, cap, "this platform drives no video encoder");
     return -1;
 }
 

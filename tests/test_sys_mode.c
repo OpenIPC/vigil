@@ -100,9 +100,10 @@ static void test_auto(const hal_mode_budget_t *b)
     g_mark[0] = 0;
     fake_file("/proc/cmdline", "mem=32M console=ttyAMA0,115200 panic=20\n");
 
-    /* Not here: no split, or switched off. */
+    /* Not here: no split and no least share said, or switched off. */
     hal_mode_budget_t nosplit = *b;
     nosplit.split = 0;
+    nosplit.os_min_mb = 0;
     CHECK(mgmt_mode_auto(&nosplit, 1, &a) == MGMT_AUTO_NONE && !mgmt_auto_state_key(a.state), "no split: nothing");
     CHECK(mgmt_mode_auto(b, 0, &a) == MGMT_AUTO_OFF && !strcmp(mgmt_auto_state_key(a.state), "off"), "off");
 
@@ -166,6 +167,78 @@ static void test_auto(const hal_mode_budget_t *b)
     CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "would not take effect") &&
               !fake_ran("fw_setenv"), "bootargs mem=32M: %s", a.msg);
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
+}
+
+/* A platform that does not split per mode (Novatek, Xiongmai, the
+ * HiSilicon NVRs) but boots Linux with mem=${osmem}: only a share below
+ * the least vigild runs in is set, to the platform's (or the least),
+ * marked as the split per mode is; never twice for the same target.
+ * Novatek's osmem in hex bytes stays hex. */
+static void test_auto_fixed(void)
+{
+    static const hal_mode_budget_t fixed = { .ip_max = 16, .channels_max = 16, .mem_mb = 256, .os_min_mb = 64,
+                                             .os_mb = 145 };
+    mgmt_auto_t a;
+    snprintf(g_total, sizeof g_total, "256M");
+    snprintf(g_osmem, sizeof g_osmem, "32M");
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
+    g_mark[0] = 0;
+    fake_file("/proc/cmdline", "mem=32M console=ttyAMA0,115200 panic=20\n");
+    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == 145 && a.media_mb == 111 &&
+              a.now_linux_mb == 32 && !strcmp(g_osmem, "145M") && !strcmp(g_mark, "145M/256M"),
+          "fixed, mem=32M: set to the platform's 145M (%d %u %s %s: %s)", a.state, a.linux_mb, g_osmem, g_mark, a.msg);
+    fake_file("/proc/cmdline", "mem=145M console=ttyAMA0\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
+              a.linux_mb == 145 && a.media_mb == 111 && !fake_ran("fw_setenv"),
+          "after the reboot: set at start, its sizes (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
+    /* A share set by hand, above the least though not the platform's: left. */
+    fake_file("/proc/cmdline", "mem=100M\n");
+    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "100M by hand: left alone");
+    /* U-Boot ignored it: no second reboot. */
+    fake_file("/proc/cmdline", "mem=32M\n");
+    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"), "stuck: %s", a.msg);
+    /* Just under the least, within the step, and marked for it: U-Boot
+     * did not take it; no reboot again. */
+    hal_mode_budget_t stepped = fixed;
+    stepped.os_mb = 0;
+    stepped.mmz_step_mb = 8;
+    snprintf(g_mark, sizeof g_mark, "64M/256M");
+    fake_file("/proc/cmdline", "mem=60M\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"),
+          "under the least within the step, marked: stuck (%s)", a.msg);
+    g_mark[0] = 0;
+    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, "64M/256M"),
+          "under the least within the step, unmarked: set (%s)", a.msg);
+    fake_file("/proc/cmdline", "mem=32M\n");
+    /* No least share given: os_min_mb alone, nothing; the least as the target. */
+    hal_mode_budget_t least = fixed;
+    least.os_mb = 0;
+    g_mark[0] = 0;
+    CHECK(mgmt_mode_auto(&least, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "64M"), "the least: 64M (%s)",
+          g_osmem);
+    /* Novatek: osmem in hex bytes, mem= as it is. */
+    g_mark[0] = 0;
+    snprintf(g_total, sizeof g_total, "512M");
+    snprintf(g_osmem, sizeof g_osmem, "0x2000000");
+    g_bootargs[0] = 0;                          /* not defined: U-Boot's own */
+    fake_file("/proc/cmdline", "mem=0x2000000 console=ttyS0\n");
+    unsigned t = 0, o = 0;
+    mgmt_mode_mem(&t, &o);
+    CHECK(t == 512 && o == 32, "osmem 0x2000000 read as 32 MB (%u of %u)", o, t);
+    hal_mode_budget_t nvt = fixed;
+    nvt.os_min_mb = 130;
+    nvt.os_mb = 0;
+    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "0x8200000") &&
+              !strcmp(g_mark, "130M/512M"), "hex: osmem 0x8200000 (%s, %s: %s)", g_osmem, g_mark, a.msg);
+    fake_file("/proc/cmdline", "mem=0x8200000 console=ttyS0\n");
+    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_DONE && a.linux_mb == 130 && a.media_mb == 382,
+          "hex after the reboot: set at start (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
+    snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
+    snprintf(g_osmem, sizeof g_osmem, "64M");
+    snprintf(g_total, sizeof g_total, "256M");
+    g_mark[0] = 0;
 }
 
 /* The trade's checks (mgmt_mode_check_nvr): what Apply and a dry run refuse. */
@@ -352,6 +425,7 @@ void test_sys_mode(void)
     free(c);
 
     test_auto(&k_dvr);
+    test_auto_fixed();
     fake_handler("fw_printenv", NULL);
     fake_handler("fw_setenv", NULL);
     fake_done();

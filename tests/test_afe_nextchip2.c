@@ -195,6 +195,27 @@ static void test_6168_init(void)
         CHECK(!(now(0x30, (uint8_t)(5 + ch), 0x6A) & 0x80), "no box on ch%d's background", ch);
 }
 
+/* The audio for the line out: 6158drv nvp6168_audio_init(1, 0, 16, 0, 0)
+ * and nvp6158_audio_re_initialize (nvp6158_audio.c:109-168, :209-241). */
+static void test_6168_audio(void)
+{
+    afe_dev_t d = one(0xC0, 0);
+    CHECK(afe_audio_out(&d, 0, 2) == 0, "6168C audio");
+    /* the first stage, then the vendor's 0x1B over it */
+    int a = find_w(0, 1, 0x06, 0x1A), b = find_w(a, 1, 0x06, 0x1B);
+    CHECK(a >= 0 && b > a && now(0x30, 1, 0x06) == 0x1B, "cascade stage, then one chip's");
+    CHECK(now(0x30, 1, 0x07) == 0x80 && now(0x30, 1, 0x13) == 0x00 && now(0x30, 1, 0x08) == 0x03,
+          "record master at 8 kHz, playback slave, 16 TDM channels");
+    CHECK(now(0x30, 1, 0x23) == 0x10 && now(0x30, 1, 0x22) == 0x08, "the DAC plays the playback input");
+    CHECK(now(0x30, 1, 0x94) == 0x40 && now(0x30, 1, 0x58) == 0x02 && now(0x30, 1, 0x62) == 0x00, "clock, input");
+    a = find_w(0, 1, 0x38, 0x18);
+    CHECK(a >= 0 && fb.log[a + 1].reg == 0xFF && fb.log[a + 1].val == 30 && find_w(a, 1, 0x38, 0x08) > a,
+          "audio reset pulsed 30 ms");
+    d = one(0xC0, 0);
+    CHECK(afe_audio_out(&d, 1, 2) == 0 && find_w(0, 1, 0x06, 0x18) >= 0, "the second chip a middle stage first");
+    CHECK(afe_audio_out(&d, 2, 2) == AFE_EINVAL, "idx past n");
+}
+
 static void test_6168_fmt(void)
 {
     afe_dev_t d = one(0xC0, 0);
@@ -650,6 +671,7 @@ int main(void)
     test_formats();
     test_ids();
     test_6168_init();
+    test_6168_audio();
     test_6168_fmt();
     test_6168_ports();
     test_6168_detect();

@@ -526,6 +526,7 @@ const hal_caps_t *hal_caps(void) { return &g_caps; }
 const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
+void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
 void hal_dec_reset(int ch) { (void)ch; }
 void hal_dec_close(int ch) { (void)ch; }
 int  hal_display_set_tile(int ch, const vg_rect_t *r) { (void)ch; (void)r; return 0; }

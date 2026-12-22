@@ -14,6 +14,10 @@
  *   DELETE /api/v1/record/recordings    free the chunks inside a range (storage)
  *   POST   /api/v1/record/takeover      record into another recorder's pool (storage;
  *                                        ?target= one target)
+ *   POST   /api/v1/record/lost          when did a thing go: a search over a camera's
+ *                                        recording for a box drawn on it (lost_job.h)
+ *   GET    /api/v1/record/lost          the search: how far, the changes found
+ *   DELETE /api/v1/record/lost          stop it
  *
  * Times are Unix seconds (decimals allowed), cameras 1-based, stream
  * main (default) or sub. Reads only: the writer thread is told what to
@@ -35,6 +39,7 @@
 #include "channel.h"
 #include "hal.h"
 #include "logs.h"
+#include "lost_job.h"
 #include "mp4.h"
 #include "nvr_budget.h"
 #include "rec_depth.h"
@@ -844,6 +849,102 @@ static int h_export(struct mg_connection *conn)
     return 200;
 }
 
+/* ---- lost things (lost_job.h) ---- */
+
+static int h_lost_start(struct mg_connection *conn)
+{
+    lost_req_t r;
+    memset(&r, 0, sizeof r);
+    long cam, step;
+    char box[16], sv[8];
+    if (qint(conn, "camera", 0, 1, REC_CAMS, &cam) < 0 || !cam) return send_error(conn, 400, "camera: 1..36 required", NULL);
+    if (qtime(conn, "at", &r.at_us) < 0) return send_error(conn, 400, "at: the time of the picture the box is drawn on", NULL);
+    if (qvar(conn, "box", box, sizeof box) < 0 || lost_box_parse(box, &r.box) < 0)
+        return send_error(conn, 400, "box: x, y, w, h as 8 hex digits (0..ff each, inside the picture)", NULL);
+    if (qtime(conn, "from", &r.from_us) < 0 || qtime(conn, "to", &r.to_us) < 0)
+        return send_error(conn, 400, "from and to: Unix seconds", NULL);
+    if (qint(conn, "step", 60, 2, 3600, &step) < 0) return send_error(conn, 400, "step: 2..3600 s", NULL);
+    qvar(conn, "stream", sv, sizeof sv);
+    if (!sv[0] || !strcmp(sv, "auto")) r.stream = -1;
+    else if (!strcmp(sv, "main") || !strcmp(sv, "0")) r.stream = 0;
+    else if (!strcmp(sv, "sub") || !strcmp(sv, "1")) r.stream = 1;
+    else return send_error(conn, 400, "stream: main, sub or auto", NULL);
+    r.cam1 = (int)cam;
+    r.step_us = (uint64_t)step * 1000000ull;
+    int rc;
+    if (!pool_or_503(conn, &rc)) return rc;
+    char err[160];
+    if (lost_job_start(&r, err, sizeof err) < 0)
+        return send_error(conn, strstr(err, "already") ? 409 : strstr(err, "cannot decode") ? 501 : 400, err, NULL);
+    oplog_pushf(NULL, NULL, "lost_search", "camera %d, box %s", r.cam1, box);
+    return 0;
+}
+
+static int h_lost(struct mg_connection *conn)
+{
+    lost_status_t *st = malloc(sizeof *st);
+    if (!st) return send_error(conn, 500, "out of memory", NULL);
+    lost_job_status(st);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddStringToObject(d, "state", lost_state_name(st->state));
+    if (st->state != LOST_IDLE) {
+        uint8_t b[4];
+        char box[12];
+        lost_box_bytes(&st->req.box, b);
+        snprintf(box, sizeof box, "%02x%02x%02x%02x", b[0], b[1], b[2], b[3]);
+        cJSON_AddNumberToObject(d, "camera", st->req.cam1);
+        cJSON_AddStringToObject(d, "box", box);
+        cJSON_AddNumberToObject(d, "at", secs(st->req.at_us));
+        cJSON_AddNumberToObject(d, "from", secs(st->req.from_us));
+        cJSON_AddNumberToObject(d, "to", secs(st->req.to_us));
+        cJSON_AddNumberToObject(d, "step", (double)(st->req.step_us / 1000000ull));
+        if (st->stream >= 0) {
+            cJSON_AddStringToObject(d, "stream", st->stream ? "sub" : "main");
+            cJSON_AddNumberToObject(d, "width", st->pic_w);
+            cJSON_AddNumberToObject(d, "height", st->pic_h);
+        }
+        if (st->phase[0]) cJSON_AddStringToObject(d, "phase", st->phase);
+        cJSON_AddNumberToObject(d, "done", st->done);
+        cJSON_AddNumberToObject(d, "total", st->total);
+        cJSON_AddNumberToObject(d, "decoded", st->decoded);
+        cJSON_AddNumberToObject(d, "samples", st->samples);
+        cJSON_AddNumberToObject(d, "gaps", st->gaps);
+        cJSON_AddNumberToObject(d, "day_night_switches", st->switches);
+        cJSON_AddNumberToObject(d, "elapsed_ms", (double)st->elapsed_ms);
+        if (st->err[0]) cJSON_AddStringToObject(d, "error", st->err);
+        cJSON *a = cJSON_AddArrayToObject(d, "changes");
+        for (int i = 0; i < st->n_cand; ++i) {
+            const lost_cand_t *c = &st->cand[i];
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "kind", lost_kind_name(c->kind));
+            cJSON_AddNumberToObject(o, "before", secs(c->before_us));
+            cJSON_AddNumberToObject(o, "after", secs(c->after_us));
+            cJSON_AddNumberToObject(o, "score", round(c->score * 1000) / 1000);
+            cJSON_AddBoolToObject(o, "gap", c->gap);
+            cJSON_AddBoolToObject(o, "night", c->mono);
+            cJSON_AddItemToArray(a, o);
+        }
+    }
+    free(st);
+    char tv[4];
+    if (qvar(conn, "trace", tv, sizeof tv) == 0 && !strcmp(tv, "1")) {
+        lost_trace_t *t = malloc(sizeof *t * LOST_TRACE_MAX);
+        int n = t ? lost_job_trace(t, LOST_TRACE_MAX) : 0;
+        static const char *const CLS[] = { "like", "unlike", "unsure", "skip", "gap" };
+        cJSON *a = cJSON_AddArrayToObject(d, "trace");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateArray();
+            cJSON_AddItemToArray(o, cJSON_CreateNumber(t[i].t_s));
+            cJSON_AddItemToArray(o, cJSON_CreateNumber(t[i].score_m / 1000.0));
+            cJSON_AddItemToArray(o, cJSON_CreateString(t[i].cls < 5 ? CLS[t[i].cls] : "?"));
+            cJSON_AddItemToArray(o, cJSON_CreateBool(t[i].mono));
+            cJSON_AddItemToArray(a, o);
+        }
+        free(t);
+    }
+    return send_json(conn, 200, d);
+}
+
 static int h_delete(struct mg_connection *conn)
 {
     long cam;
@@ -871,6 +972,17 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
     if (!strcmp(r, "recordings")) {
         if (strcmp(method, "DELETE")) return method_not_allowed(conn, "DELETE");
         return h_delete(conn);
+    }
+    if (!strcmp(r, "lost")) {
+        if (!strcmp(method, "POST")) {
+            int rc = h_lost_start(conn);
+            return rc ? rc : h_lost(conn);
+        }
+        if (!strcmp(method, "DELETE")) {
+            lost_job_cancel();
+            return h_lost(conn);
+        }
+        return get ? h_lost(conn) : method_not_allowed(conn, "GET, POST, DELETE");
     }
     if (!strcmp(r, "takeover")) {
         if (strcmp(method, "POST")) return method_not_allowed(conn, "POST");

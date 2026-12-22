@@ -1072,7 +1072,10 @@ Where the code settles what the design leaves open, or differs from it:
   timestamps (NETIP) jitter with the network; without B-frames they are
   smoothed (each frame an average interval after the one before,
   corrected towards the camera's time by at most an eighth of an
-  interval), so players see even frame durations. A chunk starts on a
+  interval), so players see even frame durations. The interval is time
+  over frames, measured over 2 s and more, so that it stays right when a
+  camera's pictures come a second's worth at a time (a 4K one's behind
+  each keyframe); 2 s without any is a hole and stays one. A chunk starts on a
   multiple of 100 us (9 ticks), so times convert exactly.
 - **Events**: from the camera event hub (`cam_events.h`) as they begin
   and end: a record at the start, its duration at the stop; events going
@@ -1491,9 +1494,11 @@ vigil-images/
     index               a line per detection, appended
     pics                the day's pictures, appended: each detection's
                         whole frame, as the camera sent it, then its target
+    pics.1, pics.2 ...  the next ones: a pack is a sixteenth of the room,
+                        1 to 64 MiB
 ```
 
-A day's pictures are one file, not a file each: a plate camera's
+A day's pictures are a few files, not a file each: a plate camera's
 17,000 pictures a day would take as many inodes (a disk made with an
 inode per 4 MiB ran out in a week) and, on exFAT, a cluster each. Days
 written before the pack (`000012-f.jpg`, `000012-t.jpg`, a file each)
@@ -1504,8 +1509,9 @@ ms), camera, kind (`plate`, `human`, `face`, `vehicle`), the pictures kept
 (1 the frame, 2 the target), each picture's bytes, width and height, the
 target's box in the frame (x y w h), confidence, plate colour, the
 camera's object id, the plate, the camera's word for the detection, the
-unconfirmed mark, the frame's offset in the day's pack (the target right
-after it; -1 or none: a file each). A
+unconfirmed mark, the frame's offset in its pack plus the pack's number
+<< 40 (the target right after it; -1 or none: a file each). A pack's
+number is not used again that day. A
 detection's id is its day and seq (`20261129000012`): the API and the
 screen go from an id to its day's index and its files without listing a
 directory. A line torn by a power cut (no newline) is not read, and the
@@ -1520,18 +1526,22 @@ logs' and the snapshots' room (`rec_pool_cfg_t.images_pct`, `others_of`);
 every recording target keeps it, since the images move to the next one
 when the first goes. A pool made before the share is **not** made
 smaller (its chunks are not shrunk or dropped): the share is then what is
-free beside it, at most `images_pct`, never past the pool's reserve. The
+free beside it, at most `images_pct`, never past the pool's reserve (2 %
+of the disk; 1 % where the filesystem itself holds back 2 % or more, as
+ext4 does for root: the disk is then far from full anyway). The
 pool's mount says so (`the pool keeps its N chunks; the event images'
 share (1 %) has what is free beside them, M MiB`), and so does the
 status (`images.why`, the Storage page). When a detection's pictures
-would pass that limit, the oldest day goes whole, its files and its
-directory (a ring by day), never the day being written; one that does not
-fit beside today's alone is not kept (`dropped`). The same for the
+would pass that limit, the oldest pack goes, whichever day's: today's
+too when a busy day fills the room alone, so the newest pictures are
+always kept. A day goes, with its directory, when its last pack does;
+until then its lines stay, without pictures. Only a detection larger than
+all of the room is not kept (`dropped`). For the
 disk's files (inodes): the pictures are small, tens of KiB, so a disk
 with few inodes runs out of files before bytes (one made with an inode
 per 4 MiB had 119264 on 500 GB, a week of a plate camera's pictures).
 While fewer than 2 % of the disk's files (256 at least) would be left
-for the rest, the oldest day goes; a filesystem that does not count
+for the rest, the oldest day goes, never the day being written; a filesystem that does not count
 files is not limited so.
 
 **Restarts.** The days file holds each day's bytes and count; at start
@@ -1567,12 +1577,111 @@ the images share would change all of that for no gain in room; the two
 sit side by side on the disk, each with its own limit.
 
 **Tests.** `test_rec` (`test_images_store`: the index, the ids, a torn
-line, a restart with and without the days file, the ring by day and a day
-that does not fit; `test_pool_images_share`: a new pool leaving the
+line, a restart with and without the days file, the oldest day going;
+`test_images_ring`: a day larger than the room keeps its newest pictures; `test_pool_images_share`: a new pool leaving the
 share, an older one not made smaller; the AI searches tying plates and
 events to their pictures); `test_core` (the push records and their
 pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and
 serving the pictures, a restart).
+
+## Lost things
+
+When did a thing go: a box drawn round it on a recorded picture of one
+camera, and that camera's recording searched over a stretch of time for
+when the box stopped looking like it (`src/core/lost.c`, the search in
+`src/core/lost_job.c`, `POST /api/v1/record/lost`). It works on the
+recordings there are: nothing is kept for it while recording, and no
+neural engine is needed.
+
+**What is compared.** The box and a ring round it (the box grown by a
+quarter of its size each side) are read from a decoded keyframe as 48 x
+48 cells of mean luma and colour, the box the middle 32 x 32
+(`src/app/lost_pic.c`; pixels stay outside the core).
+
+- *Shape.* Not brightness but detail: each cell, smoothed with its
+  neighbours, less the mean of those within 5 cells, over their spread. A
+  lamp lit on one side, a shadow's edge or the evening's low contrast then
+  change little. Two boxes' likeness is their detail's correlation (0.7)
+  and its gradients' (0.3), matched up to two cells either way, for a
+  camera that shakes.
+- *The ring* compares the same way, unshifted, its detail taken among its
+  own cells only. Light that changes changes the ring as much as the box,
+  a thing taken changes the box alone, so the score is the box's change
+  less 0.7 of the ring's.
+- *Colour*, where the thing has one: how its cells differ from the ring's
+  median colour, so a white balance that drifts takes nothing away. Other
+  colours add to the score, the same ones cut it to 0.3 of itself. A grey
+  thing, or one no more coloured than what is round it, is judged by its
+  shape alone, and a cell washed out to white has no colour to compare.
+
+**What counts as a change.** The samples go in time order; a score above
+0.25 is unlike the reference, below 0.12 like it, between them neither.
+Two references are kept per colour mode: the picture drawn on, and the
+newest sample like it, so the light drifting through the day never adds
+up to a change. A change counts when it lasts 90 s (at least two
+samples): someone standing in front of the thing for a minute is no
+change. The colour modes are a picture with colour, one with none
+(infrared), and one all of a colour (a camera that lets infrared in at
+night without going to black and white shows its light as red). Another
+mode's reference is its first picture while the thing was there; pictures
+of two modes are never compared, but when the box's gradients across a
+switch do not match either, the switch is a change of its own
+(`day_night`), for a look.
+
+**The search.** The reference is decoded on the sub-stream where the box
+is at least 40 x 30 of its pixels (a quarter of the main stream's
+decoding), else on the main stream. Then a keyframe every step (60 s by
+default, 2 s at least) from `from` to `to`: the first keyframe at or after
+each step (`rec_q_keyframe`), decoded on the side (`hal_dec_still`, the
+one decoder the snapshots and the Day summary's pictures share, one at a
+time), a keyframe met twice (a GOP longer than the step) decoded once,
+and a step with nothing recorded a gap. A change across a gap says so:
+it happened somewhere in it, and it is left at that. Last, the six surest
+changes are looked at again, in steps thirty times closer while one is
+wider than 2 minutes (a search of weeks steps by up to half an hour),
+then on every keyframe, so each is placed to its keyframe, not to the
+step. A stretch with nothing recorded fails and says so. A keyframe that does not decode is a gap; when more than half
+of the first 16 do not, the search fails with the decoder's reason.
+
+The answer is the changes, surest first: `gone` (unlike the reference
+from then on), `back` (like it again), `day_night`, each with the last
+picture as it was and the first as it became; their pictures are the
+Day summary's (`GET /api/v1/ai/thumb` with the same box). One search
+runs at a time.
+
+Measured on an SSR621Q recording five cameras, main and sub-streams, a
+car park's 800x448 H.265 sub-stream searched: a keyframe read from the
+pool in 20 ms (median of 120 over a day; 553 ms the slowest), a step
+about 0.11 s in all. A day at a keyframe a minute, 170 s; an hour, 31 s;
+three and a half days at one every 7 minutes, 56 s: each placed a red
+car's leaving to the same two seconds.
+
+**How it does.** The numbers were set on made-up scenes
+(`tests/test_lost.c`) and on three days of two cameras, a picture every 5
+to 17 minutes: the car park, five of its cars searched for from 13
+pictures, and a yard whose lamps turn the picture red, yellow and white at
+night. Things were also taken out of the pictures by hand, by copying the
+ground beside them over them. Before colour and detail were compared, then
+with them:
+
+| | Shape of the luma alone | Detail and colour |
+| --- | --- | --- |
+| Cars coming and going, found | 11 of 22 | 21 of 22 |
+| Things taken out by hand, found within 4 hours | 51 of 102 | 69 of 102 |
+| Changes reported on 8 things that never moved | 6 | 1 |
+| The same, 7 harder places (a house front half floodlit, a tree, a table under a lamp) | 71 | 22 |
+
+The first three rows' scenes set the numbers; the last row's were looked
+at only to choose between settings that did as well on the others.
+
+**Its limits.** Another thing of the same colour and much the same shape in
+the same place counts as the first one `back`: another red car did. A
+thing hidden behind another for longer than 90 s is reported gone, then
+back. A lamp that lights half the box or bleaches it still gives a false
+change now and then. A thing taken when the scene no longer looks as it
+did in the picture drawn on (snow melted since, night after day) is the
+one most often missed: draw it on a picture close to when it went.
+`GET /api/v1/record/lost?trace=1` gives every step's score.
 
 ## Detection boxes and activity grids
 
@@ -1616,8 +1725,9 @@ moment's GOP), decoded on the side (`hal_dec_still`, one at a time with
 the main stream's snapshots), the part around the box (its box with half
 as much again around it, the tile's shape, at least a fifth of the
 picture) scaled to 192 x 108 and encoded in software at quality 70 (a few
-KiB). They are made lazily, only for the tiles shown, at most two at
-once, and kept beside the activity grids:
+KiB). Event search and Licence plates show the same, whole, for an event
+with no picture of its own. They are made lazily, only for the tiles (the
+rows) shown, at most two at once, and kept beside the activity grids:
 
 ```
 vigil-thumbs/                beside the recordings

@@ -40,7 +40,13 @@ static unsigned env_mb(const char *name)
     char out[64] = "";
     if (sys_run(out, sizeof out, 5, FW_PRINTENV, "-n", name, NULL) != 0) return 0;
     sys_trim(out);
-    return (unsigned)strtoul(out, NULL, 10);    /* "256M", "64M" */
+    /* "256M", "64M"; Novatek's U-Boot keeps bytes in hex, "0x8200000" */
+    char *e;
+    unsigned long long v = strtoull(out, &e, 0);
+    if (*e == 'G' || *e == 'g') v <<= 10;
+    else if (*e == 'K' || *e == 'k') v >>= 10;
+    else if (*e != 'M' && *e != 'm' && v >= 1u << 20) v >>= 20;        /* bytes */
+    return (unsigned)v;
 }
 
 /* What mgmt_mode_mem read last, for mgmt_mode_mem_known. */
@@ -134,7 +140,25 @@ static int set_env_mb(const char *name, unsigned mb, char *err, size_t cap)
     return 0;
 }
 
-static int set_osmem(unsigned mb, char *err, size_t cap) { return set_env_mb("osmem", mb, err, cap); }
+static void env_str(const char *name, char *out, size_t cap);
+
+/* osmem in the form the board's environment has it: Novatek's U-Boot
+ * keeps it in bytes, in hex (osmem=0x8200000), and puts it on the
+ * command line as it is; the others in megabytes (osmem=96M). */
+static int set_osmem(unsigned mb, char *err, size_t cap)
+{
+    char cur[32];
+    env_str("osmem", cur, sizeof cur);
+    if (cur[0] != '0' || (cur[1] != 'x' && cur[1] != 'X')) return set_env_mb("osmem", mb, err, cap);
+    char v[24], out[256] = "";
+    snprintf(v, sizeof v, "0x%llx", (unsigned long long)mb << 20);
+    if (sys_run(out, sizeof out, 10, FW_SETENV, "osmem", v, NULL) != 0) {
+        sys_trim(out);
+        snprintf(err, cap, "fw_setenv osmem %s failed: %.180s", v, out);
+        return -1;
+    }
+    return 0;
+}
 
 /* `name` back as it was before this apply: `mb`, or gone (0: it was not
  * there). What fails is logged and added to `err`: the next boot may not
@@ -142,7 +166,9 @@ static int set_osmem(unsigned mb, char *err, size_t cap) { return set_env_mb("os
 static void env_back(const char *name, unsigned mb, char *err, size_t cap)
 {
     char out[256] = "", e[240] = "";
-    int rc = mb ? set_env_mb(name, mb, e, sizeof e) : sys_run(out, sizeof out, 10, FW_SETENV, name, NULL);
+    int rc = !mb                     ? sys_run(out, sizeof out, 10, FW_SETENV, name, NULL)
+             : !strcmp(name, "osmem") ? set_osmem(mb, e, sizeof e)
+                                      : set_env_mb(name, mb, e, sizeof e);
     if (rc == 0) return;
     if (!mb) {
         sys_trim(out);
@@ -474,7 +500,12 @@ static mgmt_auto_state_t auto_end(mgmt_auto_t *a, mgmt_auto_state_t st, mgmt_aut
 mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_auto_t *out)
 {
     mgmt_auto_t a = { .state = MGMT_AUTO_NONE };
-    if (!b->split || !sys_managed()) return auto_end(&a, MGMT_AUTO_NONE, out);
+    /* A platform that does not split its memory per mode (b->split 0)
+     * still boots Linux with mem=${osmem} where it has a least share
+     * (os_min_mb): only a share below that is set, to b->os_mb (else the
+     * least), so that vigild can run at all. */
+    int fixed = !b->split;
+    if (!sys_managed() || (fixed && !b->os_min_mb)) return auto_end(&a, MGMT_AUTO_NONE, out);
     if (!enabled) return auto_end(&a, MGMT_AUTO_OFF, out);
     a.state = MGMT_AUTO_CHECKING;
     auto_keep(&a);
@@ -491,15 +522,7 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
     config_mode_row(c, b, total, &cur, NULL, 0);
     free(c);
     chmode_row_name(&cur, a.mode, sizeof a.mode);
-    chmode_zero_t z;
     unsigned mmz = 0, os = 0, ram = total ? total : b->mem_mb;
-    if (chmode_split_zero(b, &cur, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
-        snprintf(a.msg, sizeof a.msg, "%u MB of RAM leaves Linux too little for mode %s", ram, a.mode);
-        vg_log("memory split: %s", a.msg);
-        return auto_end(&a, MGMT_AUTO_FAILED, out);
-    }
-    a.linux_mb = os;
-    a.media_mb = mmz;
 
     /* The split in force is the boot's: the kernel's mem= (osmem may have
      * been changed since, by hand or by a mode applied without its
@@ -508,11 +531,52 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
     if (sys_read("/proc/cmdline", cmdline, sizeof cmdline) < 0) cmdline[0] = 0;
     unsigned long long now_kb = chmode_cmdline_mem_kb(cmdline);
     a.now_linux_mb = (unsigned)((now_kb + 512) / 1024);
+
     char mark[64];
     env_str(AUTO_MARK, mark, sizeof mark);
     unsigned m_os = 0, m_total = 0;
     if (mark[0] && chmode_auto_marker_parse(mark, &m_os, &m_total) < 0) m_os = m_total = 0;
+
+    if (fixed) {
+        os = b->os_mb ? b->os_mb : b->os_min_mb;
+        if (!now_kb || now_kb >= (unsigned long long)b->os_min_mb << 10) {
+            /* the split in force, and whether it is the one set at a start */
+            int ours = m_os == os && m_total == ram &&
+                       chmode_auto_split(os, ram, now_kb, 0, 0, b->mmz_step_mb) == CHMODE_AUTO_FITS;
+            if (now_kb) {
+                a.linux_mb = a.now_linux_mb;
+                a.media_mb = ram > a.now_linux_mb ? ram - a.now_linux_mb : 0;
+            }
+            snprintf(a.msg, sizeof a.msg, now_kb ? "Linux %u MB, at least the %u MB vigild runs in%s"
+                                                 : "no mem= on the kernel's command line (Linux %u MB set elsewhere; "
+                                                   "vigild needs %u MB)%s",
+                     a.now_linux_mb, b->os_min_mb, ours ? "; set at first start" : "");
+            vg_log("memory split: %s", a.msg);
+            return auto_end(&a, ours ? MGMT_AUTO_DONE : MGMT_AUTO_FITS, out);
+        }
+        if (!ram || os + 16 > ram) {
+            snprintf(a.msg, sizeof a.msg, "Linux %u MB is less than the %u MB vigild runs in, and %u MB of RAM "
+                     "leaves no room to set more", a.now_linux_mb, b->os_min_mb, ram);
+            vg_log("memory split: %s", a.msg);
+            return auto_end(&a, MGMT_AUTO_FAILED, out);
+        }
+        mmz = ram - os;
+    } else {
+        chmode_zero_t z;
+        if (chmode_split_zero(b, &cur, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
+            snprintf(a.msg, sizeof a.msg, "%u MB of RAM leaves Linux too little for mode %s", ram, a.mode);
+            vg_log("memory split: %s", a.msg);
+            return auto_end(&a, MGMT_AUTO_FAILED, out);
+        }
+    }
+    a.linux_mb = os;
+    a.media_mb = mmz;
+
     chmode_auto_t d = chmode_auto_split(os, ram, now_kb, m_os, m_total, b->mmz_step_mb);
+    /* below the least: never "fits"; set once, then stuck if U-Boot does
+     * not pass it on */
+    if (fixed && d == CHMODE_AUTO_FITS)
+        d = m_os == os && m_total == ram ? CHMODE_AUTO_STUCK : CHMODE_AUTO_SET;
     if (d == CHMODE_AUTO_FITS) {
         int ours = m_os == os && m_total == ram;
         snprintf(a.msg, sizeof a.msg, "Linux %u MB, video %u MB, as mode %s needs%s", a.now_linux_mb,

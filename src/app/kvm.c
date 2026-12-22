@@ -6,21 +6,22 @@
  * nothing that reads the output back (SigmaStar's i2m display has no
  * writeback: hal_sigmastar.c). Two layers, as the hardware mixes them:
  *
- *   - the UI: LVGL's own pixels, copied as it flushes each area it drew
- *     (LV_EVENT_FLUSH_START, on the LVGL thread) into a copy of the
- *     screen, so nothing is read from the framebuffer (uncached on these
- *     boards) and an unchanged UI costs nothing;
+ *   - the UI: LVGL's own pixels, taken as it flushes each area it drew
+ *     (LV_EVENT_FLUSH_START, on the LVGL thread), so nothing is read from
+ *     the framebuffer (uncached on these boards) and an unchanged UI costs
+ *     nothing;
  *   - the video below it, where the UI has its holes (the platform's
  *     colour key, or transparency: hal_ui_hole), drawn by the platform
  *     from its decoders' pictures (hal_display_grab).
  *
- * The UI is kept as YUV with each pixel's coverage, converted only where
- * it changed; each picture is the video (BT.601 video range, expanded to
- * the full range JPEG has) under it. A viewer then gets only the blocks
- * that changed since its last picture (kvm_enc.c).
+ * The UI is kept only as YUV with each pixel's coverage, converted as it
+ * is flushed (no RGB copy of the screen: 3.5 MiB at 1280x720); each
+ * picture is the video (BT.601 video range, expanded to the full range
+ * JPEG has) under it. A viewer then gets only the blocks that changed
+ * since its last picture (kvm_enc.c).
  *
  * Nothing runs while no viewer is connected: the flush hook returns at
- * once, the buffers (about 9 MiB at 1280x720) are freed, and the platform
+ * once, the buffers (about 3.5 MiB at 1280x720) are freed, and the platform
  * stops keeping pictures aside. The zero channel's video stream on a
  * platform without writeback (hal_zero.h, push) is one more user: a
  * thread composing at the stream's rate, scaled to its size, for the
@@ -88,15 +89,14 @@ static struct {
     volatile int    active;         /* buffers allocated: the flush hook copies */
     int             pend[2 * KVM_CLIENTS], pend_kbd[2 * KVM_CLIENTS], n_pend;
     int             want_full, full_pending, primed;
-    uint32_t       *ui;             /* the UI, 0xAARRGGBB */
-    int             dx0, dy0, dx1, dy1;     /* changed since converted; dx1 == 0: nothing */
+    unsigned char  *uy, *ua, *uu, *uv;      /* UI: luma x coverage, coverage, chroma x coverage */
+    uint32_t       *line;           /* two rows of the UI on their way there, 0xAARRGGBB */
     unsigned        ui_gen;
     int             video;          /* the last picture had video (so each is new) */
+    int             even;           /* LVGL thread only: areas are widened to even ones (even_ev) */
 
-    pthread_mutex_t comp;           /* the converted UI and the picture */
-    unsigned char  *uy, *ua, *uu, *uv;      /* UI: luma x coverage, coverage, chroma x coverage */
-    uint16_t       *uw;             /* coverage of each 2x2 (0..1020) */
-    unsigned char  *cy, *cu, *cv;   /* the picture */
+    pthread_mutex_t comp;           /* the picture */
+    unsigned char  *cy, *cu, *cv;
     unsigned char   lut_y[256], lut_c[256];
 } g = { .lock = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER,
         .comp = PTHREAD_MUTEX_INITIALIZER };
@@ -129,16 +129,65 @@ static int wait_until(const struct timespec *t)
 
 /* ---- the UI, as LVGL draws it (LVGL thread) ---------------------------------------------- */
 
-static void mark(int x0, int y0, int x1, int y1)
+/* One pixel's luma and chroma (full range), and its coverage. */
+static inline unsigned px_yuv(uint32_t p, int *y, int *u, int *v)
 {
-    if (!g.dx1) {
-        g.dx0 = x0, g.dy0 = y0, g.dx1 = x1, g.dy1 = y1;
-        return;
+    int r = (int)(p >> 16 & 255), gg = (int)(p >> 8 & 255), b = (int)(p & 255);
+    int U = ((-43 * r - 85 * gg + 128 * b + 128) >> 8) + 128;
+    int V = ((128 * r - 107 * gg - 21 * b + 128) >> 8) + 128;
+    *y = (77 * r + 150 * gg + 29 * b + 128) >> 8;
+    *u = U < 0 ? 0 : U > 255 ? 255 : U;
+    *v = V < 0 ? 0 : V > 255 ? 255 : V;
+    return g.key_mode ? ((p & 0xffffffu) == g.key ? 0 : 255) : p >> 24;
+}
+
+/* Two rows of the UI (y even; g.line, columns x0..x1) into the planes
+ * (lock held). `have`: bit 0 the upper row is there, bit 1 the lower. A
+ * 2x2 the area has only a part of gets its chroma from that part: only
+ * until even_ev is on, before the whole UI a first user asks for. */
+static void ui_rows(int y, int x0, int x1, int have)
+{
+    const uint32_t *l0 = g.line, *l1 = g.line + g.w;
+    unsigned char *uy = g.uy + (size_t)y * g.w, *ua = g.ua + (size_t)y * g.w;
+    unsigned char *uu = g.uu + (size_t)(y / 2) * (g.w / 2), *uv = g.uv + (size_t)(y / 2) * (g.w / 2);
+    /* most of a UI is flat: the last colour's result again */
+    uint32_t c = 0;
+    unsigned char cy = 0, ca = 0, cu = 0, cv = 0;
+    int cached = 0;
+    for (int x = x0 & ~1; x < x1; x += 2) {
+        int whole = have == 3 && x >= x0 && x + 1 < x1;
+        if (whole && l0[x] == l0[x + 1] && l0[x] == l1[x] && l0[x] == l1[x + 1]) {
+            if (!cached || l0[x] != c) {
+                int Y, U, V, a = (int)px_yuv(l0[x], &Y, &U, &V);
+                c = l0[x];
+                cy = (unsigned char)((Y * a + 127) / 255);
+                ca = (unsigned char)a;
+                cu = (unsigned char)((4 * U * a + 510) / 1020);
+                cv = (unsigned char)((4 * V * a + 510) / 1020);
+                cached = 1;
+            }
+            uy[x] = uy[x + 1] = uy[x + g.w] = uy[x + 1 + g.w] = cy;
+            ua[x] = ua[x + 1] = ua[x + g.w] = ua[x + 1 + g.w] = ca;
+            uu[x / 2] = cu;
+            uv[x / 2] = cv;
+            continue;
+        }
+        int su = 0, sv = 0, n = 0;
+        for (int k = 0; k < 4; ++k) {
+            int px = x + (k & 1), row = k >> 1, Y, U, V;
+            if (!(have >> row & 1) || px < x0 || px >= x1) continue;
+            int a = (int)px_yuv((row ? l1 : l0)[px], &Y, &U, &V);
+            size_t i = (size_t)row * g.w + (unsigned)px;
+            uy[i] = (unsigned char)((Y * a + 127) / 255);
+            ua[i] = (unsigned char)a;
+            su += U * a;
+            sv += V * a;
+            ++n;
+        }
+        if (!n) continue;
+        uu[x / 2] = (unsigned char)((su + 255 * n / 2) / (255 * n));
+        uv[x / 2] = (unsigned char)((sv + 255 * n / 2) / (255 * n));
     }
-    if (x0 < g.dx0) g.dx0 = x0;
-    if (y0 < g.dy0) g.dy0 = y0;
-    if (x1 > g.dx1) g.dx1 = x1;
-    if (y1 > g.dy1) g.dy1 = y1;
 }
 
 static void flush_ev(lv_event_t *e)
@@ -158,28 +207,48 @@ static void flush_ev(lv_event_t *e)
     if (x0 >= x1 || y0 >= y1) return;
     int ox = whole ? 0 : a->x1, oy = whole ? 0 : a->y1;
     pthread_mutex_lock(&g.lock);
-    if (g.ui) {
-        for (int y = y0; y < y1; ++y) {
-            const uint8_t *src = db->data + (size_t)(y - oy) * db->header.stride + (size_t)(x0 - ox) * bpp;
-            uint32_t *dst = g.ui + (size_t)y * g.w + x0;
-            if (bpp == 4 && cf == LV_COLOR_FORMAT_ARGB8888) {
-                memcpy(dst, src, (size_t)(x1 - x0) * 4);
-            } else if (bpp == 4) {
-                const uint32_t *s = (const uint32_t *)src;
-                for (int x = 0; x < x1 - x0; ++x) dst[x] = s[x] | 0xff000000u;
-            } else {
-                const uint16_t *s = (const uint16_t *)src;
-                for (int x = 0; x < x1 - x0; ++x) {
-                    unsigned p = s[x], r = p >> 11, gg = (p >> 5) & 63, b = p & 31;
-                    dst[x] = 0xff000000u | ((r << 3 | r >> 2) << 16) | ((gg << 2 | gg >> 4) << 8) | (b << 3 | b >> 2);
+    if (g.line) {
+        for (int y = y0 & ~1; y < y1; y += 2) {
+            int have = 0;
+            for (int r = 0; r < 2; ++r) {
+                if (y + r < y0 || y + r >= y1) continue;
+                have |= 1 << r;
+                const uint8_t *src = db->data + (size_t)(y + r - oy) * db->header.stride + (size_t)(x0 - ox) * bpp;
+                uint32_t *dst = g.line + (size_t)r * g.w + x0;
+                if (cf == LV_COLOR_FORMAT_ARGB8888) {
+                    memcpy(dst, src, (size_t)(x1 - x0) * 4);
+                } else if (bpp == 4) {
+                    const uint32_t *s = (const uint32_t *)src;
+                    for (int x = 0; x < x1 - x0; ++x) dst[x] = s[x] | 0xff000000u;
+                } else {
+                    const uint16_t *s = (const uint16_t *)src;
+                    for (int x = 0; x < x1 - x0; ++x) {
+                        unsigned p = s[x], rr = p >> 11, gg = (p >> 5) & 63, b = p & 31;
+                        dst[x] = 0xff000000u | ((rr << 3 | rr >> 2) << 16) | ((gg << 2 | gg >> 4) << 8) | (b << 3 | b >> 2);
+                    }
                 }
             }
+            ui_rows(y, x0, x1, have);
         }
-        mark(x0, y0, x1, y1);
         ++g.ui_gen;
         pthread_cond_broadcast(&g.cond);
     }
     pthread_mutex_unlock(&g.lock);
+}
+
+/* While someone watches, LVGL draws areas of whole 2x2s: chroma is one
+ * for each. Turned on (tick) in the step that invalidates the whole
+ * screen, which takes in every area that waits: one of a single row,
+ * left from before, would find no number of rows that fits it here
+ * (get_max_row in lv_refr.c). */
+static void even_ev(lv_event_t *e)
+{
+    if (!g.even) return;
+    lv_area_t *a = lv_event_get_param(e);
+    a->x1 &= ~1;
+    a->y1 &= ~1;
+    a->x2 |= 1;
+    a->y2 |= 1;
 }
 
 static void refr_ev(lv_event_t *e)
@@ -208,6 +277,8 @@ static void tick(lv_timer_t *t)
     full = g.want_full;
     g.want_full = 0;
     if (full) g.full_pending = 1;
+    if (full) g.even = !((lv_display_get_horizontal_resolution(g.disp) | lv_display_get_vertical_resolution(g.disp)) & 1);
+    else if (!g.active) g.even = 0;
     pthread_mutex_unlock(&g.lock);
     for (int i = 0; i < n; ++i) {
         int rc = kbd[i] ? input_evdev_attach_keyboard(fds[i], "zero channel keyboard")
@@ -246,6 +317,7 @@ void kvm_attach(lv_display_t *disp)
     }
     lv_display_add_event_cb(disp, flush_ev, LV_EVENT_FLUSH_START, NULL);
     lv_display_add_event_cb(disp, refr_ev, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(disp, even_ev, LV_EVENT_INVALIDATE_AREA, NULL);
     g.timer = lv_timer_create(tick, TICK_MS, NULL);
 }
 
@@ -255,6 +327,8 @@ void kvm_detach(void)
     kvm_feed_stop();
     lv_display_remove_event_cb_with_user_data(g.disp, flush_ev, NULL);
     lv_display_remove_event_cb_with_user_data(g.disp, refr_ev, NULL);
+    lv_display_remove_event_cb_with_user_data(g.disp, even_ev, NULL);
+    g.even = 0;
     lv_timer_delete(g.timer);
     pthread_mutex_lock(&g.lock);
     g.disp = NULL;
@@ -271,121 +345,122 @@ void kvm_detach(void)
 static int buffers_alloc(void)
 {
     size_t px = (size_t)g.w * g.h, cpx = px / 4;
-    g.ui = calloc(px, 4);
+    g.line = malloc((size_t)g.w * 2 * sizeof *g.line);
     g.uy = malloc(px);
     g.ua = malloc(px);
     g.uu = malloc(cpx);
     g.uv = malloc(cpx);
-    g.uw = malloc(cpx * 2);
     g.cy = malloc(px);
     g.cu = malloc(cpx);
     g.cv = malloc(cpx);
-    if (!g.ui || !g.uy || !g.ua || !g.uu || !g.uv || !g.uw || !g.cy || !g.cu || !g.cv) return -1;
+    if (!g.line || !g.uy || !g.ua || !g.uu || !g.uv || !g.cy || !g.cu || !g.cv) return -1;
     /* Until the UI is in: black, as nothing has been drawn. */
     memset(g.uy, 0, px);
     memset(g.ua, 255, px);
     memset(g.uu, 128, cpx);
     memset(g.uv, 128, cpx);
-    for (size_t i = 0; i < cpx; ++i) g.uw[i] = 1020;
-    g.dx1 = 0;
     return 0;
 }
 
 static void buffers_free(void)
 {
-    free(g.ui);
+    free(g.line);
     free(g.uy);
     free(g.ua);
     free(g.uu);
     free(g.uv);
-    free(g.uw);
     free(g.cy);
     free(g.cu);
     free(g.cv);
-    g.ui = NULL;
+    g.line = NULL;
     g.uy = g.ua = g.uu = g.uv = g.cy = g.cu = g.cv = NULL;
-    g.uw = NULL;
 }
 
-/* The UI where it changed, as YUV and coverage (comp and lock held). */
-static void ui_convert(int x0, int y0, int x1, int y1)
+/* The UI over the video, in 8 pixels of two rows at a time: nearly all
+ * are all UI or all video. y even (comp and lock held). Returns 1 when
+ * some of the video shows. */
+static int blend_rows(unsigned y)
 {
-    x0 &= ~1;
-    y0 &= ~1;
-    x1 = (x1 + 1) & ~1;
-    y1 = (y1 + 1) & ~1;
-    unsigned w = g.w, cw = g.w / 2;
-    for (int y = y0; y < y1; y += 2) {
-        for (int x = x0; x < x1; x += 2) {
-            int su = 0, sv = 0, sa = 0;
-            for (int k = 0; k < 4; ++k) {
-                size_t i = (size_t)(y + (k >> 1)) * w + (unsigned)(x + (k & 1));
-                uint32_t p = g.ui[i];
-                int r = (int)(p >> 16 & 255), gg = (int)(p >> 8 & 255), b = (int)(p & 255);
-                int a = g.key_mode ? ((p & 0xffffffu) == g.key ? 0 : 255) : (int)(p >> 24);
-                int Y = (77 * r + 150 * gg + 29 * b + 128) >> 8;
-                int U = ((-43 * r - 85 * gg + 128 * b + 128) >> 8) + 128;
-                int V = ((128 * r - 107 * gg - 21 * b + 128) >> 8) + 128;
-                U = U < 0 ? 0 : U > 255 ? 255 : U;
-                V = V < 0 ? 0 : V > 255 ? 255 : V;
-                g.uy[i] = (unsigned char)((Y * a + 127) / 255);
-                g.ua[i] = (unsigned char)a;
-                su += U * a;
-                sv += V * a;
-                sa += a;
+    unsigned w = g.w;
+    const unsigned char *uy = g.uy + (size_t)y * w, *ua = g.ua + (size_t)y * w;
+    const unsigned char *uu = g.uu + (size_t)(y / 2) * (w / 2), *uv = g.uv + (size_t)(y / 2) * (w / 2);
+    unsigned char *cy = g.cy + (size_t)y * w, *cu = g.cu + (size_t)(y / 2) * (w / 2), *cv = g.cv + (size_t)(y / 2) * (w / 2);
+    int hole = 0;
+    for (unsigned x = 0; x < w;) {
+        if (x + 8 <= w) {
+            uint64_t a0, a1;
+            memcpy(&a0, ua + x, 8);
+            memcpy(&a1, ua + x + w, 8);
+            if ((a0 & a1) == ~0ull) {
+                memcpy(cy + x, uy + x, 8);
+                memcpy(cy + x + w, uy + x + w, 8);
+                memcpy(cu + x / 2, uu + x / 2, 4);
+                memcpy(cv + x / 2, uv + x / 2, 4);
+                x += 8;
+                continue;
             }
-            size_t j = (size_t)(y / 2) * cw + (unsigned)(x / 2);
-            g.uu[j] = (unsigned char)((su + 510) / 1020);
-            g.uv[j] = (unsigned char)((sv + 510) / 1020);
-            g.uw[j] = (uint16_t)sa;
+            if (!(a0 | a1)) {
+                hole = 1;
+                for (unsigned i = x; i < x + 8; ++i) {
+                    cy[i] = g.lut_y[cy[i]];
+                    cy[i + w] = g.lut_y[cy[i + w]];
+                }
+                for (unsigned i = x / 2; i < x / 2 + 4; ++i) {
+                    cu[i] = g.lut_c[cu[i]];
+                    cv[i] = g.lut_c[cv[i]];
+                }
+                x += 8;
+                continue;
+            }
+        }
+        unsigned end = x + 8 <= w ? x + 8 : w;
+        for (; x < end; x += 2) {
+            unsigned wt = 0, i = x / 2;
+            for (unsigned k = 0; k < 4; ++k) {
+                size_t j = x + (k & 1) + (k >> 1) * (size_t)w;
+                unsigned a = ua[j];
+                wt += a;
+                cy[j] = a == 255 ? uy[j] : (unsigned char)(uy[j] + (g.lut_y[cy[j]] * (255 - a) + 127) / 255);
+            }
+            if (wt == 1020) {
+                cu[i] = uu[i];
+                cv[i] = uv[i];
+                continue;
+            }
+            hole = 1;
+            unsigned u = uu[i] + (g.lut_c[cu[i]] * (1020 - wt) + 510) / 1020;
+            unsigned v = uv[i] + (g.lut_c[cv[i]] * (1020 - wt) + 510) / 1020;
+            cu[i] = (unsigned char)(u > 255 ? 255 : u);
+            cv[i] = (unsigned char)(v > 255 ? 255 : v);
         }
     }
+    return hole;
 }
 
-/* The picture now (comp held). Returns the UI generation it shows. */
+#define BLEND_ROWS 16               /* the UI may be flushed between these */
+
+/* The picture now (comp held). Returns the UI generation it shows: what
+ * is flushed meanwhile may be in it in part, and makes a newer one. */
 static unsigned compose(void)
 {
+    size_t px = (size_t)g.w * g.h, cpx = px / 4;
     pthread_mutex_lock(&g.lock);
     unsigned gen = g.ui_gen;
-    if (g.dx1) {
-        ui_convert(g.dx0, g.dy0, g.dx1, g.dy1);
-        g.dx1 = 0;
-    }
     pthread_mutex_unlock(&g.lock);
-
-    size_t px = (size_t)g.w * g.h, cpx = px / 4;
     memset(g.cy, 16, px);
     memset(g.cu, 128, cpx);
     memset(g.cv, 128, cpx);
     hal_pic_t pic = { g.cy, g.cu, g.cv, g.w, g.h, g.w, g.w / 2 };
-    int video = hal_display_grab(&pic) == 0;
-    for (size_t i = 0; i < px; ++i) {
-        unsigned a = g.ua[i];
-        if (a == 255) g.cy[i] = g.uy[i];
-        else if (!a) g.cy[i] = g.lut_y[g.cy[i]];
-        else g.cy[i] = (unsigned char)(g.uy[i] + (g.lut_y[g.cy[i]] * (255 - a) + 127) / 255);
-    }
-    for (size_t i = 0; i < cpx; ++i) {
-        unsigned wt = g.uw[i];
-        if (wt == 1020) {
-            g.cu[i] = g.uu[i];
-            g.cv[i] = g.uv[i];
-        } else if (!wt) {
-            g.cu[i] = g.lut_c[g.cu[i]];
-            g.cv[i] = g.lut_c[g.cv[i]];
-        } else {
-            unsigned u = g.uu[i] + (g.lut_c[g.cu[i]] * (1020 - wt) + 510) / 1020;
-            unsigned v = g.uv[i] + (g.lut_c[g.cv[i]] * (1020 - wt) + 510) / 1020;
-            g.cu[i] = (unsigned char)(u > 255 ? 255 : u);
-            g.cv[i] = (unsigned char)(v > 255 ? 255 : v);
-        }
+    int video = hal_display_grab(&pic) == 0, hole = 0;
+    for (unsigned y = 0; y < g.h; y += BLEND_ROWS) {
+        pthread_mutex_lock(&g.lock);
+        for (unsigned r = y; r < y + BLEND_ROWS && r < g.h; r += 2) hole |= blend_rows(r);
+        pthread_mutex_unlock(&g.lock);
     }
     /* With a tile on screen the picture changes with every camera picture;
      * with none it changes only with the UI. */
-    int any_hole = 0;
-    for (size_t i = 0; i < cpx && !any_hole && video; ++i) any_hole = g.uw[i] != 1020;
     pthread_mutex_lock(&g.lock);
-    g.video = video && any_hole;
+    g.video = video && hole;
     pthread_mutex_unlock(&g.lock);
     return gen;
 }
@@ -613,7 +688,7 @@ int kvm_next(kvm_client_t *c, int max_fps, unsigned char **msg, size_t *len, int
         pthread_mutex_lock(&g.comp);
         int rc = -1;
         unsigned sw = g.w / (unsigned)scale, sh = g.h / (unsigned)scale;
-        if (reinit || !c->enc.prev) {
+        if (reinit || !c->enc.sent) {
             kvm_enc_free(&c->enc);
             free(c->half);
             c->half = scale == 2 ? malloc((size_t)sw * sh * 3 / 2) : NULL;

@@ -84,7 +84,8 @@ jobs:
     if: >-
       github.event_name != 'issue_comment' ||
       (github.event.issue.pull_request &&
-       startsWith(github.event.comment.user.login, 'qodo-free-for-open-source-projects') &&
+       (github.event.comment.user.login == 'qodo-free-for-open-source-projects[bot]' ||
+        github.event.comment.user.login == 'qodo-code-review[bot]') &&
        contains(github.event.comment.body, 'Code Review by Qodo'))
     steps:
       - name: Require a Qodo review with all its threads resolved
@@ -97,7 +98,16 @@ jobs:
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
-          BOT='qodo-free-for-open-source-projects'
+          # Qodo's app has posted under two logins: the open-source plan's,
+          # and qodo-code-review, which reviews the PRs now. Either one's review
+          # counts, by its exact login. REST spells a bot with a [bot]
+          # suffix, which no user's login can have, so a lookalike account
+          # cannot pass the gate. GraphQL spells it without; there it only
+          # counts unresolved threads, so a user of the same name could
+          # only hold a PR back, never let one through. BOT goes into the
+          # jq program's text (an escaped regex), BOT_GQL through --arg.
+          BOT='^(qodo-free-for-open-source-projects|qodo-code-review)\\[bot\\]$'
+          BOT_GQL='^(qodo-free-for-open-source-projects|qodo-code-review)$'
 
           json=$(gh api graphql \
             -F owner="$REPO_OWNER" -F name="$REPO_NAME" -F pr="$PR" \
@@ -139,7 +149,7 @@ jobs:
           # GraphQL, so match on the prefix.
           reviewed=$(gh api "repos/$REPO_OWNER/$REPO_NAME/pulls/$PR/reviews" \
             --paginate --jq ".[]
-              | select(.user.login | startswith(\"$BOT\"))
+              | select(.user.login | test(\"$BOT\"))
               | .id" | wc -l)
 
           # Match the review header specifically, NOT merely "a comment by the
@@ -150,7 +160,7 @@ jobs:
           # the agent never actually reviewed.
           commented=$(gh api "repos/$REPO_OWNER/$REPO_NAME/issues/$PR/comments" \
             --paginate --jq ".[]
-              | select(.user.login | startswith(\"$BOT\"))
+              | select(.user.login | test(\"$BOT\"))
               | select(.body | test(\"Code Review by Qodo\"; \"i\"))
               | .id" | wc -l)
 
@@ -203,10 +213,10 @@ jobs:
             # first-comment-only attribution loses the thread when the bot's
             # opening comment is deleted while replies remain (and deletion
             # re-triggers this check, so that would be a false pass).
-            n=$(echo "$page" | jq --arg b "$BOT" \
+            n=$(echo "$page" | jq --arg b "$BOT_GQL" \
               '[.data.repository.pullRequest.reviewThreads.nodes[]
                 | select(.isResolved | not)
-                | select([.comments.nodes[].author.login] | index($b))] | length')
+                | select(any(.comments.nodes[].author.login; (. // "") | test($b)))] | length')
             unresolved=$((unresolved + n))
             more=$(echo "$page" | jq -r \
               '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage')

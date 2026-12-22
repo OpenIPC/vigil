@@ -216,3 +216,11 @@ uint8_t netip_audio_rate_code(unsigned rate)
         if (NETIP_RATES[i] == rate) return i;
     return 0;
 }
+
+void audio_out_pick_check(unsigned *rate, unsigned *channels)
+{
+    if (*rate < 8000 || *rate > 192000 || *channels < 1 || *channels > 2) {
+        *rate = 48000;
+        *channels = 2;
+    }
+}
