@@ -90,6 +90,7 @@
 #include "mpi_vo.h"
 
 #include "aspect.h"
+#include "hi_catch.h"
 #include "hal.h"
 #include "overscan.h"
 #include "hal_capture.h"
@@ -187,6 +188,7 @@ static struct {
     vg_aspect_t how;
     unsigned   pic_w, pic_h;                        /* the decoder's picture (0: none yet) */
     vg_rect_t  zoom;                                /* hal_display_set_zoom's; w == 0: none */
+    catch_up_t cu;                                  /* hal_dec_catch_up: its VO channel hidden while on */
 #ifdef HI_CAPTURE
     int        analog;                              /* 1 + the analog input shown here; 0: none */
     int        parked;                              /* 1 + the analog input a decoder (playback) displaced */
@@ -495,13 +497,6 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     vo_unlock();
 }
 
-/* Pictures change shape at once here. */
-int hal_display_settling(int ch)
-{
-    (void)ch;
-    return 0;
-}
-
 void hal_display_set_zoom(int ch, const vg_rect_t *z)
 {
     if (ch < 0 || ch >= MAX_CH) return;
@@ -545,6 +540,7 @@ static int chn_put(int ch)
         return -1;
     }
     g_ch[ch].vo_up = 1;
+    if (g_ch[ch].cu.on) HI_MPI_VO_HideChn(HI_DISPLAY_VO_LAYER, ch);
     return 0;
 }
 
@@ -606,8 +602,31 @@ void hal_display_clear_tile(int ch)
 
 /* ---- decoder --------------------------------------------------------------- */
 
+/* Channel ch's pictures on screen again. g_lock held. */
+static void catch_show(int ch)
+{
+    g_ch[ch].cu.on = 0;
+    if (g_ch[ch].vo_up) HI_MPI_VO_ShowChn(HI_DISPLAY_VO_LAYER, ch);
+}
+
+static void catch_check(int ch)
+{
+    if (!g_ch[ch].cu.on) return;
+    pthread_mutex_lock(&g_lock);
+    if (hi_catch_done(ch, &g_ch[ch].cu)) catch_show(ch);
+    pthread_mutex_unlock(&g_lock);
+}
+
+int hal_display_settling(int ch)
+{
+    if (ch < 0 || ch >= MAX_CH) return 0;
+    catch_check(ch);
+    return g_ch[ch].cu.on != 0;
+}
+
 static void dec_teardown(int ch)
 {
+    if (g_ch[ch].cu.on) catch_show(ch);
     if (g_ch[ch].codec != VG_CODEC_NONE) {
         MPP_CHN_S vdec = { .enModId = HI_ID_VDEC, .s32DevId = 0, .s32ChnId = ch };
         MPP_CHN_S vpss = { .enModId = HI_ID_VPSS, .s32DevId = ch, .s32ChnId = 0 };
@@ -771,11 +790,25 @@ int hal_dec_send(int ch, const vg_au_t *au)
         .bEndOfFrame  = HI_TRUE,
         .bEndOfStream = HI_FALSE,
     };
-    return HI_MPI_VDEC_SendStream(ch, &s, SEND_TIMEOUT_MS) == HI_SUCCESS ? 0 : -1;
+    HI_S32 rc = HI_MPI_VDEC_SendStream(ch, &s, SEND_TIMEOUT_MS);
+    catch_check(ch);
+    return rc == HI_SUCCESS ? 0 : -1;
 }
 
-/* The pictures of the past show here, fast, for a moment. */
-void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+void hal_dec_catch_up(int ch, int on)
+{
+    if (ch < 0 || ch >= MAX_CH) return;
+    pthread_mutex_lock(&g_lock);
+    if (!on) {
+        catch_up_end(&g_ch[ch].cu);
+    } else if (g_ch[ch].codec != VG_CODEC_NONE) {
+        HI_S32 rc = g_ch[ch].vo_up ? HI_MPI_VO_HideChn(HI_DISPLAY_VO_LAYER, ch) : HI_SUCCESS;
+        if (rc == HI_SUCCESS) catch_up_begin(&g_ch[ch].cu, hi_catch_now());
+        else fprintf(stderr, HI_SOC ": VO_HideChn(%d) 0x%x: the pictures of the past show\n", ch, rc);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!on) catch_check(ch);
+}
 
 void hal_dec_reset(int ch)
 {

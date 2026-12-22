@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "aspect.h"
+#include "catch_up.h"
 #include "hal.h"
 #include "hal_display.h"
 #include "kms.h"
@@ -38,6 +39,8 @@ typedef struct {
     pthread_mutex_t  lock;
     void            *frame;             /* newest decoded picture, or NULL */
     int              fresh;             /* mosaic buffers it is not in yet */
+    catch_up_t       cu;                /* mosaic_catch_up */
+    void            *aside;             /* ... the newest picture meanwhile, or NULL */
     vg_rect_t        tile;              /* screen rectangle */
     int              tile_set;
     int              clear;             /* mosaic buffers whose tile needs repainting */
@@ -330,6 +333,26 @@ void mosaic_stop(void)
 
 /* ---- pictures --------------------------------------------------------------- */
 
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+/* Under c->lock: caught up, the picture kept aside is the channel's from
+ * here. 1 when it is to be composed; the one it replaces in *old. */
+static int caught_up(chan_t *c, void **old)
+{
+    if (!catch_up_done(&c->cu, now_ms())) return 0;
+    if (!c->aside) return 0;
+    *old = c->frame;
+    c->frame = c->aside;
+    c->aside = NULL;
+    c->fresh = 2;
+    return c->tile_set;
+}
+
 void mosaic_put(int ch, void *frame)
 {
     chan_t *c = chan(ch);
@@ -338,6 +361,17 @@ void mosaic_put(int ch, void *frame)
         return;
     }
     pthread_mutex_lock(&c->lock);
+    if (c->cu.on) {
+        void *aside = c->aside, *was = NULL;
+        c->aside = frame;
+        catch_up_got(&c->cu, now_ms());
+        int show = caught_up(c, &was);
+        pthread_mutex_unlock(&c->lock);
+        if (aside) g_ops->release(aside);
+        if (was) g_ops->release(was);
+        if (show) wake();
+        return;
+    }
     void *old = c->frame;
     c->frame = frame;
     c->fresh = 2;
@@ -352,13 +386,38 @@ void mosaic_drop(int ch)
     chan_t *c = chan(ch);
     if (!c) return;
     pthread_mutex_lock(&c->lock);
-    void *old = c->frame;
-    c->frame = NULL;
+    void *old = c->frame, *aside = c->aside;
+    c->frame = c->aside = NULL;
+    c->cu.on = 0;
     c->fresh = 0;
     c->clear = 2;                                   /* both mosaic buffers */
     pthread_mutex_unlock(&c->lock);
     if (old) g_ops->release(old);
+    if (aside) g_ops->release(aside);
     wake();
+}
+
+void mosaic_catch_up(int ch, int on)
+{
+    chan_t *c = chan(ch);
+    if (!c) return;
+    void *old = NULL;
+    pthread_mutex_lock(&c->lock);
+    if (on) catch_up_begin(&c->cu, now_ms());
+    else catch_up_end(&c->cu);
+    int show = caught_up(c, &old);
+    pthread_mutex_unlock(&c->lock);
+    if (old) g_ops->release(old);
+    if (show) wake();
+}
+
+void mosaic_sent(int ch)
+{
+    chan_t *c = chan(ch);
+    if (!c) return;
+    pthread_mutex_lock(&c->lock);
+    catch_up_sent(&c->cu);
+    pthread_mutex_unlock(&c->lock);
 }
 
 /* ---- hal_display.h: tiles ------------------------------------------------------ */
@@ -395,11 +454,20 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
     wake();
 }
 
-/* Pictures change shape at once here. */
+/* Pictures change shape at once here; settling only while a stream catches
+ * up. Looked at from here too: a camera that stops just then sends no more
+ * pictures to end it. */
 int hal_display_settling(int ch)
 {
-    (void)ch;
-    return 0;
+    chan_t *c = chan(ch);
+    if (!c) return 0;
+    void *old = NULL;
+    pthread_mutex_lock(&c->lock);
+    int show = caught_up(c, &old), on = c->cu.on != 0;
+    pthread_mutex_unlock(&c->lock);
+    if (old) g_ops->release(old);
+    if (show) wake();
+    return on;
 }
 
 void hal_display_set_zoom(int ch, const vg_rect_t *z)

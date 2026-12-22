@@ -25,6 +25,7 @@ void vdec_h264_reset(vdec_h264_t *d);
 /* Every picture into this NV12 buffer (physical; luma, chroma, the rows'
  * stride, the size the post-processor writes) rather than a tile: a
  * decoder of hal_dec_still's own. */
+void vdec_h264_hide(vdec_h264_t *d, int on);
 void vdec_h264_still(vdec_h264_t *d, uint32_t y, uint32_t c, unsigned stride, unsigned w, unsigned h);
 
 #endif /* VDEC_H264_H */

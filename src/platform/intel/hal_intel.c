@@ -491,7 +491,8 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
     kms_cursor_enable(1);
     av_dec_cfg_t dc = { .tag = "intel", .api = "vaapi", .device = g_hwdev, .hw_format = AV_PIX_FMT_VAAPI,
                         .max_ch = MAX_CH, .max_w = g_caps.dec_max_w, .max_h = g_caps.dec_max_h,
-                        .extra_frames = EXTRA_FRAMES, .put = put, .drop = mosaic_drop };
+                        .extra_frames = EXTRA_FRAMES, .put = put, .drop = mosaic_drop,
+                        .catch_up = mosaic_catch_up, .sent = mosaic_sent };
     int mosaic = 0;
     if (va_mosaics(w, h) < 0 || kms_start() < 0 || !(mosaic = mosaic_start(&k_vpp, MAX_CH, w, h, COMPOSE_HZ) == 0) ||
         av_dec_init(&dc) < 0) {

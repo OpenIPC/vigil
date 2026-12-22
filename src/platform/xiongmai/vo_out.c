@@ -41,6 +41,7 @@
 
 #include "aspect.h"
 #include "hal_display.h"
+#include "vdec_xm.h"
 #include "vo_out.h"
 #include "vg_thread.h"
 
@@ -964,7 +965,7 @@ void hal_display_set_aspect(int ch, unsigned w, unsigned h, vg_aspect_t how)
 /* The VO has no scaler per channel: hal_caps()->zoom is 0. */
 void hal_display_set_zoom(int ch, const vg_rect_t *z) { (void)ch; (void)z; }
 
-int hal_display_settling(int ch) { (void)ch; return 0; }
+int hal_display_settling(int ch) { return vdec_xm_catching(ch); }
 
 /* ---- start, stop ----------------------------------------------------------------- */
 
