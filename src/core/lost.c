@@ -26,8 +26,8 @@
  * DETAIL_C keeps the noise of a plain surface from being blown up to
  * detail. DETAIL_GAIN only spreads it over a byte. */
 #define DETAIL_R 5
-#define DETAIL_C 12.0f
-#define DETAIL_GAIN 40.0f
+#define DETAIL_C 12
+#define DETAIL_GAIN 40
 /* The gradients' share in the shapes' likeness, the detail's the rest. */
 #define GRAD_W 0.3
 /* A box whose detail spreads less than this is flat: its correlation
@@ -80,7 +80,8 @@ static void smooth(const lost_sample_t *s, uint8_t out[LOST_G * LOST_G])
  * spread in the same few steps whatever its size. */
 enum { SUM_N = LOST_G + 1 };
 typedef struct {
-    uint32_t n[SUM_N * SUM_N], v[SUM_N * SUM_N], vv[SUM_N * SUM_N];
+    uint16_t n[SUM_N * SUM_N];
+    uint32_t v[SUM_N * SUM_N], vv[SUM_N * SUM_N];
 } sums_t;
 
 static void sums_of(const lost_sample_t *s, const uint8_t m[LOST_G * LOST_G], int box, sums_t *t)
@@ -90,10 +91,24 @@ static void sums_of(const lost_sample_t *s, const uint8_t m[LOST_G * LOST_G], in
         for (int x = 0; x < LOST_G; ++x) {
             int k = (y + 1) * SUM_N + x + 1, i = IDX(x, y);
             uint32_t on = s->in[i] && (box || !in_box(x, y)), v = on ? m[i] : 0;
-            t->n[k] = on + t->n[k - 1] + t->n[k - SUM_N] - t->n[k - SUM_N - 1];
+            t->n[k] = (uint16_t)(on + t->n[k - 1] + t->n[k - SUM_N] - t->n[k - SUM_N - 1]);
             t->v[k] = v + t->v[k - 1] + t->v[k - SUM_N] - t->v[k - SUM_N - 1];
             t->vv[k] = v * v + t->vv[k - 1] + t->vv[k - SUM_N] - t->vv[k - SUM_N - 1];
         }
+}
+
+static uint32_t root(uint32_t v)                /* the square root, rounded down */
+{
+    uint32_t r = 0;
+    for (uint32_t b = 1u << 30; b; b >>= 2) {
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else {
+            r >>= 1;
+        }
+    }
+    return r;
 }
 
 /* The cells' luma made their detail (DETAIL_*). The ring's is taken among
@@ -102,25 +117,27 @@ static void sums_of(const lost_sample_t *s, const uint8_t m[LOST_G * LOST_G], in
 static void detail(lost_sample_t *s)
 {
     uint8_t m[LOST_G * LOST_G];
-    sums_t all, ring;
+    sums_t t;                                   /* 24 KB: one at a time, musl's threads have 128 */
     smooth(s, m);
-    sums_of(s, m, 1, &all);
-    sums_of(s, m, 0, &ring);
-    for (int y = 0; y < LOST_G; ++y)
-        for (int x = 0; x < LOST_G; ++x) {
-            int i = IDX(x, y);
-            if (!s->in[i]) continue;
-            const sums_t *t = in_box(x, y) ? &all : &ring;
-            int x0 = x < DETAIL_R ? 0 : x - DETAIL_R, y0 = y < DETAIL_R ? 0 : y - DETAIL_R;
-            int x1 = x + DETAIL_R >= LOST_G ? LOST_G : x + DETAIL_R + 1;
-            int y1 = y + DETAIL_R >= LOST_G ? LOST_G : y + DETAIL_R + 1;
-            int a = y0 * SUM_N + x0, b = y0 * SUM_N + x1, c = y1 * SUM_N + x0, d = y1 * SUM_N + x1;
-            float n = (float)(t->n[d] - t->n[b] - t->n[c] + t->n[a]);      /* the cell itself at least */
-            float mean = (float)(t->v[d] - t->v[b] - t->v[c] + t->v[a]) / n;
-            float var = (float)(t->vv[d] - t->vv[b] - t->vv[c] + t->vv[a]) / n - mean * mean;
-            float v = 128 + DETAIL_GAIN * (m[i] - mean) / (sqrtf(var > 0 ? var : 0) + DETAIL_C);
-            s->l[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
-        }
+    for (int box = 0; box < 2; ++box) {
+        sums_of(s, m, box, &t);
+        for (int y = 0; y < LOST_G; ++y)
+            for (int x = 0; x < LOST_G; ++x) {
+                int i = IDX(x, y);
+                if (!s->in[i] || in_box(x, y) != box) continue;
+                int x0 = x < DETAIL_R ? 0 : x - DETAIL_R, y0 = y < DETAIL_R ? 0 : y - DETAIL_R;
+                int x1 = x + DETAIL_R >= LOST_G ? LOST_G : x + DETAIL_R + 1;
+                int y1 = y + DETAIL_R >= LOST_G ? LOST_G : y + DETAIL_R + 1;
+                int a = y0 * SUM_N + x0, b = y0 * SUM_N + x1, c = y1 * SUM_N + x0, d = y1 * SUM_N + x1;
+                /* gain * (cell - mean) / (spread + DETAIL_C), both sides
+                 * times n (the cell itself at least, 121 at most: in 32
+                 * bits). In integers: some boards have no floating point. */
+                uint32_t n = (uint32_t)(t.n[d] - t.n[b] - t.n[c] + t.n[a]);
+                uint32_t sum = t.v[d] - t.v[b] - t.v[c] + t.v[a], sq = t.vv[d] - t.vv[b] - t.vv[c] + t.vv[a];
+                int v = 128 + DETAIL_GAIN * ((int)(m[i] * n) - (int)sum) / (int)(root(n * sq - sum * sum) + DETAIL_C * n);
+                s->l[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+            }
+    }
 }
 
 void lost_sample_finish(lost_sample_t *s)
@@ -145,41 +162,45 @@ void lost_sample_finish(lost_sample_t *s)
  * weighted. */
 static float dissim(const lost_sample_t *a, const lost_sample_t *b, int dx, int dy, int x0, int y0, int x1, int y1)
 {
-    double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, g_ab = 0, g_aa = 0, g_bb = 0;
-    int n = 0;
+    /* a box is 1024 cells of a byte, its gradients' squares 2 x 255^2 at
+     * most: 32 bits hold every sum */
+    int32_t sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, g_ab = 0, g_aa = 0, g_bb = 0, n = 0;
+    if (x0 + dx < 0) x0 = -dx;
+    if (y0 + dy < 0) y0 = -dy;
+    if (x1 + dx > LOST_G) x1 = LOST_G - dx;
+    if (y1 + dy > LOST_G) y1 = LOST_G - dy;
     for (int y = y0; y < y1; ++y)
         for (int x = x0; x < x1; ++x) {
-            int bx = x + dx, by = y + dy;
-            if (bx < 0 || by < 0 || bx >= LOST_G || by >= LOST_G) continue;
-            int i = IDX(x, y), j = IDX(bx, by);
-            if (!a->in[i] || !b->in[j]) continue;
-            double va = a->l[i], vb = b->l[j];
+            int i = IDX(x, y), j = IDX(x + dx, y + dy);
+            int32_t on = -(int32_t)((a->in[i] != 0) & (b->in[j] != 0));     /* no branch: the compiler's SIMD */
+            int32_t va = a->l[i] & on, vb = b->l[j] & on;
+            int32_t ax = a->gx[i] & on, ay = a->gy[i] & on, bx = b->gx[j] & on, by = b->gy[j] & on;
             sa += va;
             sb += vb;
             saa += va * va;
             sbb += vb * vb;
             sab += va * vb;
-            double ax = a->gx[i], ay = a->gy[i], bxg = b->gx[j], byg = b->gy[j];
-            g_ab += ax * bxg + ay * byg;
+            g_ab += ax * bx + ay * by;
             g_aa += ax * ax + ay * ay;
-            g_bb += bxg * bxg + byg * byg;
-            ++n;
+            g_bb += bx * bx + by * by;
+            n -= on;
         }
     if (n < 16) return -1;                      /* nothing to compare */
-    double va = saa / n - (sa / n) * (sa / n), vb = sbb / n - (sb / n) * (sb / n);
+    double ma = (double)sa / n, mb = (double)sb / n;
+    double va = (double)saa / n - ma * ma, vb = (double)sbb / n - mb * mb;
     if (va < 0) va = 0;
     if (vb < 0) vb = 0;
     double flat = FLAT_SD * FLAT_SD;
     double zncc;
     if (va < flat && vb < flat) zncc = 1;       /* two plain surfaces: the same, whatever the light */
     else if (va < flat || vb < flat) zncc = 0;  /* a thing on it, or gone from it */
-    else zncc = (sab / n - (sa / n) * (sb / n)) / sqrt(va * vb);
+    else zncc = ((double)sab / n - ma * mb) / sqrt(va * vb);
     /* the gradients: tiny ones on both sides are a plain surface too */
     double gfloor = (double)n * 4.0;
     double gc;
     if (g_aa < gfloor && g_bb < gfloor) gc = 1;
     else if (g_aa < gfloor || g_bb < gfloor) gc = 0;
-    else gc = g_ab / sqrt(g_aa * g_bb);
+    else gc = g_ab / sqrt((double)g_aa * g_bb);
     double sim = (1 - GRAD_W) * zncc + GRAD_W * gc;
     float d = (float)((1 - sim) / 2);
     return d < 0 ? 0 : d > 1 ? 1 : d;
@@ -236,12 +257,12 @@ static float ring_colour(const lost_sample_t *s, int *mu, int *mv)
     if (n < 64) return 0;                       /* no ring to go by: the colours as they are */
     *mu = hist_median(hu, n);
     *mv = hist_median(hv, n);
-    double e = 0;
+    int32_t e = 0;                              /* 1280 cells, 2 x 255^2 each at most */
     for (int k = 0; k < 256; ++k) {
-        double du = k - 128 - *mu, dv = k - 128 - *mv;
+        int du = k - 128 - *mu, dv = k - 128 - *mv;
         e += hu[k] * du * du + hv[k] * dv * dv;
     }
-    return (float)sqrt(e / n);
+    return (float)sqrt((double)e / n);
 }
 
 /* The boxes' colours' likeness, s's shifted by (dx, dy), and how much the
@@ -253,21 +274,19 @@ static float colour_like(const lost_sample_t *ref, const lost_sample_t *s, int d
     int au, av, bu, bv, n = 0;
     float around = ring_colour(ref, &au, &av);
     ring_colour(s, &bu, &bv);
-    double aa = 0, bb = 0, ab = 0;
+    int32_t saa = 0, sbb = 0, sab = 0;
     for (int y = LOST_OFF; y < LOST_OFF + LOST_IN; ++y)
         for (int x = LOST_OFF; x < LOST_OFF + LOST_IN; ++x) {
             int i = IDX(x, y), j = IDX(x + dx, y + dy);
             if (ref->in[i] != LOST_CELL_IN || s->in[j] != LOST_CELL_IN) continue;
-            double ua = ref->u[i] - au, va = ref->v[i] - av, ub = s->u[j] - bu, vb = s->v[j] - bv;
-            aa += ua * ua + va * va;
-            bb += ub * ub + vb * vb;
-            ab += ua * ub + va * vb;
+            int ua = ref->u[i] - au, va = ref->v[i] - av, ub = s->u[j] - bu, vb = s->v[j] - bv;
+            saa += ua * ua + va * va;
+            sbb += ub * ub + vb * vb;
+            sab += ua * ub + va * vb;
             ++n;
         }
     if (n < LOST_IN * LOST_IN / 2) return LOST_NO_COLOUR;
-    aa /= n;
-    bb /= n;
-    ab /= n;
+    double aa = (double)saa / n, bb = (double)sbb / n, ab = (double)sab / n;
     float strong = (float)sqrt(aa);
     if (strong <= COL_NONE || strong < COL_OUT * around) return LOST_NO_COLOUR;
     *weight = strong >= COL_FULL ? 1 : (strong - COL_NONE) / (COL_FULL - COL_NONE);

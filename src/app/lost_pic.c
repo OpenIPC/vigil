@@ -27,6 +27,35 @@
 
 static int by_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 
+/* Where a side's cells are read, worked out once for the picture: a
+ * double's multiply a pixel took 27 ms of it on a SoC without floating
+ * point. */
+typedef struct {
+    int      taps;
+    uint8_t  in[LOST_G];                    /* the cell is inside the picture */
+    unsigned at[LOST_G][CELL_TAPS];         /* its pixels */
+    unsigned half[LOST_G][2];               /* its chroma's: coarse as it is, two do */
+} axis_t;
+
+static void axis(axis_t *a, double pos, double size, unsigned len)
+{
+    double cell = size * len / LOST_IN, from = pos * len - LOST_OFF * cell;
+    a->taps = cell >= CELL_TAPS ? CELL_TAPS : cell >= 1 ? (int)cell : 1;
+    for (int c = 0; c < LOST_G; ++c) {
+        double p = from + c * cell;
+        a->in[c] = p >= 0 && p + cell <= len + 0.5;
+        if (!a->in[c]) continue;
+        for (int t = 0; t < a->taps; ++t) {
+            unsigned q = (unsigned)(p + (t + 0.5) * cell / a->taps);
+            a->at[c][t] = q < len ? q : len - 1;
+        }
+        for (int t = 0; t < 2; ++t) {
+            unsigned q = (unsigned)((p + (0.25 + 0.5 * t) * cell) / 2);
+            a->half[c][t] = q < len / 2 ? q : len / 2 - 1;
+        }
+    }
+}
+
 int lost_pic_sample(const uint8_t *y, unsigned ys, const uint8_t *u, const uint8_t *v, unsigned cs, unsigned w,
                     unsigned h, const lost_box_t *box, lost_sample_t *out)
 {
@@ -34,39 +63,26 @@ int lost_pic_sample(const uint8_t *y, unsigned ys, const uint8_t *u, const uint8
     if (!y || w < 2 || h < 2 || !box || box->w <= 0 || box->h <= 0) return -1;
     /* the box grown by a quarter of its size each side: LOST_G cells, the
      * box LOST_IN of them in the middle */
-    double cell_w = box->w * w / LOST_IN, cell_h = box->h * h / LOST_IN;
-    double x0 = box->x * w - LOST_OFF * cell_w, y0 = box->y * h - LOST_OFF * cell_h;
-    int taps_x = cell_w >= CELL_TAPS ? CELL_TAPS : cell_w >= 1 ? (int)cell_w : 1;
-    int taps_y = cell_h >= CELL_TAPS ? CELL_TAPS : cell_h >= 1 ? (int)cell_h : 1;
+    axis_t ax, ay;
+    axis(&ax, box->x, box->w, w);
+    axis(&ay, box->y, box->h, h);
     int inside = 0, colour = u && v && cs;
     for (int cy = 0; cy < LOST_G; ++cy)
         for (int cx = 0; cx < LOST_G; ++cx) {
-            double px = x0 + cx * cell_w, py = y0 + cy * cell_h;
             int i = cy * LOST_G + cx;
-            if (px < 0 || py < 0 || px + cell_w > w + 0.5 || py + cell_h > h + 0.5) continue;
-            unsigned sum = 0, n = 0;
-            for (int ty = 0; ty < taps_y; ++ty) {
-                unsigned yy = (unsigned)(py + (ty + 0.5) * cell_h / taps_y);
-                if (yy >= h) yy = h - 1;
-                const uint8_t *row = y + (size_t)yy * ys;
-                for (int tx = 0; tx < taps_x; ++tx) {
-                    unsigned xx = (unsigned)(px + (tx + 0.5) * cell_w / taps_x);
-                    if (xx >= w) xx = w - 1;
-                    sum += row[xx];
-                    ++n;
-                }
+            if (!ax.in[cx] || !ay.in[cy]) continue;
+            unsigned sum = 0, n = (unsigned)(ax.taps * ay.taps);
+            for (int ty = 0; ty < ay.taps; ++ty) {
+                const uint8_t *row = y + (size_t)ay.at[cy][ty] * ys;
+                for (int tx = 0; tx < ax.taps; ++tx) sum += row[ax.at[cx][tx]];
             }
             out->l[i] = (uint8_t)((sum + n / 2) / n);
             if (colour) {
-                /* 2 x 2 taps: a camera's chroma is coarse as it is */
                 int su = 0, sv = 0;
                 for (int k = 0; k < 4; ++k) {
-                    unsigned ux = (unsigned)((px + (0.25 + 0.5 * (k & 1)) * cell_w) / 2);
-                    unsigned uy = (unsigned)((py + (0.25 + 0.5 * (k >> 1)) * cell_h) / 2);
-                    if (ux >= w / 2) ux = w / 2 - 1;
-                    if (uy >= h / 2) uy = h / 2 - 1;
-                    su += u[(size_t)uy * cs + ux];
-                    sv += v[(size_t)uy * cs + ux];
+                    size_t o = (size_t)ay.half[cy][k >> 1] * cs + ax.half[cx][k & 1];
+                    su += u[o];
+                    sv += v[o];
                 }
                 out->u[i] = (int8_t)(su / 4 - 128);
                 out->v[i] = (int8_t)(sv / 4 - 128);
@@ -79,7 +95,8 @@ int lost_pic_sample(const uint8_t *y, unsigned ys, const uint8_t *u, const uint8
         int du[MONO_GRID * MONO_GRID], dv[MONO_GRID * MONO_GRID], grey = 0, n = 0;
         for (int gy = 0; gy < MONO_GRID; ++gy)
             for (int gx = 0; gx < MONO_GRID; ++gx, ++n) {
-                unsigned xx = (unsigned)((gx + 0.5) * (w / 2) / MONO_GRID), yy = (unsigned)((gy + 0.5) * (h / 2) / MONO_GRID);
+                unsigned xx = (2 * (unsigned)gx + 1) * (w / 2) / (2 * MONO_GRID);
+                unsigned yy = (2 * (unsigned)gy + 1) * (h / 2) / (2 * MONO_GRID);
                 du[n] = u[(size_t)yy * cs + xx] - 128;
                 dv[n] = v[(size_t)yy * cs + xx] - 128;
                 grey += abs(du[n]) + abs(dv[n]) <= MONO_DEV;

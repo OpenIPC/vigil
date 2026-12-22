@@ -1657,7 +1657,7 @@ with them:
 | | Shape of the luma alone | Detail and colour |
 | --- | --- | --- |
 | Cars coming and going, found | 11 of 22 | 21 of 22 |
-| Things taken out by hand, found within 4 hours | 51 of 102 | 70 of 102 |
+| Things taken out by hand, found within 4 hours | 51 of 102 | 69 of 102 |
 | Changes reported on 8 things that never moved | 6 | 1 |
 | The same, 7 harder places (a house front half floodlit, a tree, a table under a lamp) | 71 | 22 |
 
