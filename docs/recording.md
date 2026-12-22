@@ -1072,7 +1072,10 @@ Where the code settles what the design leaves open, or differs from it:
   timestamps (NETIP) jitter with the network; without B-frames they are
   smoothed (each frame an average interval after the one before,
   corrected towards the camera's time by at most an eighth of an
-  interval), so players see even frame durations. A chunk starts on a
+  interval), so players see even frame durations. The interval is time
+  over frames, measured over 2 s and more, so that it stays right when a
+  camera's pictures come a second's worth at a time (a 4K one's behind
+  each keyframe); 2 s without any is a hole and stays one. A chunk starts on a
   multiple of 100 us (9 ticks), so times convert exactly.
 - **Events**: from the camera event hub (`cam_events.h`) as they begin
   and end: a record at the start, its duration at the stop; events going
