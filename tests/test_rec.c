@@ -2127,6 +2127,91 @@ static void test_bframes(void)
     rm_rf(dir);
 }
 
+/* Times that are only when each picture arrived (NETIP), in bursts and
+ * late: the recorded durations are even all the same. `fps` pictures a
+ * second from T0; at[i], when picture i arrives. */
+static void even_times(const char *what, const uint64_t *at, int n, unsigned fps, int from, int max_uneven)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/even", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 16, 2);
+    mount_full(&p, &cfg);
+    for (int i = 0; i < n; ++i) {
+        int key = i % (int)fps == 0;
+        vg_au_t au = { .codec = VG_CODEC_H264, .data = g_h264.au[key ? 0 : 1 + i % 20].p,
+                       .len = g_h264.au[key ? 0 : 1 + i % 20].len, .pts_us = at[i], .key = key };
+        rec_au_t *a = rec_au_from(0, 0, &au, at[i], 0);
+        rec_pool_put(&p, a);
+        free(a);
+    }
+    rec_pool_unmount(&p);
+    mount_full(&p, &cfg);
+    rec_chunk_t c;
+    rec_frag_t *fr;
+    int nf = rec_pool_frags(&p, 0, &c, &fr), k = 0, uneven = 0;
+    char path[700];
+    rec_pool_chunk_path(&p, 0, path, sizeof path);
+    int fd = open(path, O_RDONLY);
+    static uint8_t mb[8192];
+    unsigned lo = 90000, hi = 0;
+    double sum = 0;
+    for (int f = 0; f < nf; ++f) {
+        mp4_moof_t m;
+        if (pread(fd, mb, sizeof mb, fr[f].off) <= 0 || mp4_moof_parse(mb, rec_be32(mb), &m) < 0) break;
+        for (uint32_t i = 0; i < m.n; ++i, ++k) {
+            mp4_sample_t x;
+            mp4_moof_sample(mb, &m, i, &x);
+            sum += x.dur;
+            if (k < from) continue;
+            if (x.dur < lo) lo = x.dur;
+            if (x.dur > hi) hi = x.dur;
+            uneven += x.dur < 90000 / fps / 2 || x.dur > 90000 / fps * 2;
+        }
+    }
+    CHECK(k > n - 2 * (int)fps && uneven <= max_uneven,
+          "%s: %d of %d pictures, %d not near %u ms (%u to %u ms), %.1f s in all", what, k, n, uneven, 1000 / fps, lo / 90,
+          hi / 90, sum / 90000);
+    CHECK(fabs(sum / 90000 - (double)(at[n - 1] - at[0]) / 1e6) < 2.2, "%s: as long as it took (%.1f of %.1f s)", what,
+          sum / 90000, (double)(at[n - 1] - at[0]) / 1e6);
+    close(fd);
+    free(fr);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
+}
+
+static void test_even_times(void)
+{
+    enum { N = 1200, FPS = 20 };
+    static uint64_t at[N];
+    const uint64_t d = 1000000 / FPS;
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)i * d + (uint64_t)(i * 7919 % 13) * 1000;
+    even_times("a little late each", at, N, FPS, 60, 0);
+    /* once, a second's worth together; then as before */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i >= 200 && i < 220 ? 220 : i) * d + (uint64_t)i;
+    even_times("one burst", at, N, FPS, 60, 0);
+    /* always: twenty together, once a second */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i / 20 * 20 + 20) * d + (uint64_t)(i % 20) * 300;
+    even_times("always in bursts", at, N, FPS, 100, 0);
+    /* a slow link: a keyframe takes it 0.7 s, what waited comes behind it */
+    uint64_t t = T0;
+    for (int i = 0; i < N; ++i) {
+        uint64_t cap = T0 + (uint64_t)i * d, took = i % 20 ? 9000 : 700000;
+        t = (t > cap ? t : cap) + took;
+        at[i] = t;
+    }
+    even_times("behind large keyframes", at, N, FPS, 100, 0);
+    /* nothing for 3 s: the hole stays a hole, even on both sides */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i < 600 ? i : i + 60) * d;
+    even_times("a hole of 3 s", at, N, FPS, 60, 1);
+    /* night: the camera goes from 20 to 10 a second */
+    for (int i = 0; i < N; ++i) at[i] = T0 + (uint64_t)(i < 600 ? i : 600 + (i - 600) * 2) * d;
+    even_times("20, then 10 a second", at, N, FPS, 60, N);
+}
+
 /* ---- pre and post event recording ------------------------------------------------------ */
 
 /* AU i of a clip at t_us; `pad` grows it with filler to about that many
@@ -3825,6 +3910,7 @@ int main(int argc, char **argv)
     test_sub_streams();
     test_rebuild();
     test_bframes();
+    test_even_times();
     test_send_keys();
     test_export_day();
     test_pool_audio();
