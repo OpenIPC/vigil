@@ -864,6 +864,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " t.dispatchEvent(new Event('input')); })()")
         c.js(click % (".pane button", "b.textContent === 'OK'"))
         check(c.wait("/Alarm out 1/.test(%s.textContent)" % (ev_row % "motion"), 5), "browser: Motion's row says Alarm out 1")
+        # This Save's answer is held back, a slow recorder's: what is changed
+        # meanwhile (the copy to every camera) is the next Save's to send,
+        # not lost when this one's answer comes.
+        c.js("(() => { const api = VG.api; window.held = 0; window.hold = true; VG.apiHeld = api;"
+             " VG.api = async (m, p, b) => { const r = await api(m, p, b);"
+             " if (m === 'PUT' && p === '/config/alarm_rules') { ++window.held;"
+             " while (window.hold) await new Promise(res => setTimeout(res, 20)); }"
+             " return r; }; })()")
         c.js(save)
         check(wait_for(lambda: any(r.get("source") == "motion" and r.get("camera") == 1 and r.get("mail") and
                                    r.get("alarm_out") == "1" for r in (file_config().get("alarm_rules") or [])), 8),
@@ -879,13 +887,26 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: All ticks every channel's box")
         c.js(click % (".ask.win button", "b.textContent === 'Copy'"))
         c.js(save)
+        check(c.js("window.held === 1 && !!document.querySelector('button.primary.busy')") is True,
+              "browser: copied and Save clicked while the Save before is still being sent")
+        c.js("window.hold = false")
+        check(c.wait("window.held === 2", 8), "browser: ... the second Save sends the copy")
         check(wait_for(lambda: [(r.get("source"), r.get("camera"), r.get("mail"), r.get("alarm_out"))
                                 for r in (file_config().get("alarm_rules") or [])] == [("motion", 0, True, "1")], 8),
               "browser: copied to every camera: every camera's Motion mails, no camera's own left (%s)"
               % [(r.get("source"), r.get("camera"), r.get("mail"), r.get("alarm_out")) for r in (file_config().get("alarm_rules") or [])])
+        # An editor opened while a Save is on its way stays open, its rule the page's
         c.wait("!document.querySelector('button.primary.busy')", 5)
+        c.js("window.hold = true")
+        c.js("(() => { const i = %s.querySelector('input'); i.checked = true; i.dispatchEvent(new Event('change')); })()" % (ev_row % "human"))
+        c.js(save)
+        check(c.wait("window.held === 3", 8), "browser: Person switched on, its Save on its way")
         c.js("%s.querySelectorAll('button.evfield')[0].click()" % (ev_row % "motion"))
         check(c.wait("!!document.querySelector('table.wk.ev')", 5), "browser: Motion's schedule, its week")
+        c.js("window.hold = false")
+        c.wait("!document.querySelector('button.primary.busy')", 5)
+        check(c.js("!!document.querySelector('table.wk.ev')") is True, "browser: the Save done, the schedule still open")
+        c.js("VG.api = VG.apiHeld")
         c.js(click % (".pane button", "b.textContent === 'Night 22\u201306'"))
         c.js(click % (".pane button", "b.textContent === 'OK'"))
         check(c.wait("/22:00\u201306:00/.test(%s.textContent)" % (ev_row % "motion"), 5), "browser: Motion at night, in its row")
