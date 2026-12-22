@@ -42,10 +42,11 @@ stream buffer). Every layout's part is `mmz_base_mb`. One main stream is
 counted beside the grid. These figures are **estimated**: no NVR row here
 has been measured for this table.
 
-hi3520dv200 counts one IP decoder at 1080p and the others at their
-sub-streams' size (`HAL_SUB_W` x `HAL_SUB_H`), from its memory plan as
-measured on the Xiongmai DVR, with eight decoders at most. A board with
-analog inputs keeps the DVR table, where nothing is traded.
+hi3520dv200 counts its memory plan's IP decoders at 1080p, as measured on
+the Xiongmai DVR, up to four cameras; an NVR of five to eight counts one
+at 1080p and the others at their sub-streams' size (`HAL_SUB_W` x
+`HAL_SUB_H`), eight decoders at most. A board with analog inputs keeps
+the DVR table, where nothing is traded.
 
 ## A keyframe decoded on the side (every SoC here)
 
@@ -404,7 +405,8 @@ md); nothing of it has run, in emulation or on a board.
 the output's modes, `auto`, margins and picture presets as on
 hi3536dv100, and the pointer on hifb's cursor layer (`/dev/fb3`). H.264
 only (no H.265 decoder on this SoC), up to 1920x2048, eight cameras
-(their sub-streams in the grid, three at 1080p at most).
+(three at 1080p at most; from five on their sub-streams in the grid,
+so those cameras need one).
 HDMI sound with its volume, the zero channel with the video under the UI.
 
 **DVR:** the analog cameras of a board's Nextchip decoder chip (`protocol:
@@ -522,9 +524,9 @@ The rows on a 128 MB board (media / Linux MB): 4x720P 84/44, 4x960H
 63/65, 4xD1 57/71, 4x720N 57/71, 2x1080N 59/69, 2x720P + 2 IP 1080P
 86/42, 4x960H + 1 IP 79/49, 2x960H + 2 IP 75/53, 4x720N or 4xD1 + 1 IP
 73/55, 2x720N or 2xD1 + 2 IP 72/56, 2x1080N + 1 IP 75/53, 2 IP 56/72; an
-NVR: 1 camera 41/87, 4 cameras 51/77, 8 cameras 64/64, one main stream
-and the others' sub-streams (each camera at 1080p before: 4 cameras
-86/42; the estimate before that: 4x720P 64,
+NVR: 1 camera 41/87, 4 cameras 86/42, every camera at 1080p, and 8
+cameras 64/64, one main stream and the others' sub-streams, an estimate:
+five ran (the estimate before: 4x720P 64,
 4x960H, 4xD1 and 4x720N 48, an NVR's four 80). Not offered: 4x1080N
 (91) and 2x1080P (92) leave Linux less than its 42, as does 4x720P with
 an IP camera (100). Not run: analog inputs 1080 lines high, costed with

@@ -19,10 +19,13 @@
 #define HI_DVR_ENC_MAX_W  1920      /* H264E_MAX_WIDTH */
 #define HI_DVR_MAX_CH     8         /* channels at once: the display's tiles, the HAL's tables */
 /* Network cameras decoded at once: the eight tiles, as the stock firmware
- * of an 8-channel Hi3520D NVR offers. The grid decodes their sub-streams
- * (some 3 MiB of the MMZ each, hi_dvr_mode_bytes), full screen one main
- * stream; the decoder itself opens no more than three at 1080p. */
+ * of an 8-channel Hi3520D NVR offers. Up to HI_DVR_IP_MAIN they are costed
+ * at their main streams, as before (cameras without a sub-stream, a
+ * playback of several); past that the grid's sub-streams, some 3 MiB of
+ * the MMZ each, and one main stream (hi_dvr_mode_bytes). The decoder
+ * itself opens no more than three at 1080p. */
 #define HI_DVR_IP_MAX     8
+#define HI_DVR_IP_MAIN    4         /* of them costed at their main streams */
 #define HI_DVR_DEC_1080P  3         /* of them at 1080p (hi_dvr_budget) */
 #define HI_DVR_SD_KHZ     37125     /* below this per input: a CVBS input, VI_PORTMODE_D1 */
 
@@ -133,13 +136,15 @@ unsigned hi_dvr_mmz_load_kb(void);
  * VPSS group's noise reduction and (`sub`) its sub-stream's encoder, the
  * snapshot channel, and per IP camera of `ip_w` x `ip_h` its decoder. */
 uint64_t hi_dvr_mmz_bytes(const hi_dvr_vi_t *vi, int sub, int ip, unsigned ip_w, unsigned ip_h);
+/* What `ip` cameras and the inputs `vi` (NULL: none) allocate, bytes.
+ * With analog inputs, or up to HI_DVR_IP_MAIN cameras, every camera at
+ * its main stream's main_w x main_h (hi_dvr_mmz_bytes); an NVR of more:
+ * one camera's main stream and the others' sub-streams at HAL_SUB_W x
+ * HAL_SUB_H, as the Mode's decoder budget counts them. */
+uint64_t hi_dvr_mode_bytes(const hi_dvr_vi_t *vi, int ip, unsigned main_w, unsigned main_h);
 /* The MMZ mode `m` needs, KiB: the modules' (hi_dvr_mmz_load_kb), what
  * vigild allocates with every sub-stream running, the margin. The
  * budget's mmz_kb. */
-/* What `ip` cameras and the inputs `vi` (NULL: none) allocate, bytes:
- * one camera's main stream at main_w x main_h, the others' sub-streams
- * at HAL_SUB_W x HAL_SUB_H, as the Mode's decoder budget counts them. */
-uint64_t hi_dvr_mode_bytes(const hi_dvr_vi_t *vi, int ip, unsigned main_w, unsigned main_h);
 uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m);
 
 /* The encoders' stream buffers (u32BufSize) for a picture of w x h. */

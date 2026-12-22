@@ -196,17 +196,18 @@ static int class_vi(hal_fmt_t f, int n, hi_dvr_vi_t *vi)
 
 uint64_t hi_dvr_mode_bytes(const hi_dvr_vi_t *vi, int ip, unsigned main_w, unsigned main_h)
 {
-    /* The grid shows sub-streams and full screen one main stream (chmode's
-     * ip_px), and VDEC sizes each decoder's pictures from its stream's SPS
-     * (VBSource=1): costing every camera at its main stream's size, as
-     * before, gave eight 1080p cameras 148 MiB where they take some 64.
-     * A decoder's share is linear in the count (the pools do not depend
-     * on it): the difference of two and one. */
-    uint64_t b = hi_dvr_mmz_bytes(vi, 1, ip > 0 ? 1 : 0, main_w, main_h);
-    if (ip > 1)
-        b += (uint64_t)(ip - 1) *
-             (hi_dvr_mmz_bytes(NULL, 0, 2, HAL_SUB_W, HAL_SUB_H) - hi_dvr_mmz_bytes(NULL, 0, 1, HAL_SUB_W, HAL_SUB_H));
-    return b;
+    /* Up to HI_DVR_IP_MAIN, and beside analog inputs, every camera at its
+     * main stream's size: cameras without a sub-stream show their main
+     * stream in the tile, and a playback of several decodes main streams
+     * (the split measured with three 1080p cameras and a 720p one). An
+     * NVR of more: the grid shows sub-streams and full screen one main
+     * stream (chmode's ip_px), and VDEC sizes each decoder's pictures from
+     * its stream's SPS (VBSource=1), so eight 1080p cameras take some
+     * 64 MiB, not 148. A decoder's share is linear in the count (the
+     * pools do not depend on it): the difference of two and one. */
+    if (vi || ip <= HI_DVR_IP_MAIN) return hi_dvr_mmz_bytes(vi, 1, ip > 0 ? ip : 0, main_w, main_h);
+    uint64_t sub = hi_dvr_mmz_bytes(NULL, 0, 2, HAL_SUB_W, HAL_SUB_H) - hi_dvr_mmz_bytes(NULL, 0, 1, HAL_SUB_W, HAL_SUB_H);
+    return hi_dvr_mmz_bytes(NULL, 1, 1, main_w, main_h) + (uint64_t)(ip - 1) * sub;
 }
 
 uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
@@ -232,8 +233,11 @@ uint64_t hi_dvr_mode_mmz_kb(const hal_run_mode_t *m)
  * encoding: OpenIPC/vigil#29):
  *  - the encoder: four 1080N inputs at 25 fps with their quarter
  *    sub-streams, what Xiongmai's firmware sells on this SoC;
- *  - IP cameras up to 1920 wide (the decoder's limit), four at most, as
- *    the NVR ran, three of them 1080P; costed as 1080P at 25 fps;
+ *  - IP cameras up to 1920 wide (the decoder's limit), three of them
+ *    1080P at once; up to HI_DVR_IP_MAIN (as the NVR ran) and beside
+ *    analog inputs costed at their main streams, 1080P at 25 fps, an NVR
+ *    of more (up to HI_DVR_IP_MAX) at one main stream and the others'
+ *    sub-streams (hi_dvr_mode_bytes): an estimate, five ran;
  *  - analog inputs and IP cameras together: the inputs' VPSS groups are
  *    numbered apart from the decoders' (HI_DVR_VPSS_ANALOG);
  *  - media memory: what the row allocates, worked out from its parts as
@@ -250,8 +254,8 @@ void hi_dvr_budget(hal_mode_budget_t *b, const afe_dev_t *devs, int n)
     /* Three 1080p decoders at once: a fourth's VDEC_CreateChn fails
      * ("valg alloc mmz buffer failed", its stream buffer) with 18 MB of
      * the MMZ free, where a fourth at 720p opens (the Xiongmai DVR, four
-     * RTSP cameras). An NVR's channels are not classed: four of them run
-     * where one is smaller. */
+     * RTSP cameras). An NVR's channels are not classed: four at their
+     * main streams run where one is smaller, more on their sub-streams. */
     b->dec_px_s = (uint64_t)HI_DVR_DEC_1080P * 1920 * 1080 * 25;
     b->mem_mb = 128;
     b->mmz_kb = hi_dvr_mode_mmz_kb;
