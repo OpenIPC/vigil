@@ -78,7 +78,7 @@
 #include "hi_zero.h"
 #include "hi_mmz.h"
 
-#define MAX_CH          HI_DVR_MAX_CH       /* tiles: four decoded cameras beside the analog inputs */
+#define MAX_CH          HI_DVR_MAX_CH       /* tiles: the decoded cameras and the analog inputs */
 #define DEC_MAX_W       1920                /* VEDU_H264D_MAX_WIDTH/HEIGHT */
 #define DEC_MAX_H       2048
 #define SEND_TIMEOUT_MS 20
@@ -999,9 +999,10 @@ static void vo_unmap(vo_map_t *m)
 /* A picture decoded on the side (hal_decoder.h): VDEC channel MAX_CH,
  * past the tiles', created for the keyframe, bound to nothing, its picture
  * taken with HI_MPI_VDEC_GetImage_TimeOut, copied and the channel
- * destroyed before this returns. Its pictures come from the common pools
- * the mode sized for HI_DVR_IP_MAX network decoders: only while fewer are
- * open, so a live tile never waits for a block it was counted. This SDK's
+ * destroyed before this returns. Its pictures come from the MMZ as a
+ * tile's decoder's do (VDEC's own, no common pool): only while fewer than
+ * HI_DVR_IP_MAX decoders are open, and where the mode left no room for
+ * them VDEC_CreateChn refuses it and this returns its error. This SDK's
  * VDEC_STREAM_S has no end-of-stream flag; in frame mode the picture comes
  * out without the next one. Not run on a board yet. */
 #define STILL_CHN MAX_CH
@@ -1554,7 +1555,7 @@ void hal_display_set_ui_depth(int bits) { (void)bits; }
  * margin the memory plan keeps (hi_dvr_mmz_load_kb, HI_DVR_MMZ_MARGIN_KB);
  * a decoder as the plan costs one, measured on the Xiongmai board
  * (hi_dvr_mmz_bytes: its pictures, VPSS group and stream buffer), as
- * bytes a pixel at 1080p; four decoders at most (HI_DVR_IP_MAX). */
+ * bytes a pixel at 1080p; HI_DVR_IP_MAX decoders at most. */
 static hal_mem_budget_t g_mem;
 static pthread_once_t   g_mem_once = PTHREAD_ONCE_INIT;
 
