@@ -178,9 +178,23 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         }
     }
     if (p->sps->width > d->w || p->sps->height > d->h) {
-        /* larger than the slots: the core opens the decoder again for
-         * the new size (its stream info changes with the SPS) */
+        /* Coded larger than the slots. The core sizes them from the
+         * stream info, which is the picture after the conformance window:
+         * a 640x360 stream coded as 640x368 (majestic's sub-stream) keeps
+         * that size, so waiting for the core to open the decoder again
+         * refused every picture and left the tile black. The DPB is made
+         * again for the coded size, and decoding starts again at the next
+         * IRAP picture. */
+        unsigned w = p->sps->width > d->w ? p->sps->width : d->w;
+        unsigned h = p->sps->height > d->h ? p->sps->height : d->h;
+        unsigned n = d->n_slots;
         h265_done(&d->ctx, 0);
+        h265_reset(&d->ctx);
+        d->mem.put(&d->dpb);
+        d->w = w;
+        d->h = h;
+        if (dpb_make(d, n)) return -2;
+        d->ctx.dpb.n_slots = d->n_slots;
         return -1;
     }
     for (unsigned i = 0; i < d->n_slots; ++i) d->slot_poc[i] = d->ctx.dpb.slot[i].poc;
