@@ -71,4 +71,8 @@ unsigned netip_audio_rate(uint8_t code);
 /* ... and back; 0 if the table has not `rate`. */
 uint8_t netip_audio_rate_code(unsigned rate);
 
+/* hal_audio_pick's answer checked (audio_out.c): a rate of 8000..192000
+ * and 1 or 2 channels, else 48 kHz stereo, the core's default. */
+void audio_out_pick_check(unsigned *rate, unsigned *channels);
+
 #endif /* AUDIO_FMT_H */

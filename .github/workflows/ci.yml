@@ -20,7 +20,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake libyaml-dev libmbedtls-dev libvo-aacenc-dev ffmpeg socat python3-cryptography python3-gi gdb \
+          sudo apt-get install -y cmake libyaml-dev libmbedtls-dev libvo-aacenc-dev libasound2-dev ffmpeg socat python3-cryptography python3-gi gdb \
             gir1.2-gst-rtsp-server-1.0 \
             gstreamer1.0-plugins-ugly gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
       - name: Build
@@ -92,7 +92,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev libva-dev libdrm-dev \
+          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev libva-dev libdrm-dev libasound2-dev \
             libavcodec-dev libavutil-dev
       - name: Build
         run: cmake -S . -B build -DVIGIL_PLATFORM=intel -DBUILD_TESTING=OFF && cmake --build build -j
@@ -127,7 +127,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake meson ninja-build pkg-config libdrm-dev libyaml-dev libmbedtls-dev
+          sudo apt-get install -y cmake meson ninja-build pkg-config libdrm-dev libyaml-dev libmbedtls-dev libasound2-dev
           sudo WORK=/tmp/vigil-deps scripts/rockchip/build-deps.sh
       - name: Build
         run: cmake -S . -B build -DVIGIL_PLATFORM=rockchip -DBUILD_TESTING=OFF && cmake --build build -j

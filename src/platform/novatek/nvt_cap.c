@@ -195,6 +195,12 @@ static void probe(void)
 
 static void probe_once(void) { pthread_once(&g.once, probe); }
 
+int nvt_cap_audio_out(void)
+{
+    probe_once();
+    return g.board ? afe_host_audio_out() : 0;
+}
+
 /* The board's pad for the plan's port k; -1 none. */
 static int xcap_of(const afe_plan_t *p, int k)
 {

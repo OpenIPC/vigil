@@ -400,6 +400,13 @@ int afe_detect(afe_dev_t *d, int in, afe_status_t *st);
  * selected: cheap enough to poll every second. */
 int afe_video_loss(afe_dev_t *d, uint32_t *mask);
 
+/* The chip's audio set up for the board's sound: its record side the
+ * I2S/TDM master at 8 kHz, 16-bit (the SoC's port a slave to it), its
+ * playback input (the SoC's PCM) on its audio DAC, the line out. `idx`
+ * of `n` chips sharing the audio bus (the cascade's stage). The vendor
+ * driver's sequence where vigil has one; AFE_EUNSUP elsewhere. */
+int afe_audio_out(afe_dev_t *d, int idx, int n);
+
 /* The common DVR set-up in one call: every chip initialised, every input
  * of every chip set to `fmt`, and each chip's port p carrying its inputs
  * p*mux .. p*mux+mux-1 (half: X-format pictures). Stops at the first

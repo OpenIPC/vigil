@@ -21,6 +21,10 @@
  * the board table): analog_inputs 0 where the board is not in the table
  * or no chip answers (an NVR). */
 void nvt_cap_budget(hal_mode_budget_t *b);
+/* The board's analog decoders' audio set up for its line out (the
+ * playback the SoC's TDM port sends them, on their DAC): the chips set,
+ * 0 where the board has none vigil knows (nvt_audio.c). */
+int nvt_cap_audio_out(void);
 
 /* The pools the analog inputs of mode `m` need (HD_COMMON_MEM_POOL_TYPE
  * and KiB each), beyond the decoders' and the display's: how many (0

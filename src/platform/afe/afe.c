@@ -717,6 +717,12 @@ int afe_video_loss(afe_dev_t *d, uint32_t *mask)
     return d->drv->video_loss(d, mask);
 }
 
+int afe_audio_out(afe_dev_t *d, int idx, int n)
+{
+    if (!d || !d->drv || idx < 0 || n < 1 || idx >= n) return AFE_EINVAL;
+    return d->drv->audio_out ? d->drv->audio_out(d, idx, n) : AFE_EUNSUP;
+}
+
 int afe_reg_read(afe_dev_t *d, uint8_t bank, uint8_t reg, uint8_t *val)
 {
     return d && val ? nvp_rd(d, bank, reg, val) : AFE_EINVAL;

@@ -23,7 +23,8 @@ cmake -B build && cmake --build build -j
 ```
 
 Building needs CMake, libyaml (`libyaml-dev`) and mbedTLS's libmbedcrypto
-(`libmbedtls-dev`, 2.28 or 3.x). The end-to-end tests need Python 3 and
+(`libmbedtls-dev`, 2.28 or 3.x); libasound (`libasound2-dev`) is optional
+([Sound](#sound)). The end-to-end tests need Python 3 and
 ffmpeg (and `python3-cryptography` to open the sealed passwords they check;
 without it those checks are skipped). The RTSP tests also need
 the GStreamer RTSP server. On Debian/Ubuntu:
@@ -63,6 +64,22 @@ and the HTTP API that reads and changes them while `vigild` runs (on port
 Recordings are named `CAM<n>_<YYYYmmdd>_<HHMMSS>.h264` or `.h265`. They
 are raw elementary streams that ffmpeg and VLC play directly, and that
 `ffmpeg -i … -c copy out.mp4` puts into a container.
+
+## Sound
+
+Built with libasound (`libasound2-dev`; `-DVIGIL_ALSA=OFF` leaves it out,
+and without it the build is as before), the generic platform plays the
+camera heard (`vigild -a CH`, the API) through ALSA, the same code as
+`rockchip` and `intel` (`src/platform/alsa/`), but only where
+`$VIGIL_ALSA_DEVICE` names a device (`default`, `plughw:0,0`, …): it has
+no screen whose card it could pick, and a host's sound card stays out of
+every other run (the tests', a server's). Volume and mute are
+`display.hdmi_volume` and `hdmi_mute`, a gain on the PCM.
+
+`tests/alsa_test.py` (`alsa_e2e`, in a build with ALSA) plays a camera's
+1 kHz tone into alsa-lib's `file` plugin over the `null` device and checks
+the tone, its length, volume 50 at a quarter of the amplitude, mute, and
+that vigild stops in time.
 
 ## NETIP emulator
 

@@ -1241,6 +1241,20 @@ are in the drivers but not driven here.
   `afe_coax_rate`. The camera menu and
   PTZ commands are not ported.
 
+### Audio (the line out)
+
+`afe_audio_out` sets a chip's audio up for the board's sound: its record
+side the I2S/TDM master at 8 kHz, 16-bit, 16 channels (the SoC's port a
+slave to it), its playback input on its DAC (bank 1 0x23 = 0x10), as the
+driver's start-up does: `nvp6168_audio_init(1, 0, 16, 0, 0)` then
+`nvp6158_audio_re_initialize` for the NVP6168 (which ends with 0x06 =
+0x1B, one chip's stage, on every chip of a cascade too),
+`nvp6158_audio_init(1, 0, 16, 0, 0)` for the NVP6158 (nvp6158_audio.c).
+`afe_host_audio_out` runs it on every chip and again after each bring-up.
+On the AHB8008R-LME-NVT both NVP6168Cs read back what was written and the
+SoC's TDM port played on (its DMA advanced period by period); nothing was
+plugged into the line out to listen. The NVP6158's has not run.
+
 ### Verified
 
 The NVP6168C has run on an AHB8008R-LME-NVT (NT98321, two of them): an
