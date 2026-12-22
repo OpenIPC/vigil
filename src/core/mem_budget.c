@@ -37,7 +37,7 @@ void mem_budget_for(unsigned long long mem, mem_budget_t *b)
     b->pre_gops = share(mem, 8, 4 * MIB, PRE_GOPS_MOST);
     b->queue = share(mem, 8, 4 * MIB, QUEUE_MOST);
     b->queue_start = share(mem, 8, 4 * MIB, QUEUE_START_MOST);
-    b->netip_rings = share(mem, 32, 5 * MIB / 4, RINGS_MOST);    /* a main stream's and a sub-stream's */
+    b->netip_rings = share(mem, 32, 5 * MIB / 4, RINGS_MOST);    /* a 4 MP keyframe and more */
     b->netip_ai = share(mem, 16, 4 * MIB, AI_MOST);
 }
 

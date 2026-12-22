@@ -792,8 +792,10 @@ its high bits, the frame rate, width/8, height/8, XM's packed local time,
 the length), `00 00 01 FD` and the length for the others; the payload is
 the camera's access unit as vigil records it (Annex-B, a keyframe with
 its parameter sets), never re-encoded. A stream starts at a keyframe.
-Each stream has its own queue (1 MiB for a main stream, 256 KiB for a
-sub-stream; 16 streams and 6 MiB at most, claims beyond get `Ret 103`): a
+Up to 16 streams at once, claims beyond get `Ret 103`. What waits for a
+client is queued, at most 1 MiB of a main stream and 256 KiB of a
+sub-stream, all together within a share of the board's RAM (1/32, 1.25 to
+6 MiB; while over half of that is taken, each stream its part of it): a
 client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
 

@@ -333,6 +333,27 @@ def run(vigild, h264, h265, tmp, procs):
     check(r.get("Ret") == 100, "and the login after it")
     x.close()
 
+    # XMEye's split of nine: a main stream each, all at once, and not one
+    # refused (a refusal makes the app log out and start all over). A login
+    # for each two of them, one of each camera there is here.
+    nine, logins = [], []
+    for i in range(9):
+        if i % 2 == 0:
+            x = Conn(port)
+            x.login("viewer", "secret")
+            logins.append(x)
+        b = Conn(port)
+        b.session = x.session
+        rid, r = b.reply(1413, monitor_req(x.session, "Claim", i % 2, "Main"))
+        x.reply(1410, monitor_req(x.session, "Start", i % 2, "Main"))
+        nine.append((b, r.get("Ret")))
+    check([ret for _, ret in nine] == [100] * 9, "nine main streams at once: every claim taken (%s)" %
+          [ret for _, ret in nine])
+    got = [len(b.frames(5)) if ret == 100 else 0 for b, ret in nine]
+    check(got == [5] * 9, "and every one plays (%s)" % got)
+    for b in [b for b, _ in nine] + logins:
+        b.close()
+
     # ---- live on a second connection (CMS, XMEye)
     a = Conn(port)
     a.login("viewer", "secret")
