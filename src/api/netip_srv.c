@@ -115,6 +115,9 @@
 #define CHUNK        8192               /* media bytes per message, as XM devices send */
 #define REQ_MAX      (32u << 10)        /* a request's body; XM's are 16 KiB at most */
 #define ALIVE_SECS   20                 /* the keepalive interval clients are given */
+/* The session a client puts in a request to ask whether the device
+ * encrypts: 99999, no login's (session_id). */
+#define SESSION_ENC  0x0001869Fu
 #define LOGIN_SECS   15                 /* to log in or claim after connecting */
 #define SEND_SECS    5                  /* a client that takes no data this long is gone */
 #define BURST        (512u << 10)       /* media sent between looks at the requests */
@@ -355,8 +358,9 @@ static int send_all(int fd, const void *buf, size_t len)
 
 static void hex_session(uint32_t s, char out[12]) { snprintf(out, 12, "0x%08X", s); }
 
-/* A JSON reply (+ "\n\0") to request `req`; deletes `doc`. */
-static int reply(conn_t *c, const netip_hdr_t *req, cJSON *doc)
+/* A JSON reply (+ "\n\0") to request `req`, `sess` in its header; deletes
+ * `doc`. */
+static int reply_as(conn_t *c, const netip_hdr_t *req, cJSON *doc, uint32_t sess)
 {
     char *text = doc ? cJSON_PrintUnformatted(doc) : NULL;
     cJSON_Delete(doc);
@@ -365,9 +369,6 @@ static int reply(conn_t *c, const netip_hdr_t *req, cJSON *doc)
     uint8_t *buf = malloc(NETIP_HDR_LEN + tl + 2);
     int rc = -1;
     if (buf) {
-        pthread_mutex_lock(&g_lock);
-        uint32_t sess = c->session ? c->session : c->owner;
-        pthread_mutex_unlock(&g_lock);
         netip_hdr_t h = { .version = 1, .session = sess, .seq = req->seq,
                           .msgid = (uint16_t)(req->msgid + 1), .len = (uint32_t)(tl + 2) };
         netip_hdr_put(buf, &h);
@@ -379,6 +380,14 @@ static int reply(conn_t *c, const netip_hdr_t *req, cJSON *doc)
     }
     free(text);
     return rc;
+}
+
+static int reply(conn_t *c, const netip_hdr_t *req, cJSON *doc)
+{
+    pthread_mutex_lock(&g_lock);
+    uint32_t sess = c->session ? c->session : c->owner;
+    pthread_mutex_unlock(&g_lock);
+    return reply_as(c, req, doc, sess);
 }
 
 /* {"Name": name, "Ret": ret, "SessionID": ...}, for adding to. */
@@ -736,7 +745,7 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             reply_ret(c, h, "", 101);
             return -1;
         }
-        clash = !s;
+        clash = !s || s == SESSION_ENC;
         for (int i = 0; i < CONN_MAX; ++i) clash |= g_conn[i].used && g_conn[i].session == s;
     }
     c->session = s;
@@ -4199,6 +4208,44 @@ static int is_write(int msgid)
     return 0;
 }
 
+/* An offer to encrypt, a request whose session is SESSION_ENC: XMEye
+ * claims a stream so before anything else. vigil does not encrypt, which
+ * is said with 103 and the number given back, as XM's devices without it
+ * do, and the connection stays: the client logs in on it next, in the
+ * clear, and has often sent the login already. The header's number
+ * counts, the JSON's where the header has none. Media are refused so on a
+ * logged-in connection too; what else comes there is served, a login and
+ * a Stop always. */
+static int enc_offer(const netip_hdr_t *h, const cJSON *req, const char *name, int known)
+{
+    uint32_t s = h->session;
+    const char *js = jstr(req, "SessionID");
+    if (!s && js) netip_session_parse(js, &s);
+    if (s != SESSION_ENC || h->msgid == NETIP_LOGIN) return 0;
+    if (!known) return 1;
+    switch (h->msgid) {
+    case NETIP_MONITOR_CLAIM: case 1424: case 1434: case 2062:
+        return 1;
+    case NETIP_MONITOR: case 1420: case 1430: {
+        const char *action = name ? jstr(cJSON_GetObjectItemCaseSensitive(req, name), "Action") : NULL;
+        return action && !strcasecmp(action, "Start");
+    }
+    }
+    return 0;
+}
+
+static int enc_refuse(conn_t *c, const netip_hdr_t *h, const char *name)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return -1;
+    char s[12];
+    hex_session(SESSION_ENC, s);
+    cJSON_AddStringToObject(o, "Name", name ? name : "");
+    cJSON_AddNumberToObject(o, "Ret", 103);
+    cJSON_AddStringToObject(o, "SessionID", s);
+    return reply_as(c, h, o, SESSION_ENC);
+}
+
 /* One request. -1 ends the connection. */
 static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t len)
 {
@@ -4216,7 +4263,9 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     int logged = c->session != 0, media = c->owner != 0;
     pthread_mutex_unlock(&g_lock);
 
-    if (h->msgid == NETIP_LOGIN) {
+    if (enc_offer(h, req, name, logged || media)) {
+        rc = enc_refuse(c, h, name);
+    } else if (h->msgid == NETIP_LOGIN) {
         rc = logged ? reply_ret(c, h, "", 104) : do_login(c, h, req);
     } else if (h->msgid == NETIP_MONITOR_CLAIM || h->msgid == NETIP_MONITOR) {
         rc = do_monitor(c, h, req);

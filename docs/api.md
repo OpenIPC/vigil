@@ -775,7 +775,11 @@ of request it does not serve is logged once (`netip server: ...`).
   connection. A start may come before its claim. A `Stop` closes the
   media connection; so does the session's logout or loss. Session ids are
   random (31 bits), and a claim is taken only from the address that
-  logged in; any other gets `Ret 105` and the connection ends.
+  logged in; any other gets `Ret 105` and the connection ends. The one
+  exception is `0x0001869F` (99999), which XMEye claims with first of all:
+  it asks whether the device encrypts. vigil does not: `Ret 103`, the
+  number given back, and the connection stays for the login that follows
+  on it.
 - *python-dvr, vigil's own NETIP source*: claim and start on the logged-in
   connection, the media on it right after the start, which gets no answer
   (a reply among the media would be read as a frame).
