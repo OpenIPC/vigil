@@ -43,7 +43,7 @@ int lost_src_sample(int cam1, int stream, uint64_t at_us, uint64_t within_us, co
     rc = lost_pic_sample(pic.y, pic.ys, pic.u, pic.v, pic.cs, pic.w, pic.h, box, out);
     *pic_w = pic.w;
     *pic_h = pic.h;
-    free(pic.y);
+    snapshot_key_pic_done(&pic);
     if (rc < 0) {
         snprintf(err, cap, "the box is outside a %ux%u picture", *pic_w, *pic_h);
         return -1;

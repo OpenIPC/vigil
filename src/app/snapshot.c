@@ -505,7 +505,12 @@ static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg
     pthread_mutex_unlock(&k->lock);
 }
 
-static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;     /* one decoder on the side at a time */
+/* One decoder on the side at a time, and one picture of a camera's full
+ * size in memory: held from before it is decoded until its pixels are
+ * freed. A 4K one is 12 MiB and, encoded here, 15 with its JPEG: a board
+ * with 80 MiB for everything had room for one, not for a camera's and a
+ * recording's together. */
+static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
                    unsigned *ow, unsigned *oh, char *err, size_t cap)
@@ -581,12 +586,19 @@ int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t
     pthread_mutex_lock(&g_main_lock);
     int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, pic, why, sizeof why);
     channels_decoder_freed();
-    pthread_mutex_unlock(&g_main_lock);
     if (drc < 0) {
+        pthread_mutex_unlock(&g_main_lock);
         snprintf(err, cap, "%s", why);
         return -1;
     }
-    return 0;
+    return 0;                           /* locked until snapshot_key_pic_done */
+}
+
+void snapshot_key_pic_done(hal_pic_t *pic)
+{
+    free(pic->y);
+    pic->y = NULL;
+    pthread_mutex_unlock(&g_main_lock);
 }
 
 int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
@@ -619,13 +631,16 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
         size_t co = (size_t)(y0 / 2) * pic.cs + x0 / 2;
         plane_down(pic.u + co, pw / 2, ph / 2, pic.cs, u, w / 2, h / 2, w / 2, g_lut_c);
         plane_down(pic.v + co, pw / 2, ph / 2, pic.cs, v, w / 2, h / 2, w / 2, g_lut_c);
+    }
+    snapshot_key_pic_done(&pic);
+    if (buf) {
+        unsigned char *y = buf, *u = buf + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
         /* ours, not the platform's encoder: a tile is a few KiB, and the
          * platform's is set up for one size at a time (the Console's) */
         jpeg_planes_t pl = { y, u, v, w, h, w, w / 2 };
         n = jpeg_encode(&pl, 0, 0, w, h, quality, &out);
     }
     free(buf);
-    free(pic.y);
     if (n < 0) {
         free(out.p);
         snprintf(err, cap, "out of memory");
