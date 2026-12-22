@@ -61,7 +61,7 @@ live view                  tiles over the whole screen, clock in a corner
       |                    four tracks
       +-> AI               settings screen: Event search (by camera, kind,
       |                    time, area), Day summary, Licence plates,
-      |                    Heatmap, Activity, Face search
+      |                    Heatmap, Activity, Face search, Lost things
       +-> ALARM            settings screen: Live alarms, Camera events,
       |                    Recorder events, System alarms, Actions
       +-> CAMERA           Channels: cameras found on the network (Search, Add,
@@ -1631,6 +1631,31 @@ the same picture) and its camera and time; a click plays from before it,
 yet).
 
 ![AI, Face search: the faces like the one picked](../tests/ui/ai_faces.png)
+
+**Lost things.** When did a thing go ([recording.md](recording.md#lost-things)):
+a camera (its square, on rows of their own: up to 36), and the
+recording's picture of a
+moment to find the thing in, as large as the page has room for, decoded
+on the side (no player: one still, the newest asked for). Under it the day: green where it was recorded, the
+day's events over it in their kind's colour, the hours labelled; a click
+or a drag there (Left and Right with the focus on it: a minute) goes to
+that moment; under it the day (**<** and **>**) and the time, **-10m** ..
+**+10m** a step from it. A box dragged round
+the thing on the picture, then in the column beside it what to search,
+**After**, **Before** or **Around** the moment and how long, **1 hour** to
+**30 days** (6 hours first; the stretch underlined on the day), and
+**Search** (off until a box is drawn; **Stop** while it
+runs). The search runs in vigild (one at a time; it goes on when the page
+is left, and the page shows it again): how far it is, then its changes,
+surest
+first, each **Gone**, **Back** or **Day/night** with its time (said when
+it fell in a gap of the recording, or at night), the recording's picture
+before and after round the box, **Play** (PLAYBACK from 3 s before) and
+**Show** (the moment on this page). The changes are marked on the day in
+orange.
+
+![AI, Lost things: the moment found, the box drawn](../tests/ui/ai_lost.png)
+![AI, Lost things: the change found, before and after](../tests/ui/ai_lost_found.png)
 
 **Licence plates.** The plates the cameras read
 ([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;

@@ -29,6 +29,7 @@
 #include <stddef.h>
 
 #include "hal_detect.h"
+#include "hal_display.h"
 
 #define SNAPSHOT_ONVIF_RETRY 600
 
@@ -68,6 +69,12 @@ int snapshot_take_sized(int ch, snapshot_src_t src, const snapshot_size_t *sz, u
 int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size_t ncap, char *used, size_t ucap,
                   int *status, char *err, size_t cap);
 
+/* Keyframe `key` (as snapshot_key_crop's) decoded on the side, whole: 0
+ * with *pic (4:2:0, video range; one malloc'd block at pic->y, the
+ * caller's to free), or -1 with `err`. Any thread; blocks while it
+ * decodes. */
+int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
+                     size_t cap);
 /* Keyframe `key` (Annex-B, its parameter sets in front: a recording's,
  * rec_q_keyframe) decoded on the side (hal_dec_still, one at a time with
  * the main stream's snapshots), the part (cx, cy, cw, ch: fractions of

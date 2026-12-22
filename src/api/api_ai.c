@@ -20,6 +20,9 @@
  *   GET /api/v1/ai/summary             a camera's day as tiles (day_sum.h):
  *                                      a tile per person, vehicle, face,
  *                                      plate, loitering, repeats folded
+ *   GET /api/v1/ai/frame               a recording's whole picture at a
+ *                                      size (Lost things: the moment to
+ *                                      draw on)
  *   GET /api/v1/ai/thumb               a recording's picture around a
  *                                      detection (rec_thumb.h), cached
  *   POST /api/v1/ai/faces/search       faces found again by likeness
@@ -531,6 +534,14 @@ static struct {
 
 static int (*g_thumb)(int, time_t, const uint8_t *, unsigned char **, size_t *, char *, size_t);
 static int (*g_jpeg_dec)(const uint8_t *, size_t, int, int, uint32_t **, int *, int *);
+static int (*g_frame)(int, time_t, int, unsigned, unsigned, unsigned char **, size_t *, unsigned *, unsigned *, char *,
+                      size_t);
+
+void api_set_frame(int (*fn)(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                             size_t *len, unsigned *w, unsigned *h, char *err, size_t cap))
+{
+    g_frame = fn;
+}
 
 void api_set_jpeg_dec(int (*fn)(const uint8_t *jpg, size_t len, int max_w, int max_h, uint32_t **px, int *w, int *h))
 {
@@ -656,6 +667,36 @@ static int h_thumb(struct mg_connection *conn)
     mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
     mg_response_header_add(conn, "Content-Length", cl, -1);
     /* a recorded moment's picture does not change */
+    mg_response_header_add(conn, "Cache-Control", "private, max-age=86400", -1);
+    mg_response_header_send(conn);
+    if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, j, len);
+    free(j);
+    return 200;
+}
+
+/* A recording's whole picture: the first keyframe of the camera's
+ * sub-stream (else its main stream) within 10 s of `time`, at most w x h
+ * (never larger than it is). */
+static int h_frame(struct mg_connection *conn)
+{
+    long cam, w, hh;
+    time_t t;
+    if (qint(conn, "camera", 0, 1, AI_CAMS, &cam) < 0 || !cam) return send_error(conn, 400, "camera: 1..36", NULL);
+    if (qtime(conn, "time", &t) < 0) return send_error(conn, 400, "time: a Unix time", NULL);
+    if (qint(conn, "w", 960, 64, 1920, &w) < 0 || qint(conn, "h", 540, 36, 1080, &hh) < 0)
+        return send_error(conn, 400, "w: 64..1920, h: 36..1080", NULL);
+    if (!g_frame) return send_error(conn, 503, "no pictures of recordings in this build", NULL);
+    unsigned char *j = NULL;
+    size_t len = 0;
+    unsigned ow = 0, oh = 0;
+    char err[160];
+    if (g_frame((int)cam, t, 10, (unsigned)w, (unsigned)hh, &j, &len, &ow, &oh, err, sizeof err) < 0)
+        return send_error(conn, 404, err, NULL);
+    char cl[24];
+    snprintf(cl, sizeof cl, "%zu", len);
+    mg_response_header_start(conn, 200);
+    mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
+    mg_response_header_add(conn, "Content-Length", cl, -1);
     mg_response_header_add(conn, "Cache-Control", "private, max-age=86400", -1);
     mg_response_header_send(conn);
     if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, j, len);
@@ -959,6 +1000,7 @@ int api_ai_request(struct mg_connection *conn, const char *uri, const char *meth
         return !strcmp(method, "POST") ? h_faces(conn) : method_not_allowed(conn, "POST");
     if (!strcmp(uri, "/api/v1/ai/summary")) return get ? h_summary(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/thumb")) return get ? h_thumb(conn) : method_not_allowed(conn, "GET, HEAD");
+    if (!strcmp(uri, "/api/v1/ai/frame")) return get ? h_frame(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/recorder")) return get ? h_recorder(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/plates")) return get ? h_plates(conn) : method_not_allowed(conn, "GET, HEAD");
     if (!strcmp(uri, "/api/v1/ai/images")) return get ? h_images(conn) : method_not_allowed(conn, "GET, HEAD");

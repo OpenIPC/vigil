@@ -25,6 +25,12 @@ add_test(NAME vc8kd COMMAND test_vc8kd)
 add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
+# Lost things: the box's comparison, the scan, the search over a made-up recording.
+add_executable(test_lost test_lost.c ${PROJECT_SOURCE_DIR}/src/app/lost_pic.c)
+target_include_directories(test_lost PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
+target_link_libraries(test_lost PRIVATE vigil_core m)
+add_test(NAME lost COMMAND test_lost)
+
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
 # With the ALSA output's choices (plain C; alsa_out.c itself needs libasound).
 add_executable(test_audio test_audio.c ${CMAKE_SOURCE_DIR}/src/platform/alsa/alsa_pick.c)

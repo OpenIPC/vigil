@@ -354,14 +354,21 @@ def run(vigild, data, secs, here, tmp, procs):
         check(spans and t_kill - 6 < spans[-1]["to"] <= t_kill + 0.5,
               "CAM%d: only the unflushed tail lost at the kill (%.1f s)" %
               (cam, t_kill - spans[-1]["to"] if spans else -1))
-    # The recovered chunk plays up to where the journal and the tail scan left it.
+    # The recovered chunk plays up to where the journal and the tail scan
+    # left it. All of what the spans say is held, which may be that chunk
+    # alone: CAM1's one before it began first of the four, so CAM2's next
+    # takes it, and a kill just after CAM1 went on to a new one leaves a
+    # few seconds.
+    st, sp = api.json("GET", "/api/v1/record/spans?camera=1&from=%.3f&to=%.3f" % (t_kill - 20, t_kill + 5))
+    held = sum(s["to"] - max(s["from"], t_kill - 20) for s in sp["spans"]) if st == 200 else 0
     st, h, body = api.call("GET", "/api/v1/record/export.mp4?camera=1&from=%.3f&to=%.3f" % (t_kill - 20, t_kill + 5))
     out4 = os.path.join(tmp, "kill.mp4")
     with open(out4, "wb") as f:
         f.write(body)
     p = ffprobe(out4, "stream=nb_read_frames:format=duration")
     d4 = float(p.get("format", {}).get("duration", 0))
-    check(st == 200 and not decode_errors(out4) and 15 < d4 < 26, "the recovered chunk exports and plays: %.1f s" % d4)
+    check(st == 200 and not decode_errors(out4) and held > 0 and held - 1 < d4 < held + 2,
+          "the recovered chunk exports and plays: %.1f s of %.1f held" % (d4, held))
     cam2 = camera(c2, "majestic_1080p.h265", 100)
     cam1 = camera(c1, "testsrc_640x360.h264")
     check(wait_for(recording(2), 25), "recording again")

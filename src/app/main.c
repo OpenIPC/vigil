@@ -50,6 +50,8 @@
 #include "recdet.h"
 #include "loiter.h"
 #include "rec_thumb.h"
+#include "lost_job.h"
+#include "lost_src.h"
 #include "api.h"
 #ifdef VIGIL_JPEG_DEC
 #include "jpeg_dec.h"
@@ -1437,6 +1439,10 @@ int main(int argc, char **argv)
         api_set_stats(status_json);
         api_set_buzzer(app_buzzer);
         api_set_thumb(rec_thumb_get);
+        api_set_frame(rec_thumb_frame);
+        /* the lost-things search decodes recordings where the platform
+         * decodes a picture on the side (docs/recording.md "Lost things") */
+        if (caps->dec_still) lost_job_set_sampler(lost_src_sample);
         api_set_outputs(app_alarm_outs);
 #ifdef VIGIL_JPEG_DEC
         api_set_jpeg_dec(jpeg_dec_xrgb);
@@ -1525,6 +1531,7 @@ int main(int argc, char **argv)
         onvif_stop();
         web_stop();
         api_stop();
+        lost_job_stop();                /* after the API: none started anew; it decodes on the side */
         tile_motion_stop();
         recdet_stop();                  /* before the alarms: it reports into them */
         alarm_stop();

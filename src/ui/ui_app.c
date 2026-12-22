@@ -465,6 +465,38 @@ void ui_chan_pick_set(lv_obj_t *row, int sel)
     if (sel >= 0 && sel < (int)lv_obj_get_child_count(row)) pick_show(row, sel);
 }
 
+int ui_chan_pick_fit(lv_obj_t *row)
+{
+    lv_obj_t *line = lv_obj_get_parent(row);
+    lv_obj_update_layout(row);
+    int w = lv_obj_get_width(row), h = lv_obj_get_height(row);
+    /* a line as wide as what is in it: the room is what holds the line */
+    int own = lv_obj_get_style_width(line, LV_PART_MAIN) == LV_SIZE_CONTENT;
+    int room = own ? lv_obj_get_content_width(lv_obj_get_parent(line)) - (lv_obj_get_width(line) - lv_obj_get_content_width(line))
+                   : lv_obj_get_content_width(line);
+    /* beside it on the line; a line that wraps gives it one of its own */
+    if (lv_obj_get_style_flex_flow(line, LV_PART_MAIN) != LV_FLEX_FLOW_ROW_WRAP) {
+        int gap = lv_obj_get_style_pad_column(line, LV_PART_MAIN);
+        for (uint32_t i = 0; i < lv_obj_get_child_count(line); ++i) {
+            lv_obj_t *o = lv_obj_get_child(line, (int32_t)i);
+            if (o != row && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) room -= lv_obj_get_width(o) + gap;
+        }
+    }
+    if (w <= room || room < 2 * VG_SIZE_BUTTON) return 0;
+    lv_obj_set_width(row, room);        /* a width of its own: it wraps */
+    /* its neighbours level with its first line, not its middle */
+    if (lv_obj_get_style_flex_flow(line, LV_PART_MAIN) != LV_FLEX_FLOW_ROW_WRAP) {
+        lv_obj_set_flex_align(line, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        for (uint32_t i = 0; i < lv_obj_get_child_count(line); ++i) {
+            lv_obj_t *o = lv_obj_get_child(line, (int32_t)i);
+            int d = (h - lv_obj_get_height(o)) / 2;
+            if (o != row && d > 0) lv_obj_set_style_margin_top(o, d, 0);
+        }
+    }
+    lv_obj_update_layout(row);
+    return lv_obj_get_height(row) - h;
+}
+
 /* ui_chan_multi's row: its channels' count in its user data, All (when
  * there) after them, lit while every channel is. */
 static void multi_all_show(lv_obj_t *row)

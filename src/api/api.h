@@ -62,6 +62,10 @@ void api_set_stats(int (*fill)(struct cJSON *doc));
  * rec_thumb_get), for GET /api/v1/ai/thumb; without it that answers 503. */
 void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
                              size_t cap));
+/* A recording's whole picture at a size (GET /api/v1/ai/frame; the app's
+ * is rec_thumb.h's rec_thumb_frame). */
+void api_set_frame(int (*fn)(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                             size_t *len, unsigned *w, unsigned *h, char *err, size_t cap));
 
 /* A JPEG decoded into XRGB8888 at most max_w x max_h (src/app/jpeg_dec.c's
  * jpeg_dec_xrgb), for a picture given to POST /api/v1/ai/faces/search;

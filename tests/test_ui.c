@@ -79,6 +79,8 @@
 #include "ui_osk.h"
 #include "ui_play.h"
 #include "ui_play_bridge.h"
+#include "lost.h"
+#include "lost_job.h"
 #include "rec_fill.h"
 #include "ui_theme.h"
 #include "theme_tokens.h"
@@ -14213,6 +14215,42 @@ static void test_playback_page(void)
     ui_play_set_source(ui_play_bridge());
 }
 
+/* Lost things (AI > Lost things, ui_ai.c): the search is the job's own
+ * (lost_job.c) over a made-up recording, the box's picture changing at
+ * 14:27:30. */
+static uint64_t g_lost_change;
+static int g_lost_asked, g_lost_cam;
+static void lost_cells(lost_sample_t *o, int busy)
+{
+    memset(o, 0, sizeof *o);
+    for (int i = 0; i < LOST_G * LOST_G; ++i) {
+        int x = i % LOST_G, y = i / LOST_G;
+        int inside = x >= LOST_OFF && x < LOST_OFF + LOST_IN && y >= LOST_OFF && y < LOST_OFF + LOST_IN;
+        o->l[i] = (uint8_t)(inside && busy ? (((x / 4 + y / 4) & 1) ? 40 : 210) : 120 + (x * 7 + y * 13) % 40);
+        o->in[i] = 1;
+    }
+    lost_sample_finish(o);
+}
+static int fake_lost_sampler(int cam1, int stream, uint64_t at, uint64_t within, const lost_box_t *box, lost_sample_t *out,
+                             uint64_t *key_us, unsigned *w, unsigned *h, char *err, size_t cap)
+{
+    (void)stream;
+    __atomic_add_fetch(&g_lost_asked, 1, __ATOMIC_SEQ_CST);
+    g_lost_cam = cam1;
+    if (!box || box->w <= 0) {
+        snprintf(err, cap, "asked for CAM%d, box %.3f x %.3f", cam1, box ? box->w : 0, box ? box->h : 0);
+        return -1;
+    }
+    uint64_t k = (at + 1999999) / 2000000 * 2000000;
+    if (k >= at + within) k = at / 2000000 * 2000000;
+    if (k < AT(13, 0, 0) || k >= AT(14, 31, 0)) return 1;
+    lost_cells(out, k < g_lost_change);
+    *key_us = k;
+    *w = 640;
+    *h = 360;
+    return 0;
+}
+
 /* PLAYBACK for the screenshots: one camera, four, zoomed in, a gap, the
  * drop-downs, the scissors. */
 static void shots_playback(void)
@@ -14666,7 +14704,8 @@ static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
 
 /* An event's picture: the same test card; a detection's (img:<id>:f|t),
  * detection 1 a person's, 2 a car's (fake_jpeg's channels 90..93). */
-static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+static uint32_t g_fai_pic_wait;         /* g_ms when one was last not there yet */
+static int fake_ai_picture_of(const char *key, int w, int h, ui_pic_t *out)
 {
     const ui_ai_t *real = ui_ai_model();
     unsigned long long id;
@@ -14676,6 +14715,28 @@ static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
         return real->picture(k, w, h, out);
     }
     return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+{
+    int rc = fake_ai_picture_of(key, w, h, out);
+    if (rc == 0) g_fai_pic_wait = g_ms;
+    return rc;
+}
+
+/* What an AI page shows comes from workers, in real time: settled once it
+ * says `says` (NULL: nothing to wait for) and no picture has been waited
+ * for in a while; 10 s at most. A shot of one taken sooner is of a page
+ * still loading, on a slow machine or a fast one. */
+static void ai_settle(const char *says)
+{
+    uint32_t since = g_ms;
+    for (int t = 0; t < 1000 && g_ms - since < 1000; ++t) {
+        usleep(10000);
+        run(50);
+        if (says && !find(says, 1)) since = g_ms;
+        else if (g_fai_pic_wait > since) since = g_fai_pic_wait;
+    }
+    CHECK(!says || find(says, 1), "settled: \"%s\" on the page", says ? says : "");
 }
 
 /* What the camera said of those two detections. */
@@ -14908,6 +14969,260 @@ static void fake_play(int ch, long long t)
 {
     g_play_ch = ch;
     g_play_t = t;
+}
+
+/* Lost things: the moment stepped, a box drawn, 3 hours searched, the
+ * change played in PLAYBACK. */
+static uint32_t g_lf_px[64 * 36];
+static int g_lf_asked;
+static long long g_lf_t;
+static int g_lf_cam;
+static int fake_frame_ask(int cam, long long t, int w, int h)
+{
+    g_lf_cam = cam;
+    (void)w;
+    (void)h;
+    g_lf_t = t;
+    return ++g_lf_asked;
+}
+static int fake_frame_get(int id, ui_pic_t *out, char *why, size_t cap)
+{
+    if (id != g_lf_asked) return -1;
+    if (g_lf_t < (long long)(AT(13, 0, 0) / 1000000)) {
+        snprintf(why, cap, "nothing recorded then");
+        return -1;
+    }
+    for (int i = 0; i < 64 * 36; ++i) g_lf_px[i] = 0xFF000000u | (uint32_t)((i % 64) * 3 << 16) | (uint32_t)((i / 64) * 6 << 8);
+    *out = (ui_pic_t){ 64, 36, g_lf_px };
+    return 1;
+}
+static void fake_frame_drop(void) {}
+static int fake_spans(int cam, long long from, long long to, long long *out, int max)
+{
+    (void)cam;
+    (void)from;
+    (void)to;
+    if (max < 2) return 0;
+    out[0] = (long long)(AT(13, 0, 0) / 1000000);
+    out[1] = (long long)(AT(13, 5, 0) / 1000000);
+    out[2] = (long long)(AT(14, 26, 0) / 1000000);
+    out[3] = (long long)(AT(14, 31, 0) / 1000000);
+    return 2;
+}
+
+static void test_ai_lost(void)
+{
+    play_fill();
+    ui_play_set_source(ui_play_bridge());
+    const ui_ai_t *real = ui_ai_model();
+    g_fai.frame_ask = fake_frame_ask;
+    g_fai.frame_get = fake_frame_get;
+    g_fai.frame_drop = fake_frame_drop;
+    g_fai.spans = fake_spans;
+    g_fai.lost_start = real->lost_start;
+    g_fai.lost_status = real->lost_status;
+    g_fai.lost_cancel = real->lost_cancel;
+    g_fai.play = real->play;
+    g_lost_change = AT(14, 27, 30);
+    lost_job_set_sampler(fake_lost_sampler);
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    ui_menu_open();
+    click_text("AI");
+    click_text("Lost things");
+    run(300);
+    int ch = -1;
+    CHECK(find("Lost things", 0) && find("drag a box round it", 1), "AI > Lost things");
+    psettle(400);
+    CHECK(g_lf_asked > 0 && llabs(g_lf_t - ((long long)g_now - 3600)) <= 5, "first the picture of an hour ago (%lld)",
+          g_lf_t - (long long)g_now);
+    lv_obj_t *go = find(TR(S_SEARCH), 0);
+    CHECK(go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "no box yet: no search");
+    /* another camera, and back: its picture asked for */
+    int cam0 = g_lf_cam;
+    click_text(cam0 == 2 ? "1" : "2");
+    psettle(500);
+    CHECK(g_lf_cam == (cam0 == 2 ? 1 : 2), "another camera's square: its picture (CAM%d, was CAM%d)", g_lf_cam, cam0);
+    char sq[8];
+    snprintf(sq, sizeof sq, "%d", cam0);
+    click_text(sq);
+    psettle(500);
+    CHECK(g_lf_cam == cam0, "and back (CAM%d)", g_lf_cam);
+    /* a step: the picture asked again, a moment later */
+    int asked = g_lf_asked;
+    long long t0 = g_lf_t;
+    click_text("+1m");
+    psettle(500);
+    CHECK(g_lf_asked == asked + 1 && g_lf_t == t0 + 60, "+1m: the next picture (%d, %lld)", g_lf_asked - asked,
+          g_lf_t - t0);
+    lv_area_t pa, ba;
+    CHECK(ui_ai_lost_areas(&pa, &ba) == 0, "the picture and the day on the screen");
+    /* the day: a click at 14:28 */
+    click_at(ba.x1 + (int)((long long)lv_area_get_width(&ba) * (14 * 3600 + 28 * 60) / 86400), (ba.y1 + ba.y2) / 2);
+    psettle(400);
+    /* a pixel of the day is minutes: within one of it */
+    long long px_s = 86400 / lv_area_get_width(&ba) + 1;
+    CHECK(llabs(g_lf_t - (long long)(AT(14, 28, 0) / 1000000)) <= px_s, "a click on the day: 14:28 (%lld, a pixel %lld s)",
+          g_lf_t - (long long)(AT(14, 28, 0) / 1000000), px_s);
+    /* back before the change, and the box */
+    click_at(ba.x1 + (int)((long long)lv_area_get_width(&ba) * (13 * 3600 + 2 * 60) / 86400), (ba.y1 + ba.y2) / 2);
+    psettle(400);
+    int w = lv_area_get_width(&pa), h = lv_area_get_height(&pa);
+    drag(pa.x1 + w / 3, pa.y1 + h / 3, pa.x1 + w / 2, pa.y1 + h / 2);
+    run(200);
+    CHECK(!lv_obj_has_state(lv_obj_get_parent(find(TR(S_SEARCH), 0)), LV_STATE_DISABLED), "the box drawn: Search");
+    CHECK(w >= W / 2, "the picture has the page: %d of %d wide", w, W);
+    shot("ai_lost");
+    int nd = 0;
+    lv_obj_t *way = nth_of_in(lv_screen_active(), &lv_dropdown_class, 0, &nd);
+    nd = 0;
+    lv_obj_t *len = nth_of_in(lv_screen_active(), &lv_dropdown_class, 1, &nd);
+    CHECK(way && len, "which way, how long: two drop-downs");
+    dd_pick(way, 0);                            /* After */
+    dd_pick(len, 1);                            /* 3 hours */
+    click_btn(TR(S_SEARCH));
+    int ok = 0;
+    for (int i = 0; i < 200 && !ok; ++i) {
+        psettle(50);
+        ok = find("change found", 1) || find("changes found", 1) || find("no change", 1) || find("failed", 1);
+    }
+    CHECK(find("1 change found", 1) != NULL, "the search: one change");
+    lost_status_t st;
+    lost_job_status(&st);
+    CHECK(st.req.from_us == st.req.at_us && st.req.to_us <= st.req.at_us + 3 * 3600 * 1000000ull &&
+              st.req.to_us > st.req.at_us, "3 hours from the picture, no later than now (%lld s)",
+          (long long)(st.req.to_us - st.req.from_us) / 1000000);
+    CHECK(st.state == LOST_DONE && st.n_cand == 1 && st.cand[0].kind == LOST_GONE && st.cand[0].after_us == AT(14, 27, 30) &&
+              st.req.box.x > 0.3f && st.req.box.x < 0.36f && st.req.box.w > 0.14f && st.req.box.w < 0.2f,
+          "the job's: gone at 14:27:30, the box a third in (%.3f %.3f)", st.req.box.x, st.req.box.w);
+    ch = st.req.cam1 - 1;
+    CHECK(find("Gone", 1) != NULL, "a row: Gone");
+    ai_settle("Gone");
+    shot("ai_lost_found");
+    /* Play: PLAYBACK, open under it, there */
+    click_btn("Play");
+    psettle(600);
+    ui_play_status_t ps = pstatus();
+    CHECK(ui_play_is_open() && ps.n >= 1 && ps.pos_ms >= (long long)(AT(14, 27, 20) / 1000) &&
+              ps.pos_ms < (long long)(AT(14, 27, 30) / 1000) && !ps.paused,
+          "Play: PLAYBACK, CAM%d from just before (%lld s)", ch + 1,
+          ps.pos_ms / 1000 - (long long)(AT(14, 27, 30) / 1000000));
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(200);
+    /* 36 cameras: their squares wrap, the picture gives way, and the day
+     * and its steps are still on the screen */
+    int ch0 = g_channels;
+    g_channels = g_model.channels = 36;
+    run(500);
+    ui_menu_open();
+    click_text("AI");
+    click_text("Lost things");
+    psettle(500);
+    lv_obj_t *step = find("+10m", 0);
+    lv_area_t sa = { 0, 0, 0, 0 };
+    if (step) lv_obj_get_coords(step, &sa);
+    CHECK(find("36", 0) && lv_obj_is_visible(find("36", 0)), "36 cameras: the last one's square on the screen");
+    CHECK(ui_ai_lost_areas(&pa, &ba) == 0 && sa.y2 > ba.y2 && sa.y2 < H - 4 && lv_area_get_width(&pa) >= W / 2,
+          "36 cameras: picture %d wide, the steps end at %d of %d", lv_area_get_width(&pa), sa.y2, H);
+    ai_settle("Gone");
+    shot("ai_lost36");
+    while (ui_page_top()) button(BTN_RIGHT);
+    g_channels = g_model.channels = ch0;
+    run(500);
+    lost_job_stop();
+    lost_job_set_sampler(NULL);
+    g_fai.play = NULL;
+}
+
+/* A picker of 36 cameras in `o`, whatever stands after them ("All"). */
+static lv_obj_t *pick36(lv_obj_t *o)
+{
+    if (lv_obj_has_flag(o, UI_FLAG_ARROWS) && lv_obj_get_child_count(o) >= 36 && find_in(o, "36", 0)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = pick36(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+static lv_obj_t *pick36_near(const char *label)
+{
+    lv_obj_t *r = row_with(label);
+    return r ? pick36(r) : NULL;
+}
+
+/* The camera pickers with 36 cameras: on every page the last choice is
+ * inside whatever holds the row, left to right (a row wider than the
+ * page was cut at camera 33 on a 1280 wide screen). */
+static void last_shown(const char *page, lv_obj_t *pk)
+{
+    lv_obj_t *o = pk ? lv_obj_get_child(pk, -1) : NULL;
+    lv_area_t a = { 0, 0, 0, 0 }, b;
+    const char *cut = o ? NULL : "no picker";
+    if (o) {
+        lv_obj_update_layout(o);
+        lv_obj_get_coords(o, &a);
+        for (lv_obj_t *up = lv_obj_get_parent(o); up && !cut; up = lv_obj_get_parent(up)) {
+            lv_obj_get_coords(up, &b);
+            if (a.x2 > b.x2 || a.x1 < b.x1) cut = "cut off";
+        }
+    }
+    CHECK(!cut && pick_count(pk) >= 36, "36 cameras, %s: the last of %d choices %s (at %d)", page, pick_count(pk),
+          cut ? cut : "", a.x2);
+}
+
+static void test_pickers_36(void)
+{
+    int ch0 = g_channels;
+    while (ui_page_top()) button(BTN_RIGHT);
+    g_channels = g_model.channels = 36;
+    run(500);
+    ui_ai_open(0);
+    run(300);
+    static const char *const AI_PAGES[] = { "Day summary", "Heatmap", "Activity", "Lost things" };
+    for (int i = 0; i < 4; ++i) {
+        click_text(AI_PAGES[i]);
+        run(400);
+        static const char *const SAYS[] = { "26 seen", "Most:", "line crossings in that time", NULL };
+        ai_settle(SAYS[i]);
+        last_shown(AI_PAGES[i], pick36(lv_screen_active()));
+        /* the page's own content gives way: it does not scroll for it */
+        static const char *const SHOT[] = { "ai_summary36", "ai_heatmap36", "ai_activity36" };
+        if (i < 3) shot(SHOT[i]);
+    }
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_storage_open(UI_STORAGE_SCHEDULE);
+    run(400);
+    last_shown("Schedule", pick36(lv_screen_active()));
+    shot("storage_schedule36");
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_logs_open(UI_LOG_ALARMS);
+    run(400);
+    last_shown("Alarm log", pick36(lv_screen_active()));
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_storage_open(UI_STORAGE_NAS);
+    run(400);
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 2);
+    last_shown("FTP, Upload video", pick36_near("Upload video"));
+    last_shown("FTP, Upload snapshots", pick36_near("Upload snapshots"));
+    nas_shot("storage_nas_ftp36");
+    click_btn(TR(S_CANCEL));
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_alarm_open(UI_ALARM_CAMERAS);
+    run(400);
+    set_switch(switch_in_row("Motion"), 1);
+    run(100);
+    click_obj(btn_in(row_with("Motion"), "Actions"));
+    run(200);
+    last_shown("an alarm's PTZ camera", pick36_near("PTZ camera"));
+    for (int i = 0; ui_page_top() && i < 6; ++i) {
+        if (btn("Discard")) click_btn("Discard");
+        else button(BTN_RIGHT);
+        run(100);
+    }
+    CHECK(!ui_page_top(), "back on the live view");
+    g_channels = g_model.channels = ch0;
+    run(500);
 }
 
 /* The real AI bridge, its detection over a fake camera; search and counts faked. */
@@ -16364,6 +16679,8 @@ int main(int argc, char **argv)
     test_clock_digits();
     test_alarm_pages();
     test_ai_pages();
+    test_ai_lost();
+    test_pickers_36();
     test_camset_page();
     test_cursor_plane(disp);
     test_playback_page();

@@ -97,6 +97,10 @@ comments; options override the file.
   (`docs/detection.md`, "Loitering"). `day_sum.c`: a camera's day as
   tiles, repeats folded by kind, place and time (AI > Day summary); their
   pictures of recordings made and cached by `src/app/rec_thumb.c`.
+  `lost.c`, `lost_job.c`: when a thing went, a box drawn on a recorded
+  picture searched for in the camera's recording (`docs/recording.md`,
+  "Lost things"); its keyframes decoded and read at the box in
+  `src/app/lost_src.c` and `lost_pic.c`.
 - `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
   read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
