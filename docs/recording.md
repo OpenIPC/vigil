@@ -1715,8 +1715,9 @@ moment's GOP), decoded on the side (`hal_dec_still`, one at a time with
 the main stream's snapshots), the part around the box (its box with half
 as much again around it, the tile's shape, at least a fifth of the
 picture) scaled to 192 x 108 and encoded in software at quality 70 (a few
-KiB). They are made lazily, only for the tiles shown, at most two at
-once, and kept beside the activity grids:
+KiB). Event search and Licence plates show the same, whole, for an event
+with no picture of its own. They are made lazily, only for the tiles (the
+rows) shown, at most two at once, and kept beside the activity grids:
 
 ```
 vigil-thumbs/                beside the recordings

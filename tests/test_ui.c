@@ -14705,16 +14705,36 @@ static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
 /* An event's picture: the same test card; a detection's (img:<id>:f|t),
  * detection 1 a person's, 2 a car's (fake_jpeg's channels 90..93). */
 static uint32_t g_fai_pic_wait;         /* g_ms when one was last not there yet */
+static char     g_fai_rec[16][48];      /* the recording's pictures asked for ("rec:" keys) */
+static int      g_fai_rec_n;
 static int fake_ai_picture_of(const char *key, int w, int h, ui_pic_t *out)
 {
     const ui_ai_t *real = ui_ai_model();
     unsigned long long id;
     char which, k[24];
+    if (!strncmp(key, "rec:", 4)) {
+        int i = 0;
+        while (i < g_fai_rec_n && strcmp(g_fai_rec[i], key)) ++i;
+        if (i == g_fai_rec_n && i < 16) snprintf(g_fai_rec[g_fai_rec_n++], sizeof g_fai_rec[0], "%s", key);
+    }
     if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
         snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
         return real->picture(k, w, h, out);
     }
     return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+/* The recording's picture of camera `cam`, `ago` s ago, was asked for. */
+static int fai_rec(int ago, int cam)
+{
+    for (int i = 0; i < g_fai_rec_n; ++i) {
+        int c;
+        long long t;
+        char box[12];
+        if (sscanf(g_fai_rec[i], "rec:%d:%lld:%11s", &c, &t, box) == 3 && c == cam && !strcmp(box, "all") &&
+            llabs((long long)g_now - ago - t) <= 5)
+            return 1;
+    }
+    return 0;
 }
 static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
 {
@@ -15522,6 +15542,8 @@ static void test_ai_pages(void)
         struct timespec ts = { 0, 20 * 1000000L };
         nanosleep(&ts, NULL);
     }
+    CHECK(fai_rec(300, 1) && fai_rec(1500, 1) && !fai_rec(60, 1) && !fai_rec(900, 2) && !fai_rec(2400, 2),
+          "a recorded event with no picture: the recording's; none with one, none not recorded");
     lv_obj_t *thumb = NULL;
     for (lv_obj_t *o = find("Person", 1); o && !thumb; o = lv_obj_get_parent(o))
         thumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
@@ -15645,6 +15667,7 @@ static void test_ai_pages(void)
               "plates: the car and its plate side by side (%ux%u, %ux%u)", car ? car->header.w : 0,
               car ? car->header.h : 0, pl ? pl->header.w : 0, pl ? pl->header.h : 0);
     }
+    CHECK(fai_rec(700, 1) && !fai_rec(1300, 2), "a plate with no picture: the recording's, when recorded");
     shot("ai_plates");
     if (thumb) click_obj(lv_obj_get_parent(thumb));
     CHECK(ui_ai_viewer_open() && wait_text("track-0001", 1000) && find("blue", 0) && find("94 %", 0),
