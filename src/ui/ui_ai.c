@@ -1977,16 +1977,16 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     int tw = SUM_TW + 2 * UI_PX(3) + SUM_GAP, tht = SUM_TH + SUM_CAP_H + 2 * UI_PX(3) + SUM_GAP;
     k->cols = (sw - NAV_W - 2 * VG_SPACE_XL) / tw;
-    k->rows = (sh - SUM_TOP) / tht;
     if (k->cols < 1) k->cols = 1;
-    if (k->rows < 1) k->rows = 1;
-    while (k->cols * k->rows > SUM_PAGE_MAX) --k->rows;
 
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = hbox(f);
     ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
     k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, sum_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    k->rows = (sh - SUM_TOP - ui_chan_pick_fit(k->cam_dd)) / tht;
+    if (k->rows < 1) k->rows = 1;
+    while (k->cols * k->rows > SUM_PAGE_MAX) --k->rows;
     lv_obj_t *r2 = hbox(f);
     ui_label(r2, "Day", VG_FONT_MD_LV, UI_C(TEXT));
     k->day_dd = ui_set_dropdown(s, r2, SUM_DAYS, g_s.day, 180);
@@ -2699,6 +2699,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     (void)l;
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, heat_cam_cb, LV_EVENT_VALUE_CHANGED, k);
+    int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     lv_obj_t *r2 = hbox(pane);
     ui_label(r2, "Period", VG_FONT_MD_LV, UI_C(TEXT));
     k->period_dd = ui_set_dropdown(s, r2, HEAT_PERIODS, g_h.period, 180);
@@ -2715,7 +2716,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
-    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST;
+    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST - more;
     if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
     k->box_w = w & ~1;
     k->box_h = k->box_w * 9 / 16;
@@ -3110,6 +3111,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");
     lv_obj_add_event_cb(rf, stats_cb, LV_EVENT_CLICKED, k);
+    int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     k->wait_at = pane;
     wait_init(&k->wait, s, pane);       /* "Loading..." under the choices while it counts */
     k->tiles = hbox(pane);
@@ -3126,7 +3128,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     }
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
     k->chart_w = sw - NAV_W - 2 * VG_SPACE_XL - CHART_ROOM;
-    k->chart_h = sh - CHART_REST;
+    k->chart_h = sh - CHART_REST - more;
     k->chart = lv_obj_create(pane);
     ui_plain(k->chart);
     lv_obj_set_size(k->chart, k->chart_w, k->chart_h);
@@ -3786,13 +3788,9 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = hbox(f);
     lv_obj_set_width(r1, LV_PCT(100));
-    lv_obj_set_flex_align(r1, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_t *cl = ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_style_pad_top(cl, UI_PX(6), 0);  /* level with the first row's numbers */
+    ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
     k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
-    /* a width of its own, so that it wraps: as many rows as the cameras take */
-    lv_obj_update_layout(pane);
-    lv_obj_set_width(k->cam_dd, lv_obj_get_content_width(r1) - lv_obj_get_width(cl) - VG_SPACE_SM);
+    ui_chan_pick_fit(k->cam_dd);
     lv_obj_add_event_cb(k->cam_dd, lo_cam_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_update_layout(pane);
     lv_area_t fa;

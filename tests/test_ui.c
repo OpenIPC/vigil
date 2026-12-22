@@ -15109,6 +15109,95 @@ static void test_ai_lost(void)
     g_fai.play = NULL;
 }
 
+/* A picker of 36 cameras in `o`, whatever stands after them ("All"). */
+static lv_obj_t *pick36(lv_obj_t *o)
+{
+    if (lv_obj_has_flag(o, UI_FLAG_ARROWS) && lv_obj_get_child_count(o) >= 36 && find_in(o, "36", 0)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *r = pick36(lv_obj_get_child(o, (int32_t)i));
+        if (r) return r;
+    }
+    return NULL;
+}
+static lv_obj_t *pick36_near(const char *label)
+{
+    lv_obj_t *r = row_with(label);
+    return r ? pick36(r) : NULL;
+}
+
+/* The camera pickers with 36 cameras: on every page the last choice is
+ * inside whatever holds the row, left to right (a row wider than the
+ * page was cut at camera 33 on a 1280 wide screen). */
+static void last_shown(const char *page, lv_obj_t *pk)
+{
+    lv_obj_t *o = pk ? lv_obj_get_child(pk, -1) : NULL;
+    lv_area_t a = { 0, 0, 0, 0 }, b;
+    const char *cut = o ? NULL : "no picker";
+    if (o) {
+        lv_obj_update_layout(o);
+        lv_obj_get_coords(o, &a);
+        for (lv_obj_t *up = lv_obj_get_parent(o); up && !cut; up = lv_obj_get_parent(up)) {
+            lv_obj_get_coords(up, &b);
+            if (a.x2 > b.x2 || a.x1 < b.x1) cut = "cut off";
+        }
+    }
+    CHECK(!cut && pick_count(pk) >= 36, "36 cameras, %s: the last of %d choices %s (at %d)", page, pick_count(pk),
+          cut ? cut : "", a.x2);
+}
+
+static void test_pickers_36(void)
+{
+    int ch0 = g_channels;
+    while (ui_page_top()) button(BTN_RIGHT);
+    g_channels = g_model.channels = 36;
+    run(500);
+    ui_ai_open(0);
+    run(300);
+    static const char *const AI_PAGES[] = { "Day summary", "Heatmap", "Activity", "Lost things" };
+    for (int i = 0; i < 4; ++i) {
+        click_text(AI_PAGES[i]);
+        run(400);
+        last_shown(AI_PAGES[i], pick36(lv_screen_active()));
+        /* the page's own content gives way: it does not scroll for it */
+        static const char *const SHOT[] = { "ai_summary36", "ai_heatmap36", "ai_activity36" };
+        if (i < 3) shot(SHOT[i]);
+    }
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_storage_open(UI_STORAGE_SCHEDULE);
+    run(400);
+    last_shown("Schedule", pick36(lv_screen_active()));
+    shot("storage_schedule36");
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_logs_open(UI_LOG_ALARMS);
+    run(400);
+    last_shown("Alarm log", pick36(lv_screen_active()));
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_storage_open(UI_STORAGE_NAS);
+    run(400);
+    click_btn(TR(S_ADD));
+    dd_pick(win_type(), 2);
+    last_shown("FTP, Upload video", pick36_near("Upload video"));
+    last_shown("FTP, Upload snapshots", pick36_near("Upload snapshots"));
+    nas_shot("storage_nas_ftp36");
+    click_btn(TR(S_CANCEL));
+    while (ui_page_top()) button(BTN_RIGHT);
+    ui_alarm_open(UI_ALARM_CAMERAS);
+    run(400);
+    set_switch(switch_in_row("Motion"), 1);
+    run(100);
+    click_obj(btn_in(row_with("Motion"), "Actions"));
+    run(200);
+    last_shown("an alarm's PTZ camera", pick36_near("PTZ camera"));
+    for (int i = 0; ui_page_top() && i < 6; ++i) {
+        if (btn("Discard")) click_btn("Discard");
+        else button(BTN_RIGHT);
+        run(100);
+    }
+    CHECK(!ui_page_top(), "back on the live view");
+    g_channels = g_model.channels = ch0;
+    run(500);
+}
+
 /* The real AI bridge, its detection over a fake camera; search and counts faked. */
 /* Day summary: a busy morning of camera 1, the person at the door with
  * the camera's pictures, the others with a snapshot or the recording's. */
@@ -16564,6 +16653,7 @@ int main(int argc, char **argv)
     test_alarm_pages();
     test_ai_pages();
     test_ai_lost();
+    test_pickers_36();
     test_camset_page();
     test_cursor_plane(disp);
     test_playback_page();
