@@ -14704,7 +14704,8 @@ static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
 
 /* An event's picture: the same test card; a detection's (img:<id>:f|t),
  * detection 1 a person's, 2 a car's (fake_jpeg's channels 90..93). */
-static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+static uint32_t g_fai_pic_wait;         /* g_ms when one was last not there yet */
+static int fake_ai_picture_of(const char *key, int w, int h, ui_pic_t *out)
 {
     const ui_ai_t *real = ui_ai_model();
     unsigned long long id;
@@ -14714,6 +14715,28 @@ static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
         return real->picture(k, w, h, out);
     }
     return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
+}
+static int fake_ai_picture(const char *key, int w, int h, ui_pic_t *out)
+{
+    int rc = fake_ai_picture_of(key, w, h, out);
+    if (rc == 0) g_fai_pic_wait = g_ms;
+    return rc;
+}
+
+/* What an AI page shows comes from workers, in real time: settled once it
+ * says `says` (NULL: nothing to wait for) and no picture has been waited
+ * for in a while; 10 s at most. A shot of one taken sooner is of a page
+ * still loading, on a slow machine or a fast one. */
+static void ai_settle(const char *says)
+{
+    uint32_t since = g_ms;
+    for (int t = 0; t < 1000 && g_ms - since < 1000; ++t) {
+        usleep(10000);
+        run(50);
+        if (says && !find(says, 1)) since = g_ms;
+        else if (g_fai_pic_wait > since) since = g_fai_pic_wait;
+    }
+    CHECK(!says || find(says, 1), "settled: \"%s\" on the page", says ? says : "");
 }
 
 /* What the camera said of those two detections. */
@@ -15074,7 +15097,7 @@ static void test_ai_lost(void)
           "the job's: gone at 14:27:30, the box a third in (%.3f %.3f)", st.req.box.x, st.req.box.w);
     ch = st.req.cam1 - 1;
     CHECK(find("Gone", 1) != NULL, "a row: Gone");
-    psettle(300);
+    ai_settle("Gone");
     shot("ai_lost_found");
     /* Play: PLAYBACK, open under it, there */
     click_btn("Play");
@@ -15101,6 +15124,7 @@ static void test_ai_lost(void)
     CHECK(find("36", 0) && lv_obj_is_visible(find("36", 0)), "36 cameras: the last one's square on the screen");
     CHECK(ui_ai_lost_areas(&pa, &ba) == 0 && sa.y2 > ba.y2 && sa.y2 < H - 4 && lv_area_get_width(&pa) >= W / 2,
           "36 cameras: picture %d wide, the steps end at %d of %d", lv_area_get_width(&pa), sa.y2, H);
+    ai_settle("Gone");
     shot("ai_lost36");
     while (ui_page_top()) button(BTN_RIGHT);
     g_channels = g_model.channels = ch0;
@@ -15158,6 +15182,8 @@ static void test_pickers_36(void)
     for (int i = 0; i < 4; ++i) {
         click_text(AI_PAGES[i]);
         run(400);
+        static const char *const SAYS[] = { "26 seen", "Most:", "line crossings in that time", NULL };
+        ai_settle(SAYS[i]);
         last_shown(AI_PAGES[i], pick36(lv_screen_active()));
         /* the page's own content gives way: it does not scroll for it */
         static const char *const SHOT[] = { "ai_summary36", "ai_heatmap36", "ai_activity36" };
