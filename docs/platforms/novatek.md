@@ -249,17 +249,57 @@ the screen's size, `nvt_ui_redraw`), and the tiles' windows are placed in
 the same rectangle, black around them. The display's own scaler is not
 used for either plane.
 
+**Sound** (`nvt_audio.c`): the camera heard (the live view's speaker)
+plays on every playback device the board has, the same PCM on each, as
+16-bit mono at the device's own rate, the volume applied as a gain. The
+core hands it mono at the rate `hal_audio_pick` chooses: the camera's
+own where a device plays at it, else the fastest device's; what a device
+at another rate needs is converted here, once a rate. A stock camera's
+8 kHz G.711 is not converted at all on NA51068 (both devices take 8 kHz;
+the engine multiplies HDMI's x6), and on NA51103 only for HDMI (x6 here,
+the line out taking it as it comes); a 48 kHz camera goes to NA51103's
+HDMI as it comes and is decimated for the line out. With an 8 kHz
+camera the audio thread took 4.3 % of an NT98321's core when the core
+converted to 48 kHz stereo and back, 1.4 % since; on the NT98332 4.0-4.5 %
+and 2.3-2.5 %.
+
+- NA51068: `/dev/nvt_audev` (open_kflow_audio). The engine is set up with
+  the board's own slots (`AU_DEV_GET_DRV_CONFIG`, then
+  `AU_DEV_INIT_DSP`) and PCM goes in by `write()` after
+  `AU_DEV_SET_PLAYBACK_CH`. Both devices take the record rate (8 kHz):
+  SSP6, the HDMI transmitter's (the engine multiplies it x6), paces the
+  writer, held 120 ms ahead of the clock; SSP1, the analog decoders' TDM
+  port, plays on their DAC, the board's line out. Its chips' audio is set
+  up for it (`afe_host_audio_out`: the vendor driver's
+  `nvp6168_audio_init` / `nvp6158_audio_init` sequence, record master at
+  8 kHz, playback slave, the DAC playing the playback input).
+- NA51103: HDAL's audioout (`hd_audioout_push_in_buf`, 40 ms jobs from
+  blocks of the user pool: ms refuses `hd_common_mem_alloc`'s buffers)
+  on the TX devices `/proc/videograph/kflow_audioio/vg_info` lists: DAI5,
+  HDMI, at 48 kHz, and DAI0, I2S at 8 kHz, which on the Xiongmai NVRs
+  feeds the ES8310 codec behind the line out jack (set up once through
+  open_XmEs8310's `XM_ES8310_INIT`, as the stock application does).
+- The two outputs fail apart: one that errors, or takes nothing for a
+  second, is left out (logged), the other plays on and paces the writer;
+  it is opened again every 10 s and is back once it took 1.2 s of sound in
+  3 s (more than a ring holds: `nvt_audio_pcm.h`). Only with none left is
+  the output closed and opened again as a whole.
+- HDMI: the television hears it with an open nvt_hdmi20 that sends audio
+  packets (OpenIPC/opennovatek#41: to an HDMI sink whose EDID takes 48 kHz
+  stereo, vigil's mono on both channels); with an older one the HDMI
+  devices play into the transmitter and the sink gets nothing. The line
+  outs do not need it.
+
+Run on boards: an NT98321 (AHB8008R-LME-NVT, two NVP6168Cs) and an
+NT98332 NVR: the speaker offered on cameras with sound, the PCM played
+on both devices at the cameras' rate (`/proc/dsp/dsp_dump_ssp_status`,
+`/proc/nvt_audio/dump_ch_cfg`), the decoders' audio registers read back
+as set. Not listened to: nothing was plugged into a line out.
+
 Not yet:
 
-- **Audio** (HDMI sound, talk from the recorder): the open libhdal's audio
-  units (`hd_audioout_*`, `hd_audiocap_*`) return `HD_ERR_NOT_SUPPORT`. What
-  vigil needs from it: `hd_audioout_init`, `_open(HD_AUDIOOUT_0_IN_0,
-  HD_AUDIOOUT_0_OUT_0)`, the output's format (48 kHz, stereo, 16-bit:
-  `HD_AUDIOOUT_PARAM_OUT`, as the NA51068 SDK's `audio_playback` sample
-  sets it), its volume (`HD_AUDIOOUT_PARAM_VOLUME`) and
-  `hd_audioout_push_in_buf` of PCM frames from a `HD_COMMON_MEM_USER_BLK`
-  block, as its `user_audioout` sample does; for talk, `hd_audiocap_*` with
-  `pull_out_buf`. Not written in vigil yet (nothing to run it against).
+- **Talk from the recorder** (`hd_audiocap_*` with `pull_out_buf`): not
+  written.
 - **Analog inputs of NA51103 DVRs** (the AHB80N04R-MH-V3's AHD inputs):
   not written. On NA51068 the first part is (below); the rest of its plan
   is still to do.

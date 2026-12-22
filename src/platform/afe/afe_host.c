@@ -66,6 +66,9 @@ static struct {
      * for over the coax (afe_fit_rate; AFE_FMT_NONE: none), so that a
      * camera that does not listen is asked once while it is plugged in. */
     afe_fmt_t       rate_asked[AFE_HOST_IN_MAX];
+    /* afe_host_audio_out: the chips' audio set up for the board's
+     * sound, again after each bring-up (a chip's init may reset it). */
+    int             audio;
 } g_afe = { .lock = PTHREAD_MUTEX_INITIALIZER, .soc = "afe" };
 
 /* hal_analog.h's numbers are afe.h's. */
@@ -496,6 +499,30 @@ void afe_host_split_edges(int on) { g_split_edges = !!on; }
 
 #define PRE_MS 1500
 
+/* Under the lock: every chip's audio (afe_audio_out); the chips set. */
+static int audio_locked(void)
+{
+    int set = 0;
+    for (int c = 0; c < g_afe.n; ++c) {
+        int e = afe_audio_out(&g_afe.devs[c], c, g_afe.n);
+        if (!e) ++set;
+        else if (e != AFE_EUNSUP)
+            fprintf(stderr, "%s: %s audio: %s\n", g_afe.soc, afe_name(&g_afe.devs[c]), afe_strerror(e));
+    }
+    return set;
+}
+
+int afe_host_audio_out(void)
+{
+    pthread_mutex_lock(&g_afe.lock);
+    int set = audio_locked();
+    g_afe.audio = set > 0;
+    pthread_mutex_unlock(&g_afe.lock);
+    if (set) fprintf(stderr, "%s: the decoder%s audio set up for the line out (8 kHz, record master)\n", g_afe.soc,
+                     set == 1 ? "'s" : "s'");
+    return set;
+}
+
 int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max_khz_dual, int max_ports,
                    afe_plan_t *p)
 {
@@ -513,6 +540,7 @@ int afe_host_bringup(const char *cls, int inputs, unsigned max_khz, unsigned max
             goto out;
         }
     }
+    if (g_afe.audio) audio_locked();
     /* Each input at its own camera's format (afe_host_mixed): what every
      * camera sends, read in the no-video mode afe_init leaves the chips
      * in, where any kind is told; a classifier takes a moment after the

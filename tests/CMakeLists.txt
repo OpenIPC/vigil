@@ -26,9 +26,16 @@ add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
 # The cameras' sound: formats, RTP and NETIP audio, A/V timestamps.
-add_executable(test_audio test_audio.c)
+# With the ALSA output's choices (plain C; alsa_out.c itself needs libasound).
+add_executable(test_audio test_audio.c ${CMAKE_SOURCE_DIR}/src/platform/alsa/alsa_pick.c)
+target_include_directories(test_audio PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/alsa)
 target_link_libraries(test_audio PRIVATE vigil_core)
 add_test(NAME audio COMMAND test_audio ${CMAKE_CURRENT_SOURCE_DIR}/data)
+# The Novatek sound's pure parts (gain, mono, its devices) and the line out's resampling.
+add_executable(test_nvt_audio test_nvt_audio.c ${CMAKE_SOURCE_DIR}/src/platform/novatek/nvt_audio_pcm.c)
+target_include_directories(test_nvt_audio PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/novatek)
+target_link_libraries(test_nvt_audio PRIVATE vigil_core m)
+add_test(NAME nvt_audio COMMAND test_nvt_audio)
 # Talking to the cameras: G.711, XM's talk messages, the back channel's
 # SDP, the sessions with fake backends.
 add_executable(test_talk test_talk.c)
@@ -417,6 +424,13 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/audio_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     set_tests_properties(audio_e2e PROPERTIES SKIP_RETURN_CODE 77)
+    # A camera's sound played through ALSA (generic built with libasound):
+    # alsa-lib's file plugin as the card, volume and mute on the PCM.
+    if(VIGIL_HAVE_ALSA)
+      add_test(NAME alsa_e2e
+               COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alsa_test.py $<TARGET_FILE:vigild>
+                       ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    endif()
     # RTMP: pushes to ffmpeg playing the servers (H.264 with the camera's
     # G.711 as AAC, silence, none; H.265 with its AAC; rtmps:// through
     # socat, a certificate refused) and cameras pulled from it (docs/rtmp.md).

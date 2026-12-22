@@ -38,9 +38,8 @@
  *
  * placed, cropped and blacked out as a decoded channel is.
  *
- * Not yet: audio (the open libhdal's audio units answer
- * HD_ERR_NOT_SUPPORT); each reports so through hal_caps. Nothing here has
- * run on hardware: the open libhdal's qemu-bench model only. */
+ * A camera's sound plays on the board's playback devices: HDMI and the
+ * line out (nvt_audio.c). */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <limits.h>
@@ -240,6 +239,8 @@ static int gs_keep_frame(void);
 
 static void caps_init(void)
 {
+    /* the camera's sound: where the audio driver's device is there */
+    g_caps.audio_out = nvt_audio_available();
     nvt_cap_budget(&g_budget);
     if (!g_budget.analog_inputs) return;
     /* A Mode whose pools do not fit the HDAL memory beside the decoders'
@@ -2380,13 +2381,7 @@ int hal_buzzer(int on) { (void)on; return -1; }
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 
-int  hal_audio_set_volume(unsigned volume, int mute) { (void)volume, (void)mute; return -1; }
-int  hal_audio_open(unsigned rate, unsigned channels) { (void)rate, (void)channels; return -1; }
-int  hal_audio_write(const int16_t *pcm, unsigned frames) { (void)pcm, (void)frames; return -1; }
-void hal_audio_close(void) {}
-int  hal_audio_in_open(unsigned rate) { (void)rate; return -1; }
-int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pcm, (void)frames, (void)timeout_ms; return -1; }
-void hal_audio_in_close(void) {}
+/* The sound (hal_audio.h): nvt_audio.c. */
 
 /* ---- analog inputs (nvt_cap.c): live view lines and the HAL's capture calls ---------- */
 

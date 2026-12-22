@@ -46,6 +46,7 @@ static struct {
     drmModeModeInfo mode;
     unsigned  w, h;
     int       connected;
+    uint32_t  conn_type, conn_type_id;  /* the monitor's connector: HDMI-A-1 is HDMI-A, 1 */
     uint32_t  out_w, out_h;             /* the CRTC's mode: what writeback captures */
     kms_buf_t mosaic[2];
     uint32_t  mosaic_fb[2], mosaic_handle[2];
@@ -335,6 +336,24 @@ static int card_usable(uint32_t crtcs)
 }
 
 int kms_connected(void) { return g.connected; }
+
+int kms_connector_name(char *buf, size_t cap)
+{
+    const char *t;
+    switch (g.connected ? g.conn_type : DRM_MODE_CONNECTOR_Unknown) {
+    case DRM_MODE_CONNECTOR_HDMIA:       t = "HDMI-A"; break;
+    case DRM_MODE_CONNECTOR_HDMIB:       t = "HDMI-B"; break;
+    case DRM_MODE_CONNECTOR_DisplayPort: t = "DP"; break;
+    case DRM_MODE_CONNECTOR_eDP:         t = "eDP"; break;
+    case DRM_MODE_CONNECTOR_DVID:        t = "DVI-D"; break;
+    case DRM_MODE_CONNECTOR_VGA:         t = "VGA"; break;
+    default:
+        if (cap) buf[0] = 0;
+        return -1;
+    }
+    snprintf(buf, cap, "%s-%u", t, g.conn_type_id);
+    return 0;
+}
 int kms_fd(void) { return g.fd; }
 
 /* Card `path`: its monitor (connector, mode, CRTCs) or writeback connector.
@@ -376,6 +395,8 @@ static int probe_card(const char *path, unsigned w, unsigned h, int named)
         } else if (!g.conn_id && c->connection == DRM_MODE_CONNECTED && c->count_modes > 0) {
             g.conn_id = c->connector_id;
             g.conn_crtcs = crtcs;
+            g.conn_type = c->connector_type;
+            g.conn_type_id = c->connector_type_id;
             g.mode = c->modes[0];                                   /* preferred */
             for (int m = 0; m < c->count_modes; ++m)
                 if (c->modes[m].type & DRM_MODE_TYPE_PREFERRED) { g.mode = c->modes[m]; break; }

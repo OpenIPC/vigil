@@ -88,6 +88,8 @@ typedef struct afe_driver {
     /* Channel `in` back in the chip's no-video mode, where its format
      * classifier reads whatever comes (afe_input_detect); NULL: none. */
     int (*detect_mode)(afe_dev_t *d, int in);
+    /* afe_audio_out; NULL: AFE_EUNSUP. */
+    int (*audio_out)(afe_dev_t *d, int idx, int n);
 } afe_driver_t;
 
 /* afe_nvp6134_coax.c */

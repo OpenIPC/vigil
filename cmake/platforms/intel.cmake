@@ -17,3 +17,6 @@ set(VIGIL_PLATFORM_SOURCES
   ${_drm}/ui_plane.c)
 set(VIGIL_PLATFORM_INCLUDES ${INTEL_INCLUDE_DIRS} ${_drm} ${_x86})
 set(VIGIL_PLATFORM_LIBS PkgConfig::INTEL)
+# The HDMI/DP sound (the HDA controller's HDMI devices) through ALSA.
+set(_alsa_required ON)
+include(${CMAKE_SOURCE_DIR}/cmake/alsa.cmake)

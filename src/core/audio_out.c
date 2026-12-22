@@ -85,7 +85,18 @@ static void wav_header(void)
     fflush(A.wav);
 }
 
-static int sink_open(char *why, size_t cap)
+/* The output's format for a camera's: the WAV file's 48 kHz stereo, or
+ * the platform's choice. */
+static void sink_pick(unsigned src_rate, unsigned src_ch, unsigned *rate, unsigned *ch)
+{
+    *rate = AUDIO_OUT_RATE;
+    *ch = 2;
+    if (A.wav_path[0]) return;
+    hal_audio_pick(src_rate, src_ch, rate, ch);
+    audio_out_pick_check(rate, ch);
+}
+
+static int sink_open(unsigned rate, unsigned ch, char *why, size_t cap)
 {
     if (A.wav_path[0]) {
         if (!A.wav) {
@@ -99,7 +110,7 @@ static int sink_open(char *why, size_t cap)
         }
         return 0;
     }
-    if (hal_audio_open(AUDIO_OUT_RATE, 2) < 0) {
+    if (hal_audio_open(rate, ch) < 0) {
         snprintf(why, cap, "no sound output on this board");
         return -1;
     }
@@ -125,11 +136,13 @@ static void sink_close(void)
     hal_audio_close();
 }
 
-static int sink_silence(unsigned frames)
+/* `frames` frames of silence; `ch` channels, at most 2 */
+static int sink_silence(unsigned frames, unsigned ch)
 {
     static const int16_t zero[2 * 480];
+    const unsigned max = 2 * 480 / ch;
     while (frames) {
-        unsigned n = frames < 480 ? frames : 480;
+        unsigned n = frames < max ? frames : max;
         if (sink_write(zero, n) < 0) return -1;
         frames -= n;
     }
@@ -197,9 +210,11 @@ typedef struct {
     audio_dec_t    *dec;
     vg_audio_info_t dec_ai;         /* what dec is for (or failed for) */
     int             dec_failed;
-    resampler_t    *rs;
-    unsigned        rs_rate, rs_ch;
+    resampler_t    *rs;             /* NULL: the camera's PCM is the output's format */
+    unsigned        rs_rate, rs_ch; /* the camera's PCM the conversion was set for */
+    unsigned        out_rate, out_ch;   /* the output's format for it (sink_pick) */
     int             sink_up;
+    unsigned        sink_rate, sink_ch; /* the format the output is open at */
     time_t          sink_retry;
     char            sink_why[80];
     int             have_next;
@@ -211,7 +226,7 @@ typedef struct {
     uint64_t        cpu_at, cpu_t0;
     int             told_playing;
     uint64_t        start_at, start_cpu;  /* the thread's start, for its total at the end */
-    uint64_t        played;             /* frames out, at AUDIO_OUT_RATE */
+    double          played_s;           /* seconds out */
     unsigned        frames, behind, bad;    /* camera frames: played, dropped (ahead), broken */
 } player_t;
 
@@ -224,6 +239,7 @@ static void player_reset(player_t *p)
     resample_free(p->rs);
     p->rs = NULL;
     p->rs_rate = p->rs_ch = 0;
+    p->out_rate = p->out_ch = 0;
     p->have_next = 0;
     p->told_playing = 0;
 }
@@ -299,50 +315,69 @@ static void player_frame(player_t *p, const qframe_t *f)
         in = p->pcm2;
         in_ch = 2;
     }
-    if (!p->rs || rate != p->rs_rate || in_ch != p->rs_ch) {
+    if (!p->out_rate || rate != p->rs_rate || in_ch != p->rs_ch) {
         resample_free(p->rs);
-        p->rs = resample_new(rate, AUDIO_OUT_RATE, in_ch, 2);
+        p->rs = NULL;
         p->rs_rate = rate;
         p->rs_ch = in_ch;
-        if (!p->rs) {
-            vg_log("audio: CH%d: cannot resample %u Hz to %u Hz", p->ch + 1, rate, AUDIO_OUT_RATE);
+        sink_pick(rate, in_ch, &p->out_rate, &p->out_ch);
+        /* the camera's format is the output's: played as it comes */
+        if ((rate != p->out_rate || in_ch != p->out_ch) &&
+            !(p->rs = resample_new(rate, p->out_rate, in_ch, p->out_ch))) {
+            vg_log("audio: CH%d: cannot resample %u Hz to %u Hz", p->ch + 1, rate, p->out_rate);
+            p->out_rate = 0;
             p->dec_failed = 1;
             return;
         }
     }
-    size_t need = resample_out_max(p->rs, (size_t)n);
-    if (need > p->out_cap) {
-        int16_t *o = realloc(p->out, need * 2 * sizeof *o);
-        if (!o) return;
-        p->out = o;
-        p->out_cap = need;
+    const unsigned oc = p->out_ch;
+    size_t got = (size_t)n;
+    int16_t *out = (int16_t *)in;
+    if (p->rs) {
+        size_t need = resample_out_max(p->rs, (size_t)n);
+        if (need > p->out_cap) {
+            int16_t *o = realloc(p->out, need * 2 * sizeof *o);
+            if (!o) return;
+            p->out = o;
+            p->out_cap = need;
+        }
+        got = resample_run(p->rs, in, (size_t)n, p->out, p->out_cap);
+        out = p->out;
     }
-    size_t got = resample_run(p->rs, in, (size_t)n, p->out, p->out_cap);
     /* A recording at playback's own volume, under the output's. */
     unsigned gain = p->fed ? __atomic_load_n(&A.feed_gain, __ATOMIC_RELAXED) : 100;
     if (gain < 100)
-        for (size_t i = 0; i < got * 2; ++i) p->out[i] = (int16_t)(p->out[i] * (int)gain / 100);
+        for (size_t i = 0; i < got * oc; ++i) out[i] = (int16_t)(out[i] * (int)gain / 100);
 
     time_t now = time(NULL);
+    /* another format than the output is open at (another camera, or its
+     * rate changed): opened again at this one */
+    if (p->sink_up && (p->sink_rate != p->out_rate || p->sink_ch != oc)) {
+        sink_close();
+        p->sink_up = 0;
+        p->sink_retry = 0;
+    }
     if (!p->sink_up) {
         if (now < p->sink_retry) return;
-        if (sink_open(p->sink_why, sizeof p->sink_why) < 0) {
+        if (sink_open(p->out_rate, oc, p->sink_why, sizeof p->sink_why) < 0) {
             vg_log("audio: CH%d: %s; trying again in %d s", p->ch + 1, p->sink_why, SINK_RETRY_S);
             set_status(p->ch, 0, &f->ai, p->sink_why);
             p->sink_retry = now + SINK_RETRY_S;
             return;
         }
         p->sink_up = 1;
+        p->sink_rate = p->out_rate;
+        p->sink_ch = oc;
         p->have_next = 0;
-        if (!A.wav_path[0]) sink_silence(AUDIO_OUT_RATE * PREFILL_MS / 1000);
+        if (!A.wav_path[0]) sink_silence(p->out_rate * PREFILL_MS / 1000, oc);
     }
     /* A gap in the camera's sound: silence, so what follows keeps its time. */
     if (p->have_next && f->pts > p->next_pts + GAP_MIN_US && f->pts < p->next_pts + GAP_MAX_US)
-        sink_silence((unsigned)((f->pts - p->next_pts) * AUDIO_OUT_RATE / 1000000u));
+        sink_silence((unsigned)((f->pts - p->next_pts) * p->out_rate / 1000000u), oc);
     p->have_next = 1;
     p->next_pts = f->pts + (uint64_t)n * 1000000u / rate;
-    p->played += got;
-    if (sink_write(p->out, (unsigned)got) < 0) {
+    p->played_s += (double)got / p->out_rate;
+    if (sink_write(out, (unsigned)got) < 0) {
         vg_log("audio: CH%d: the output failed; opening it again in %d s", p->ch + 1, SINK_RETRY_S);
         sink_close();
         p->sink_up = 0;
@@ -353,7 +388,10 @@ static void player_frame(player_t *p, const qframe_t *f)
     if (!p->told_playing) {
         char t[48];
         audio_info_text(&f->ai, t, sizeof t);
-        vg_log("audio: CH%d: %s, resampled to %u Hz stereo, playing", p->ch + 1, t, AUDIO_OUT_RATE);
+        if (p->rs)
+            vg_log("audio: CH%d: %s, resampled to %u Hz %s, playing", p->ch + 1, t, p->out_rate,
+                   oc == 1 ? "mono" : "stereo");
+        else vg_log("audio: CH%d: %s, played as it comes, playing", p->ch + 1, t);
         p->told_playing = 1;
     }
     set_status(p->ch, 1, &f->ai, "");
@@ -415,7 +453,7 @@ static void *audio_thread(void *arg)
             unsigned pm = A.st.cpu_permille;
             pthread_mutex_unlock(&A.lock);
             if (playing)
-                vg_log("audio: CH%d %s to %u Hz: %u.%u%% of a core", p.ch + 1, t, AUDIO_OUT_RATE, pm / 10, pm % 10);
+                vg_log("audio: CH%d %s to %u Hz: %u.%u%% of a core", p.ch + 1, t, p.out_rate, pm / 10, pm % 10);
             pthread_mutex_lock(&A.lock);
             p.cpu_at = now;
             p.cpu_t0 = cpu;
@@ -442,7 +480,7 @@ static void *audio_thread(void *arg)
         unsigned pm = wall ? (unsigned)(cpu * 1000u / wall) : 0;
         vg_log("audio: %.1f s played in %.1f s, decoding and resampling took %.1f%% of a core; camera frames: "
                "%u taken, %u played, %u dropped behind the output, %u lost to a full queue, %u broken",
-               (double)p.played / AUDIO_OUT_RATE, (double)wall / 1e6, pm / 10.0, A.queued, p.frames, p.behind,
+               p.played_s, (double)wall / 1e6, pm / 10.0, A.queued, p.frames, p.behind,
                A.dropped, p.bad);
     }
     if (p.tap) stream_tap_close(p.tap);

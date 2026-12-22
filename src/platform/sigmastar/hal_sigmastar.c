@@ -2102,6 +2102,14 @@ static int ao_open_dev(int dev, unsigned rate)
     return r == MI_SUCCESS ? 0 : -1;
 }
 
+/* A fixed output format whatever the camera's (hal_audio.h). */
+void hal_audio_pick(unsigned src_rate, unsigned src_channels, unsigned *rate, unsigned *channels)
+{
+    (void)src_rate, (void)src_channels;
+    *rate = 48000;
+    *channels = 2;
+}
+
 int hal_audio_open(unsigned rate, unsigned channels)
 {
     if ((rate != 32000 && rate != 44100 && rate != 48000) || channels != 2) return -1;

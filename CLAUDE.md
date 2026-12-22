@@ -156,6 +156,12 @@ comments; options override the file.
   `src/platform/x86/` by the x86 platforms: `av_dec.c`, the decoder
   through libavcodec's hwaccel whatever the device (the platform opens
   it and takes each picture).
+- `src/platform/alsa/` — the cameras' sound through ALSA (libasound,
+  `libasound2-dev`): `rockchip` and `intel` (their HDMI/DP cards, the
+  monitor's chosen by its ELD and connector; `$VIGIL_ALSA_DEVICE`
+  overrides), `generic` optionally (`VIGIL_ALSA`, only where
+  `$VIGIL_ALSA_DEVICE` names a device); `alsa_pick.c`, its choices,
+  pure and unit-tested.
 - `src/platform/afe/` — a DVR board's analog video decoder chips (Nextchip
   NVP61xx/NVP19xx, Techpoint TP2823) over I2C, SoC-neutral (`docs/afe.md`); its set-up
   tables are register facts generated from the vendor drivers' source
