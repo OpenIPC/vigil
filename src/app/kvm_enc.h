@@ -12,13 +12,15 @@
  *   12 n x { u16 x, y, w, h; u32 len; len bytes of JPEG }
  *
  * Changes are found per 16x16 block (a JPEG MCU) against the picture
- * last sent; changed blocks are gathered into a few rectangles per band
+ * last sent, of which only a 128-bit sum per block is kept (0.1 MiB at
+ * 1280x720, the picture would be 1.3, for each viewer); changed blocks are gathered into a few rectangles per band
  * of 64 rows, so a pointer moving or a menu opening sends only that
  * corner, and moving video sends the whole picture as one JPEG. */
 #ifndef KVM_ENC_H
 #define KVM_ENC_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "jpeg_enc.h"
 
@@ -30,10 +32,18 @@
 typedef int (*kvm_jpeg_hw_fn)(const jpeg_planes_t *pic, int quality, unsigned char **out, size_t *len);
 
 typedef struct {
+    uint64_t a, b;
+} kvm_sum_t;
+
+#define KVM_SUM_KEYS 100            /* a block's 96 words, and 4 for the second sum */
+
+typedef struct {
     unsigned       w, h;
-    unsigned char *prev;            /* y, u, v of the picture last sent (w x h 4:2:0) */
+    kvm_sum_t     *sent;            /* per block: of the picture last sent */
+    kvm_sum_t     *now;             /* ... of the one looked at */
     unsigned char *dirty;           /* per block */
-    int            have;            /* prev holds one */
+    uint32_t       key[KVM_SUM_KEYS];
+    int            have;            /* sent holds one */
     unsigned       seq;
     /* Set after kvm_enc_init where the platform has one: the whole
      * pictures (moving video, most of the screen changed) go to it; the

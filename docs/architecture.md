@@ -77,7 +77,9 @@ Rules that keep the layers apart:
   remuxes stream taps into fMP4 for the browsers' Media Source Extensions.
   Its zero channel gets the screen's pictures and hands the browser's input on through `kvm.h`,
   which the app implements (`src/app/kvm.c`): the pictures are composed
-  from LVGL's flushes and the platform's `hal_display_grab`, the input
+  from LVGL's flushes and the platform's `hal_display_grab` (the UI kept
+  only as YUV and coverage, and of a viewer's last picture only a sum per
+  block: at 1280x720 about 3.5 MiB, and 0.1 for each viewer), the input
   goes into the evdev reader as one more mouse and keyboard. The NETIP
   server (`netip_srv.c`) takes the cameras' access units from stream taps
   (`stream_tap.h`) and passes them on unchanged. Snapshots are the app's

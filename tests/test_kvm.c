@@ -114,8 +114,18 @@ static atomic_int              g_watched;                /* the stream's clients
 static int watched(void) { return g_watched; }
 static _Atomic unsigned        g_push_w, g_push_h;
 static _Atomic unsigned char   g_push_tile, g_push_ui;   /* a luma of the video tile, of the UI */
+/* The last picture whole, when it is the screen's size. */
+static unsigned char  *g_push_pic;
+static pthread_mutex_t g_push_lock = PTHREAD_MUTEX_INITIALIZER;
 int hal_zero_push(const hal_pic_t *pic)
 {
+    pthread_mutex_lock(&g_push_lock);
+    if (g_push_pic && pic->w == W && pic->h == H) {
+        memcpy(g_push_pic, pic->y, (size_t)W * H);
+        memcpy(g_push_pic + W * H, pic->u, (size_t)W * H / 4);
+        memcpy(g_push_pic + W * H * 5 / 4, pic->v, (size_t)W * H / 4);
+    }
+    pthread_mutex_unlock(&g_push_lock);
     ++g_pushes;
     g_push_w = pic->w;
     g_push_h = pic->h;
@@ -151,12 +161,14 @@ void hal_ui_hole(lv_color_t *c, lv_opa_t *o)
 }
 
 /* One tile, top right, whose "camera" shows a bar moving with time. */
-static int g_keep, g_video_frame;
+static atomic_int g_keep;         /* set by the feed's thread too */
+static int        g_video_frame;
+static atomic_int g_video_still;     /* the bar stays where it starts */
 void hal_display_grab_keep(int on) { g_keep = on; }
 int hal_display_grab(const hal_pic_t *p)
 {
     if (!g_keep) return -1;
-    int bar = (g_video_frame++ * 16) % 640;
+    int bar = g_video_still ? 0 : (g_video_frame++ * 16) % 640;
     for (unsigned y = 0; y < 360; ++y)
         for (unsigned x = 640; x < 1280; ++x)
             p->y[(size_t)y * p->ys + x] = (unsigned char)((int)(x - 640) >= bar && (int)(x - 640) < bar + 32 ? 235 : 80);
@@ -264,11 +276,26 @@ static uint32_t now_ms(void)
 }
 
 static uint32_t g_buf[W * 40];
+static uint32_t g_scr[W * H];           /* what the monitor shows, 0xRRGGBB */
+static int      g_odd;                  /* areas flushed with an odd edge */
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
-    (void)a;
-    (void)px;
+    lv_draw_buf_t *db = lv_display_get_buf_active(d);
+    g_odd += (a->x1 & 1) || (a->y1 & 1) || !(a->x2 & 1) || !(a->y2 & 1);
+    for (int y = a->y1; y <= a->y2; ++y) {
+        const uint8_t *s = px + (size_t)(y - a->y1) * db->header.stride;
+        for (int x = a->x1; x <= a->x2; ++x) {
+            uint32_t v;
+            if (db->header.cf == LV_COLOR_FORMAT_RGB565) {
+                unsigned p = ((const uint16_t *)s)[x - a->x1], r = p >> 11, gg = p >> 5 & 63, b = p & 31;
+                v = (r << 3 | r >> 2) << 16 | (gg << 2 | gg >> 4) << 8 | (b << 3 | b >> 2);
+            } else {
+                v = ((const uint32_t *)s)[x - a->x1] & 0xffffffu;
+            }
+            g_scr[(size_t)y * W + (unsigned)x] = v;
+        }
+    }
     lv_display_flush_ready(d);
 }
 
@@ -423,6 +450,75 @@ static void test_enc(void)
     kvm_enc_free(&e);
 }
 
+/* Only a sum of each block is kept: a change of any byte of a block, by
+ * little, is found, and one that only moves its bytes; nothing else is
+ * sent for it. */
+static void test_enc_blocks(void)
+{
+    enum { PW = 48, PH = 40 };                          /* the last row of blocks is cut */
+    static unsigned char pic[PW * PH * 3 / 2];
+    for (size_t i = 0; i < sizeof pic; ++i) pic[i] = (unsigned char)(i * 37 + i / 97);
+    jpeg_planes_t p = { pic, pic + PW * PH, pic + PW * PH * 5 / 4, PW, PH, PW, PW / 2 };
+    kvm_enc_t e;
+    CHECK(kvm_enc_init(&e, PW, PH) == 0, "sums: init");
+    unsigned char *m;
+    size_t len;
+    kvm_enc_frame(&e, &p, 50, &m, &len);
+    free(m);
+    int missed = 0, wrong = 0;
+    for (size_t i = 0; i < sizeof pic; ++i) {
+        size_t c = i < PW * PH ? i : (i - PW * PH) % (PW * PH / 4);
+        unsigned x = i < PW * PH ? (unsigned)(c % PW) : (unsigned)(c % (PW / 2)) * 2;
+        unsigned y = i < PW * PH ? (unsigned)(c / PW) : (unsigned)(c / (PW / 2)) * 2;
+        pic[i] ^= 1;
+        int rc = kvm_enc_frame(&e, &p, 50, &m, &len);
+        if (rc != 1) ++missed;
+        else if (rd16(m + 6) != 1 || rd16(m + 12) != (x & ~15u) || rd16(m + 14) != (y & ~15u) || rd16(m + 16) != 16) ++wrong;
+        free(m);
+    }
+    CHECK(!missed && !wrong, "sums: each of %zu bytes changed: its block, and only it (%d missed, %d wrong)", sizeof pic,
+          missed, wrong);
+    /* the same bytes in another order: two words, two rows */
+    unsigned char t[16];
+    memcpy(t, pic, 4);
+    memcpy(pic, pic + 4, 4);
+    memcpy(pic + 4, t, 4);
+    CHECK(kvm_enc_frame(&e, &p, 50, &m, &len) == 1, "sums: two words swapped");
+    free(m);
+    memcpy(t, pic + 16, 16);
+    memcpy(pic + 16, pic + 16 + PW, 16);
+    memcpy(pic + 16 + PW, t, 16);
+    CHECK(kvm_enc_frame(&e, &p, 50, &m, &len) == 1, "sums: two rows swapped");
+    free(m);
+    CHECK(kvm_enc_frame(&e, &p, 50, &m, &len) == 0, "sums: then nothing");
+    kvm_enc_free(&e);
+}
+
+/* More changed places than a message takes: the rest in the next one. */
+static void test_enc_many(void)
+{
+    enum { PW = 1920, PH = 1088 };
+    unsigned char *pic = calloc(PW * PH * 3 / 2, 1), *m;
+    jpeg_planes_t p = { pic, pic + PW * PH, pic + PW * PH * 5 / 4, PW, PH, PW, PW / 2 };
+    kvm_enc_t e;
+    size_t len;
+    CHECK(pic && kvm_enc_init(&e, PW, PH) == 0, "many: init");
+    kvm_enc_frame(&e, &p, 50, &m, &len);
+    free(m);
+    int places = 0;
+    for (unsigned y = 0; y < PH; y += 64)
+        for (unsigned x = 0; x < PW; x += 64, ++places) pic[(size_t)y * PW + x] = 255;
+    int sent = 0, msgs = 0;
+    while (msgs < 10 && kvm_enc_frame(&e, &p, 50, &m, &len) == 1) {
+        sent += (int)rd16(m + 6);
+        ++msgs;
+        free(m);
+    }
+    CHECK(sent == places && msgs == 2, "many: %d places in %d messages (%d sent)", places, msgs, sent);
+    kvm_enc_free(&e);
+    free(pic);
+}
+
 static int fake_hw(const jpeg_planes_t *p, int quality, unsigned char **out, size_t *len)
 {
     return hal_zero_jpeg(p->y, p->u, p->v, p->w, p->h, p->ys, p->cs, quality, out, len);
@@ -521,6 +617,98 @@ static void send(kvm_client_t *c, const char *fmt, ...)
     va_end(ap);
     CHECK(kvm_input(c, buf, (size_t)n) == 0, "input accepted: %s", buf);
     pump(60);
+}
+
+/* The picture the viewers get, worked out here from what the monitor
+ * shows (g_scr) and the camera's tile: the UI in full-range YUV, chroma
+ * averaged over each 2x2, the colour key showing the video. */
+static int expect_pic(unsigned char *out)
+{
+    static unsigned char vid[W * H * 3 / 2];
+    memset(vid, 16, W * H);
+    memset(vid + W * H, 128, W * H / 2);
+    hal_pic_t p = { vid, vid + W * H, vid + W * H * 5 / 4, W, H, W, W / 2 };
+    hal_display_grab(&p);
+    int mixed = 0;
+    for (unsigned y = 0; y < H; y += 2)
+        for (unsigned x = 0; x < W; x += 2) {
+            int su = 0, sv = 0, sa = 0;
+            for (unsigned k = 0; k < 4; ++k) {
+                size_t i = (size_t)(y + (k >> 1)) * W + x + (k & 1);
+                int r = (int)(g_scr[i] >> 16), g = (int)(g_scr[i] >> 8 & 255), b = (int)(g_scr[i] & 255);
+                int a = g_scr[i] == 0xff00ff ? 0 : 255, Yv = ((int)vid[i] - 16) * 255 / 219;
+                int U = ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128, V = ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128;
+                out[i] = (unsigned char)(a ? (77 * r + 150 * g + 29 * b + 128) >> 8 : Yv);
+                su += (U < 0 ? 0 : U > 255 ? 255 : U) * a;
+                sv += (V < 0 ? 0 : V > 255 ? 255 : V) * a;
+                sa += a;
+            }
+            size_t j = (size_t)(y / 2) * (W / 2) + x / 2;
+            mixed += sa && sa != 1020;
+            for (int c = 0; c < 2; ++c) {
+                int ui = ((c ? sv : su) + 510) / 1020, vv = ((int)p.u[j] - 128) * 255 / 224 + 128;
+                if (c) vv = ((int)p.v[j] - 128) * 255 / 224 + 128;
+                int o = sa == 1020 ? ui : ui + (vv * (1020 - sa) + 510) / 1020;
+                out[W * H + (size_t)c * (W * H / 4) + j] = (unsigned char)(o > 255 ? 255 : o);
+            }
+        }
+    return mixed;
+}
+
+/* Byte for byte what expect_pic says, with the UI changing at odd places
+ * after the first whole picture. */
+static void test_picture(void)
+{
+    char why[64];
+    unsigned char *want = malloc(W * H * 3 / 2);
+    g_push_pic = calloc(W * H * 3 / 2, 1);
+    g_video_still = 1;
+    /* a small change waiting from before anyone watched, one row high */
+    lv_obj_t *o = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(o);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(o, lv_color_make(250, 30, 20), 0);
+    lv_obj_set_pos(o, 701, 101);
+    lv_obj_set_size(o, 33, 1);
+    CHECK(kvm_feed_start(W, H, 20, NULL, why, sizeof why) == 0, "picture: the feed (%s)", why);
+    pump(400);
+    static const struct { int x, y, w, h; } at[] = { { 701, 101, 33, 1 }, { 633, 351, 21, 19 }, { 901, 77, 1, 1 },
+                                                      { 5, 715, 7, 5 }, { 1273, 3, 7, 9 } };
+    int bad = 0, mixed = 0;
+    g_odd = 0;
+    for (size_t k = 0; k < sizeof at / sizeof at[0]; ++k) {
+        lv_obj_set_pos(o, at[k].x, at[k].y);
+        lv_obj_set_size(o, at[k].w, at[k].h);
+        /* a text field's cursor blinks: the picture may be of just before it */
+        size_t diff = 1, first = 0;
+        for (int t = 0; t < 8 && diff; ++t) {
+            pump(t ? 130 : 300);
+            int part = expect_pic(want);
+            if (!t) mixed += part;
+            diff = 0;
+            pthread_mutex_lock(&g_push_lock);
+            for (size_t i = 0; i < W * H * 3 / 2; ++i)
+                if (want[i] != g_push_pic[i] && !diff++) first = i;
+            pthread_mutex_unlock(&g_push_lock);
+        }
+        if (diff && !bad++)
+            fprintf(stderr, "  place %zu: %zu bytes differ, the first at %zu\n", k, diff, first);
+    }
+    CHECK(!bad && mixed, "picture: as the monitor shows it, in %zu places (%d wrong; %d 2x2s partly video)",
+          sizeof at / sizeof at[0], bad, mixed);
+    CHECK(!g_odd, "picture: whole 2x2s drawn while someone watches (%d areas with an odd edge)", g_odd);
+    kvm_feed_stop();
+    pump(100);
+    lv_obj_set_pos(o, 701, 101);
+    pump(100);
+    CHECK(g_odd, "picture: ... and as before after that");
+    lv_obj_delete(o);
+    pthread_mutex_lock(&g_push_lock);
+    free(g_push_pic);
+    g_push_pic = NULL;
+    pthread_mutex_unlock(&g_push_lock);
+    free(want);
+    g_video_still = 0;
 }
 
 static void test_kvm(void)
@@ -635,6 +823,7 @@ static void test_kvm(void)
     CHECK(!g_keep && g_pushes == n, "feed (watched): the client gone: stopped again after a while");
     kvm_feed_stop();
     CHECK(!g_keep, "feed (watched): stopped");
+    test_picture();
     CHECK(kvm_feed_start(W, H, 10, NULL, why, sizeof why) == 0, "feed: again for the detach (%s)", why);
 
     kvm_detach();                       /* stops the feed too */
@@ -715,6 +904,8 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--serve")) return serve(argv[2]);
     test_jpeg();
     test_enc();
+    test_enc_blocks();
+    test_enc_many();
     test_enc_hw();
     test_input();
     test_kvm();

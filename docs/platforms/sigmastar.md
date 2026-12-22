@@ -90,7 +90,7 @@ tile), and for 5 s after the last one leaves, the zero channel composes
 the screen as for a viewer (`kvm_feed_start` in `src/app/kvm.c`; it runs
 5 s from its start too, so its size is known to a `DESCRIBE`). Composing
 took 45 % of a core on the SSR621Q at 1280x720 with no one watching; in
-between it costs nothing and its 9 MiB of buffers are freed. It composes
+between it costs nothing and its buffers (3.5 MiB) are freed. It composes
 at the stream's rate (composing at most half the time,
 as a viewer's pictures) and size (nearest pixel from the screen's
 1280x720), and hands each picture to `hal_zero_push`. That copies it into
