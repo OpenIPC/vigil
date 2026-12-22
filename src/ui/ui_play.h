@@ -137,7 +137,6 @@ typedef struct {
     int       audio_slot;               /* the track heard, -1 none */
 } ui_play_status_t;
 
-
 typedef struct ui_play_src {
     /* Whether there are recordings to play: 1, or 0 with why (no pool). */
     int  (*available)(char *why, size_t cap);

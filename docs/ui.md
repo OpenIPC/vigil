@@ -1494,10 +1494,6 @@ panel and taller rows, had 960x548).
   shows for a moment. The cameras play on one clock: one whose video has
   not been read yet holds the others.
 
-- **Lost things** (the magnifier): AI > Lost things on the chosen
-  tile's camera at the clock (PLAYBACK paused under it); its **Play**
-  brings PLAYBACK back there.
-
 ![The events: Motion unchecked](../tests/ui/playback_filter.png)
 ![The scissors, a start and an end](../tests/ui/playback_scissors.png)
 ![Zoomed to one hour](../tests/ui/playback_zoom.png)
@@ -1635,22 +1631,26 @@ yet).
 ![AI, Face search: the faces like the one picked](../tests/ui/ai_faces.png)
 
 **Lost things.** When did a thing go ([recording.md](recording.md#lost-things)):
-a camera and a day (**<** and **>**), and the recording's picture of a
-moment to find the thing in, decoded on the side (no player: one still,
-the newest asked for). Under it the day: green where it was recorded, the
+a camera (its square, on rows of their own: up to 36), and the
+recording's picture of a
+moment to find the thing in, as large as the page has room for, decoded
+on the side (no player: one still, the newest asked for). Under it the day: green where it was recorded, the
 day's events over it in their kind's colour, the hours labelled; a click
 or a drag there (Left and Right with the focus on it: a minute) goes to
-that moment, **-10 min** .. **+10 min** step from it. A box dragged round
-the thing on the picture, then what to search: **From here to now**,
-**This day** or **Day before to day after** (31 days at most). The search
-runs in vigild (one at a time; it goes on when the page is left, and the
-page shows it again): how far it is and **Stop**, then its changes, surest
+that moment; under it the day (**<** and **>**) and the time, **-10m** ..
+**+10m** a step from it. A box dragged round
+the thing on the picture, then in the column beside it what to search,
+**After**, **Before** or **Around** the moment and how long, **1 hour** to
+**30 days** (6 hours first; the stretch underlined on the day), and
+**Search** (off until a box is drawn; **Stop** while it
+runs). The search runs in vigild (one at a time; it goes on when the page
+is left, and the page shows it again): how far it is, then its changes,
+surest
 first, each **Gone**, **Back** or **Day/night** with its time (said when
 it fell in a gap of the recording, or at night), the recording's picture
-before and after round the box, **Play** (PLAYBACK from 3 s before; the
-PLAYBACK under the page, when the magnifier opened it) and **Show** (the
-moment on this page). The changes are marked on the day in orange.
-PLAYBACK's magnifier opens the page at its camera and clock.
+before and after round the box, **Play** (PLAYBACK from 3 s before) and
+**Show** (the moment on this page). The changes are marked on the day in
+orange.
 
 ![AI, Lost things: the moment found, the box drawn](../tests/ui/ai_lost.png)
 ![AI, Lost things: the change found, before and after](../tests/ui/ai_lost_found.png)

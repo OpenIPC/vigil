@@ -163,7 +163,6 @@ typedef struct {
     lv_timer_t    *timer;
     lv_color_t     hole;
     lv_opa_t       hole_opa;
-    lv_obj_t      *b_lost;            /* Lost things: AI > Lost things at the clock */
 } pg_t;
 
 static pg_t *G;
@@ -1063,10 +1062,8 @@ static void vol_cb(lv_event_t *e)
 
 enum {
     ACT_PLAY = 1, ACT_STOP, ACT_REV, ACT_PREV, ACT_NEXT, ACT_SLOWER, ACT_FASTER, ACT_MUTE, ACT_SCIS, ACT_SAVE,
-    ACT_SNAP, ACT_LOST,
+    ACT_SNAP,
 };
-
-static void lost_begin(pg_t *g);
 
 static void act_cb(lv_event_t *e)
 {
@@ -1084,7 +1081,6 @@ static void act_cb(lv_event_t *e)
     case ACT_SCIS: scis_show(g, lv_obj_has_flag(g->scis, LV_OBJ_FLAG_HIDDEN)); break;
     case ACT_SAVE: do_backup(g); break;
     case ACT_SNAP: do_snapshot(g); break;
-    case ACT_LOST: lost_begin(g); break;
     }
 }
 
@@ -1582,19 +1578,6 @@ static void card_sync(pg_t *g)
         lv_image_set_src(g->card_pic[k], d);
         lv_obj_center(g->card_pic[k]);
     }
-}
-
-/* Lost things: the magnifier opens AI > Lost things on the chosen tile's
- * camera at the clock, to find the moment and draw the box there. */
-static void lost_begin(pg_t *g)
-{
-    int i = g->cur;
-    if (i < 0 || i >= g->n) {
-        ui_toast(UI_TOAST_WARN, "Choose a camera first");
-        return;
-    }
-    if (g->started && !g->st.paused) do_pause(g, 1);
-    ui_ai_lost_open(g->sel[i].ch, (g->started ? g->st.pos_ms : now_ms()) / 1000);
 }
 
 int ui_play_card_shown(void) { return G && G->card != NULL; }
@@ -2127,8 +2110,6 @@ static void build(pg_t *g)
     lv_obj_move_to_index(ui_icon(g->b_filter, &ui_icon_pb_filter, VG_COLOR_TEXT), 0);
     divider(tr);
     g->b_snap = ibtn(tr, grp, &ui_icon_tb_snapshot, ACT_SNAP);
-    g->b_lost = ibtn(tr, grp, &ui_icon_search, ACT_LOST);
-    if (!ui_ai_lost_available()) lv_obj_add_state(g->b_lost, LV_STATE_DISABLED);
     g->b_zoom = dbtn(tr, grp, "24h " LV_SYMBOL_DOWN, zoom_cb);
     lv_obj_t *grow = lv_obj_create(tr);
     ui_plain(grow);
@@ -2177,31 +2158,6 @@ static void build(pg_t *g)
 /* What ui_play_open asked for (a login may come between). */
 static struct { int ch; long long at; } g_req;
 
-/* PLAYBACK asked for again while it is open under other pages (AI > Lost
- * things' Play, opened from its magnifier): those closed, the camera played
- * (alone, when it was not among those played) from `at`. */
-static void play_jump(pg_t *g, int ch, long long at)
-{
-    while (ui_page_top() && ui_page_top() != g->page) ui_page_close(ui_page_top());
-    int i = ch >= 0 ? sel_index(g, ch) : -1;
-    if (ch >= 0 && i < 0) {
-        g->solo = 0;
-        if (g->heard >= 0) sound_off(g);
-        g->n = 1;
-        g->sel[0] = (sel_t){ ch, PREF_AUTO };
-        g->cur = 0;
-        restart(g, at);
-        cams_sync(g);
-        cal_marks(g);
-        day_ask(g);
-    } else {
-        if (i >= 0) choose_tile(g, i);
-        seek_to(g, at);
-    }
-    if (g->st.paused) do_pause(g, 0);
-    transport_sync(g);
-}
-
 static void open_now(void *arg)
 {
     (void)arg;
@@ -2217,10 +2173,7 @@ static void open_now(void *arg)
         ui_toast(UI_TOAST_WARN, "Playback: %s", why[0] ? why : "no recordings");
         return;
     }
-    if (G) {                            /* one at a time: that one, there */
-        play_jump(G, ch, at);
-        return;
-    }
+    if (G) return;                      /* one at a time */
     pg_t *g = calloc(1, sizeof *g);
     if (!g || !(g->day = calloc(1, sizeof *g->day))) {
         free(g);

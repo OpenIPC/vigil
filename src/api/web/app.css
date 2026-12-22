@@ -436,13 +436,22 @@ button.wide { width: 100%; justify-content: center; }
 .ai-det { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
 @media (max-width: 900px) { .ai-det { grid-template-columns: 1fr; } }
 .ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
-.ai-lost { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
-.ai-lost > div:first-child { flex: 0 1 640px; min-width: 0; }
-.ai-lost > div:last-child { flex: 1 1 320px; min-width: 0; }
-.ai-lost-day { width: 100%; max-width: 640px; height: 36px; display: block; cursor: pointer; margin: 4px 0; }
-.ai-lost-list { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
-.ai-lost-row { display: flex; gap: 8px; align-items: center; padding: 4px; background: var(--vg-color-panel2); border-radius: 4px; }
-.ai-lost-pic { width: 112px; height: 63px; object-fit: cover; background: #000; border-radius: 3px; }
+/* the picture has the page; the search and its changes a column beside it */
+.ai-lost { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.ai-lost > div:first-child { flex: 1 1 480px; min-width: 0; max-width: calc((100vh - 230px) * 16 / 9); }
+.ai-lost > div:first-child > .acts { gap: 6px; margin: 6px 0; }
+.ai-lost > div:last-child { flex: 0 0 290px; min-width: 0; }
+.ai-lost-cv { max-width: none; aspect-ratio: auto; }
+.ai-lost-cv, .ai-lost-day { touch-action: none; }
+.ai-lost-day { width: 100%; height: 36px; display: block; cursor: pointer; margin: 4px 0; }
+.ai-lost-go { display: flex; gap: 6px; }
+.ai-lost-go select { flex: 1; min-width: 0; }
+.ai-lost-list { display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 260px); overflow-y: auto; }
+.ai-lost-row { padding: 6px; background: var(--vg-color-panel2); border-radius: 4px; }
+.ai-lost-row .acts { margin: 6px 0 0; }
+.ai-lost-pics { display: flex; gap: 4px; margin-top: 4px; }
+.ai-lost-pic { flex: 1; width: 0; aspect-ratio: 16 / 9; object-fit: cover; background: #000; border-radius: 3px; }
+@media (max-width: 700px) { .ai-lost > div:first-child, .ai-lost > div:last-child { flex: 1 1 100%; max-width: none; } }
 img.ai-th, span.ai-th { width: 96px; height: 54px; object-fit: cover; display: block; background: var(--vg-color-panel2); }
 table.ai-res tbody tr { cursor: pointer; }
 .ai-sum { display: flex; flex-wrap: wrap; gap: 8px; }

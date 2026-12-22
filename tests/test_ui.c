@@ -14947,15 +14947,15 @@ static void fake_play(int ch, long long t)
     g_play_t = t;
 }
 
-/* Lost things: opened from PLAYBACK's magnifier at its camera and clock,
- * the moment stepped, a box drawn, This day searched, the change played
- * (PLAYBACK, still open under the AI page, comes back there). */
+/* Lost things: the moment stepped, a box drawn, 3 hours searched, the
+ * change played in PLAYBACK. */
 static uint32_t g_lf_px[64 * 36];
 static int g_lf_asked;
 static long long g_lf_t;
+static int g_lf_cam;
 static int fake_frame_ask(int cam, long long t, int w, int h)
 {
-    (void)cam;
+    g_lf_cam = cam;
     (void)w;
     (void)h;
     g_lf_t = t;
@@ -15003,31 +15003,33 @@ static void test_ai_lost(void)
     lost_job_set_sampler(fake_lost_sampler);
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
-    /* PLAYBACK, paused at 13:01:30 on its camera; the magnifier */
     ui_menu_open();
-    click_text("PLAYBACK");
-    psettle(300);
-    seek_page(AT(13, 1, 30));
-    psettle(600);
-    int ch = -1;
-    long long p0 = pstatus().pos_ms / 1000;
-    lv_obj_t *b = icon_btn(&ui_icon_search);
-    CHECK(b && !lv_obj_has_state(b, LV_STATE_DISABLED), "PLAYBACK: the magnifier for Lost things");
-    click_obj(b);
+    click_text("AI");
+    click_text("Lost things");
     run(300);
-    CHECK(find("Lost things", 0) && find("From here to now", 0) && find("Drag a box round it", 1),
-          "the magnifier: AI > Lost things");
-    CHECK(pstatus().paused, "PLAYBACK paused under it");
+    int ch = -1;
+    CHECK(find("Lost things", 0) && find("drag a box round it", 1), "AI > Lost things");
     psettle(400);
-    CHECK(g_lf_t >= p0 - 1 && g_lf_t <= p0 + 1, "the picture at PLAYBACK's clock (%lld)", g_lf_t - p0);
-    lv_obj_t *go = find("This day", 0);
+    CHECK(g_lf_asked > 0 && llabs(g_lf_t - ((long long)g_now - 3600)) <= 5, "first the picture of an hour ago (%lld)",
+          g_lf_t - (long long)g_now);
+    lv_obj_t *go = find(TR(S_SEARCH), 0);
     CHECK(go && lv_obj_has_state(lv_obj_get_parent(go), LV_STATE_DISABLED), "no box yet: no search");
+    /* another camera, and back: its picture asked for */
+    int cam0 = g_lf_cam;
+    click_text(cam0 == 2 ? "1" : "2");
+    psettle(500);
+    CHECK(g_lf_cam == (cam0 == 2 ? 1 : 2), "another camera's square: its picture (CAM%d, was CAM%d)", g_lf_cam, cam0);
+    char sq[8];
+    snprintf(sq, sizeof sq, "%d", cam0);
+    click_text(sq);
+    psettle(500);
+    CHECK(g_lf_cam == cam0, "and back (CAM%d)", g_lf_cam);
     /* a step: the picture asked again, a moment later */
     int asked = g_lf_asked;
     long long t0 = g_lf_t;
-    click_text("+1 min");
+    click_text("+1m");
     psettle(500);
-    CHECK(g_lf_asked == asked + 1 && g_lf_t == t0 + 60, "+1 min: the next picture (%d, %lld)", g_lf_asked - asked,
+    CHECK(g_lf_asked == asked + 1 && g_lf_t == t0 + 60, "+1m: the next picture (%d, %lld)", g_lf_asked - asked,
           g_lf_t - t0);
     lv_area_t pa, ba;
     CHECK(ui_ai_lost_areas(&pa, &ba) == 0, "the picture and the day on the screen");
@@ -15044,9 +15046,17 @@ static void test_ai_lost(void)
     int w = lv_area_get_width(&pa), h = lv_area_get_height(&pa);
     drag(pa.x1 + w / 3, pa.y1 + h / 3, pa.x1 + w / 2, pa.y1 + h / 2);
     run(200);
-    CHECK(!lv_obj_has_state(lv_obj_get_parent(find("This day", 0)), LV_STATE_DISABLED), "the box drawn: This day");
+    CHECK(!lv_obj_has_state(lv_obj_get_parent(find(TR(S_SEARCH), 0)), LV_STATE_DISABLED), "the box drawn: Search");
+    CHECK(w >= W / 2, "the picture has the page: %d of %d wide", w, W);
     shot("ai_lost");
-    click_text("This day");
+    int nd = 0;
+    lv_obj_t *way = nth_of_in(lv_screen_active(), &lv_dropdown_class, 0, &nd);
+    nd = 0;
+    lv_obj_t *len = nth_of_in(lv_screen_active(), &lv_dropdown_class, 1, &nd);
+    CHECK(way && len, "which way, how long: two drop-downs");
+    dd_pick(way, 0);                            /* After */
+    dd_pick(len, 1);                            /* 3 hours */
+    click_btn(TR(S_SEARCH));
     int ok = 0;
     for (int i = 0; i < 200 && !ok; ++i) {
         psettle(50);
@@ -15055,6 +15065,9 @@ static void test_ai_lost(void)
     CHECK(find("1 change found", 1) != NULL, "the search: one change");
     lost_status_t st;
     lost_job_status(&st);
+    CHECK(st.req.from_us == st.req.at_us && st.req.to_us <= st.req.at_us + 3 * 3600 * 1000000ull &&
+              st.req.to_us > st.req.at_us, "3 hours from the picture, no later than now (%lld s)",
+          (long long)(st.req.to_us - st.req.from_us) / 1000000);
     CHECK(st.state == LOST_DONE && st.n_cand == 1 && st.cand[0].kind == LOST_GONE && st.cand[0].after_us == AT(14, 27, 30) &&
               st.req.box.x > 0.3f && st.req.box.x < 0.36f && st.req.box.w > 0.14f && st.req.box.w < 0.2f,
           "the job's: gone at 14:27:30, the box a third in (%.3f %.3f)", st.req.box.x, st.req.box.w);
@@ -15068,10 +15081,29 @@ static void test_ai_lost(void)
     ui_play_status_t ps = pstatus();
     CHECK(ui_play_is_open() && ps.n >= 1 && ps.pos_ms >= (long long)(AT(14, 27, 20) / 1000) &&
               ps.pos_ms < (long long)(AT(14, 27, 30) / 1000) && !ps.paused,
-          "Play: PLAYBACK back, CAM%d from just before (%lld s)", ch + 1,
+          "Play: PLAYBACK, CAM%d from just before (%lld s)", ch + 1,
           ps.pos_ms / 1000 - (long long)(AT(14, 27, 30) / 1000000));
     while (ui_page_top()) button(BTN_RIGHT);
     run(200);
+    /* 36 cameras: their squares wrap, the picture gives way, and the day
+     * and its steps are still on the screen */
+    int ch0 = g_channels;
+    g_channels = g_model.channels = 36;
+    run(500);
+    ui_menu_open();
+    click_text("AI");
+    click_text("Lost things");
+    psettle(500);
+    lv_obj_t *step = find("+10m", 0);
+    lv_area_t sa = { 0, 0, 0, 0 };
+    if (step) lv_obj_get_coords(step, &sa);
+    CHECK(find("36", 0) && lv_obj_is_visible(find("36", 0)), "36 cameras: the last one's square on the screen");
+    CHECK(ui_ai_lost_areas(&pa, &ba) == 0 && sa.y2 > ba.y2 && sa.y2 < H - 4 && lv_area_get_width(&pa) >= W / 2,
+          "36 cameras: picture %d wide, the steps end at %d of %d", lv_area_get_width(&pa), sa.y2, H);
+    shot("ai_lost36");
+    while (ui_page_top()) button(BTN_RIGHT);
+    g_channels = g_model.channels = ch0;
+    run(500);
     lost_job_stop();
     lost_job_set_sampler(NULL);
     g_fai.play = NULL;

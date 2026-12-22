@@ -1146,8 +1146,25 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Lost things: the picture to draw on, its day, the searches (no box yet: off)
         c.js("location.hash = '#/settings/ai/lost/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("document.querySelectorAll('.ai-lost canvas').length === 2 && [...document.querySelectorAll('.ai-lost button')]"
-                     ".some(b => b.textContent === 'From here to now' && b.disabled)", 10),
-              "browser: AI > Lost things: the picture, the day, the searches waiting for a box")
+                     ".some(b => b.textContent === 'Search' && b.disabled)", 10),
+              "browser: AI > Lost things: the picture, the day, Search waiting for a box")
+        # A box drawn to the picture's very corner is searched, in 255ths
+        # still inside. The picture is made up here: this platform decodes none.
+        c.js("""(async () => { const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36; cv.getContext('2d').fillRect(0, 0, 9, 9);
+                const pic = await new Promise((r) => cv.toBlob(r)), f = window.fetchReal = window.fetch;
+                window.lostBox = '';
+                window.fetch = (u, o) => { u = String(u.url || u); const m = u.match(/record.lost.*box=([0-9a-f]+)/); if (m) window.lostBox = m[1];
+                  return u.includes('/ai/frame') ? Promise.resolve(new Response(pic, { status: 200 })) : f(u, o); };
+                [...document.querySelectorAll('.ai-lost button')].find((b) => b.textContent === '-1m').click(); })()""")
+        c.wait("document.querySelector('.ai-lost canvas').width === 64", 10)
+        c.js("""(() => { const v = document.querySelector('.ai-lost canvas'), b = v.getBoundingClientRect();
+                const e = (n, x, y, o) => o.dispatchEvent(new PointerEvent(n, { clientX: b.left + b.width * x, clientY: b.top + b.height * y, bubbles: true }));
+                e('pointerdown', .5, .5, v); e('pointermove', 1, 1, v); e('pointerup', 1, 1, document);
+                [...document.querySelectorAll('.ai-lost button')].find((x) => x.textContent === 'Search').click(); })()""")
+        check(c.wait("/^[0-9a-f]{8}$/.test(window.lostBox)", 5) and
+              (lambda b: b[0] + b[2] <= 255 and b[1] + b[3] <= 255 and b[2] > 100)(bytes.fromhex(c.js("window.lostBox"))),
+              "browser: ... a box to the corner is searched, inside the picture (%s)" % c.js("window.lostBox"))
+        c.js("window.fetch = window.fetchReal")
         c.js("location.hash = '#/settings/ai/events'")
         c.wait("location.hash === '#/settings/ai/events' && document.querySelector('.pane') && !document.querySelector('.ai-lost')", 10)
         # the screen's chips (ui_ai.c KIND_CHIPS), none chosen being All; its When

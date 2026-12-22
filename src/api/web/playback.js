@@ -590,8 +590,6 @@
     const zoomSel = h('select', { title: 'The timeline\'s span' }, [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']].map(([v, t]) => h('option', { value: String(v) }, t)));
     const goto = h('input', { placeholder: 'HH:MM[:SS]', size: 8, title: 'Go to a time of this day' });
     const snapBtn = h('button', { type: 'button', title: 'Snapshot: the chosen tile\'s picture now, as a file' }, icon('camera'));
-    // Lost things (the screen's magnifier): AI > Lost things at the chosen tile's camera and clock
-    const lostBtn = h('button', { type: 'button', title: 'Lost things: when did a thing go, from this picture' }, icon('lost'));
     const clip = { a: null, b: null, cam: 0, stream: '' };
     const clipDrop = () => { clip.a = clip.b = null; saveBtn.classList.add('hidden'); clipBtn.classList.remove('on'); };
     const pics = h('div.pics');
@@ -603,7 +601,7 @@
       h('div.ctl', playBtn, stopBtn,
         h('button', { type: 'button', title: 'Slower', on: { click: () => setSpeed(-1) } }, icon('slower')), speedL,
         h('button', { type: 'button', title: 'Faster', on: { click: () => setSpeed(1) } }, icon('faster')), modeL, prevBtn, nextBtn,
-        h('span.sep'), icon('volume'), vol, h('span.sep'), clipBtn, saveBtn, snapBtn, lostBtn,
+        h('span.sep'), icon('volume'), vol, h('span.sep'), clipBtn, saveBtn, snapBtn,
         h('span.sep'), stream, filter, zoomSel, goto, h('span.sep'), dl, clock),
       h('div.tl', hours, bar),
       h('div.below', pics, segs)));
@@ -1104,12 +1102,6 @@
       // its name the picture's time, read with it (the encoding comes later)
       const name = 'CAM' + t.cam + '_' + VG.stamp(new Date(t.recNow() * 1000)) + '.jpg';
       c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
-    };
-    lostBtn.onclick = () => {
-      const t = curT();
-      if (!t) { VG.toast('Choose a camera first', 'bad'); return; }
-      const at = t.active() ? Math.floor(t.recNow()) : Math.floor(Date.now() / 1000) - 300;
-      VG.go('#/ai/lost/' + t.cam + '/' + at);
     };
     // Digital zoom: VG.zoomable (app.js), each tile its own, as Live's.
     // the hour labels' spacing follows the timeline's width (a phone turned, a window narrowed)
