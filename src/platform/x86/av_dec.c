@@ -252,14 +252,17 @@ int hal_dec_send(int ch, const vg_au_t *au)
         rc = avcodec_send_packet(c->cc, c->pkt);
     }
     av_packet_unref(c->pkt);
+    if (rc >= 0 && g_cfg.sent) g_cfg.sent(ch);
     drain(ch);
     /* get_format turned the device down: no packet will ever decode here. */
     if (c->refused) return -2;
     return rc < 0 ? -1 : 0;
 }
 
-/* The pictures of the past show here, fast, for a moment. */
-void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+void hal_dec_catch_up(int ch, int on)
+{
+    if (g_cfg.catch_up && ch >= 0 && ch < g_cfg.max_ch) g_cfg.catch_up(ch, on);
+}
 
 void hal_dec_reset(int ch)
 {

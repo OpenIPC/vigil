@@ -53,6 +53,11 @@ void mosaic_stop(void);
 /* Channel ch's newest picture (the mosaic now owns it; an older one not yet
  * composed is released). Any thread. */
 void mosaic_put(int ch, void *frame);
+/* hal_dec_catch_up, for both platforms: the pictures put meanwhile are kept
+ * aside, the newest alone, the tile staying as it is, until as many have
+ * come as mosaic_sent said were sent (catch_up.h). */
+void mosaic_catch_up(int ch, int on);
+void mosaic_sent(int ch);
 /* Channel ch has no picture any more (decoder reset or closed): release the
  * one held, paint its tile black. */
 void mosaic_drop(int ch);

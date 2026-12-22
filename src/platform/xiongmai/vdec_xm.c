@@ -34,6 +34,7 @@
 
 #include "hal.h"
 #include "hal_decoder.h"
+#include "catch_up.h"
 #include "vc8kd.h"
 #include "vdec_h264.h"
 #include "vdec_h265.h"
@@ -42,6 +43,10 @@
 #include "vg_thread.h"
 
 #define QDEPTH     6                /* access units a channel may have waiting */
+/* ... and while it catches up (hal_dec_catch_up): a GOP so far comes at
+ * once, and refused in the middle the tile waits for a keyframe */
+#define QDEEP      256
+#define QDEEP_LEN  (8u << 20)
 /* The QEMU model looks for parameter sets in the 2 KiB before a run's
  * stream; the chip reads from the stream's base. */
 #define STREAM_PAD 2048
@@ -78,8 +83,11 @@ typedef struct {
     int              open;
     vg_codec_t       codec;
     vg_stream_info_t si;
-    qau_t            q[QDEPTH];
+    qau_t            q[QDEEP];
     unsigned         qh, qn;
+    size_t           qlen;          /* the bytes waiting */
+    int              deep;          /* QDEEP's room, until few wait again */
+    catch_up_t       cu;            /* decoded, not shown, while on */
     int              need_key;      /* dropping until a keyframe */
     int              refused;       /* the decoder will never take this stream (hal_dec_send -2) */
     int              reinit;        /* the worker is to start the channel's decoder afresh */
@@ -180,12 +188,22 @@ static void mmz_flush(const mmz_t *m, uint32_t len)
     ioctl(g.mmz, MMZ_FLUSH, &r);
 }
 
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
 /* ---- one picture --------------------------------------------------------------------- */
 
 static void q_clear(vch_t *c)
 {
-    for (; c->qn; --c->qn, c->qh = (c->qh + 1) % QDEPTH) free(c->q[c->qh].data);
+    for (; c->qn; --c->qn, c->qh = (c->qh + 1) % QDEEP) free(c->q[c->qh].data);
     c->qh = 0;
+    c->qlen = 0;
+    c->deep = 0;
+    c->cu.on = 0;                   /* nothing of the past is left to hide */
 }
 
 /* Access unit `au` of channel `ch` decoded, its picture into the channel's
@@ -244,6 +262,12 @@ static void dec_restart(dec_t *d)
 {
     if (d->codec == VG_CODEC_H264) vdec_h264_reset(d->p);
     else vdec_h265_reset(d->p);
+}
+
+static void dec_hide(dec_t *d, int on)
+{
+    if (d->codec == VG_CODEC_H264) vdec_h264_hide(d->p, on);
+    else vdec_h265_hide(d->p, on);
 }
 
 static int dec_au(dec_t *d, int ch, const qau_t *au)
@@ -355,8 +379,16 @@ static void *worker(void *arg)
         g.next = (unsigned)ch + 1;              /* round robin */
         vch_t *c = &g.ch[ch];
         qau_t au = c->q[c->qh];
-        c->qh = (c->qh + 1) % QDEPTH;
+        c->qh = (c->qh + 1) % QDEEP;
         c->qn--;
+        c->qlen -= au.len;
+        /* the last few of those waiting are shown */
+        if (catch_up_done(&c->cu, now_ms()))
+            fprintf(stderr, "xiongmai: CAM%d: caught up off the screen: %u of %u pictures in %lld ms\n", ch + 1,
+                    c->cu.got, c->cu.sent, now_ms() - c->cu.at);
+        catch_up_got(&c->cu, now_ms());
+        int hide = c->cu.on != 0;
+        if (!hide && c->qn < QDEPTH) c->deep = 0;
         vg_codec_t codec = c->codec;
         vg_stream_info_t si = c->si;
         uint32_t tab = c->tab.phys;
@@ -380,6 +412,7 @@ static void *worker(void *arg)
             }
             /* without a decoder the stream is refused (-2): the core takes
              * the camera's other, smaller one, rather than a black tile */
+            if (h.p) dec_hide(&h, hide);
             rc = h.p ? dec_au(&h, ch, &au) : -2;
         } else {
             rc = decode_one(ch, codec, &si, tab, &au);
@@ -454,7 +487,7 @@ int hal_dec_send(int ch, const vg_au_t *au)
         rc = -2;
     } else if (!c->open || (c->need_key && !au->key) || au->len > STREAM_MAX) {
         if (c->open && au->len > STREAM_MAX) c->need_key = 1;
-    } else if (c->qn == QDEPTH) {
+    } else if (c->qn >= (c->deep ? QDEEP : QDEPTH) || (c->deep && c->qlen + au->len > QDEEP_LEN)) {
         /* behind: what is queued depends on what is dropped, so all of it
          * goes, up to the next keyframe */
         q_clear(c);
@@ -463,8 +496,10 @@ int hal_dec_send(int ch, const vg_au_t *au)
         uint8_t *copy = malloc(au->len);
         if (copy) {
             memcpy(copy, au->data, au->len);
-            c->q[(c->qh + c->qn) % QDEPTH] = (qau_t){ copy, au->len };
+            c->q[(c->qh + c->qn) % QDEEP] = (qau_t){ copy, au->len };
             c->qn++;
+            c->qlen += au->len;
+            catch_up_sent(&c->cu);
             c->need_key = 0;
             pthread_cond_signal(&g.cond);
             rc = 0;
@@ -474,8 +509,28 @@ int hal_dec_send(int ch, const vg_au_t *au)
     return rc;
 }
 
-/* The pictures of the past show here, fast, for a moment. */
-void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
+void hal_dec_catch_up(int ch, int on)
+{
+    if (ch < 0 || ch >= VO_TILES) return;
+    vch_t *c = &g.ch[ch];
+    pthread_mutex_lock(&g.lock);
+    if (!on) {
+        catch_up_end(&c->cu);
+    } else if (c->open && g.mode == MODE_H265) {
+        catch_up_begin(&c->cu, now_ms());
+        c->deep = 1;
+    }
+    pthread_mutex_unlock(&g.lock);
+}
+
+int vdec_xm_catching(int ch)
+{
+    if (ch < 0 || ch >= VO_TILES) return 0;
+    pthread_mutex_lock(&g.lock);
+    int on = g.ch[ch].cu.on != 0 && g.ch[ch].qn;
+    pthread_mutex_unlock(&g.lock);
+    return on;
+}
 
 void hal_dec_reset(int ch)
 {

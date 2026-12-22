@@ -27,6 +27,10 @@ typedef struct {
     /* Pictures a channel holds beyond what its decoder references (where
      * the platform keeps them while it shows them). */
     int                 extra_frames;
+    /* optional: hal_dec_catch_up's, and an access unit taken (its picture
+     * not put yet) */
+    void              (*catch_up)(int ch, int on);
+    void              (*sent)(int ch);
     /* Channel ch's newest picture, a frame of hw_format the callee now owns
      * (av_frame_free). Called from the channel's thread. */
     void (*put)(int ch, AVFrame *f);

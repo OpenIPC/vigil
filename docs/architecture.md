@@ -182,10 +182,22 @@ screen). At its next access unit after the view changes the wanted session
 opens the decoder at the cached keyframe, feeds it the GOP so far and goes
 on live; the platform decodes the cached pictures as fast as it can.
 Shown, they would run: people walk faster for a moment. More than three of
-them are sent between `hal_dec_catch_up` on and off, and a platform that
-can keeps them off the screen, the old picture staying up until the
-present: SigmaStar so far; on the others the picture still runs fast up to
-the present. Full screen and
+them are sent between `hal_dec_catch_up` on and off, and the platform
+decodes them without showing them; the tile is settling meanwhile
+(`hal_display_settling`: the UI covers it after a layout change), and shows
+again within a few pictures of the present. How each one hides them:
+
+- SigmaStar: the decoder bound to nothing, its pictures taken and dropped.
+- Intel, Rockchip: kept aside by the mosaic, the newest alone (`mosaic.c`).
+- Xiongmai: decoded with no output; the decoder's queue, six pictures
+  otherwise, takes the whole GOP.
+- Novatek: the window opened hidden, shown when the eight pictures the
+  decoder can still have waiting are through, their time worked out.
+- HiSilicon: the VO channel hidden until the decoder has nothing left.
+
+Where a platform sees each picture come out, `catch_up.h` says when: three
+pictures behind, none for 60 ms, no nearer for six pictures (some the
+decoder made nothing of), or 1.5 s at most. Full screen and
 back, another page or layout all switch that way. Without a GOP to start
 from (dropped, or the stream just connected) the wanted session takes the
 decoder at its keyframe as before, and the other keeps feeding it until

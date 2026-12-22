@@ -153,7 +153,7 @@ int hal_display_preferred(vg_mode_t *m)
 
 int  hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si) { (void)ch; (void)codec; (void)si; return -1; }
 int  hal_dec_send(int ch, const vg_au_t *au) { (void)ch; (void)au; return -1; }
-/* The pictures of the past show here, fast, for a moment. */
+/* Nothing is shown here. */
 void hal_dec_catch_up(int ch, int on) { (void)ch; (void)on; }
 
 void hal_dec_reset(int ch) { (void)ch; }
