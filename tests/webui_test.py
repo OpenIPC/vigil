@@ -1332,12 +1332,17 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: ... about the pointer (the playhead still in view), seconds on the axis at 10m")
         # a zoomed timeline dragged goes along, and plays nothing
         clk0, ax0 = c.js("document.querySelector('.pb .clock').textContent"), axis()
-        c.js("(() => { const t = document.querySelector('.pb .tl'), r = document.querySelector('.pb-bar').getBoundingClientRect(), y = r.top + 5, m = r.left + r.width / 2;"
-             " const f = (n, x) => t.dispatchEvent(new PointerEvent(n, {bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y}));"
-             " f('pointerdown', m); f('pointermove', m + 100); f('pointermove', m + r.width / 3); f('pointerup', m + r.width / 3); })()")
+        drag = ("((d) => { const t = document.querySelector('.pb .tl'), r = document.querySelector('.pb-bar').getBoundingClientRect(), y = r.top + 5, m = r.left + r.width / 2;"
+                " const f = (n, x) => t.dispatchEvent(new PointerEvent(n, {bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y}));"
+                " f('pointerdown', m); f('pointermove', m + d * 100); f('pointermove', m + d * r.width / 3); f('pointerup', m + d * r.width / 3); })")
+        c.js(drag + "(1)")
         clk1, ax1 = c.js("document.querySelector('.pb .clock').textContent"), axis()
         dt = [sum(int(x) * m for x, m in zip(t.split()[-1].split(":"), (3600, 60, 1))) for t in (clk0, clk1)]
         check(ax0 != ax1 and abs(dt[1] - dt[0]) <= 2, "browser: ... dragged, it goes along (from %s to %s; the clock %s to %s)" % (ax0, ax1, clk0, clk1))
+        # and back: the zoom keeps the playhead's place in the day, late in it
+        # the drag took the recording out of view
+        c.js(drag + "(-1)")
+        check(axis() == ax0, "browser: ... and back (%s)" % axis())
         # a click never takes the playhead to 00:00 and back (it stood at the
         # recorder's midnight while the video loaded)
         c.js(PB_TRACE)
