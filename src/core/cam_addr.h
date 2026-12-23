@@ -8,7 +8,8 @@
  * Authorization header for a snapshot), each escaped the way that
  * protocol needs. So a password may hold any character but NUL.
  *
- *   protocol   "rtsp" | "netip" | "dahua" | "hikvision" | "rtmp" | "rtmps" | "capture";
+ *   protocol   "rtsp" | "netip" | "dahua" | "hikvision" | "rtmp" | "rtmps" | "hls" |
+ *              "hlss" | "capture";
  *              "": no camera
  *   host, port the camera (port 0: the protocol's own, cam_default_port)
  *   user, password   one login for everything vigil asks of the camera
@@ -23,6 +24,8 @@
  *              the stream goes with it, ?token=...)
  *   sub_path   RTSP, RTMP: the sub-stream's; "": none (NETIP, Dahua and
  *              Hikvision derive theirs: the same channel's sub-stream)
+ *   HLS: hls is http://, hlss https://; `path` the playlist's path and
+ *              query, its small size the sub-stream (source_hls.c)
  *   Hikvision: `port` is its RTSP port (554), whose /Streaming/Channels/N0S
  *              carries the video (hik_proto.h); ISAPI, for the rest, is on
  *              `snapshot_port` (0: 80)
@@ -62,7 +65,8 @@ typedef struct {
     char transport[8];              /* Dahua: "auto" ("": the same), "dvrip", "dhip" (dahua_ctl.h) */
 } cam_addr_t;
 
-/* "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "capture": 1;
+/* "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "hls", "hlss",
+ * "capture": 1;
  * anything else 0. */
 int cam_protocol_known(const char *protocol);
 /* 554, 34567, 37777, 554 (Hikvision's RTSP), 1935, 443; 0 for capture and

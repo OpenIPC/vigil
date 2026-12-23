@@ -27,12 +27,19 @@ if(NOT WIN32)                       # the mosaic is Linux's KMS
   target_include_directories(test_catch_up PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/drm ${CMAKE_SOURCE_DIR}/src/platform/pic)
   target_link_libraries(test_catch_up PRIVATE vigil_core)
   add_test(NAME catch_up COMMAND test_catch_up)
+  # Decoded pictures put in the order they are shown.
+  add_executable(test_pic_order test_pic_order.c)
+  target_include_directories(test_pic_order PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/pic)
+  add_test(NAME pic_order COMMAND test_pic_order)
 endif()
 # The FTP client and the uploads to FTP shares, against a small FTP
 # server of the test's own; the FTP share in the configuration.
 add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
+add_executable(test_hls test_hls.c)
+target_link_libraries(test_hls PRIVATE vigil_core)
+add_test(NAME hls COMMAND test_hls)
 # Lost things: the box's comparison, the scan, the search over a made-up recording.
 add_executable(test_lost test_lost.c ${PROJECT_SOURCE_DIR}/src/app/lost_pic.c)
 target_include_directories(test_lost PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
@@ -445,6 +452,11 @@ if(Python3_FOUND)
                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alsa_test.py $<TARGET_FILE:vigild>
                        ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     endif()
+    # HLS: live streams made with ffmpeg behind a small web server, two
+    # sizes, encrypted, and a transport stream without a playlist.
+    add_test(NAME hls_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hls_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(hls_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     # RTMP: pushes to ffmpeg playing the servers (H.264 with the camera's
     # G.711 as AAC, silence, none; H.265 with its AAC; rtmps:// through
     # socat, a certificate refused) and cameras pulled from it (docs/rtmp.md).

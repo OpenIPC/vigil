@@ -436,7 +436,7 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
     if (m->stored && !cJSON_GetObjectItemCaseSensitive(o, "password")) snprintf(m->pass, sizeof m->pass, "%s", SCHEMA_REDACTED);
     m->port = port ? (int)port->valuedouble : 0;
     m->dev_channel = ch ? (int)ch->valuedouble : 0;     /* 0: all of them (NETIP, ONVIF), else 1 */
-    return m->host[0] ? 0 : -1;
+    return m->host[0] || (m->kind == DISC_MANUAL_HLS && m->main_path[0]) ? 0 : -1;
 }
 
 static void manual_wipe(disc_manual_t *m) { wipe(m, sizeof *m); }

@@ -106,9 +106,9 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, one per channel at most | `[]` | In tile order: the first is CAM1. |
-| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
+| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `hls`, `hlss`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), HTTP Live Streaming over http or https (experimental, [below](#hls)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
 | `cameras[].host` | string, ≤ 127 | `""` | The camera's address or host name, nothing else (no `/ ? # @`, spaces, brackets). Required for an enabled camera but `capture` (error at `cameras[N].host`). |
-| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443). |
+| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443, HLS 80, HLSS 443). |
 | `cameras[].user` | string, ≤ 63 | `""` | One login for everything vigil asks of the camera: its streams, sub-stream, snapshot, PTZ, talk, settings, ONVIF. Empty: `admin` for NETIP and Dahua, none for RTSP. |
 | `cameras[].password` | string, ≤ 127, secret | `""` | The user's password. `***` in the API, sealed in the file ([Camera passwords](#camera-passwords)). |
 | `cameras[].channel` | integer 0..255 | 0 | NETIP and Dahua: the device's channel, from 0 (an NVR's or an encoder's inputs); `capture`: the local input N. |
@@ -2597,13 +2597,27 @@ a `channel`, that one alone (an NVR's input picked by hand):
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays) |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays), `hls` (HTTP Live Streaming, below) |
 | `address` | IPv4 address or host name |
 | `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554, 1935, 443 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters; not used for `rtmp`, `rtmps` |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
 | `main`, `sub` | `rtsp`, `rtmp`, `rtmps` only: the main and the (optional) sub-stream's paths (`/stream1`, `/live/cam1`); an `rtsp://` (`rtmp://`, `rtmps://`) URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
+
+<a id="hls"></a>
+`hls` takes the whole address as `main`, as a player does
+(`https://host/live/index.m3u8?token=…`), and nothing else: the host, the
+port and whether it is `hls` or `hlss` come from it. It is experimental.
+Of a playlist of several sizes the largest up to 1920x1080 is the main
+stream and the largest up to 640x480 the sub-stream; one of a single size
+has no sub-stream, and its main stream is decoded in every tile. Played:
+MPEG transport stream segments (H.264 or H.265, AAC), plain or AES-128,
+live or a file (which starts again at its end), and a transport stream
+without a playlist. Not played, said in the channel's state: fMP4
+segments, DRM and SAMPLE-AES, MPEG-2 video; a sound track in a playlist
+of its own is left out. The path and query are not in the log or the
+status, as they often carry a login.
 
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),
 `dahua_tcp` `protocol: dahua`, `channel: N-1` (sub-stream derived),

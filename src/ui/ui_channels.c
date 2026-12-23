@@ -751,6 +751,7 @@ static const char *scheme_word(const char *proto)
     if (!strcmp(proto, "rtsp")) return "RTSP";
     if (!strcmp(proto, "rtmp")) return "RTMP";
     if (!strcmp(proto, "rtmps")) return "RTMPS";
+    if (!strcmp(proto, "hls") || !strcmp(proto, "hlss")) return "HLS";
     if (!strcmp(proto, "capture")) return "Local";
     return proto[0] ? "?" : "-";
 }
@@ -3480,9 +3481,10 @@ static void setpw_open(chans_t *c)
  * order is the API's). */
 static const char *const k_manual_opts =
     "NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\n"
-    "RTMPS server";
+    "RTMPS server\nHLS stream (.m3u8)";
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
-                                     UI_MANUAL_HIK, UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS };
+                                     UI_MANUAL_HIK, UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS,
+                                     UI_MANUAL_HLS };
 
 static uint32_t manual_index(int kind)
 {
@@ -3494,7 +3496,7 @@ static uint32_t manual_index(int kind)
 static int manual_port(int kind)
 {
     return kind == UI_MANUAL_NETIP ? 34567 : kind == UI_MANUAL_ONVIF ? 80 : kind == UI_MANUAL_DAHUA_TCP ? 37777
-         : kind == UI_MANUAL_RTMP ? 1935 : kind == UI_MANUAL_RTMPS ? 443 : 554;
+         : kind == UI_MANUAL_RTMP ? 1935 : kind == UI_MANUAL_RTMPS || kind == UI_MANUAL_HLS ? 443 : 554;
 }
 
 typedef struct {
@@ -3504,7 +3506,7 @@ typedef struct {
     char           proto_text[48];  /* proto's own text (LVGL keeps the pointer) */
     lv_obj_t      *kb;
     lv_obj_t      *proto, *host, *port, *user, *pass, *devch, *mainp, *subp, *target, *name;
-    lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint, *row_user, *row_pass;
+    lv_obj_t      *row_devch, *row_main, *row_sub, *port_hint, *row_user, *row_pass, *row_host, *row_port, *main_hint;
     lv_obj_t      *transport, *row_transport;  /* Dahua's own protocol: Auto, DHIP, DVRIP */
     lv_obj_t      *test, *save, *result, *detail;
     lv_timer_t    *timer;
@@ -3543,18 +3545,28 @@ static void man_close(ui_page_t *p)
  * paths only for it. */
 static void man_rows(man_t *m)
 {
-    int rtsp = m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS;
+    int hls = m->kind == UI_MANUAL_HLS;
+    int rtsp = m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS || hls;
     if (rtsp) lv_obj_add_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
     if (m->kind == UI_MANUAL_DAHUA_TCP) lv_obj_remove_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *paths[] = { m->row_main, m->row_sub };
     for (int i = 0; i < 2; ++i) {
-        if (rtsp) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
+        if (rtsp && !(hls && i)) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
     }
     /* An RTMP server takes no login (a token goes in the path). */
-    int rtmp = m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS;
+    int rtmp = m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS || hls;
+    /* An HLS stream is its address alone, pasted whole. */
+    lv_obj_t *where[] = { m->row_host, m->row_port };
+    for (int i = 0; i < 2; ++i) {
+        if (hls) lv_obj_add_flag(where[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(where[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (hls) lv_obj_remove_flag(m->main_hint, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(m->main_hint, LV_OBJ_FLAG_HIDDEN);
+    lv_textarea_set_placeholder_text(m->mainp, hls ? "https://.../stream.m3u8" : "/stream1");
     lv_obj_t *login[] = { m->row_user, m->row_pass };
     for (int i = 0; i < 2; ++i) {
         if (rtmp) lv_obj_add_flag(login[i], LV_OBJ_FLAG_HIDDEN);
@@ -3569,6 +3581,7 @@ static void man_rows(man_t *m)
         "RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.",
         "A stream an RTMP server plays: /live/cam1 (a token after ?); no login. 1935.",
         "The same over TLS, the server's certificate checked. 443.",
+        "",
     };
     lv_label_set_text(m->port_hint, hint[m->kind]);
 }
@@ -3611,9 +3624,12 @@ static void man_read(man_t *m, ui_manual_t *u)
     /* empty: all of the device's channels (NETIP, ONVIF) */
     u->dev_channel = atoi(lv_textarea_get_text(m->devch));
     if (u->dev_channel < 1) u->dev_channel = 0;
-    if (m->kind == UI_MANUAL_RTSP) {
+    if (m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS ||
+        m->kind == UI_MANUAL_HLS) {
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
-        snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
+        if (m->kind != UI_MANUAL_HLS)
+            snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
+        else u->host[0] = 0, u->port = 0, u->user[0] = 0, u->pass[0] = 0;     /* the rows not shown */
     }
     if (m->kind == UI_MANUAL_DAHUA_TCP) {
         static const char *const tr[] = { "auto", "dhip", "dvrip" };
@@ -3882,9 +3898,9 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     ui_focus_style(m->proto);
     lv_group_add_obj(p->group, m->proto);
     lv_obj_add_event_cb(m->proto, man_proto_cb, LV_EVENT_VALUE_CHANGED, m);
-    m->host = field(man_row(m, "Address", NULL), p, m->kb, "", 320, 0, NULL, 127);
+    m->host = field(man_row(m, "Address", &m->row_host), p, m->kb, "", 320, 0, NULL, 127);
     lv_textarea_set_placeholder_text(m->host, "192.168.1.10 or a host name");
-    r = man_row(m, "Port", NULL);
+    r = man_row(m, "Port", &m->row_port);
     m->port = field(r, p, m->kb, "34567", 120, 0, "0123456789", 5);
     m->port_hint = ui_label(r, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(m->port_hint, 1);
@@ -3912,6 +3928,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     ui_label(r, "login and calls; video over DVRIP", VG_FONT_SM_LV, UI_C(TEXT2));
     m->mainp = field(man_row(m, "Main stream", &m->row_main), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->mainp, "/stream1");
+    m->main_hint = ui_label(m->row_main, "The stream's whole address. Experimental.", VG_FONT_SM_LV, UI_C(TEXT2));
     m->subp = field(man_row(m, "Sub-stream", &m->row_sub), p, m->kb, "", 520, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->subp, "optional");
 

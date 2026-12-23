@@ -257,19 +257,19 @@ static void test_yunet(void)
 
 static void test_sps(void)
 {
-    static const struct { const char *file; vg_codec_t c; int sps; unsigned w, h, refs, sar_w, sar_h; } T[] = {
+    static const struct { const char *file; vg_codec_t c; int sps; unsigned w, h, refs, sar_w, sar_h, reorder; } T[] = {
         /* x264 and x265 say 1:1 */
-        { "testsrc_640x360.h264", VG_CODEC_H264, 7, 640, 360, 2, 1, 1 },
+        { "testsrc_640x360.h264", VG_CODEC_H264, 7, 640, 360, 2, 1, 1, 0 },
         /* x265 ref=1 still signals a DPB of 3 (max_dec_pic_buffering_minus1 = 2) */
-        { "testsrc_640x360.h265", VG_CODEC_H265, 33, 640, 360, 2, 1, 1 },
-        { "majestic_1080p.h265", VG_CODEC_H265, 33, 1920, 1080, 1, 0, 0 },   /* no VUI SAR */
+        { "testsrc_640x360.h265", VG_CODEC_H265, 33, 640, 360, 2, 1, 1, 0 },
+        { "majestic_1080p.h265", VG_CODEC_H265, 33, 1920, 1080, 1, 0, 0, 0 },   /* no VUI SAR */
         /* anamorphic D1 and CIF: a 16:9 D1 (aspect_ratio_idc 4), a 4:3 CIF
          * in H.265 (idc 2) after scaling lists and predicted short-term
          * reference picture sets */
-        { "testsrc_704x576_sar16x11.h264", VG_CODEC_H264, 7, 704, 576, 1, 16, 11 },
-        { "testsrc_352x288_sar12x11.h265", VG_CODEC_H265, 33, 352, 288, 3, 12, 11 },
+        { "testsrc_704x576_sar16x11.h264", VG_CODEC_H264, 7, 704, 576, 1, 16, 11, 0 },
+        { "testsrc_352x288_sar12x11.h265", VG_CODEC_H265, 33, 352, 288, 3, 12, 11, 0 },
         /* square pixels, as many D1 cameras claim */
-        { "testsrc_704x576.h264", VG_CODEC_H264, 7, 704, 576, 1, 1, 1 },
+        { "testsrc_704x576.h264", VG_CODEC_H264, 7, 704, 576, 1, 1, 1, 0 },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
         size_t len, nl;
@@ -280,6 +280,7 @@ static void test_sps(void)
         CHECK(si.width == T[i].w && si.height == T[i].h && si.refs == T[i].refs,
               "%s: %ux%u refs %u", T[i].file, si.width, si.height, si.refs);
         CHECK(si.sar_w == T[i].sar_w && si.sar_h == T[i].sar_h, "%s: SAR %u:%u", T[i].file, si.sar_w, si.sar_h);
+        CHECK(si.reorder == T[i].reorder, "%s: %u pictures reordered", T[i].file, si.reorder);
         /* a VUI cut short leaves the SAR unknown, never the size */
         vg_stream_info_t cut;
         CHECK(sps_parse(T[i].c, sps, nl - 2 > 12 ? 12 : nl - 2, &cut) < 0 ||

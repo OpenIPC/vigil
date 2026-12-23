@@ -83,6 +83,49 @@ static void parse_vui_sar(bits_t *b, vg_stream_info_t *o)
     o->sar_h = h;
 }
 
+static void skip_h264_hrd(bits_t *b)
+{
+    unsigned n = ue(b);
+    u(b, 8);                                            /* scales */
+    for (unsigned i = 0; i <= n && i < 32 && !b->err; ++i) {
+        ue(b);
+        ue(b);
+        u(b, 1);
+    }
+    u(b, 20);                                           /* the delays' lengths */
+}
+
+/* H.264's vui_parameters() after the sample aspect ratio, for its
+ * bitstream restriction's max_num_reorder_frames. */
+static void h264_vui_reorder(bits_t *b, vg_stream_info_t *o)
+{
+    if (u(b, 1)) u(b, 1);                               /* overscan */
+    if (u(b, 1)) {                                      /* video_signal_type */
+        u(b, 4);
+        if (u(b, 1)) u(b, 24);
+    }
+    if (u(b, 1)) {                                      /* chroma_loc_info */
+        ue(b);
+        ue(b);
+    }
+    if (u(b, 1)) {                                      /* timing_info */
+        u(b, 32);
+        u(b, 32);
+        u(b, 1);
+    }
+    int nal = (int)u(b, 1);
+    if (nal) skip_h264_hrd(b);
+    int vcl = (int)u(b, 1);
+    if (vcl) skip_h264_hrd(b);
+    if (nal || vcl) u(b, 1);                            /* low_delay_hrd */
+    u(b, 1);                                            /* pic_struct_present */
+    if (!u(b, 1)) return;                               /* bitstream_restriction */
+    u(b, 1);
+    for (int i = 0; i < 4; ++i) ue(b);
+    unsigned n = ue(b);                                 /* max_num_reorder_frames */
+    if (!b->err && n <= 16) o->reorder = n;
+}
+
 static int parse_h264(bits_t *b, vg_stream_info_t *o)
 {
     u(b, 8);                                            /* NAL header */
@@ -127,7 +170,10 @@ static int parse_h264(bits_t *b, vg_stream_info_t *o)
     o->width  = w_mbs * 16 - cx * (cl + cr);
     o->height = (2 - frame_mbs_only) * h_map * 16 - cy * (ct + cb);
     if (b->err) return -1;
-    if (u(b, 1)) parse_vui_sar(b, o);                   /* vui_parameters_present_flag */
+    if (u(b, 1)) {                                      /* vui_parameters_present_flag */
+        parse_vui_sar(b, o);
+        if (!b->err) h264_vui_reorder(b, o);
+    }
     b->err = 0;
     return 0;
 }
@@ -237,17 +283,19 @@ static int parse_h265(bits_t *b, vg_stream_info_t *o)
     ue(b);                                              /* bit depth chroma */
     unsigned poc_lsb_bits = ue(b) + 4;                  /* log2_max_pic_order_cnt_lsb */
     int all = (int)u(b, 1);
-    unsigned dpb = 1;
+    unsigned dpb = 1, reorder = 0;
     for (int i = all ? 0 : max_sub; i <= max_sub && !b->err; ++i) {
         unsigned d = ue(b) + 1;                         /* max_dec_pic_buffering */
         if (d > dpb) dpb = d;
-        ue(b);                                          /* num reorder */
+        unsigned r = ue(b);                             /* num reorder */
+        if (r > reorder) reorder = r;
         ue(b);                                          /* max latency */
     }
     unsigned cx = chroma == 1 || chroma == 2 ? 2 : 1, cy = chroma == 1 ? 2 : 1;
     o->width  = w - cx * (cl + cr);
     o->height = h - cy * (ct + cb);
     o->refs   = dpb > 1 ? dpb - 1 : 1;                  /* DPB holds the current picture too */
+    o->reorder = reorder < 16 ? reorder : 0;
     if (b->err) return -1;
     h265_vui_sar(b, poc_lsb_bits, o);
     b->err = 0;

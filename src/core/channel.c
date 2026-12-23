@@ -141,6 +141,7 @@ struct channel {
      * changes it. */
     cam_addr_t      cam, sub;       /* sub: valid when has_sub */
     int             has_sub;
+    atomic_int      sub_absent;     /* it turned out to have none (source_t.absent) */
     char            rec_dir[192];
     int             rec_wanted;     /* recording asked for (rec_dir, "" with record targets, or none) */
     int             seg_secs, keep, allow_rootfs, stop_when_full;
@@ -382,7 +383,7 @@ void channels_status(int idx, channel_status_t *st)
          * main state's to say (and the recording's). */
         int holder = atomic_load(&c->dec_holder), view = atomic_load(&c->view);
         const sess_t *sub = &c->s[S_SUB];
-        int sub_up = sub->thread_up && !sub->done;
+        int sub_up = sub->thread_up && !sub->done && !atomic_load(&c->sub_absent);
         int shown = holder != VIEW_NONE ? holder : view == S_SUB && sub_up ? S_SUB : S_MAIN;
         const sess_t *v = &c->s[shown];
         st->status = sess_status(v);
@@ -1272,7 +1273,13 @@ static void *sess_thread(void *arg)
         /* ... and the camera's shape of before goes with it (also for a
          * change said while waiting to reconnect) */
         if (atomic_exchange(&s->kick, 0) && main) atomic_store(&c->cam_aspect, 0);
-        if (s->src->ops->open(s->src) < 0) {
+        int opened = s->src->ops->open(s->src) == 0;
+        if (!main && atomic_exchange(&c->sub_absent, s->src->absent) != s->src->absent) {
+            pthread_mutex_lock(&g_tile_lock);
+            view_set(c, c->idx);
+            pthread_mutex_unlock(&g_tile_lock);
+        }
+        if (!opened) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
             if (!told_fail) {
                 vg_log("CAM%d%s %s: %s", ch, tag, s->src->host, s->src->err);
@@ -1537,9 +1544,10 @@ static int view_for(const channel_t *c, int i)
     if (!g_have_tiles) return S_MAIN;
     const vg_rect_t *t = &g_tiles[i];
     if (t->w <= 0 || t->h <= 0) return g_shown_only ? VIEW_NONE : S_MAIN;
-    if (c->has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
+    int has_sub = c->has_sub && !atomic_load(&c->sub_absent);
+    if (has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
-    if (c->has_sub && atomic_load(&c->main_big)) return S_SUB;
+    if (has_sub && atomic_load(&c->main_big)) return S_SUB;
     return S_MAIN;
 }
 
@@ -1634,8 +1642,11 @@ static void slot_teardown(channel_t *c)
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
 static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
-/* An RTMP server is not the camera: its ONVIF is asked only when set. */
-static int is_rtmp(const channel_t *c) { return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps"); }
+/* An RTMP or a web server is not the camera: its ONVIF is asked only when set. */
+static int is_server(const channel_t *c)
+{
+    return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps") || cam_is(&c->cam, "hls") || cam_is(&c->cam, "hlss");
+}
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
@@ -1669,7 +1680,7 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
                 ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
     int onvif = !c->self_displayed && c->cam.host[0] &&
                 (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
-                                             (!is_rtmp(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
+                                             (!is_server(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
@@ -1711,6 +1722,7 @@ static int slot_start(int i, const channels_config_t *cfg)
 
     c->cam = *a;
     c->has_sub = sub_of_run(cfg, i, c->self_displayed, &c->sub);
+    atomic_store(&c->sub_absent, 0);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
     c->rec_wanted = cfg->rec_dir != NULL;
     c->seg_secs = cfg->seg_secs;

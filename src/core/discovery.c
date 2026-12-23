@@ -23,6 +23,7 @@
 #include "cJSON.h"
 #include "config.h"
 #include "discovery.h"
+#include "hls.h"
 #include "hik_proto.h"
 #include "netip_ctl.h"
 #include "vg_qos.h"
@@ -1621,14 +1622,14 @@ static void with_config(job_args_t *a)
 /* ---- a device entered by hand ----------------------------------------------------------- */
 
 static const char *const k_manual_names[] = { "netip", "onvif", "dahua", "rtsp", "dahua_tcp", "hikvision",
-                                               "rtmp", "rtmps" };
+                                               "rtmp", "rtmps", "hls" };
 #define MANUAL_KINDS (int)(sizeof k_manual_names / sizeof k_manual_names[0])
 
 int disc_manual_port(disc_manual_kind_t kind)
 {
     return kind == DISC_MANUAL_NETIP ? 34567 : kind == DISC_MANUAL_ONVIF ? 80
          : kind == DISC_MANUAL_DAHUA_TCP ? 37777 : kind == DISC_MANUAL_RTMP ? 1935
-         : kind == DISC_MANUAL_RTMPS ? 443 : 554;
+         : kind == DISC_MANUAL_RTMPS || kind == DISC_MANUAL_HLS ? 443 : 554;
 }
 
 int disc_manual_kind(const char *name)
@@ -1688,6 +1689,31 @@ static int rtsp_path(const disc_manual_t *m, int port, const char *in, char *out
     return n > 0 && (size_t)n < cap ? 0 : (*why = "the path is too long", -1);
 }
 
+/* The camera of an HLS stream's address, as it was pasted. */
+static const char *hls_addr(const char *in, cam_addr_t *a)
+{
+    char url[300];
+    hls_url_t u;
+    in += strspn(in, " ");
+    int n = snprintf(url, sizeof url, "%s", in);
+    while (n > 0 && n < (int)sizeof url && url[n - 1] == ' ') url[--n] = 0;
+    if (!n) return "the stream's address is missing (https://.../playlist.m3u8)";
+    if (n >= (int)sizeof url) return "the address is too long";
+    if (hls_url_parse(url, &u) < 0) return "not an http:// or https:// address";
+    size_t hl = strlen(u.host);
+    if ((hl >= 11 && !strcasecmp(u.host + hl - 11, "youtube.com")) || !strcasecmp(u.host, "youtu.be"))
+        return "YouTube's pages do not play here: only a stream's own address (.m3u8)";
+    url[strcspn(url, "#")] = 0;
+    if (strlen(u.path) + 1 >= sizeof a->path) return "the address is too long";
+    snprintf(a->protocol, sizeof a->protocol, "%s", u.tls ? "hlss" : "hls");
+    snprintf(a->host, sizeof a->host, "%s", u.host);
+    a->port = u.port;
+    snprintf(a->path, sizeof a->path, "%s%s", u.path[0] == '/' ? "" : "/", u.path);
+    snprintf(a->stream, sizeof a->stream, "main");
+    snprintf(a->transport, sizeof a->transport, "auto");
+    return NULL;
+}
+
 /* disc_manual_addr, saying in *channels (may be NULL; ONVIF only) how many
  * channels the device's answer names */
 static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channels, char *err, size_t errcap)
@@ -1700,6 +1726,14 @@ static disc_rc_t manual_addr(const disc_manual_t *m, cam_addr_t *a, int *channel
     const char *user = m->user[0] || m->kind == DISC_MANUAL_RTSP || rtmp ? (rtmp ? "" : m->user) : "admin";
     int port = m->port > 0 && m->port < 65536 ? m->port : disc_manual_port(m->kind);
     int ch = m->dev_channel > 0 ? m->dev_channel : 1;
+    if (m->kind == DISC_MANUAL_HLS) {
+        const char *no = hls_addr(m->main_path, a);
+        if (!no && !host_ok(a->host)) no = "not an address or host name";
+        if (!no) return DISC_OK;
+        memset(a, 0, sizeof *a);
+        snprintf(err, errcap, "%s", no);
+        return DISC_EINVAL;
+    }
     if (!host_ok(m->host)) {
         snprintf(err, errcap, "not an address or host name");
         return DISC_EINVAL;
@@ -2497,7 +2531,8 @@ int disc_assign_job(const char *key, int channel, unsigned proto, const char *us
 
 static int manual_ok(const disc_manual_t *m)
 {
-    return (unsigned)m->kind < (unsigned)MANUAL_KINDS && m->host[0] && memchr(m->host, 0, sizeof m->host) &&
+    return (unsigned)m->kind < (unsigned)MANUAL_KINDS && (m->host[0] || (m->kind == DISC_MANUAL_HLS && m->main_path[0])) &&
+           memchr(m->host, 0, sizeof m->host) &&
            memchr(m->user, 0, sizeof m->user) && memchr(m->pass, 0, sizeof m->pass) &&
            memchr(m->main_path, 0, sizeof m->main_path) && memchr(m->sub_path, 0, sizeof m->sub_path);
 }

@@ -310,6 +310,23 @@ right; opensigmastar's `hdmi-color` change sends RGB444 by default
 (`color=yuv444` has the transmitter convert to YCbCr for a sink that wants
 it).
 
+### B-frames
+
+`mi_vdec` gives pictures out as it decodes them, whatever the channel's
+display mode, with the firmware it loads by default
+(`chagall-latency.bin`): a stream with B-frames, which cameras do not send
+and HLS nearly always has, showed them out of order. With the other
+firmware (`chagall-normal.bin`, `MI_VDEC_InitDev`'s `bDisableLowLatency`)
+`mi_sys` stopped within seconds of eight decoders bound to the display, also
+after the module was loaded afresh. So the decoder of a stream whose SPS
+says it reorders pictures is not bound to the display: `order_main` takes
+its pictures, puts them in order (`pic_order.h`) and injects them into the
+display's port (`MI_SYS_ChnPortInjectBuf`, nothing copied). A picture
+injected is gone from the process, its mapping too: reading it afterwards
+was a kernel oops, so the zero channel and the snapshots get a copy made
+before. On an SSR621Q, a 25 fps clip with its frame numbers drawn in, read
+off the zero channel: 13 of 65 readings went back before, none of 58 after.
+
 ## Video memory: the Mode's table
 
 The SSR621Q has no analytics engine, so Operation > Mode trades nothing

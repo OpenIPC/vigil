@@ -55,6 +55,7 @@
 
 #include "sp420.h"
 #include "catch_up.h"
+#include "pic_order.h"
 #include "mi_common_datatype.h"
 #include "mi_sys.h"
 #include "mi_vdec.h"
@@ -130,6 +131,7 @@ _Static_assert(MAX_CH <= MI_DISP_INPUTPORT_MAX, "one input port per channel");
 #define VEIL_MIN_MS     60
 #define VEIL_MAX_MS     1000
 #define DISP_PROC       "/proc/mi_modules/mi_disp/mi_disp0"
+#define ORDER_SLOTS     (PIC_ORDER_DEPTH + 2)
 
 /* The Mode (hal_mode.h): an NVR of up to 16 channels, decoded only while
  * on screen (dec_shown_only); none has run on a board yet. */
@@ -211,6 +213,20 @@ static struct {
         atomic_uint      sent;          /* cu.sent, counted without the lock */
         catch_up_t       cu;
     } catch;
+    /* A stream with B-frames: `vdec` is not bound to the display, its
+     * pictures are put in order by order_main (pic_order.h) and handed to
+     * the port. Under g_lock. */
+    struct {
+        int                on;
+        int                vdec;
+        pic_order_t        o;
+        unsigned           used;            /* the slots with a picture, a bit each */
+        MI_SYS_BUF_HANDLE  hb[ORDER_SLOTS];
+        MI_SYS_BufInfo_t   bi[ORDER_SLOTS];
+        int                want;            /* a copy of the next one shown, for out_get */
+        unsigned char     *copy;            /* ... here, or NULL */
+        MI_SYS_BufInfo_t   copy_bi;
+    } ord;
     int              too_big;       /* an AU over buf_size was reported */
     int              refused;       /* a refusal was reported (until one opens) */
     int              lost;          /* gone in a reset; reopened at a keyframe */
@@ -895,6 +911,13 @@ static void mem_init(void)
             g_mem.max_decoders);
 }
 
+/* Output pictures more than a bound decoder's four: those held for their
+ * turn, and the last one shown. */
+static unsigned order_extra(const vg_stream_info_t *si)
+{
+    return !si->reorder ? 0 : 1 + (si->reorder < PIC_ORDER_DEPTH ? si->reorder : PIC_ORDER_DEPTH);
+}
+
 /*
  * What a decoder takes from the heap, rounded up from what
  * /proc/mi_modules/mi_sys_mma lists for 720p and 640x360, H.264 and H.265
@@ -911,7 +934,7 @@ static unsigned long long dec_footprint(const vg_stream_info_t *si, unsigned buf
     unsigned long long pic = w * h * 3 / 2 + mbs * 96 + w * h / 12 + (32u << 10);
     unsigned long long out = (unsigned long long)ow * align_up(oh, 16) * 3 / 2 + (8u << 10);
     unsigned refs = si->refs ? si->refs : 1;
-    return (refs + 1) * pic + buf + (192u << 10) + 4 * out;
+    return (refs + 1) * pic + buf + (192u << 10) + (4 + order_extra(si)) * out;
 }
 
 static unsigned buf_for(const vg_stream_info_t *si)
@@ -1013,6 +1036,166 @@ static void vdec_free(int id)
     if (--g_open == 0) mem_baseline();      /* the account starts afresh */
 }
 
+/* ---- B-frames: the pictures put in order on their way to the display --------------------------
+ *
+ * mi_vdec gives pictures out as it decodes them, whatever a channel's
+ * display mode, with the firmware it loads (chagall-latency.bin); with the
+ * other one, chagall-normal.bin (MI_VDEC_InitDev's bDisableLowLatency),
+ * mi_sys stopped for good within seconds of eight decoders bound to the
+ * display (an SSR621Q: "infer timeout", /proc's readers hung). So a
+ * decoder of a stream that says it reorders (vg_stream_info_t.reorder) is
+ * not bound: its pictures are taken here, put in order and injected into
+ * the display's port, by reference, nothing copied. Cameras send no
+ * B-frames and stay bound.
+ */
+
+static pthread_cond_t g_order_cv = PTHREAD_COND_INITIALIZER;
+static int            g_order_up;       /* its thread runs; under g_lock */
+
+/* The picture's planes as the CPU sees them: the VPU writes behind its
+ * cache. Not a copy's (order_copy), which has no physical address. */
+static void pic_flush(const MI_SYS_FrameData_t *f, unsigned h)
+{
+    if (!f->phyAddr[0]) return;
+    MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
+    MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
+}
+
+/* A picture about to be shown, copied for the zero channel or a snapshot
+ * waiting for one (out_get). Locked. */
+static void order_copy(int ch, const MI_SYS_BufInfo_t *bi)
+{
+    const MI_SYS_FrameData_t *f = &bi->stFrameData;
+    unsigned h = f->u16Height & ~1u;
+    size_t y = (size_t)f->u32Stride[0] * h, c = (size_t)f->u32Stride[1] * (h / 2);
+    if (bi->eBufType != E_MI_SYS_BUFDATA_FRAME || !f->phyAddr[0] || !f->pVirAddr[0] || !f->pVirAddr[1]) return;
+    unsigned char *m = malloc(y + c);
+    if (!m) return;
+    pic_flush(f, h);
+    memcpy(m, f->pVirAddr[0], y);
+    memcpy(m + y, f->pVirAddr[1], c);
+    free(g_ch[ch].ord.copy);
+    g_ch[ch].ord.copy = m;
+    g_ch[ch].ord.copy_bi = *bi;
+    MI_SYS_FrameData_t *o = &g_ch[ch].ord.copy_bi.stFrameData;
+    o->pVirAddr[0] = m;
+    o->pVirAddr[1] = m + y;
+    o->phyAddr[0] = o->phyAddr[1] = 0;
+    g_ch[ch].ord.want = 0;
+}
+
+/* What decoder ch has given, ordered and shown. Locked. */
+static void order_turn(int ch)
+{
+    MI_SYS_ChnPort_t src = vdec_port(g_ch[ch].ord.vdec), dst = disp_port(ch);
+    for (int k = 0; k < ORDER_SLOTS; ++k) {
+        int s = 0;
+        while (s < ORDER_SLOTS && g_ch[ch].ord.used >> s & 1) ++s;
+        if (s == ORDER_SLOTS) return;           /* never: each put leaves a free one */
+        MI_SYS_BufInfo_t *bi = &g_ch[ch].ord.bi[s];
+        memset(bi, 0, sizeof *bi);
+        if (MI_SYS_ChnOutputPortGetBuf(&src, bi, &g_ch[ch].ord.hb[s]) != MI_SUCCESS) return;
+        if (pic_order_put(&g_ch[ch].ord.o, (long long)bi->u64Pts, s) < 0) {
+            MI_SYS_ChnOutputPortPutBuf(g_ch[ch].ord.hb[s]);
+            continue;
+        }
+        g_ch[ch].ord.used |= 1u << s;
+        while (pic_order_get(&g_ch[ch].ord.o, &s)) {
+            if (g_ch[ch].ord.want) order_copy(ch, &g_ch[ch].ord.bi[s]);
+            /* Gone from here once injected, its mapping too. */
+            if (MI_SYS_ChnPortInjectBuf(g_ch[ch].ord.hb[s], &dst) != MI_SUCCESS)
+                MI_SYS_ChnOutputPortPutBuf(g_ch[ch].ord.hb[s]);
+            g_ch[ch].ord.used &= ~(1u << s);
+        }
+    }
+}
+
+static void *order_main(void *arg)
+{
+    vg_thread_name("vdec-order");
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    for (;;) {
+        int any = 0;
+        for (int ch = 0; ch < MAX_CH; ++ch)
+            if (g_ch[ch].ord.on) order_turn(ch), any = 1;
+        if (!any) {
+            pthread_cond_wait(&g_order_cv, &g_lock);
+            continue;
+        }
+        pthread_mutex_unlock(&g_lock);
+        struct timespec nap = { 0, 4 * 1000000 };
+        nanosleep(&nap, NULL);
+        pthread_mutex_lock(&g_lock);
+    }
+    return NULL;
+}
+
+/* Channel ch's decoder to its port on the display. Locked. */
+static MI_S32 port_bind(int ch)
+{
+    MI_SYS_ChnPort_t src = vdec_port(g_ch[ch].vdec), dst = disp_port(ch);
+    if (g_ch[ch].si.reorder && !g_order_up) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, order_main, NULL) == 0) {
+            pthread_detach(th);
+            g_order_up = 1;
+        }
+    }
+    if (!g_ch[ch].si.reorder || !g_order_up) return MI_SYS_BindChnPort(&src, &dst, 30, 30);
+    pic_order_init(&g_ch[ch].ord.o, g_ch[ch].si.reorder);
+    g_ch[ch].ord.used = 0;
+    g_ch[ch].ord.vdec = g_ch[ch].vdec;
+    g_ch[ch].ord.on = 1;
+    MI_SYS_SetChnOutputPortDepth(&src, (MI_U32)g_ch[ch].ord.o.depth + 3, 4 + order_extra(&g_ch[ch].si));
+    fprintf(stderr, "sigmastar: decoder %d: B-frames, %d pictures held for their turn\n", ch, g_ch[ch].ord.o.depth);
+    pthread_cond_signal(&g_order_cv);
+    return MI_SUCCESS;
+}
+
+/* ... and off it; the port keeps its last picture. Locked. */
+static void port_unbind(int ch)
+{
+    MI_SYS_ChnPort_t src = vdec_port(g_ch[ch].vdec), dst = disp_port(ch);
+    if (!g_ch[ch].ord.on) {
+        MI_SYS_UnBindChnPort(&src, &dst);
+        return;
+    }
+    for (int s = 0; s < ORDER_SLOTS; ++s)
+        if (g_ch[ch].ord.used >> s & 1) MI_SYS_ChnOutputPortPutBuf(g_ch[ch].ord.hb[s]);
+    free(g_ch[ch].ord.copy);
+    g_ch[ch].ord.copy = NULL;
+    g_ch[ch].ord.used = 0;
+    g_ch[ch].ord.want = g_ch[ch].ord.on = 0;
+    grab_depth(g_ch[ch].vdec);
+}
+
+/* A picture of channel ch's out of decoder `vdec`, given back with
+ * out_put: the decoder's own queue, or a copy of one put in order (asked
+ * for here, there at a later call). */
+static MI_S32 out_get(int ch, int vdec, MI_SYS_BufInfo_t *bi, MI_SYS_BUF_HANDLE *hb)
+{
+    pthread_mutex_lock(&g_lock);
+    if (g_ch[ch].ord.on && g_ch[ch].ord.vdec == vdec) {
+        int have = g_ch[ch].ord.copy != NULL;
+        if (have) *bi = g_ch[ch].ord.copy_bi;
+        *hb = 0;
+        g_ch[ch].ord.copy = NULL;               /* the caller's now */
+        g_ch[ch].ord.want = 1;
+        pthread_mutex_unlock(&g_lock);
+        return have ? MI_SUCCESS : -1;
+    }
+    pthread_mutex_unlock(&g_lock);
+    MI_SYS_ChnPort_t port = vdec_port(vdec);
+    return MI_SYS_ChnOutputPortGetBuf(&port, bi, hb);
+}
+
+static void out_put(const MI_SYS_BufInfo_t *bi, MI_SYS_BUF_HANDLE hb)
+{
+    if (!bi->stFrameData.phyAddr[0]) free(bi->stFrameData.pVirAddr[0]);
+    else MI_SYS_ChnOutputPortPutBuf(hb);
+}
+
 /* Drop a decoder that was taking over. Locked. */
 static void nx_drop(int ch)
 {
@@ -1029,8 +1212,7 @@ static void dec_release(int ch)
     nx_drop(ch);
     if (g_ch[ch].codec == VG_CODEC_NONE) return;
     int id = g_ch[ch].vdec;
-    MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
-    MI_SYS_UnBindChnPort(&src, &dst);
+    port_unbind(ch);
     g_mem_used -= g_ch[ch].mem;
     g_ch[ch].mem = 0;
     g_ch[ch].codec = VG_CODEC_NONE;
@@ -1098,9 +1280,7 @@ static int disp_recv_size(int ch, unsigned *w, unsigned *h)
  * old decoder's last picture, is bound to it, and the old one goes. Locked. */
 static void nx_swap(int ch)
 {
-    MI_SYS_ChnPort_t dst = disp_port(ch);
-    MI_SYS_ChnPort_t old = vdec_port(g_ch[ch].vdec);
-    MI_SYS_UnBindChnPort(&old, &dst);
+    port_unbind(ch);
     g_ch[ch].port_w = g_ch[ch].port_wait ? g_ch[ch].port_w : g_ch[ch].src_w;
     g_ch[ch].port_h = g_ch[ch].port_wait ? g_ch[ch].port_h : g_ch[ch].src_h;
     vdec_free(g_ch[ch].vdec);
@@ -1121,8 +1301,7 @@ static void nx_swap(int ch)
      * the first picture comes late). hal_dec_send sets it then. */
     g_ch[ch].port_wait = g_ch[ch].port_w != g_ch[ch].src_w || g_ch[ch].port_h != g_ch[ch].src_h;
     if (g_ch[ch].port_wait) veil(ch);           /* not the old picture at the new size, nor this */
-    MI_SYS_ChnPort_t src = vdec_port(g_ch[ch].vdec);
-    MI_S32 rc = MI_SYS_BindChnPort(&src, &dst, 30, 30);
+    MI_S32 rc = port_bind(ch);
     if (rc != MI_SUCCESS) {
         fprintf(stderr, "sigmastar: decoder %d to the display 0x%x\n", ch, rc);
         dec_teardown(ch);
@@ -1170,8 +1349,7 @@ static void catch_done(int ch)
         return;
     }
     if (g_ch[ch].codec == VG_CODEC_NONE || g_ch[ch].vdec != id) return;
-    MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
-    MI_S32 rc = MI_SYS_BindChnPort(&src, &dst, 30, 30);
+    MI_S32 rc = port_bind(ch);
     if (rc != MI_SUCCESS) {
         fprintf(stderr, "sigmastar: decoder %d to the display 0x%x\n", ch, rc);
         dec_teardown(ch);
@@ -1225,8 +1403,8 @@ void hal_dec_catch_up(int ch, int on)
     }
     int id = g_ch[ch].nx.on ? g_ch[ch].nx.vdec : g_ch[ch].vdec;
     if (g_catch_up && g_ch[ch].codec != VG_CODEC_NONE && !(g_ch[ch].catch.cu.on && g_ch[ch].catch.id == id)) {
-        MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
-        if (!g_ch[ch].nx.on) MI_SYS_UnBindChnPort(&src, &dst);
+        MI_SYS_ChnPort_t src = vdec_port(id);
+        if (!g_ch[ch].nx.on) port_unbind(ch);
         MI_SYS_SetChnOutputPortDepth(&src, 3, 4);
         g_ch[ch].catch.id = id;
         atomic_store(&g_ch[ch].catch.sent, 0);
@@ -1335,14 +1513,13 @@ static int dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsign
         g_ch[ch].veil = 0;                      /* a new port: empty until a picture anyway */
     }
 
-    MI_SYS_ChnPort_t src = vdec_port(id), dst = disp_port(ch);
     if (port_place(ch) < 0) {
         dec_teardown(ch);
         return -1;
     }
     if ((!keep && ((rc = MI_DISP_EnableInputPort(DISP_LAYER, ch)) != MI_SUCCESS ||
                    (rc = MI_DISP_SetInputPortSyncMode(DISP_LAYER, ch, E_MI_DISP_SYNC_MODE_FREE_RUN)) != MI_SUCCESS)) ||
-        (rc = MI_SYS_BindChnPort(&src, &dst, 30, 30)) != MI_SUCCESS) {
+        (rc = port_bind(ch)) != MI_SUCCESS) {
         refuse(ch, "to the display 0x%x", rc);
         dec_teardown(ch);
         return -1;
@@ -1658,6 +1835,8 @@ static pthread_mutex_t g_grab_lock = PTHREAD_MUTEX_INITIALIZER;     /* g_gc, the
 /* Locked (g_lock). */
 static void grab_depth(int vdec)
 {
+    for (int ch = 0; ch < MAX_CH; ++ch)
+        if (g_ch[ch].ord.on && g_ch[ch].ord.vdec == vdec) return;   /* order_main's queue */
     MI_SYS_ChnPort_t p = vdec_port(vdec);
     MI_SYS_SetChnOutputPortDepth(&p, g_grab ? 1 : 0, 4);
 }
@@ -1685,15 +1864,14 @@ void hal_display_grab_keep(int on)
  * bw x bh picture; w == 0: all of it). 1 copied, 0 nothing new. */
 static int grab_read(int ch, int vdec, unsigned w, unsigned h, const vg_rect_t *crop, unsigned bw, unsigned bh)
 {
-    MI_SYS_ChnPort_t port = vdec_port(vdec);
     MI_SYS_BufInfo_t bi, last;
     MI_SYS_BUF_HANDLE hb, held = 0;
     int have = 0;
     /* The queue is one deep; whatever else came, the newest. */
     for (int i = 0; i < 4; ++i) {
         memset(&bi, 0, sizeof bi);
-        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) != MI_SUCCESS) break;
-        if (have) MI_SYS_ChnOutputPortPutBuf(held);
+        if (out_get(ch, vdec, &bi, &hb) != MI_SUCCESS) break;
+        if (have) out_put(&last, held);
         held = hb;
         last = bi;
         have = 1;
@@ -1708,7 +1886,7 @@ static int grab_read(int ch, int vdec, unsigned w, unsigned h, const vg_rect_t *
         if (!told++)
             fprintf(stderr, "sigmastar: zero channel: decoder %d gives format %d tile %d compress %d, "
                     "not linear NV12: its tile stays black\n", ch, f->ePixelFormat, f->eTileMode, f->eCompressMode);
-        MI_SYS_ChnOutputPortPutBuf(held);
+        out_put(&last, held);
         return 0;
     }
     if (g_gc[ch].w != w || g_gc[ch].h != h || !g_gc[ch].pix) {
@@ -1732,9 +1910,7 @@ static int grab_read(int ch, int vdec, unsigned w, unsigned h, const vg_rect_t *
     unsigned char *row = g_gc[ch].pix ? malloc(f->u32Stride[0] > f->u32Stride[1] ? f->u32Stride[0] : f->u32Stride[1]) : NULL;
     unsigned *xm = row ? malloc(sizeof *xm * w) : NULL;
     if (xm) {
-        /* The VPU writes these buffers behind the CPU's cache. */
-        MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * sh);
-        MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (sh / 2));
+        pic_flush(f, sh);
         for (unsigned x = 0; x < w; ++x) xm[x] = cx + (unsigned)((unsigned long long)x * cw / w);
         unsigned char *dy = g_gc[ch].pix, *du = dy + (size_t)w * h, *dv = du + (size_t)(w / 2) * (h / 2);
         unsigned last_sy = ~0u;
@@ -1761,7 +1937,7 @@ static int grab_read(int ch, int vdec, unsigned w, unsigned h, const vg_rect_t *
     }
     free(xm);
     free(row);
-    MI_SYS_ChnOutputPortPutBuf(held);
+    out_put(&last, held);
     return rc;
 }
 
@@ -1830,8 +2006,7 @@ static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
         f->eTileMode != E_MI_SYS_FRAME_TILE_MODE_NONE || f->eCompressMode != E_MI_SYS_COMPRESS_MODE_NONE ||
         !f->pVirAddr[0] || !f->pVirAddr[1] || w < 2 || h < 2)
         return -1;
-    MI_SYS_FlushInvCache(f->pVirAddr[0], f->u32Stride[0] * h);
-    MI_SYS_FlushInvCache(f->pVirAddr[1], f->u32Stride[1] * (h / 2));
+    pic_flush(f, h);
     sp420_t sp = { f->pVirAddr[0], f->pVirAddr[1], w, h, f->u32Stride[0], f->u32Stride[1], 0 };
     return sp420_copy(&sp, NULL, pic);
 }
@@ -1936,7 +2111,8 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
     /* not while it catches up: its pictures are of the past */
     int vdec = g_ch[ch].vdec, on = g_ch[ch].codec != VG_CODEC_NONE && !g_ch[ch].catch.cu.on;
     MI_SYS_ChnPort_t port = vdec_port(vdec);
-    if (on && !g_grab) MI_SYS_SetChnOutputPortDepth(&port, 1, 4);
+    int own = g_ch[ch].ord.on;              /* order_main's queue: left as it is */
+    if (on && !g_grab && !own) MI_SYS_SetChnOutputPortDepth(&port, 1, 4);
     pthread_mutex_unlock(&g_lock);
     if (!on) {
         pthread_mutex_unlock(&g_grab_lock);
@@ -1949,13 +2125,13 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     /* A picture already queued is older than the asking (the zero channel
      * leaves one there): the next one. */
-    if (g_grab) {
+    if (g_grab || own) {
         memset(&bi, 0, sizeof bi);
-        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) MI_SYS_ChnOutputPortPutBuf(hb);
+        if (out_get(ch, vdec, &bi, &hb) == MI_SUCCESS) out_put(&bi, hb);
     }
     for (;;) {
         memset(&bi, 0, sizeof bi);
-        if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) {
+        if (out_get(ch, vdec, &bi, &hb) == MI_SUCCESS) {
             have = 1;
             break;
         }
@@ -1973,12 +2149,13 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         if (rc < 0)
             fprintf(stderr, "sigmastar: snapshot: decoder %d gives format %d tile %d compress %d, not linear NV12\n",
                     ch, bi.stFrameData.ePixelFormat, bi.stFrameData.eTileMode, bi.stFrameData.eCompressMode);
-        MI_SYS_ChnOutputPortPutBuf(hb);
+        out_put(&bi, hb);
     }
     pthread_mutex_lock(&g_lock);
     /* Back as it was, unless the decoder went meanwhile (a new one starts
      * with the zero channel's depth: grab_depth). */
-    if (!g_grab && g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].vdec == vdec) MI_SYS_SetChnOutputPortDepth(&port, 0, 4);
+    if (!g_grab && g_ch[ch].codec != VG_CODEC_NONE && g_ch[ch].vdec == vdec && !g_ch[ch].ord.on)
+        MI_SYS_SetChnOutputPortDepth(&port, 0, 4);
     pthread_mutex_unlock(&g_lock);
     pthread_mutex_unlock(&g_grab_lock);
     return rc;

@@ -504,7 +504,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const analog_signals[] = { "auto", "ahd", "cvi", "tvi", "cvbs", NULL };
-static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "capture", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "hls", "hlss", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
@@ -581,13 +581,14 @@ static const schema_field_t camera_fields[] = {
       .label = "Protocol",
       .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), hikvision "
               "(its RTSP streams by channel, ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP server: "
-              "a camera that pushes to one, a media server's), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+              "a camera that pushes to one, a media server's), hls and hlss (HTTP Live Streaming over http and https, "
+              "experimental), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
               "order)." },
     { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
       .label = "Host", .help = "The camera's address or host name (not for capture)." },
     { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
       .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP "
-                               "554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443)." },
+                               "554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443, HLS 80, HLSS 443)." },
     { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
       .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
               "settings, ONVIF. Empty: admin for NETIP, Dahua and Hikvision, none for RTSP. Any characters." },
@@ -613,7 +614,8 @@ static const schema_field_t camera_fields[] = {
       .label = "RTSP path",
       .help = "RTSP: the main stream's path and query on the camera, /stream1, "
               "/cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the application and the stream on the "
-              "server, /live/cam1 (a query after it, ?token=..., goes with the stream)." },
+              "server, /live/cam1 (a query after it, ?token=..., goes with the stream). HLS: the playlist's, "
+              "/stream/index.m3u8; its small size is the sub-stream." },
     { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP sub-stream path",
       .help = "RTSP and RTMP: the sub-stream's path and query, used in multi-window views (the main stream full "

@@ -2163,7 +2163,7 @@ static void dec_teardown(int ch)
 
 /* Open, configure and bind channel ch's three paths for `codec` at w x h,
  * and start them. Under the lock. 0, -1. */
-static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned refs)
+static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned refs, unsigned reorder)
 {
     chan_t *c = &g_ch[ch];
     HD_RESULT r;
@@ -2197,6 +2197,10 @@ static int dec_make(int ch, vg_codec_t codec, unsigned w, unsigned h, unsigned r
     dc.max_mem.max_ref_num = refs < 1 ? 1 : refs > 16 ? 16 : refs;
     dc.max_mem.max_bitrate = 16 * 1024 * 1024;
     unsigned pics = dec_pics(dc.max_mem.max_ref_num);
+    /* A stream with B-frames: the pictures waiting for their turn (the
+     * decoder gives them out in the order they are shown) and the one on
+     * its way to the scaler besides, or it stops after `pics` of them. */
+    if (reorder) pics += (reorder < 16 ? reorder : 16) + 1;
     dc.data_pool[0].mode = HD_VIDEODEC_POOL_ENABLE;
     dc.data_pool[0].counts = HD_VIDEODEC_SET_COUNT(pics, 0);
     dc.data_pool[0].max_counts = HD_VIDEODEC_SET_COUNT(pics, 0);
@@ -2280,7 +2284,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
      * comes back when the decoder closes (cap_unpark). */
     if (g_ch[ch].cap) g_ch[ch].parked = g_ch[ch].cap;
     dec_teardown(ch);
-    int rc = dec_make(ch, codec, si->width, si->height, si->refs);
+    int rc = dec_make(ch, codec, si->width, si->height, si->refs, si->reorder);
     if (rc < 0) cap_unpark(ch);
     pthread_mutex_unlock(&g_lock);
     send_unlock(ch);
