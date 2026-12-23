@@ -2320,8 +2320,7 @@ int hal_display_set_picture(const vg_picture_t *p)
  * (/sys/kernel/open_hdmi/audio: the rate, or off); open_hdmi keeps it
  * through a mode switch (hal_display_set_mode writes `output` again) and
  * the transmitter's own hot-plug handling sets the audio up again with
- * the rest. Written from the SDK's headers and demo; not run on a board
- * (docs/platforms/sigmastar.md, "HDMI sound").
+ * the rest (docs/platforms/sigmastar.md, "HDMI sound").
  */
 #include "mi_ao.h"
 
@@ -2390,7 +2389,9 @@ static int ao_open_dev(int dev, unsigned rate)
     a.eSoundmode = E_MI_AUDIO_SOUND_MODE_STEREO;
     a.u32FrmNum = AO_FRM_NUM;
     a.u32PtNumPerFrm = AO_PT_PER_FRM;
-    a.u32ChnCnt = 1;
+    /* 2 with stereo: with 1 libmi_ao takes the interleaved samples for mono and
+     * doubles each, so the output takes them at half their rate */
+    a.u32ChnCnt = 2;
     MI_S32 r = MI_AO_SetPubAttr(dev, &a);
     if (r == MI_SUCCESS) r = MI_AO_Enable(dev);
     if (r == MI_SUCCESS) {

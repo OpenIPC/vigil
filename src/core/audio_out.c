@@ -228,6 +228,7 @@ typedef struct {
     uint64_t        start_at, start_cpu;  /* the thread's start, for its total at the end */
     double          played_s;           /* seconds out */
     unsigned        frames, behind, bad;    /* camera frames: played, dropped (ahead), broken */
+    unsigned        lost_told;          /* dropped, up to the last minute's line */
 } player_t;
 
 static void player_reset(player_t *p)
@@ -442,7 +443,7 @@ static void *audio_thread(void *arg)
                 snprintf(A.st.why, sizeof A.st.why, "%s", p.fed ? "no sound recorded here" : "no sound from the camera");
             }
         }
-        /* The CPU it takes, said once a minute while it plays. */
+        /* The CPU it takes and what was dropped, said once a minute. */
         uint64_t now = mono_us();
         if (now - p.cpu_at >= (uint64_t)CPU_SECS * 1000000u) {
             uint64_t cpu = thread_cpu_us();
@@ -450,10 +451,12 @@ static void *audio_thread(void *arg)
             int playing = A.st.playing;
             char t[48];
             audio_info_text(&A.st.ai, t, sizeof t);
-            unsigned pm = A.st.cpu_permille;
+            unsigned pm = A.st.cpu_permille, lost = A.dropped + p.behind - p.lost_told;
+            p.lost_told += lost;
             pthread_mutex_unlock(&A.lock);
             if (playing)
                 vg_log("audio: CH%d %s to %u Hz: %u.%u%% of a core", p.ch + 1, t, p.out_rate, pm / 10, pm % 10);
+            if (lost) vg_log("audio: %u frames of sound dropped in %d s: the output takes it too slowly", lost, CPU_SECS);
             pthread_mutex_lock(&A.lock);
             p.cpu_at = now;
             p.cpu_t0 = cpu;

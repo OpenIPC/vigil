@@ -688,10 +688,14 @@ sources and binaries, implemented from the SDK's headers and audio demo:
   `drvHDMITx.c`); nothing is needed from vigild for that, as read from the
   source.
 
-Unknown until a board: whether the HDMI tap is after the gain stage (the
+`u32ChnCnt` is 2 for stereo. With 1, `libmi_ao` takes the interleaved samples
+for mono and doubles each: the output then takes them at half their rate,
+and half the sound is dropped. On an SSR621Q (line out) with 2, the output
+takes 192000 bytes a second, all of 48 kHz stereo.
+
+Not checked on a board: whether the HDMI tap is after the gain stage (the
 volume heard at all), whether device 3 needs the line out's codec set up
-(`u32CodecChnCnt`) or picks HDMI alone, whether `u32ChnCnt` 1 with stereo
-frames is right for this SDK, whether CTS is measured by the transmitter
+(`u32CodecChnCnt`) or picks HDMI alone, whether CTS is measured by the transmitter
 at 1080p (bank 0x1125 reg 0x30 bit 0, never written), the audio block's
 clocks, whether keeping the device open with silence avoids the TV's
 resync clicks, and lip sync: the sound goes out as it is decoded, about
