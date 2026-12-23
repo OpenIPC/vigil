@@ -854,7 +854,9 @@
       };
       pane.appendChild(F.saveBar(async () => {
         closeEditor();
-        const rulesChanged = JSON.stringify(rules) !== stored;
+        // what this Save sends: the page may be changed further while it is on its way
+        const sent = JSON.stringify(rules), rdSent = JSON.parse(JSON.stringify(rd));
+        const rulesChanged = sent !== stored;
         // a rate that only followed the switches is vigild's to set with the rules (recdet_sync)
         const rdWas0 = JSON.parse(rdStored);
         const rdChanged = rec && rd.some((x, k) => {
@@ -875,24 +877,33 @@
           // only the cameras changed here: another's edit since the page opened stays
           const rdWas = JSON.parse(rdStored);
           now.forEach((c, k) => {
-            if (rdChanged && k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdWas[k])) {
-              c.rec_detect = rd[k][0]; c.rec_sensitivity = rd[k][1]; c.rec_ignore = rd[k][2];
-              c.loiter_s = Number(rd[k][3]); c.loiter_kinds = rd[k][4]; c.loiter_area = rd[k][5];
+            if (k < rdSent.length && JSON.stringify(rdSent[k]) !== JSON.stringify(rdWas[k])) {
+              const x = rdSent[k];
+              c.rec_detect = x[0]; c.rec_sensitivity = x[1]; c.rec_ignore = x[2];
+              c.loiter_s = Number(x[3]); c.loiter_kinds = x[4]; c.loiter_area = x[5];
             }
           });
           const r = await VG.api('PUT', '/config/cameras', now);
           if (!r.ok) { VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
         }
         VG.toast('Saved', 'ok');
-        rules = await VG.get('/config/alarm_rules');
-        stored = JSON.stringify(rules);
-        cams = await VG.get('/config/cameras');
+        const gotRules = await VG.get('/config/alarm_rules'), gotCams = await VG.get('/config/cameras');
+        // Changed since it was sent, or an editor open on it: the page's
+        // stays, for the next Save to compare with what is stored now.
+        // (Read again over it, a change made while a slow Save ran was
+        // lost, and the next Save said Saved with nothing to send.)
+        stored = JSON.stringify(gotRules);
+        if (edit < 0 && JSON.stringify(rules) === sent) rules = gotRules;
+        cams = gotCams;
         ev = cams.map((c) => c.events || 'auto');
-        rd = recOf(cams);
-        rdStored = JSON.stringify(rd);
-        rateKept = {};
-        if (edit >= 0) shut();      // opened while saving: its rule is not in what was read again
-        else { drawList(); drawFoot(); }
+        const gotRd = recOf(cams);
+        rdStored = JSON.stringify(gotRd);
+        rd = gotRd.map((g, k) => {
+          if (k < rd.length && JSON.stringify(rd[k]) !== JSON.stringify(rdSent[k])) return rd[k];
+          delete rateKept[k];
+          return k < rd.length ? Object.assign(rd[k], g) : g;     // in place: an open editor holds it
+        });
+        if (edit < 0) { drawList(); drawFoot(); }
       }, () => VG.route()));
       drawList();
       drawFoot();
