@@ -13262,6 +13262,9 @@ static void play_images(void)
     static const struct { int cam; ai_kind_t kind; int h, m, s; const char *full, *target, *plate; } k_img[] = {
         { 1, AI_KIND_HUMAN, 14, 25, 2, "ai_person_640x360.jpg", "ai_person_90x200.jpg", "" },
         { 2, AI_KIND_PLATE, 14, 28, 10, "ai_car_640x360.jpg", "ai_plate_200x60.jpg", "A123BC 77" },
+        /* the late ones test_playback_page puts in the log at its end */
+        { 2, AI_KIND_HUMAN, 14, 30, 2, "ai_person_640x360.jpg", "ai_person_90x200.jpg", "" },
+        { 2, AI_KIND_PLATE, 14, 30, 45, "ai_car_640x360.jpg", "ai_plate_200x60.jpg", "B777BB 77" },
     };
     for (size_t i = 0; i < sizeof k_img / sizeof k_img[0]; ++i) {
         char pf[600], pt[600];
@@ -14136,6 +14139,17 @@ static void test_playback_page(void)
     run(200);
     CHECK(!ui_page_top(), "back on the live view");
 
+    /* A plate read while a person walks by (14:30:00..14:31:30, after the
+     * reference pictures: they are without them). */
+    rec_pool_event(&g_ppool, 1, REC_EV_HUMAN, 1, AT(14, 30, 0));
+    rec_plate_t late;
+    memset(&late, 0, sizeof late);
+    snprintf(late.text, sizeof late.text, "B777BB 77");
+    late.conf = 94;
+    rec_pool_plate(&g_ppool, 1, &late, AT(14, 30, 45));
+    rec_pool_event(&g_ppool, 1, REC_EV_HUMAN, 0, AT(14, 31, 30));
+    rec_pool_flush(&g_ppool);
+
     /* The live view's context menu: that camera, five minutes ago. */
     move_to(960, 180);                          /* CAM2's tile in 2x2 */
     button(BTN_RIGHT);
@@ -14144,6 +14158,12 @@ static void test_playback_page(void)
     st = pstatus();
     CHECK(ui_play_is_open() && st.n == 1 && lv_obj_has_state(play_cam(2), LV_STATE_CHECKED),
           "context menu Playback: CAM2");
+    /* The pointer on the plate is on the person's mark too: the plate's
+     * pictures, the shorter event's. */
+    hover_tl(AT(14, 30, 45), 0);
+    CHECK(wait_card(2000) && find("14:30:45   Plate B777BB 77", 0), "a plate inside a person's event: its pictures");
+    move_to(300, 200);
+    psettle(200);
     key(KEY_ESC);
     run(200);
 
