@@ -216,6 +216,9 @@ def run(vigild, data, secs, here, tmp, procs):
     motion = [e for s in spans for e in s["events"] if e["type"] == "motion"]
     check(len(motion) == 1 and abs(motion[0]["time"] - t_motion) < 2,
           "the motion event is in its span (%s)" % [round(e["time"] - t_start, 1) for e in motion])
+    st, gap = api.json("GET", "/api/v1/record/spans?camera=1&stream=sub&from=%.3f&to=%.3f" % (t_start - 60, t_now + 60))
+    check(st == 200 and [e["type"] for e in gap["outside"] + [x for s in gap["spans"] for x in s["events"]]].count("motion") == 1 and
+          (gap["spans"] or len(gap["outside"]) == 1), "an event with nothing recorded of the stream: outside (%s)" % gap)
     st, ev = api.json("GET", "/api/v1/record/events?from=%.3f&to=%.3f" % (t_start - 60, t_now + 60))
     check(st == 200 and len(ev["events"]) == 1 and ev["events"][0]["camera"] == 1 and
           ev["events"][0]["recorded"] and ev["events"][0]["duration"] >= 3,

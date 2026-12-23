@@ -229,6 +229,16 @@ def decode_errors(path):
 # camera-shape transform follows (app.css), or nothing set yet
 DZ_NONE = ("none", "translate(0px, 0px)")
 
+# Playback's timeline pressed and let go at x (page pixels), as a click is
+PB_PRESS = ("((x) => { const t = document.querySelector('.pb .tl'), r = document.querySelector('.pb-bar').getBoundingClientRect();"
+            " for (const n of ['pointerdown', 'pointerup']) t.dispatchEvent(new PointerEvent(n, {bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse',"
+            " clientX: x, clientY: r.top + 5})); })")
+# the playhead and the clock written down as they change
+PB_TRACE = ("(() => { window.pbt = []; clearInterval(window.pbi); window.pbi = setInterval(() => { const k = document.querySelector('.pb .clock'),"
+            " c = document.querySelector('.pb .cursor'), a = document.querySelector('.pb .hours span'); if (!k || !c || !a) return;"
+            " const v = [k.textContent.split(' ').pop(), c.style.display, a.textContent].join(' ');"
+            " if (v !== pbt[pbt.length - 1]) pbt.push(v); }, 15); })()")
+
 # ---- Chrome over the DevTools protocol ------------------------------------------------------
 
 def find_chrome():
@@ -424,7 +434,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
         c.js("(() => { const b = document.querySelector('.pb-bar');"
              " const s = [...b.querySelectorAll('.sp-rec')].pop();"
-             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+             " const r = s.getBoundingClientRect(); " + PB_PRESS + "(r.left + r.width / 2); })()")
         pt = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.currentTime > 0 && v.currentTime; })()", 20)
         check(pt, "browser: playback plays a recorded span through MSE (at %s s; %s)" % (
             pt, "" if pt else c.js("[...document.querySelectorAll('.pb .muted')].map(x => x.textContent).join(' | ')")))
@@ -438,9 +448,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         for _ in range(5):
             c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
         c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
-             " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+             " const r = s.getBoundingClientRect(); " + PB_PRESS + "(r.left + 1); })()")
         st32 = c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.readyState >= 2 && v.playbackRate > 1 ?"
-                      " JSON.stringify({rate: v.playbackRate, mode: document.querySelector('.ctl .muted').textContent}) : ''; })()", 15)
+                      " JSON.stringify({rate: v.playbackRate, mode: document.querySelector('.ctl .speed').textContent}) : ''; })()", 15)
         a32 = clk()
         time.sleep(1)
         b32 = clk()
@@ -458,7 +468,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
             c.js("(() => { const b = document.querySelector('.pb-bar');"
                  " const s = [...b.querySelectorAll('.sp-rec')].pop();"
-                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 2})); })()")
+                 " const r = s.getBoundingClientRect(); " + PB_PRESS + "(r.left + r.width / 2); })()")
             frames = "(() => { const v = document.querySelector('.pb canvas.soft'); return v ? +(v.dataset.frames || 0) : -1; })()"
             f0 = c.wait("(() => { const n = %s; return n > 5 ? n : 0; })()" % frames, 20)
             clk0 = c.js("document.querySelector('.pb .clock').textContent")
@@ -482,12 +492,12 @@ def browser(port, tmp, cfg_path, file_config, shots):
             for _ in range(3):
                 c.js("document.querySelector('.ctl button[title=\"Faster\"]').click()")
             c.js("(() => { const b = document.querySelector('.pb-bar'); const s = b.querySelector('.sp-rec');"
-                 " const r = s.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: r.left + 1, clientY: r.top + 2})); })()")
+                 " const r = s.getBoundingClientRect(); " + PB_PRESS + "(r.left + 1); })()")
             k0 = c.wait("(() => { const t = document.querySelector('.pb .clock').textContent;"
                         " return document.querySelector('.pb canvas.soft') && t ? t : ''; })()", 15)
             time.sleep(2)
             k1 = c.js("document.querySelector('.pb .clock').textContent")
-            mode8 = c.js("document.querySelector('.ctl .muted').textContent")
+            mode8 = c.js("document.querySelector('.ctl .speed').textContent")
             check(k0 and secs(k1) - secs(k0) >= 6 and mode8,
                   "browser: 8x in software, fast (%s: %s -> %s in 2 s)" % (mode8, k0, k1))
             c.js("document.querySelector('.ctl button[title=\"Slower\"]').click();"
@@ -1304,14 +1314,78 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return (v && v.currentTime > 0) || !!document.querySelector('.pb canvas'); })()", 20),
               "browser: Playback plays (for its controls)")
-        c.js("(() => { const z = [...document.querySelectorAll('.pb select')].find(s => [...s.options].some(o => o.text === '10m')); z.value = '600';"
-             " z.dispatchEvent(new Event('change')); })()")
-        check(c.wait("[...document.querySelectorAll('.pb .hours span')].length >= 5 &&"
-                     " /:\\d[1-9]|:[1-5]\\d/.test([...document.querySelectorAll('.pb .hours span')].map(x => x.textContent).join(' '))", 5),
-              "browser: Playback's timeline zoomed to 10 minutes")
-        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click()")
-        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click()")
-        check(c.wait("!!document.querySelector('.pb-bar .sp-clip') && ![...document.querySelectorAll('.pb button')].find(b => b.title === 'Save the clip').classList.contains('hidden')", 5),
+        # the screen's controls, in its order; its wheel, drag, drop-downs
+        titles = c.js("[...document.querySelectorAll('.pb .ctl > button, .pb .ctl > input')].map(b => b.title.split(/[ :]/)[0]).join()")
+        check(titles == "Play,Stop,Backwards,Previous,Next,Slower,Faster,Sound,Volume,Clip,Stream,Files,What,Snapshot,The",
+              "browser: ... the screen's controls in its order (%s)" % titles)
+        span = lambda: c.js("[...document.querySelectorAll('.pb .ctl .dd')].pop().textContent")
+        axis = lambda: c.js("(document.querySelector('.pb .hours span') || {}).textContent")
+        c.js("VG.store('pb-zoom', 0)")
+        notch = ("((dy) => { const t = document.querySelector('.pb .tl'), r = document.querySelector('.pb .cursor').getBoundingClientRect();"
+                 " t.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true, deltaY: dy, clientX: r.left, clientY: r.top + 12})); })")
+        spans = [span()]
+        for dy in (-100, -100, -100, -100):
+            c.js(notch + "(%d)" % dy)
+            spans.append(span())
+        check(spans == ["24h", "6h", "1h", "10m", "10m"], "browser: ... the wheel over the timeline: its span, 24h to 10m (%s)" % spans)
+        check(c.js("document.querySelector('.pb .cursor').style.display") == "block" and axis().count(":") == 2,
+              "browser: ... about the pointer (the playhead still in view), seconds on the axis at 10m")
+        # a zoomed timeline dragged goes along, and plays nothing
+        clk0, ax0 = c.js("document.querySelector('.pb .clock').textContent"), axis()
+        drag = ("((d) => { const t = document.querySelector('.pb .tl'), r = document.querySelector('.pb-bar').getBoundingClientRect(), y = r.top + 5, m = r.left + r.width / 2;"
+                " const f = (n, x) => t.dispatchEvent(new PointerEvent(n, {bubbles: true, button: 0, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y}));"
+                " f('pointerdown', m); f('pointermove', m + d * 100); f('pointermove', m + d * r.width / 3); f('pointerup', m + d * r.width / 3); })")
+        c.js(drag + "(1)")
+        clk1, ax1 = c.js("document.querySelector('.pb .clock').textContent"), axis()
+        dt = [sum(int(x) * m for x, m in zip(t.split()[-1].split(":"), (3600, 60, 1))) for t in (clk0, clk1)]
+        check(ax0 != ax1 and abs(dt[1] - dt[0]) <= 2, "browser: ... dragged, it goes along (from %s to %s; the clock %s to %s)" % (ax0, ax1, clk0, clk1))
+        # and back: the zoom keeps the playhead's place in the day, late in it
+        # the drag took the recording out of view
+        c.js(drag + "(-1)")
+        check(axis() == ax0, "browser: ... and back (%s)" % axis())
+        # a click never takes the playhead to 00:00 and back (it stood at the
+        # recorder's midnight while the video loaded)
+        c.js(PB_TRACE)
+        c.js("(() => { const r = [...document.querySelectorAll('.pb-bar .sp-rec')].pop().getBoundingClientRect(); " + PB_PRESS + "(r.left + r.width / 2); pbt.length = 0; })()")
+        c.wait("(() => { const t = document.querySelector('.pbgrid .ptile'); return t && t.dataset.t; })()", 15)
+        time.sleep(2.5)
+        tr = json.loads(c.js("clearInterval(pbi); JSON.stringify(pbt)"))
+        ts = [sum(int(x) * m for x, m in zip(t.split()[0].split(":"), (3600, 60, 1))) for t in tr]
+        check(len(ts) >= 2 and max(ts) - min(ts) <= 10 and all(" block " in t for t in tr),
+              "browser: ... a click: the playhead there at once and on from there (%s)" % tr[:8])
+        # backwards, keyframes; then stopped: paused at the day's first video
+        at = "+(document.querySelector('.pbgrid .ptile').dataset.t || 0)"
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title === 'Backwards').click()")
+        c.wait("document.querySelector('.pb .speed').textContent === '-1x keyframes' && " + at + " > 0", 15)
+        r0 = c.js(at)
+        back = wait_for(lambda: (lambda v: v and v < r0 - 1.5 and v)(c.js(at)), 10)
+        check(r0 and back, "browser: ... Backwards plays backwards (%s -> %s)" % (r0, back))
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title === 'Backwards').click()")
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title === 'Stop').click();"
+             " document.querySelector('.pbgrid .ptile').dataset.t = ''")
+        c.wait(at + " > 0", 15)
+        s0 = c.js(at)
+        time.sleep(1.2)
+        check(s0 and s0 < back and c.js(at) == s0, "browser: ... Stop: paused at the day's first video (%s)" % s0)
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Play')).click()")
+        # the drop-downs, the clip
+        drop = ("((t) => { [...document.querySelectorAll('.pb .ctl .dd')].find(b => b.title.startsWith(t)).click();"
+                " return document.querySelector('.pbdrop').innerText.replace(/\\s+/g, ' ').trim(); })")
+        kinds = c.js(drop + "('What')")
+        c.js("[...document.querySelectorAll('.pbdrop input')][3].click()")
+        check(kinds == "All Recording Alarm Motion Vehicle Human Animal" and
+              "5 of 6" in c.js("[...document.querySelectorAll('.pb .ctl .dd')].find(b => b.title.startsWith('What')).textContent"),
+              "browser: ... the kinds shown, a box each (%s)" % kinds)
+        c.js("[...document.querySelectorAll('.pbdrop input')][3].click()")
+        c.js(drop + "('Files')")
+        check(c.wait("/^CAM1: \\d+ files?$/.test(document.querySelector('.pbdrop .dt').textContent) && !!document.querySelector('.pbdrop .frow a[href*=\"export.mp4\"]')", 10),
+              "browser: ... Files: the day's, to play or download")
+        c.js("document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        c.js("[...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Clip')).click(); document.querySelectorAll('.pb input.tf')[0].click()")
+        time.sleep(2.5)
+        c.js("document.querySelectorAll('.pb input.tf')[1].click()")
+        check(c.wait("!!document.querySelector('.pb-bar .sp-clip') && !document.querySelector('.pbdrop') &&"
+                     " !![...document.querySelectorAll('.pb .scis button')].find(b => b.title === 'Save the clip')", 5),
               "browser: ... a clip marked, Save offered")
         # Storage and Network details, as the screen's
         c.js("location.hash = '#/settings/network/qos'")
@@ -1343,7 +1417,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
         c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').classList.contains('on');"
              " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
-        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2", 10),
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track[data-cam]').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
         # The clock on Auto, with a short sub-stream span of CAM1 that day
         # and its main stream recorded at the time played: Record Mode's
@@ -1370,18 +1444,18 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("VG.store('pb-cams', [{cam: 1, pref: 'auto'}, {cam: 2, pref: 'auto'}]); location.hash = '#/live'")
         c.wait("!!document.querySelector('.grid .tile')", 10)
         c.js("location.hash = '#/playback'")
-        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track').length === 2 &&"
-                     " [...document.querySelectorAll('.pb select')].find(s => s.title.startsWith('Stream')).value === 'auto'", 10),
+        check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track[data-cam]').length === 2 &&"
+                     " /^Auto/.test([...document.querySelectorAll('.pb button')].find(b => b.title.startsWith('Stream')).textContent)", 10),
               "browser: ... opened again: the two cameras kept, each on Auto")
         c.wait("document.querySelectorAll('.pb-bar .sp-rec').length > 0", 15)
         # a time both cameras recorded: the middle of where their last spans overlap
         # (one whose video starts later would wait for it, rightly, with no time yet)
-        c.wait("[...document.querySelectorAll('.pb-bar .track')].every(t => t.querySelector('.sp-rec'))", 15)
+        c.wait("[...document.querySelectorAll('.pb-bar .track[data-cam]')].every(t => t.querySelector('.sp-rec'))", 15)
         c.js("(() => { const b = document.querySelector('.pb-bar');"
-             " const last = [...b.querySelectorAll('.track')].map(t => [...t.querySelectorAll('.sp-rec')].pop().getBoundingClientRect());"
+             " const last = [...b.querySelectorAll('.track[data-cam]')].map(t => [...t.querySelectorAll('.sp-rec')].pop().getBoundingClientRect());"
              " const l = Math.max(...last.map(r => r.left)), rr = Math.min(...last.map(r => r.right));"
              " const x = rr > l ? (l + rr) / 2 : last[0].left + last[0].width / 2;"
-             " b.dispatchEvent(new MouseEvent('click', {bubbles: true, clientX: x, clientY: last[0].top + 2})); })()")
+             " " + PB_PRESS + "(x); })()")
         # each tile's recording time (data-t, the page's tick): both there,
         # within 2 s of each other, both moving on
         tt = "JSON.stringify([...document.querySelectorAll('.pbgrid .ptile')].map(t => t.dataset.t === undefined || t.dataset.t === '' ? null : +t.dataset.t))"

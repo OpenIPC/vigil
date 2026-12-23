@@ -112,10 +112,29 @@ def browser(port, tmp):
         c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='secret';"
              "document.querySelector('form').submit()")
         check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
-        c.js("VG.store('pb-cam', 1); location.hash = '#/playback'")
-        n = c.wait("(() => { const i = [...document.querySelectorAll('img[src*=\"/ai/images/\"]')];"
-                   " return i.length && i.every(x => x.complete && x.naturalWidth > 0) ? i.length : 0; })()", 15)
-        check(n == 3, "browser: Playback shows CAM1's three detections' pictures under the day's bar (%s)" % n)
+        # the events on the timeline (10 minutes of it, seconds apart there):
+        # the pointer over each shows its pictures beside the month
+        c.js("VG.store('pb-cam', 1); VG.store('pb-zoom', 3); location.hash = '#/playback'")
+        c.wait("document.querySelectorAll('.track .sp-ev').length >= 3", 15)
+        c.wait("document.querySelector('.ptile').dataset.t", 15)      # playing: the timeline no more goes to its time
+        time.sleep(1)
+        seen = {}
+        for i in range(60):
+            # where the marks are now
+            x0, x1, y = json.loads(c.js("(r => JSON.stringify([Math.min(...r.map(x => x.left)) - 3, Math.max(...r.map(x => x.right)) + 3,"
+                                        " r[0].top + r[0].height / 2]))([...document.querySelectorAll('.track .sp-ev')].map(e => e.getBoundingClientRect()))"))
+            if x0 + i > x1:
+                break
+            c.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + i, y=y)
+            time.sleep(0.15)
+            if c.wait("(k => !k.classList.contains('hidden') && [...k.querySelectorAll('img')].length &&"
+                      " [...k.querySelectorAll('img')].every(i => i.complete && i.naturalWidth > 0))(document.querySelector('.pbcard'))", 2):
+                src, text = json.loads(c.js("(k => JSON.stringify([k.querySelector('img').getAttribute('src'), k.textContent]))"
+                                            "(document.querySelector('.pbcard'))"))
+                seen[src] = text
+            if len(seen) == 3:
+                break
+        check(len(seen) == 3, "browser: Playback shows CAM1's three detections' pictures, the pointer over each (%s)" % sorted(seen.values()))
         shots = os.environ.get("AIIMG_SHOTS")
         if shots:
             os.makedirs(shots, exist_ok=True)
