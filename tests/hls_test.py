@@ -103,6 +103,23 @@ def handler(tmp, t0):
                               "application/vnd.apple.mpegurl")
                 elif part[-1] == "live.m3u8":
                     self.give(self.live(part[0], part[0] == "enc"), "application/vnd.apple.mpegurl")
+                elif part[-1] == "parts.m3u8":
+                    out = ["#EXTM3U", "#EXT-X-VERSION:4", "#EXT-X-TARGETDURATION:%d" % SEG_S]
+                    at = 0
+                    for i in range(4):          # one file's parts, the first left out
+                        n = os.path.getsize(os.path.join(tmp, "small", "%d.ts" % i))
+                        if i:
+                            out += ["#EXTINF:%d," % SEG_S, "#EXT-X-BYTERANGE:%d@%d" % (n, at), "file.ts"]
+                        at += n
+                    self.give(("\n".join(out + ["#EXT-X-ENDLIST"]) + "\n").encode(), "application/vnd.apple.mpegurl")
+                elif part[-1] == "file.ts":
+                    with open(os.path.join(tmp, "small", "raw.ts"), "rb") as f:
+                        data = f.read()
+                    if part[0] == "ranges":
+                        a, b = self.headers["Range"].split("=")[1].split("-")
+                        self.give(data[int(a):int(b) + 1], "video/mp2t", code=206)
+                    else:
+                        self.give(data, "video/mp2t")
                 elif path == "/key.bin":
                     self.give(KEY, "application/octet-stream")
                 elif path == "/page":
@@ -224,6 +241,11 @@ def main():
         st, d = test("  http://127.0.0.1:%d/enc/live.m3u8 " % port)
         res = (d.get("results") or [{}])[0]
         check((res.get("codec"), res.get("width")) == ("H.264", 640), "an address tested, blanks around it (%s %s)" % (st, json.dumps(d)[:300]))
+        st, d = test("http://127.0.0.1:%d/ranges/parts.m3u8" % port)
+        res = (d.get("results") or [{}])[0]
+        check((res.get("codec"), res.get("width")) == ("H.264", 320), "parts of one file (%s %s)" % (st, json.dumps(d)[:300]))
+        st, d = test("http://127.0.0.1:%d/whole/parts.m3u8" % port)
+        check("whole files" in json.dumps(d), "a server that gives no parts: refused, said why (%s %s)" % (st, json.dumps(d)[:300]))
         st, d = test("https://www.youtube.com/watch?v=x")
         check("YouTube" in json.dumps(d), "a YouTube page refused, said why (%s %s)" % (st, json.dumps(d)[:300]))
         st, _, d = api.json("POST", "/api/v1/channels/5/assign",

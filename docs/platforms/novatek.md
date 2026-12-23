@@ -612,17 +612,22 @@ send them, HLS nearly always has them) out in the order they are shown, so
 its paths stay bound to the display. The pictures waiting for their turn
 take buffers besides the references: with the references' count alone it
 stopped after five pictures of a stream with four references, the tile
-black. `dec_make` adds as many as the SPS says may wait, and one. On an
+black. `dec_make` adds as many as the SPS says may wait, and one. The
+Mode's layout, made before any stream is seen, counts three pictures a
+decoder and an eighth more in all: the additional ones come out of that
+eighth and of what other decoders leave, and a decoder that finds no room
+is logged ("decoder memory") and its tile stays without a picture. On an
 NT98332 an H.265 clip of 1280x720 at 25 fps with three B-frames in a row
 and its frame numbers drawn in, read off the zero channel: none of 90
 readings went back.
 
-**H.264 on an NT98332 shows the keyframes only**, with or without B-frames
-and at 640x360 as at 1280x720: the pictures between them come out as the
-keyframe again, and at full screen red and blue are exchanged. The decoder
-counts them as decoded, its registers say otherwise (`0x1098` "over max
-length", up to every macroblock of a picture concealed in `0x10c4`). It is
-in `open_h26xdec`, not here; H.265 is right. NA51068 has not been checked.
+**H.264 needs a newer `open_h26xdec`, `open_kflow_vpe` and `open_kdrv_vpe`
+than opennovatek `d49ee93`** on NA51103: with those, the pictures between
+keyframes come out as the keyframe again, with or without B-frames, and at
+full screen red and blue are exchanged. With the fixed modules four H.264
+clips of 1280x720 (B-frames with both direct modes, several slices and
+references, scaling lists) match a software decoder's pictures on an
+NT98332. NA51068 has not been checked.
 
 ## Decoder throughput (the Mode's rates)
 

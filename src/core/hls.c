@@ -292,6 +292,7 @@ int hls_media_find(const char *text, uint64_t want, hls_seg_t *out)
 #define PES_V_MAX  (4u << 20)           /* one picture */
 #define PES_A_MAX  (64u << 10)
 #define PID_NONE   0x1fff
+#define PSI_MAX    1024                 /* a PAT's or a PMT's section, its three bytes of head included */
 
 typedef struct {
     uint8_t *b;
@@ -299,6 +300,13 @@ typedef struct {
     uint64_t pts, dts;
     int      on, cc;                    /* a PES being gathered; the last continuity counter, -1 none */
 } pes_t;
+
+/* a table's section being gathered: it may go over several packets */
+typedef struct {
+    uint8_t b[PSI_MAX];
+    size_t  n;
+    int     on, cc;
+} psi_t;
 
 struct hls_ts {
     hls_unit_fn fn;
@@ -311,6 +319,7 @@ struct hls_ts {
     const char *untaken;
     pes_t       v, a;
     int         a_pts_ok;
+    psi_t       pat, pmt_s;
 };
 
 hls_ts_t *hls_ts_new(hls_unit_fn fn, void *user)
@@ -322,7 +331,7 @@ hls_ts_t *hls_ts_new(hls_unit_fn fn, void *user)
     t->pmt = t->vpid = t->apid = PID_NONE;
     t->v.max = PES_V_MAX;
     t->a.max = PES_A_MAX;
-    t->v.cc = t->a.cc = -1;
+    t->v.cc = t->a.cc = t->pat.cc = t->pmt_s.cc = -1;
     return t;
 }
 
@@ -430,11 +439,12 @@ static void audio_out(hls_ts_t *t)
 static void pat(hls_ts_t *t, const uint8_t *p, size_t n)
 {
     if (n < 12 || p[0] != 0) return;
-    size_t end = 3u + ((p[1] & 0x0f) << 8 | p[2]);
-    if (end > n) end = n;
-    for (size_t i = 8; i + 8 <= end; i += 4)
+    size_t end = n - 4;                         /* its CRC */
+    for (size_t i = 8; i + 4 <= end; i += 4)
         if (p[i] << 8 | p[i + 1]) {             /* the first programme */
-            t->pmt = (unsigned)(p[i + 2] & 0x1f) << 8 | p[i + 3];
+            unsigned pid = (unsigned)(p[i + 2] & 0x1f) << 8 | p[i + 3];
+            if (pid != t->pmt) t->pmt_s.on = 0;
+            t->pmt = pid;
             return;
         }
 }
@@ -442,8 +452,7 @@ static void pat(hls_ts_t *t, const uint8_t *p, size_t n)
 static void pmt(hls_ts_t *t, const uint8_t *p, size_t n)
 {
     if (n < 16 || p[0] != 2) return;
-    size_t end = 3u + ((p[1] & 0x0f) << 8 | p[2]);
-    if (end > n) end = n;                       /* a table over several packets: what is in the first */
+    size_t end = n - 4;                         /* its CRC */
     unsigned v = PID_NONE, a = PID_NONE;
     vg_codec_t c = VG_CODEC_NONE;
     const char *no = NULL;
@@ -477,6 +486,42 @@ static void pmt(hls_ts_t *t, const uint8_t *p, size_t n)
     }
 }
 
+typedef void (*psi_fn)(hls_ts_t *t, const uint8_t *p, size_t n);
+
+/* More of a table's section; whole, it is read. */
+static void psi_add(hls_ts_t *t, psi_t *s, psi_fn table, const uint8_t *d, size_t n)
+{
+    if (!s->on) return;
+    if (n > sizeof s->b - s->n) n = sizeof s->b - s->n;
+    memcpy(s->b + s->n, d, n);
+    s->n += n;
+    if (s->n < 3) return;
+    size_t all = 3u + ((s->b[1] & 0x0f) << 8 | s->b[2]);
+    if (all > sizeof s->b) s->on = 0;
+    if (!s->on || s->n < all) return;
+    s->on = 0;
+    table(t, s->b, all);
+}
+
+/* A packet of a table's. One a section starts in has the end of the
+ * section before it first, as long as its first byte says. */
+static void psi(hls_ts_t *t, psi_t *s, psi_fn table, const uint8_t *d, size_t n, int start, int cc)
+{
+    if (!start && s->cc == cc) return;          /* sent twice */
+    if (s->cc >= 0 && ((s->cc + 1) & 15) != cc) s->on = 0;      /* what was gathered has a hole */
+    s->cc = cc;
+    if (start) {
+        size_t skip = 1u + d[0];
+        if (skip >= n) return;
+        psi_add(t, s, table, d + 1, skip - 1);
+        d += skip;
+        n -= skip;
+        s->n = 0;
+        s->on = 1;
+    }
+    psi_add(t, s, table, d, n);
+}
+
 static void packet(hls_ts_t *t, const uint8_t *p)
 {
     unsigned pid = (unsigned)(p[1] & 0x1f) << 8 | p[2];
@@ -488,10 +533,8 @@ static void packet(hls_ts_t *t, const uint8_t *p)
     const uint8_t *d = p + at;
     size_t n = TS_LEN - at;
     if (pid == 0 || pid == t->pmt) {
-        if (!start || 1u + d[0] >= n) return;
-        size_t skip = 1u + d[0];
-        if (pid == 0) pat(t, d + skip, n - skip);
-        else pmt(t, d + skip, n - skip);
+        if (pid == 0) psi(t, &t->pat, pat, d, n, start, cc);
+        else psi(t, &t->pmt_s, pmt, d, n, start, cc);
         return;
     }
     pes_t *s = pid == t->vpid ? &t->v : pid == t->apid ? &t->a : NULL;
@@ -510,7 +553,11 @@ static void packet(hls_ts_t *t, const uint8_t *p)
         pes_add(s, d, n);
         return;
     }
-    if (lost) s->n = 0;
+    if (lost) {
+        /* what comes after the hole has no time of its own before the next stamp */
+        s->n = 0;
+        s->on = t->a_pts_ok = 0;
+    }
     if (start) {
         uint64_t pts = 0, dts = 0;
         int has;
@@ -580,5 +627,6 @@ void hls_ts_end(hls_ts_t *t, int drop)
     } else {
         video_out(t);
     }
-    t->v.cc = t->a.cc = -1;                     /* the next segment may count from anywhere */
+    t->v.cc = t->a.cc = t->pat.cc = t->pmt_s.cc = -1;   /* the next segment may count from anywhere */
+    t->pat.on = t->pmt_s.on = 0;
 }

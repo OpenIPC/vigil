@@ -464,6 +464,17 @@ static int key_get(hls_src_t *r, const char *base, const hls_seg_t *g, char *err
     return 0;
 }
 
+/* AES-128-CBC, whole blocks. Over the block cipher: the firmware's mbedTLS
+ * may be built without its CBC. */
+static void cbc_decrypt(mbedtls_aes_context *ctx, uint8_t iv[16], const uint8_t *in, uint8_t *out, size_t n)
+{
+    for (; n >= 16; n -= 16, in += 16, out += 16) {
+        mbedtls_aes_crypt_ecb(ctx, MBEDTLS_AES_DECRYPT, in, out);
+        for (int i = 0; i < 16; ++i) out[i] ^= iv[i];
+        memcpy(iv, in, 16);
+    }
+}
+
 /* One segment through the demuxer: 0, or -1 (`err`), what broke off dropped. */
 static int segment(hls_src_t *r, const char *base, const hls_seg_t *g, char *err, size_t cap)
 {
@@ -475,6 +486,11 @@ static int segment(hls_src_t *r, const char *base, const hls_seg_t *g, char *err
     int aes = g->key == HLS_KEY_AES128;
     if (aes && key_get(r, base, g, err, cap) < 0) return -1;
     if (http_get(&r->seg, url, g->off, g->len, err, cap) < 0) return -1;
+    if (g->len && r->seg.status != 206 && (g->off || r->seg.left != (int64_t)g->len)) {
+        snprintf(err, cap, "the server sends whole files, not the parts its playlist names");
+        http_close(&r->seg);
+        return -1;
+    }
     mbedtls_aes_context ctx;
     uint8_t iv[16], part[16], clear[4096 + 16];
     size_t have = 0;
@@ -497,13 +513,13 @@ static int segment(hls_src_t *r, const char *base, const hls_seg_t *g, char *err
                 memcpy(part + have, p, take);
                 have += take;
                 if (have == 16) {
-                    mbedtls_aes_crypt_cbc(&ctx, MBEDTLS_AES_DECRYPT, 16, iv, part, clear);
+                    cbc_decrypt(&ctx, iv, part, clear, 16);
                     hls_ts_feed(r->ts, clear, 16);
                     have = 0;
                 }
             } else {
                 take = n & ~(size_t)15;
-                mbedtls_aes_crypt_cbc(&ctx, MBEDTLS_AES_DECRYPT, take, iv, p, clear);
+                cbc_decrypt(&ctx, iv, p, clear, take);
                 hls_ts_feed(r->ts, clear, take);
             }
             p += take;
