@@ -288,14 +288,20 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 /* ---- playback (ui_play.c) ---- */
 /* The picture with the calendar and channels at its right, the controls
    and the day's timeline under them; the files and pictures below. */
-.pb { display: grid; grid-template-columns: minmax(0, 1fr) 236px; gap: 6px; padding: 6px; }
-.pb .view { position: relative; background: #000; min-height: 240px; height: min(62vh, 640px); }
+.pb { display: grid; grid-template-columns: minmax(0, 1fr) 252px; grid-template-rows: minmax(200px, 1fr) auto auto; gap: 4px 6px;
+  padding: 6px; height: 100%; min-height: 460px; }
+.pb .viewwrap { min-height: 0; }
+.pb .view { position: relative; background: #000; height: 100%; }
 .pb .view video, .pb .view canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.pb .view .msg { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 3px 8px; border-radius: 3px;
-                 background: rgba(23, 27, 34, .85); color: var(--vg-color-warn); font-size: 13px; max-width: 90%; text-align: center; }
-.pb .view .msg:empty { display: none; }
-.pb .side { display: flex; flex-direction: column; gap: var(--vg-space-sm); }
+.pb .side { display: flex; flex-direction: column; gap: var(--vg-space-sm); min-height: 0; }
 .pb .side .lbl { color: var(--vg-color-text2); }
+.pb .side .chpick { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; overflow-y: auto; min-height: 30px; }
+.pb .side .chpick button { min-width: 0; padding: 0; min-height: 28px; justify-content: center; }
+.pb .cardroom { flex: 1 1 0; min-height: 0; position: relative; }
+.pbcard { position: absolute; left: 0; right: 0; top: 0; z-index: 4; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
+  border-radius: var(--vg-radius-md); padding: 4px; font-size: 12px; white-space: pre-wrap; }
+.pbcard div { display: flex; gap: 4px; height: 99px; margin-bottom: 3px; }
+.pbcard img { background: #000; object-fit: contain; min-width: 0; flex: 1 1 70%; } .pbcard img.target { flex: 1 1 30%; } .pbcard img:only-child { flex: 1; }
 .cal { background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); padding: 6px; }
 .cal .mon { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 13px; }
 .cal .mon button { min-height: 22px; width: 32px; padding: 0; }
@@ -304,22 +310,44 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .cal .days button { min-height: 22px; padding: 0; color: var(--vg-color-text2); }
 .cal .days button.has { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; }
 .cal .days button.sel { outline: 2px solid #fff; outline-offset: -2px; color: #fff; }
-.pb .ctl { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.pb .ctl .sep { width: 1px; align-self: stretch; margin: 2px; background: var(--vg-color-line); }
+.pb .ctl { grid-column: 1 / -1; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.pb .ctl .sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--vg-color-line); }
 .pb .ctl .clock { margin-left: auto; font-variant-numeric: tabular-nums; white-space: pre; }
-.pb .ctl button { min-width: 30px; padding: 0 6px; }
-.pb .tl { grid-column: 1 / -1; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
-          border-radius: var(--vg-radius-sm); padding: 2px 8px 6px; }
-.pb .tl .hours { position: relative; height: 16px; font-size: 12px; color: var(--vg-color-text2); }
-.pb .tl .hours span { position: absolute; transform: translateX(-50%); }
-.pb .tl .hours span:first-child { transform: none; }
-.pb-bar { position: relative; height: 34px; background: var(--vg-color-panel2); cursor: pointer; border-radius: 2px; }
-.pb-bar .sp-rec { position: absolute; top: 12px; bottom: 4px; background: var(--vg-color-rec); }
-.pb-bar .sp-ev { position: absolute; top: 2px; height: 9px; background: var(--vg-color-track-motion); }
-.pb-bar .cursor { position: absolute; top: -18px; bottom: -6px; width: 2px; background: var(--vg-color-playhead); display: none; }
-.pb .below { grid-column: 1 / -1; }
-.pb .pics { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 2px; }
-.pb .pics:empty { display: none; }
+.pb .ctl button { min-width: 28px; min-height: 28px; padding: 0 5px; justify-content: center; }
+.pb .ctl button.ib .icon { width: 18px; height: 18px; }
+.pb .ctl button.dd { padding: 0 8px; gap: 5px; } .pb .ctl button.dd .icon:last-child { width: 14px; height: 14px; }
+.pb .ctl button.open { border-color: var(--vg-color-accent); }
+.pb .ctl .speed { width: 100px; text-align: center; white-space: nowrap; } .pb .ctl .speed.keys { font-size: 12px; }
+.pb .ctl input[type=range] { width: 72px; min-height: 0; padding: 0; }
+.pb .ctl .scis { display: inline-flex; gap: 4px; align-items: center; } .pb .ctl .scis.hidden { display: none; }
+.pb .ctl input.tf { width: 5.6em; text-align: center; }
+.pb .tl { grid-column: 1 / -1; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm);
+  padding: 2px 10px 5px 30px; cursor: pointer; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.pb .tl.grab { cursor: grabbing; }
+.pb .tl .hours { position: relative; height: 20px; font-size: 12px; color: var(--vg-color-text2); }
+.pb .tl .hours span { position: absolute; top: -2px; transform: translateX(-50%); }
+.pb .tl .hours i { position: absolute; bottom: 0; width: 1px; height: 3px; background: var(--vg-color-text2); } .pb .tl .hours i.major { height: 5px; }
+.pb-bar { position: relative; }
+.pb-bar .track { position: relative; height: 14px; margin-top: 2px; background: var(--vg-color-panel2); }
+.pb-bar .sp-rec, .pb-bar .sp-ev { position: absolute; top: 0; bottom: 0; } .pb-bar .sp-rec { background: var(--vg-color-rec); }
+.pb-bar .tnum { position: absolute; left: -29px; width: 26px; top: 0; line-height: 14px; font-size: 11px; text-align: center; color: var(--vg-color-text2); }
+.pb-bar .tnum.cur { color: var(--vg-color-text); box-shadow: inset 3px 0 0 var(--vg-color-accent); }
+.pb-bar .cursor { position: absolute; top: -8px; bottom: 0; width: 2px; margin-left: -1px; background: var(--vg-color-playhead); display: none; pointer-events: none; z-index: 2; }
+.pb-bar .sp-clip { position: absolute; top: 0; bottom: 0; background: var(--vg-color-accent); opacity: .3; pointer-events: none; }
+.pb-bar .sp-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--vg-color-accent); pointer-events: none; }
+.pbdrag { position: absolute; top: -8px; bottom: 0; width: 1px; background: var(--vg-color-accent); pointer-events: none; z-index: 3; }
+.pbdrag span { position: absolute; left: 4px; top: -14px; padding: 0 4px; font-size: 12px; background: var(--vg-color-bg); color: var(--vg-color-text); }
+.pbdrag.left span { left: auto; right: 4px; }
+.pbnote { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 3px 10px; border-radius: 3px; background: rgba(0, 0, 0, .65);
+  color: var(--vg-color-warn); text-align: center; pointer-events: none; z-index: 3; }
+.pbempty { display: flex; align-items: center; justify-content: center; color: var(--vg-color-text2); }
+.pbdrop { min-width: 150px; overflow-y: auto; gap: 3px; } .pbdrop.narrow { min-width: 90px; }
+.pbdrop button.on, .pbdrop button.on:hover { background: var(--vg-color-accent); color: #fff; }
+.pbdrop .dt { color: var(--vg-color-text2); font-size: 12px; padding: 2px 4px; }
+.pbdrop.files button { white-space: pre-wrap; font-variant-numeric: tabular-nums; flex: 1; }
+.pbdrop .frow { display: flex; align-items: center; gap: 4px; } .pbdrop .frow a { padding: 4px 6px; color: var(--vg-color-text2); }
+.pbdrop label { display: flex; align-items: center; gap: 8px; padding: 4px 8px; cursor: pointer; } .pbdrop label:hover { background: var(--vg-color-hover); }
+.pbdrop label i { width: 18px; height: 12px; }
 
 /* ---- the console (zero channel) ---- */
 .console { display: flex; flex-direction: column; height: 100%; background: #000; }
@@ -360,8 +388,12 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
   .menu { padding: var(--vg-space-md); }
   .menu .card { min-height: 0; padding: 14px 16px; gap: 16px; }
   .menu .card .ic .icon { width: 40px; height: 40px; }
-  .pb { grid-template-columns: minmax(0, 1fr); }
+  /* the picture, its controls and the timeline, then the month and the channels */
+  .pb { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; height: auto; min-height: 0; position: relative; }
   .pb .view { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
+  .pb .side { order: 5; } .pb .cardroom { position: static; }
+  .pbcard { left: 10px; right: auto; top: 10px; width: 240px; }
+  .pb-bar .track, .pb-bar .tnum { height: 18px; line-height: 18px; }
 }
 td.bad input, td.bad select { border-color: var(--vg-color-bad); }
 @media (max-width: 720px) {
@@ -491,13 +523,12 @@ a.ev-area { margin-left: 8px; font-size: 12px; color: var(--vg-color-text2); }
 .tpanel .row { display: grid; grid-template-columns: 90px 1fr; gap: 6px; align-items: center; }
 .utc { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; max-width: 220px; margin: 6px 0; }
 tr.target td { background: var(--vg-color-hover); }
-.pb-bar .sp-clip { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, .25); border-left: 2px solid #fff; border-right: 2px solid #fff; pointer-events: none; }
 .netlist { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; } .netlist button { justify-content: flex-start; }
 /* Disk Maintenance (settings.js): the surface scan's sector map */
 canvas.scanmap { width: 100%; max-width: 800px; height: 200px; display: block; background: var(--vg-color-bg); }
 pre.bad { white-space: pre-wrap; font-size: 12px; color: var(--vg-color-text2); }
 tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
-/* Playback (playback.js): up to four tiles, a track a camera */
+/* Playback's tiles (playback.js) */
 .pb .viewwrap { position: relative; }
 .pbgrid { display: grid; grid-template-columns: 1fr; grid-template-rows: 1fr; gap: 2px; background: #000; }
 .pbgrid.four { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
@@ -510,14 +541,8 @@ tr.sub td { border-top: 0; padding-top: 0; font-size: 12px; }
 .pbgrid .ptile.cover video, .pbgrid .ptile.cover canvas { object-fit: cover; }
 .pbgrid .ptile.cur { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
 .pbgrid .ptile .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
-.pbgrid .ptile .tname { position: absolute; left: 6px; bottom: 4px; font-size: 12px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
-.pbgrid.many .ptile .tname, .pbgrid.many .ptile .msg { font-size: 10px; }
-.pbgrid.many .ptile.big .tname, .pbgrid.many .ptile.big .msg { font-size: 12px; }
-.pb .pbmsg { padding: 4px 0; }
-.pb-bar .track { position: absolute; left: 0; right: 0; border-bottom: 1px solid var(--vg-color-bg); }
-.pb-bar .track.cur { background: rgba(255, 255, 255, .06); }
-.pb-bar .track .tnum { position: absolute; left: 2px; top: 0; font-size: 10px; color: var(--vg-color-text2); z-index: 1; pointer-events: none; }
-.pb-bar .track .sp-rec, .pb-bar .track .sp-ev { top: 0; bottom: 0; }
+.pbgrid.many .ptile .msg { font-size: 10px; }
+.pbgrid.many .ptile.big .msg { font-size: 12px; }
 
 /* Events' rows (alarm.js): a switch, the name, its Schedule and Actions fields */
 .evtop { align-items: center; }

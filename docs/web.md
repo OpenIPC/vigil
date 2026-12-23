@@ -233,14 +233,46 @@ is not repeated.
 
 ## Playback
 
-`#/playback/<camera>/<time>` opens on that camera and day and plays from
-that Unix time (AI's Play, Live's Quick playback and its menu). As the
-screen's controls: Previous and Next (the recording, or the event of the
-filter, before or after), the sound's volume, a clip (its start, its end,
-Save: backed up to a disk or share of the recorder, or downloaded), a
-snapshot of the picture shown (a JPEG file), the filter (All, Continuous,
-Event, a kind), the timeline's span (24h, 6h, 1h, 10m, following the
-playhead), a time typed to go to, and the digital zoom (below).
+The screen's Playback ([ui.md](ui.md)), its layout, controls, order and
+keys. The picture fills the window's room; at its right the month (Monday
+first, the days with video, `/record/days`, in the accent colour, the day
+shown outlined) and at the bottom every channel's button, those without a
+camera greyed; under them the controls and the timeline, always four rows.
+On a phone the month and the channels come under the timeline. Opened it
+plays from 5 minutes ago, muted; `#/playback/<camera>/<time>` opens on that
+camera and plays from that Unix time (AI's Play, Live's menu).
+
+The controls: Play or pause, Stop (paused at the clip's start, else the
+day's first video), Backwards, Previous and Next (the recording or the
+event of the kinds shown, before or after), Slower and Faster, the speed
+(and "keyframes" when those alone play), the sound and its volume, the
+scissors (a start and an end: a click on a field takes the clock, or a time
+is typed; Save backs the clip up to a disk or share of the recorder, or
+downloads it), the stream (Auto, with what it plays now, Main, Sub), Files
+(the day's segments, `/record/segments`, `record.block`:
+[recording.md](recording.md#segments): a click plays one, its arrow
+downloads it as an MP4 file), the kinds the timeline shows (a box each:
+Recording, Alarm, Motion, Vehicle, Human, Animal), Snapshot (a JPEG file of
+the picture shown), the timeline's span (24h, 6h, 1h, 10m), and the clock.
+
+**The timeline.** A click plays from there (between spans, from the next
+one). The wheel over it changes its span, about the time under the pointer.
+Zoomed in, a drag moves it along; at 24h a drag takes the playhead, its
+time beside it, and plays from where it is let go. A zoomed timeline
+follows the playhead; one moved away from it stays where it was put until
+something is played, or 10 s after the pointer left it. The playhead is
+where the last command put it while the video loads: a tile's clock counts
+only once its start is set (before, the player stands at the recorder's
+midnight). Over an event the camera sent pictures with, they show between
+the month and the channels, with its time and what it is (`/ai/events`,
+`/ai/images`).
+
+**Keys**, the screen's: Space play or pause; Left and Right 10 s (with
+Shift a minute); Up, Down and `z` the span; `+` and `-` the speed; `r`
+backwards; `x` stop; `[` and `]` previous and next; `,` and `.` a picture
+back or on; `i` and `o` the clip's start and end; `s` snapshot; `a` the
+sound; Home and End the day's start and last video; Page Up and Page Down
+the day before and after.
 
 As the screen's, as many cameras at once as the Mode's budget plays
 (`GET /api/v1/record/status`'s `playback`: `main`, `sub`): a camera's
@@ -253,7 +285,7 @@ time and the main stream where only that has, the recorder's choice at
 each time, docs/recording.md "Auto": a seek, a start and playing on from
 one into the other alike, its track both streams' spans; or Main, up to
 `main` of them, Sub; the
-files, a download and a clip are of the stream it plays then), Snapshot, the sound, Save, the pictures and the files are
+files and a clip are of the stream it plays then), Snapshot, the sound, Save and Files are
 its. The chosen tile's clock is the others' while its video moves (at the
 end of its video, or stalled, another tile's is): a tile that drifts more
 than 2 s (or a second of the speed) from it is set to it again. A camera
@@ -263,14 +295,7 @@ to it (when every tile waits, the earliest starts). Pause is the page's:
 a tile started again (another camera added or taken out, another stream)
 stays paused.
 
-Laid out as the screen's Playback: the picture, at its right the month
-(Monday first, the days with video, `/record/days`, in the accent colour,
-the day shown outlined) and the channels' buttons; under them the
-controls (play or pause, stop, slower, faster, the stream, the next 10
-minutes as a file, the time played) and the day's timeline, its spans
-(`/record/spans`) in the recording's colour with the events above them in
-their track colours; a click plays from there (between spans, from the
-next one). The player is Media Source Extensions over the recording
+The player is Media Source Extensions over the recording
 store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
 `isTypeSupported`; an H.265 recording in a browser without H.265 plays
 in software, below, and what cannot be played is said: the stream
@@ -278,11 +303,19 @@ chosen is the one played, never the other), then `/record/fragments` eight at a 
 from the keyframe before the time asked and on with `cont=1` from
 `X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
 since `X-Vigil-Base` (local midnight), so the clock under the picture is
-`base + currentTime`. A format change starts a new init there. Speeds
-1, 2, 4, 8, 16x (the browser's `playbackRate`), and "Download 10 min"
-(`/record/export.mp4`).
+`base + currentTime`. A format change starts a new init there.
+A start fetches a few fragments (three at 1x), and gives up what the one before it was
+still fetching: the picture comes sooner over a slow link.
 
-**Fast.** Speeds 1x to 64x of the stream chosen (the speed never changes
+**Backwards.** The keyframes alone (`keys=1`), from 1x to 128x: the page
+asks for a few seconds of playing of them before the ones it has (in the
+span before, when that is where they are, `/record/spans`), cuts the answer
+into its fragments and appends them in the opposite order with their times
+turned round, so the browser (or the software decoder) plays forwards what
+was recorded backwards; the clock counts down. A format change ends a
+piece: what is before it starts again with its own init segment.
+
+**Fast.** Speeds 1/4x to 128x of the stream chosen (the speed never changes
 the stream), as smooth as the decoder and the link allow: every picture
 while they keep up, and keyframes only (`/record/fragments?keys=1`, each
 fragment's keyframe held for the fragment's length, a fraction of the
@@ -312,19 +345,6 @@ pictures (from the `trun`) and hands them over when its own clock
 reaches them; the speed, pause and the clock under the picture are that
 clock's. The pictures from the keyframe to the time asked go over at
 once, so the first picture shown is the one asked for.
-
-Under the bar, the pictures the camera sent with its AI detections that
-day (`/ai/images`, [api.md](api.md#event-images)): each detection's
-target (the plate, the person) else its frame, with its time; the title
-says the kind, the plate and the confidence, and a click plays from 5 s
-before it.
-
-Under them, the day's segments (`/record/segments`, `record.block`:
-[recording.md](recording.md#segments)), as a recorder lists its files: a
-row each with its start, end, length, size and kind (Continuous or
-Event, with the event types in it); a click on a row plays it from its
-start, its Download link is that segment as an MP4 file
-(`/record/export.mp4` over its start and end).
 
 The camera's sound comes with the picture when it was recorded and the
 browser plays it: AAC and Opus are in the init and the fragments, and in

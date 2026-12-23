@@ -87,6 +87,13 @@
     stop: 'M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10',
     slower: 'M21 5v14l-8 -7z|M10 5v14l-8 -7z',
     faster: 'M3 5v14l8 -7z|M14 5v14l8 -7z',
+    reverse: 'M17 4v16l-13 -8l13 -8',
+    prev: 'M20 5v14l-12 -7z|M4 5l0 14',
+    skip: 'M4 5v14l12 -7z|M20 5l0 14',
+    scissors: 'M3 7a3 3 0 1 0 6 0a3 3 0 1 0 -6 0|M3 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0|M8.6 8.6l10.4 10.4|M8.6 15.4l10.4 -10.4',
+    filter: 'M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z',
+    mute: 'M15 8a5 5 0 0 1 1.912 4.934m-1.377 2.602a5 5 0 0 1 -.535 .464|M17.7 5a9 9 0 0 1 2.362 11.086m-1.676 2.299a9 9 0 0 1 -.686 .615|M9.069 5.054l.431 -.554a.8 .8 0 0 1 1.5 .5v2m0 4v8a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l1.294 -1.664|M3 3l18 18',
+    down: 'M6 9l6 6l6 -6',
     antenna: 'M6 18l0 -3|M10 18l0 -6|M14 18l0 -9|M18 18l0 -12',
     bellbolt: 'M13.5 17h-9.5a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6a2 2 0 1 1 4 0a7 7 0 0 1 4 6v1|M9 17v1a3 3 0 0 0 4.368 2.67|M19 16l-2 3h4l-2 3',
     chartline: 'M4 19l16 0|M4 15l4 -6l4 2l4 -5l4 4',
@@ -199,11 +206,12 @@
     return { status: r.status, ok: r.ok, data };
   };
   // A request whose body or answer is not JSON (a file up, a file down):
-  // the Response itself, after the same header and the same 401.
-  VG.raw = async function (method, path, body, headers) {
+  // the Response itself, after the same header and the same 401; `signal`
+  // (an AbortController's) gives it up.
+  VG.raw = async function (method, path, body, headers, signal) {
     const h = Object.assign({ 'X-Vigil-Request': '1' }, headers || {});
     let r;
-    try { r = await fetch('/api/v1' + path, { method, body, headers: h, cache: 'no-store', credentials: 'same-origin' }); } catch (e) { return null; }
+    try { r = await fetch('/api/v1' + path, { method, body, headers: h, cache: 'no-store', credentials: 'same-origin', signal }); } catch (e) { return null; }
     if (r.status === 401) location.href = '/login';
     return r;
   };
