@@ -16,6 +16,8 @@ static const struct {
     { "hikvision", 554 },
     { "rtmp", 1935 },
     { "rtmps", 443 },
+    { "hls", 80 },
+    { "hlss", 443 },
     { "capture", 0 },
 };
 
@@ -39,6 +41,8 @@ int cam_port(const cam_addr_t *a)
 }
 
 int cam_is(const cam_addr_t *a, const char *protocol) { return !strcmp(a->protocol, protocol); }
+
+static int is_hls(const cam_addr_t *a) { return cam_is(a, "hls") || cam_is(a, "hlss"); }
 
 int cam_addr_set(const cam_addr_t *a)
 {
@@ -64,7 +68,10 @@ int cam_addr_sub(const cam_addr_t *a, cam_addr_t *sub)
     }
     /* A local input's sub-stream is the platform's second encoder
      * (hal_cap_sub_start). */
-    if (!cam_is(a, "netip") && !cam_is(a, "dahua") && !cam_is(a, "hikvision") && !cam_is(a, "capture")) return -1;
+    /* HLS: the same playlist, its small size (source_hls.c finds out
+     * whether it has one). */
+    if (!cam_is(a, "netip") && !cam_is(a, "dahua") && !cam_is(a, "hikvision") && !cam_is(a, "capture") && !is_hls(a))
+        return -1;
     if (cam_stream_sub(a)) return -1;
     *sub = *a;
     snprintf(sub->stream, sizeof sub->stream, "sub");
@@ -104,6 +111,9 @@ void cam_addr_str(const cam_addr_t *a, char *out, size_t cap)
         snprintf(out, cap, "capture:%d", a->channel);
     } else if (cam_is(a, "rtsp") || cam_is(a, "rtmp") || cam_is(a, "rtmps")) {
         snprintf(out, cap, "%s://%s:%d%s%s", a->protocol, h, cam_port(a), a->path[0] == '/' ? "" : "/", a->path);
+    } else if (is_hls(a)) {
+        /* its path or query may be a login: not shown */
+        snprintf(out, cap, "%s://%s:%d/...", a->protocol, h, cam_port(a));
     } else if (cam_is(a, "netip") || cam_is(a, "dahua") || cam_is(a, "hikvision")) {
         int tr = cam_is(a, "dahua") && a->transport[0] && strcmp(a->transport, "auto");
         snprintf(out, cap, "%s://%s:%d/?ch=%d&stream=%s%s%s", a->protocol, h, cam_port(a), a->channel,
@@ -233,19 +243,20 @@ int cam_addr_from_url(const char *url, cam_addr_t *a, char *why, size_t cap)
     const char *sep = strstr(url, "://");
     char scheme[12];
     if (!sep || (size_t)(sep - url) >= sizeof scheme) {
-        w = "not a camera URL (rtsp://, rtmp://, rtmps://, netip://, dahua://, hikvision://, capture:N)";
+        w = "not a camera URL (rtsp://, rtmp://, rtmps://, hls://, hlss://, netip://, dahua://, hikvision://, capture:N)";
         goto bad;
     }
     memcpy(scheme, url, (size_t)(sep - url));
     scheme[sep - url] = 0;
     if (!cam_protocol_known(scheme) || !strcmp(scheme, "capture")) {
-        w = "not a camera URL (rtsp://, rtmp://, rtmps://, netip://, dahua://, hikvision://, capture:N)";
+        w = "not a camera URL (rtsp://, rtmp://, rtmps://, hls://, hlss://, netip://, dahua://, hikvision://, capture:N)";
         goto bad;
     }
     if (split(sep + 3, user, sizeof user, pass, sizeof pass, host, sizeof host, &port, &rest, &w) < 0) goto bad;
     char path[256] = "", stream[8] = "main", transport[8] = "auto";
     int ch = 0;
-    if (!strcmp(scheme, "rtsp") || !strcmp(scheme, "rtmp") || !strcmp(scheme, "rtmps")) {
+    if (!strcmp(scheme, "rtsp") || !strcmp(scheme, "rtmp") || !strcmp(scheme, "rtmps") || !strcmp(scheme, "hls") ||
+        !strcmp(scheme, "hlss")) {
         const char *r = *rest ? rest : "/";
         if (put(path, sizeof path, r, strcspn(r, "#")) < 0) {
             w = "the path is too long";

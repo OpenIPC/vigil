@@ -177,10 +177,12 @@ int disc_password_job(const char *const *keys, int n, unsigned proto, const char
  * (protocol dahua, its TCP port 37777: events and PTZ on it too); HIK:
  * Hikvision (protocol hikvision: RTSP by channel on 554, ISAPI on 80);
  * RTMP, RTMPS: a stream played from an RTMP server (1935, 443), its
- * paths as RTSP's (/live/cam1, or an rtmp:// URL on host:port). */
+ * paths as RTSP's (/live/cam1, or an rtmp:// URL on host:port).
+ * HLS: `main_path` the playlist's whole address, http:// or https://;
+ * host and port come from it. */
 typedef enum {
     DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP,
-    DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS
+    DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS, DISC_MANUAL_HLS
 } disc_manual_kind_t;
 
 typedef struct {

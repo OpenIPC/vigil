@@ -57,14 +57,15 @@ mode:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
 #     dahua (Dahua's own protocol), hikvision (its RTSP streams by channel,
 #     ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP
-#     server: a camera that pushes to one, a media server's), capture (a local
-#     video input of a DVR board). Empty: no camera in this channel (the list
-#     is in channel order). One of: "", rtsp, netip, dahua, hikvision, rtmp,
-#     rtmps, capture. Default "".
+#     server: a camera that pushes to one, a media server's), hls and hlss
+#     (HTTP Live Streaming over http and https, experimental), capture (a
+#     local video input of a DVR board). Empty: no camera in this channel (the
+#     list is in channel order). One of: "", rtsp, netip, dahua, hikvision,
+#     rtmp, rtmps, hls, hlss, capture. Default "".
 #   host: Host. The camera's address or host name (not for capture).
 #   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777,
 #     Hikvision its RTSP 554, its HTTP port for ISAPI is snapshot_port; RTMP
-#     1935, RTMPS 443). 0..65535, default 0.
+#     1935, RTMPS 443, HLS 80, HLSS 443). 0..65535, default 0.
 #   user: User. Logs in to the camera for everything vigil asks of it: its
 #     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP,
 #     Dahua and Hikvision, none for RTSP. Any characters.
@@ -87,7 +88,8 @@ mode:
 #   path: RTSP path. RTSP: the main stream's path and query on the camera,
 #     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the
 #     application and the stream on the server, /live/cam1 (a query after it,
-#     ?token=..., goes with the stream).
+#     ?token=..., goes with the stream). HLS: the playlist's,
+#     /stream/index.m3u8; its small size is the sub-stream.
 #   sub_path: RTSP sub-stream path. RTSP and RTMP: the sub-stream's path and
 #     query, used in multi-window views (the main stream full screen and for
 #     recording). Empty: none, the main stream everywhere. NETIP, Dahua and

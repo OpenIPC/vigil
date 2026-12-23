@@ -502,7 +502,8 @@ _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == 
                    (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
                    (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP &&
                    (int)UI_MANUAL_HIK == (int)DISC_MANUAL_HIK && (int)UI_MANUAL_RTMP == (int)DISC_MANUAL_RTMP &&
-                   (int)UI_MANUAL_RTMPS == (int)DISC_MANUAL_RTMPS,
+                   (int)UI_MANUAL_RTMPS == (int)DISC_MANUAL_RTMPS &&
+                   (int)UI_MANUAL_HLS == (int)DISC_MANUAL_HLS,
                "ui_job_kind_t follows disc_job_kind_t");
 
 static void job_err(char *err, size_t cap)

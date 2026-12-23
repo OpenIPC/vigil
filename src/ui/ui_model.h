@@ -464,10 +464,11 @@ typedef struct {
 /* A camera entered by hand (Channels -> Manual add). DAHUA: its RTSP
  * paths; DAHUA_TCP: Dahua's own protocol (protocol dahua, port 37777);
  * HIK: Hikvision (protocol hikvision, its RTSP on 554, ISAPI on 80);
- * RTMP, RTMPS: a stream played from an RTMP server, its paths. */
+ * RTMP, RTMPS: a stream played from an RTMP server, its paths;
+ * HLS: a stream's address (.m3u8), whole, in main_path. */
 typedef enum {
     UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK,
-    UI_MANUAL_RTMP, UI_MANUAL_RTMPS
+    UI_MANUAL_RTMP, UI_MANUAL_RTMPS, UI_MANUAL_HLS
 } ui_manual_kind_t;
 
 typedef struct {

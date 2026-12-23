@@ -229,6 +229,7 @@ add_library(vigil_core STATIC
   src/core/rec_sched.c
   src/core/resample.c
   src/core/aac_enc.c
+  src/core/hls.c
   src/core/rtmp_client.c
   src/core/rtmp_proto.c
   src/core/rtmp_push.c
@@ -258,6 +259,7 @@ add_library(vigil_core STATIC
   src/core/source/source_netip.c
   src/core/source/source_dahua.c
   src/core/source/source_hik.c
+  src/core/source/source_hls.c
   src/core/source/source_rtmp.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)

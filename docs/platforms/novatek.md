@@ -605,6 +605,25 @@ thirty in a row on four cameras, all 200, nothing left behind. No
 recording disk was there, so a Day summary tile was not tried on the
 board (the same call). NA51068 builds it and has not run it.
 
+## B-frames
+
+The decoder gives the pictures of a stream with B-frames (cameras do not
+send them, HLS nearly always has them) out in the order they are shown, so
+its paths stay bound to the display. The pictures waiting for their turn
+take buffers besides the references: with the references' count alone it
+stopped after five pictures of a stream with four references, the tile
+black. `dec_make` adds as many as the SPS says may wait, and one. On an
+NT98332 an H.265 clip of 1280x720 at 25 fps with three B-frames in a row
+and its frame numbers drawn in, read off the zero channel: none of 90
+readings went back.
+
+**H.264 on an NT98332 shows the keyframes only**, with or without B-frames
+and at 640x360 as at 1280x720: the pictures between them come out as the
+keyframe again, and at full screen red and blue are exchanged. The decoder
+counts them as decoded, its registers say otherwise (`0x1098` "over max
+length", up to every macroblock of a picture concealed in `0x10c4`). It is
+in `open_h26xdec`, not here; H.265 is right. NA51068 has not been checked.
+
 ## Decoder throughput (the Mode's rates)
 
 Measured on 2026-12-19 with nvt_decbench (an HDAL decoder -> videoproc ->
