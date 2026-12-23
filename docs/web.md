@@ -265,7 +265,9 @@ where the last command put it while the video loads: a tile's clock counts
 only once its start is set (before, the player stands at the recorder's
 midnight). Over an event the camera sent pictures with, they show between
 the month and the channels, with its time and what it is (`/ai/events`,
-`/ai/images`).
+`/ai/images`). A short event goes before a longer one it is in. Events with
+nothing recorded are on the timeline too (`outside` of `/record/spans`);
+Previous and Next pass over them: there is nothing to play.
 
 **Keys**, the screen's: Space play or pause; Left and Right 10 s (with
 Shift a minute); Up, Down and `z` the span; `+` and `-` the speed; `r`

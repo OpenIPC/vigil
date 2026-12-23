@@ -1188,7 +1188,7 @@
     }
 
     // ---- the month, the day, the tracks ----
-    let daysGen = 0, dayStart = new Date(day + 'T00:00').getTime() / 1000, spansBy = {}, sorted = [];
+    let daysGen = 0, dayStart = new Date(day + 'T00:00').getTime() / 1000, spansBy = {}, outBy = {}, sorted = [];
     const allSpans = () => sorted;
     // The days a tile can play: its stream's (Auto, with more than one
     // camera: the sub-stream's days too, which it plays there).
@@ -1228,6 +1228,7 @@
       month = new Date(day + 'T00:00');
       month.setDate(1);
       spansBy = {};
+      outBy = {};
       sorted = [];
       loadDays();
       return true;
@@ -1292,14 +1293,17 @@
       if (color) e.style.background = 'var(' + color + ')';
       return e;
     };
-    // a row's recording, then its events over it, a kind after the other
-    function fillTrack(track, spans) {
+    // a row's recording, then its events over it, those with nothing
+    // recorded too, a kind after the other
+    function fillTrack(track, spans, outside) {
       const end = view.v0 + view.len, px = view.len / (bar.clientWidth || 800), ev = KINDS.map(() => []);
+      const put = (e) => { const k = kindOf(e.type); if (filter >> k & 1 && e.time <= end && e.time + (e.duration || 0) >= view.v0) ev[k].push(e); };
       for (const s of spans) {
         if (s.to < view.v0 || s.from > end) continue;
         if (filter & 1) track.appendChild(span('sp-rec', s.from, s.to));
-        for (const e of s.events || []) { const k = kindOf(e.type); if (filter >> k & 1 && e.time <= end && e.time + (e.duration || 0) >= view.v0) ev[k].push(e); }
+        for (const e of s.events || []) put(e);
       }
+      if (outside.length) { outside.forEach(put); ev.forEach((l) => l.sort((a, b) => a.time - b.time)); }
       // one mark a pixel column a kind (a day of 36 cameras' would be
       // thousands), a longer event always
       ev.forEach((l, k) => {
@@ -1328,6 +1332,7 @@
       for (const x of out) x.events.sort((a, b) => a.time - b.time);
       return out;
     }
+    const rowOut = (k) => (k === 'all' ? sel.flatMap((s) => outBy[s.cam] || []) : k === -1 ? [] : outBy[sel[k].cam] || []);
     const rowSpans = (k) => (k === 'all' ? allMerged() : k === -1 ? [] : spansBy[sel[k].cam] || []);
     function drawBar() {
       bar.textContent = '';
@@ -1338,7 +1343,7 @@
           track.title = every ? 'All ' + sel.length + ' cameras' : 'CAM' + sel[k].cam;
           if (!every) { track.dataset.cam = sel[k].cam; num.classList.toggle('cur', k === curI && sel.length > 1); }
           track.appendChild(num);
-          fillTrack(track, rowSpans(k));
+          fillTrack(track, rowSpans(k), rowOut(k));
         } else track.classList.add('none');
         bar.appendChild(track);
       }
@@ -1371,16 +1376,18 @@
     // stream) or leaving the page made this one stale.
     let dayGen = 0, dayAt = 0;
     async function loadDay() {
-      const my = ++dayGen, d0 = dayStart, cams = sel.slice(), out = {};
+      const my = ++dayGen, d0 = dayStart, cams = sel.slice(), out = {}, none = {};
       dayAt = performance.now();
       let err = null;
       await Promise.all(cams.map(async (s) => {
         const r = await VG.api('GET', '/record/spans?camera=' + s.cam + '&stream=' + streamOf(s) + '&from=' + d0 + '&to=' + (d0 + 86400));
         if (!r.ok) err = r;
         out[s.cam] = r.ok ? r.data.spans : spansBy[s.cam] || [];       // failed: what was shown stays
+        none[s.cam] = r.ok ? r.data.outside || [] : outBy[s.cam] || [];
       }));
       if (my !== dayGen || closed) return false;
       spansBy = out;
+      outBy = none;
       sorted = Object.values(out).flat().sort((a, b) => a.from - b.from);
       dayAt = performance.now();
       drawBar();
@@ -1452,29 +1459,40 @@
       const row = tr ? [...bar.querySelectorAll('.track')].indexOf(tr) : -1, k = row < 0 ? -1 : rowTrack(row);
       if (k === -1) { cardHide(); return; }
       const px = view.len / (bar.clientWidth || 800), t = timeAt(e.clientX);
-      let best = null, bd = 6 * px;
+      // the nearest first, a short one before the longer it is in (a plate
+      // read while somebody walks by); one without a picture gives way
+      const near = [];
       for (const cam of k === 'all' ? sel.map((s) => s.cam) : [sel[k].cam])
-        for (const s of spansBy[cam] || []) {
-          if (s.to < t - bd || s.from > t + bd) continue;
-          for (const ev of s.events || []) {
+        for (const l of [outBy[cam] || [], ...(spansBy[cam] || []).map((s) => s.events || [])])
+          for (const ev of l) {
             if (!CARD[ev.type] || !(filter >> kindOf(ev.type) & 1)) continue;
             const d = t < ev.time ? ev.time - t : Math.max(0, t - ev.time - (ev.duration || 0));
-            if (d < bd) { bd = d; best = { cam, ev }; }
+            if (d < 6 * px) near.push({ cam, ev, d: ev.duration > 2 * px ? d : Math.max(0, d - 2 * px), key: cam + ':' + ev.type + ':' + ev.time });
           }
-        }
-      if (!best) { cardHide(); return; }
-      const key = best.cam + ':' + best.ev.type + ':' + best.ev.time;
+      if (!near.length) { cardHide(); return; }
+      near.sort((a, b) => a.d - b.d || (a.ev.duration || 0) - (b.ev.duration || 0));
+      near.length = Math.min(near.length, 4);
+      const key = near.map((x) => x.key).join();
       if (key === cardKey) return;
       cardHide();
       cardKey = key;
       cardT = setTimeout(async () => {
-        if (!cardOf.has(key)) {
-          if (cardOf.size > 200) cardOf.clear();
-          cardOf.set(key, VG.api('GET', '/ai/events?camera=' + best.cam + '&type=' + best.ev.type + '&from=' + Math.floor(best.ev.time) + '&to=' + (Math.floor(best.ev.time) + 1) + '&limit=20')
-            .then((r) => ((r.ok && r.data.events) || []).filter((x) => x.image && (x.pictures || []).length).sort((a, b) => Math.abs(a.time - best.ev.time) - Math.abs(b.time - best.ev.time))[0]));
+        let best = null, x = null;
+        for (best of near) {
+          if (!cardOf.has(best.key)) {
+            if (cardOf.size > 200) cardOf.clear();
+            const at = best.ev.time, k = best.key;
+            cardOf.set(k, VG.api('GET', '/ai/events?camera=' + best.cam + '&type=' + best.ev.type + '&from=' + Math.floor(at) + '&to=' + (Math.floor(at) + 1) + '&limit=20')
+              .then((r) => {
+                if (!r.ok) { cardOf.delete(k); return null; }            // asked again the next time
+                return r.data.events.filter((e) => e.image && (e.pictures || []).length).sort((a, b) => Math.abs(a.time - at) - Math.abs(b.time - at))[0];
+              }));
+          }
+          x = await cardOf.get(best.key);
+          if (key !== cardKey || closed) return;
+          if (x) break;
         }
-        const x = await cardOf.get(key);
-        if (key !== cardKey || closed || !x) return;
+        if (!x) return;
         card.textContent = '';
         card.append(h('div', ['full', 'target'].filter((p) => x.pictures.includes(p)).map((p) =>
           h('img.' + p, { src: '/api/v1/ai/images/' + encodeURIComponent(x.image) + '/image?kind=' + p, alt: '' }))),
