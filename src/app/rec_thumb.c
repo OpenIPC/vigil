@@ -181,8 +181,8 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
         float aspect = si.width && si.height ? (float)REC_THUMB_W / REC_THUMB_H * si.height / si.width : 1;
         if (box) day_sum_crop(box, aspect, 0.2f, &c);
         vg_au_t k = { codec, au, alen, key_us, 1, 0 };
-        rc = snapshot_key_crop(codec, &si, &k, c.x, c.y, c.w, c.h, REC_THUMB_W, REC_THUMB_H, REC_THUMB_Q, jpeg, len, err,
-                               cap);
+        unsigned w = REC_THUMB_W, h = REC_THUMB_H;
+        rc = snapshot_key_crop(codec, &si, &k, c.x, c.y, c.w, c.h, &w, &h, REC_THUMB_Q, jpeg, len, err, cap);
     }
     free(au);
     pthread_mutex_lock(&g_make_mu);
@@ -248,7 +248,7 @@ int rec_thumb_frame(int cam1, time_t t, int within_s, unsigned max_w, unsigned m
     ++g_making;
     pthread_mutex_unlock(&g_make_mu);
     vg_au_t k = { codec, au, alen, key_us, 1, 0 };
-    rc = snapshot_key_crop(codec, &si, &k, 0, 0, 1, 1, ow, oh, REC_THUMB_Q, jpeg, len, err, cap);
+    rc = snapshot_key_crop(codec, &si, &k, 0, 0, 1, 1, &ow, &oh, REC_THUMB_Q, jpeg, len, err, cap);
     pthread_mutex_lock(&g_make_mu);
     --g_making;
     pthread_cond_signal(&g_make_cv);

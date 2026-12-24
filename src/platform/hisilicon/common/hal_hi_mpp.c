@@ -1200,8 +1200,8 @@ static void chn_unmap(chn_map_t *m)
 #define STILL_CHN (VDEC_MAX_CHN_NUM - 1)
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
 #if VDEC_MAX_CHN_NUM > MAX_CH
     if (codec != VG_CODEC_H264 && (codec != VG_CODEC_H265 || !HI_DEC_H265)) {
@@ -1287,7 +1287,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "the picture could not be mapped");
         goto done;
     }
-    out = hi_pic_copy(&m.p, pic);
+    out = hi_pic_copy(&m.p, shrink, pic);
     chn_unmap(&m);
     if (out < 0) snprintf(why, cap, "out of memory");
 done:
@@ -1373,7 +1373,7 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         if (chn_borrow(ch, &f, 0) == 0) {
             int rc = -1;
             if (chn_map(&f, &m) == 0) {
-                rc = hi_pic_copy(&m.p, pic);
+                rc = hi_pic_copy(&m.p, 1, pic);
                 chn_unmap(&m);
             }
             HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);

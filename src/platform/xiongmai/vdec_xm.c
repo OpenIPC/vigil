@@ -35,6 +35,7 @@
 #include "hal.h"
 #include "hal_decoder.h"
 #include "catch_up.h"
+#include "sp420.h"
 #include "vc8kd.h"
 #include "vdec_h264.h"
 #include "vdec_h265.h"
@@ -116,6 +117,7 @@ static struct {
     int              abandoned;     /* the caller gave up waiting: the worker frees */
     vg_codec_t       codec;
     vg_stream_info_t si;
+    unsigned         shrink;
     qau_t            au;
     int              rc;
     hal_pic_t        pic;
@@ -313,24 +315,11 @@ static void still_run(void)
      * flush drops it from the cache */
     mmz_flush(&out, stride * h * 3 / 2);
     hal_pic_t *pic = &g_still.pic;
-    unsigned cw = w / 2, ch = h / 2;
-    uint8_t *mem = malloc((size_t)w * h + 2 * (size_t)cw * ch);
-    if (!mem) {
+    sp420_t sp = { out.map, out.map + (size_t)stride * h, w, h, stride, stride, 0 };
+    if (sp420_shrink(&sp, g_still.shrink, pic) < 0) {
         snprintf(g_still.why, sizeof g_still.why, "no memory");
         mmz_put(&out);
         return;
-    }
-    *pic = (hal_pic_t){ .y = mem, .u = mem + (size_t)w * h, .v = mem + (size_t)w * h + (size_t)cw * ch, .w = w, .h = h,
-                        .ys = w, .cs = cw };
-    for (unsigned y = 0; y < h; ++y) memcpy(pic->y + (size_t)y * w, out.map + (size_t)y * stride, w);
-    const uint8_t *c = out.map + (size_t)stride * h;
-    for (unsigned y = 0; y < ch; ++y) {
-        const uint8_t *row = c + (size_t)y * stride;
-        uint8_t *u = pic->u + (size_t)y * cw, *v = pic->v + (size_t)y * cw;
-        for (unsigned x = 0; x < cw; ++x) {
-            u[x] = row[2 * x];
-            v[x] = row[2 * x + 1];
-        }
     }
     mmz_put(&out);
     g_still.rc = 0;
@@ -566,8 +555,8 @@ void hal_dec_stats(hal_dec_stats_t *out)
     *out = (hal_dec_stats_t){ n, g.on ? VO_TILES : 0, -1, -1 };
 }
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     if (!g.on || g.mode != MODE_H265 || (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) || !key->len ||
         key->len > STREAM_MAX || !si->width || !si->height || si->width > hal_caps()->dec_max_w ||
@@ -600,6 +589,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
     g_still.abandoned = 0;
     g_still.codec = codec;
     g_still.si = *si;
+    g_still.shrink = shrink;
     g_still.au = (qau_t){ copy, key->len };
     memset(&g_still.pic, 0, sizeof g_still.pic);
     g_still.why[0] = 0;

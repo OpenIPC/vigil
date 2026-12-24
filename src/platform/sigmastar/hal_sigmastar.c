@@ -1997,8 +1997,9 @@ int hal_display_grab(const hal_pic_t *pic)
  * scales to (the tile's on the output: decoders are scarce here, four on
  * the SSR621Q, and a channel off the screen has none to read). */
 /* A decoder's output picture (linear NV12) as hal_pic_t's 4:2:0 planes,
- * copied: 0, or -1 (another layout, or out of memory). */
-static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
+ * copied, `shrink` (1, 2, 4) times smaller each way: 0, or -1 (another
+ * layout, or out of memory). */
+static int nv12_pic(const MI_SYS_BufInfo_t *bi, unsigned shrink, hal_pic_t *pic)
 {
     const MI_SYS_FrameData_t *f = &bi->stFrameData;
     unsigned w = f->u16Width & ~1u, h = f->u16Height & ~1u;
@@ -2008,7 +2009,7 @@ static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
         return -1;
     pic_flush(f, h);
     sp420_t sp = { f->pVirAddr[0], f->pVirAddr[1], w, h, f->u32Stride[0], f->u32Stride[1], 0 };
-    return sp420_copy(&sp, NULL, pic);
+    return sp420_shrink(&sp, shrink, pic);
 }
 
 /* ---- a picture decoded on the side (hal_dec_still) ----------------------------------
@@ -2020,8 +2021,8 @@ static int nv12_pic(const MI_SYS_BufInfo_t *bi, hal_pic_t *pic)
 
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
         snprintf(why, cap, "not H.264 or H.265");
@@ -2080,7 +2081,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         for (;;) {
             memset(&bi, 0, sizeof bi);
             if (MI_SYS_ChnOutputPortGetBuf(&port, &bi, &hb) == MI_SUCCESS) {
-                out = nv12_pic(&bi, pic);
+                out = nv12_pic(&bi, shrink, pic);
                 MI_SYS_ChnOutputPortPutBuf(hb);
                 if (out < 0) snprintf(why, cap, "the decoder's picture is not linear NV12");
                 break;
@@ -2145,7 +2146,7 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         pthread_mutex_lock(&g_grab_lock);
     }
     if (have) {
-        rc = nv12_pic(&bi, pic);
+        rc = nv12_pic(&bi, 1, pic);
         if (rc < 0)
             fprintf(stderr, "sigmastar: snapshot: decoder %d gives format %d tile %d compress %d, not linear NV12\n",
                     ch, bi.stFrameData.ePixelFormat, bi.stFrameData.eTileMode, bi.stFrameData.eCompressMode);

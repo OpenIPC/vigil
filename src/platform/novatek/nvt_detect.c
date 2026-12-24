@@ -1631,8 +1631,8 @@ void hal_det_plate_close(void)
 
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-              char *why, size_t cap)
+int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+              hal_pic_t *pic, char *why, size_t cap)
 {
     if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
         snprintf(why, cap, "not H.264 or H.265");
@@ -1814,7 +1814,7 @@ int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, 
     pva = hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_NONCACHE, ypa, have);
     /* HD_VIDEO_PXLFMT_YUV420 is NV21 on these chips: Cr first */
     sp420_t sp = { pva, pva + (uvpa - ypa), ow, oh, ys, ys, 1 };
-    if (!pva || sp420_copy(&sp, NULL, pic) < 0) {
+    if (!pva || sp420_shrink(&sp, shrink, pic) < 0) {
         snprintf(why, cap, pva ? "out of memory" : "the picture could not be mapped");
         goto out;
     }

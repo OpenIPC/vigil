@@ -29,4 +29,10 @@ void sp420_draw(const hal_pic_t *dst, const vg_rect_t *r, const sp420_t *src, un
  * (hal_display_still's). 0, or -1 (no memory, an empty part). */
 int sp420_copy(const sp420_t *src, const vg_rect_t *r, hal_pic_t *out);
 
+/* All of `src`, `by` times smaller each way (1: sp420_copy; 2, 4), each
+ * pixel the mean of the by x by it covers, into a new planar picture as
+ * sp420_copy's: only the small picture and a few rows are ever in memory.
+ * 0, or -1 (no memory, another `by`, nothing left of it). */
+int sp420_shrink(const sp420_t *src, unsigned by, hal_pic_t *out);
+
 #endif /* SP420_H */

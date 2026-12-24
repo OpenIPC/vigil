@@ -162,9 +162,10 @@ void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -
 
 /* A picture decoded on the side (hal_decoder.h). This platform decodes
  * nothing; for the tests, VIGIL_GENERIC_STILL=1 makes one at the stream's
- * size: a grey ramp left to right, video range, as a decoder's. */
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+ * size (or `shrink` times smaller): a grey ramp left to right, video
+ * range, as a decoder's. */
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     (void)codec, (void)timeout_ms;
     const char *e = getenv("VIGIL_GENERIC_STILL");
@@ -172,7 +173,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "this platform decodes nothing");
         return -1;
     }
-    unsigned w = si->width & ~1u, h = si->height & ~1u;
+    unsigned w = si->width / shrink & ~1u, h = si->height / shrink & ~1u;
     unsigned char *y = malloc((size_t)w * h * 3 / 2);
     if (!y) {
         snprintf(why, cap, "out of memory");

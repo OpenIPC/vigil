@@ -35,6 +35,8 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "rec_thumb.h"
+#include "pic_room.h"
+#include "sys_stat.h"
 #include "vg_thread.h"
 
 /* A detection's picture for the images share (event 4): at most this
@@ -512,6 +514,36 @@ static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg
  * recording's together. */
 static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* `key` decoded on the side at its own size, or smaller where the memory
+ * left has no room for that (pic_room.h). `sz` (may be NULL): the size it is
+ * scaled to next, a second picture beside this one. g_main_lock held; 0, or
+ * -1 with `why`. */
+static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const snapshot_size_t *sz,
+                    hal_pic_t *pic, char *why, size_t cap)
+{
+    unsigned w = si->width, h = si->height, sw = w, sh = h;
+    if (w && h) fit_size(w, h, sz, &sw, &sh);
+    long long more = sw != w || sh != h ? (long long)sw * sh * 3 / 2 : 0;
+    sys_mem_t mem;
+    long long avail = sys_mem_read(&mem) == 0 ? (long long)mem.avail : -1;
+    unsigned by = pic_room(w, h, more, avail);
+    if (!by) {
+        snprintf(why, cap, "%lld MiB of memory left: no room for a %ux%u picture", avail >> 20, w, h);
+        return -1;
+    }
+    int rc = hal_dec_still(codec, si, key, by, MAIN_DEC_MS, pic, why, cap);
+    /* its decoder given back: a tile that could not get one tries again
+     * now, not after its retry time */
+    channels_decoder_freed();
+    /* a search takes hundreds of pictures: said once a minute */
+    static long long said;
+    if (rc == 0 && by > 1 && (!said || mono_ms() - said > 60000)) {
+        said = mono_ms();
+        vg_log("snapshot: %lld MiB of memory left: a %ux%u picture made at %ux%u", avail >> 20, w, h, pic->w, pic->h);
+    }
+    return rc;
+}
+
 static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
                    unsigned *ow, unsigned *oh, char *err, size_t cap)
 {
@@ -554,11 +586,7 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
             hal_pic_t pic;
             char why[160];
             pthread_mutex_lock(&g_main_lock);
-            int drc = hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why);
-            /* its decoder given back: a tile that could not get one
-             * tries again now, not after its retry time */
-            channels_decoder_freed();
-            if (drc < 0)
+            if (side_pic(k.codec, &k.si, &k.au, sz, &pic, why, sizeof why) < 0)
                 snprintf(err, cap, "the main stream's picture: %s", why);
             else
                 rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
@@ -584,9 +612,7 @@ int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t
     char why[160];
     /* the one decoder on the side, as the main stream's snapshots take it */
     pthread_mutex_lock(&g_main_lock);
-    int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, pic, why, sizeof why);
-    channels_decoder_freed();
-    if (drc < 0) {
+    if (side_pic(codec, si, key, NULL, pic, why, sizeof why) < 0) {
         pthread_mutex_unlock(&g_main_lock);
         snprintf(err, cap, "%s", why);
         return -1;
@@ -602,9 +628,10 @@ void snapshot_key_pic_done(hal_pic_t *pic)
 }
 
 int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
-                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
+                      float ch, unsigned *ow, unsigned *oh, int quality, unsigned char **jpeg, size_t *len, char *err,
                       size_t cap)
 {
+    unsigned w = *ow, h = *oh;
     *jpeg = NULL;
     *len = 0;
     pthread_once(&g_lut_once, lut_init);
@@ -648,6 +675,8 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
     }
     *jpeg = out.p;
     *len = out.len;
+    *ow = w;
+    *oh = h;
     return 0;
 }
 

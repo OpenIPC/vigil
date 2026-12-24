@@ -2461,10 +2461,10 @@ void hal_dec_close(int ch)
 
 /* A picture decoded on the side (hal_decoder.h): a decoder path of
  * detection's range and user blocks, for the one keyframe (nvt_detect.c). */
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
-    return nvt_still(codec, si, key, timeout_ms, pic, why, cap);
+    return nvt_still(codec, si, key, shrink, timeout_ms, pic, why, cap);
 }
 void hal_dec_stats(hal_dec_stats_t *out)
 {

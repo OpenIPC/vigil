@@ -118,7 +118,11 @@ copied, and the channel given back. Refused, with why, when the heap has
 no room for it beside the channels' decoders. One such picture is in
 memory at a time, on every platform (`snapshot_key_pic`): a camera's 4K
 one is 12 MiB, 15 with its JPEG, and an SSR621Q, with 80 MiB for
-everything, has no room for two.
+everything, has no room for two. Nor always for one: with 13 MiB
+available a 2592x1944 picture had the kernel kill vigild for memory. So
+the memory available is read first (`pic_room.h`, every platform), and
+where it is short the picture is made 2 or 4 times smaller each way as it
+is copied out of the media memory.
 
 **Single JPEGs** (`hal_zero_jpeg`: the Console's pictures, the snapshots
 and `/image.jpg` at a size) come from the same JPEG engine on a channel of
