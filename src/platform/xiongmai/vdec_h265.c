@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hal.h"
 #include "h265_hdr.h"
 #include "au_norm.h"
 #include "vc8kd.h"
@@ -137,7 +138,10 @@ static void dump_failure(const vdec_h265_t *d, const h265_pic_t *p, const vc8kd_
     ++n;
 }
 
-int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vdec_mem_t *strm, uint32_t pad)
+/* One try at an access unit. *resized: the DPB was made again for it, so
+ * it returned -1 without decoding (vdec_h265_au tries it again). */
+static int au_once(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vdec_mem_t *strm, uint32_t pad,
+                   int *resized)
 {
     size_t at = 0, n;
     const uint8_t *nal;
@@ -156,11 +160,20 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
     }
     if (!pic) return 0;
     h265_pic_t *p = &d->ctx.pic;
+    if (p->sps->width > hal_caps()->dec_max_w || p->sps->height > hal_caps()->dec_max_h) {
+        /* Coded larger than the decoder takes. vdec_xm checks the stream
+         * info, the size after the conformance window; the coded size is
+         * the camera's to give, and unchecked it could make the slots'
+         * block (sz * n in dpb_make) wrap around 32 bits. Refused before
+         * the DPB is given back. */
+        h265_done(&d->ctx, 0);
+        return -2;
+    }
     unsigned reorder = d->still.y ? 0 : p->sps->max_num_reorder;
     if (reorder) {
         /* the pictures waiting for their turn need slots of their own: the
-         * DPB is made again for the SPS's size, and decoding starts again
-         * at the next IRAP picture */
+         * DPB is made again with more slots, and this picture is decoded
+         * again (vdec_h265_au) */
         unsigned need = p->sps->max_dec_pic_buffering + 2;
         if (need > H265_MAX_DPB) need = H265_MAX_DPB;
         if (d->n_slots < need) {
@@ -169,6 +182,7 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
             d->mem.put(&d->dpb);
             if (dpb_make(d, need)) return -2;
             d->ctx.dpb.n_slots = d->n_slots;
+            *resized = 1;
             return -1;
         }
         int er = vdec_out_ensure(&d->out, &d->mem, ch, d->n_slots);
@@ -178,9 +192,24 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         }
     }
     if (p->sps->width > d->w || p->sps->height > d->h) {
-        /* larger than the slots: the core opens the decoder again for
-         * the new size (its stream info changes with the SPS) */
+        /* Coded larger than the slots. The core sizes them from the
+         * stream info, which is the picture after the conformance window:
+         * a 640x360 stream coded as 640x368 (majestic's sub-stream) keeps
+         * that size, so waiting for the core to open the decoder again
+         * refused every picture and left the tile black. The DPB is made
+         * again for the coded size, and this picture is decoded again
+         * (vdec_h265_au). */
+        unsigned w = p->sps->width > d->w ? p->sps->width : d->w;
+        unsigned h = p->sps->height > d->h ? p->sps->height : d->h;
+        unsigned n = d->n_slots;
         h265_done(&d->ctx, 0);
+        h265_reset(&d->ctx);
+        d->mem.put(&d->dpb);
+        d->w = w;
+        d->h = h;
+        if (dpb_make(d, n)) return -2;
+        d->ctx.dpb.n_slots = d->n_slots;
+        *resized = 1;
         return -1;
     }
     for (unsigned i = 0; i < d->n_slots; ++i) d->slot_poc[i] = d->ctx.dpb.slot[i].poc;
@@ -243,4 +272,21 @@ int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vd
         if (reorder && d->hide) d->out.have[s] = 0;
         else if (reorder) vdec_out_show(&d->out, ch, (unsigned)s);  /* else shown already, by the post-processor */
     return rc == -2 ? -2 : rc < 0 ? -1 : 0;
+}
+
+int vdec_h265_au(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const vdec_mem_t *strm, uint32_t pad)
+{
+    /* After the DPB is made again the same access unit is parsed and
+     * decoded once more (the parameter sets are kept): a still, whose
+     * decoder is given a single keyframe, then decodes, and a tile starts
+     * at its first keyframe rather than at the next one. Each resize only
+     * grows the DPB (more slots, a larger picture), so one access unit
+     * makes it again at most twice. */
+    int rc = -1;
+    for (int i = 0; i < 3; ++i) {
+        int resized = 0;
+        rc = au_once(d, ch, au, len, strm, pad, &resized);
+        if (!resized) break;
+    }
+    return rc;
 }
