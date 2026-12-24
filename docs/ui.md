@@ -1490,8 +1490,10 @@ panel and taller rows, had 960x548).
   [recording.md](recording.md#event-images)), a card in the panel under
   the cameras shows them, the frame and the target side by side, with the
   time and the kind ("14:28:10   Plate A123BC 77"); off the event it
-  goes. A click still seeks. The pictures are decoded off the UI thread
-  (the AI page's worker, a cache of PLAYBACK's own: `ui_play_src_t.picture`).
+  goes. Of two events as near the shorter: a plate read while a person
+  walks by has its mark inside the person's. A click still seeks. The
+  pictures are decoded off the UI thread (the AI page's worker, a cache of
+  PLAYBACK's own: `ui_play_src_t.picture`).
 - **Gaps** are jumped: when no camera has video for 2 s, the clock goes
   on to the next video of any of them, and "No recording: on to 14:37:12"
   shows for a moment. The cameras play on one clock: one whose video has

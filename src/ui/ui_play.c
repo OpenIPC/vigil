@@ -1458,7 +1458,8 @@ static void card_hide(pg_t *g)
 }
 
 /* The event under the pointer that the camera sent pictures with; NULL
- * none. *x: its mark's middle. */
+ * none. *x: its mark's middle. The nearest; of two as near the shorter: a
+ * plate read while somebody walks by has its mark inside the person's. */
 static const ui_play_event_t *hovered(pg_t *g, int *x)
 {
     lv_point_t p;
@@ -1471,14 +1472,17 @@ static const ui_play_event_t *hovered(pg_t *g, int *x)
     if (i == -1) return NULL;
     const ui_play_event_t *best = NULL;
     int bd = HOVER_PX + 1;
+    int bl = 0;
     for (int j = 0; j < g->day->n_events; ++j) {
         const ui_play_event_t *ev = &g->day->ev[j];
         if (!ev->img || !ev->img_pics || !(g_keep.filter & 1u << ev->kind)) continue;
         if (i == ROW_ALL ? !ev_played(g, ev) : ev->ch != g->sel[i].ch) continue;
         int xa = x_of(g, &a, ev->t_ms), xb = x_of(g, &a, ev->t_ms + ev->dur_ms);
+        if (xb < xa + 1) xb = xa + 1;           /* as wide as it is drawn (bar) */
         int d = p.x < xa ? xa - p.x : p.x > xb ? p.x - xb : 0;
-        if (d < bd) {
+        if (d < bd || (best && d == bd && ev->dur_ms < bl)) {
             bd = d;
+            bl = ev->dur_ms;
             best = ev;
             *x = (xa + xb) / 2;
         }
