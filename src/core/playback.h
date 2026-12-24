@@ -130,6 +130,7 @@ typedef struct {
     unsigned rate_pct;                  /* every picture of the tracks: the engine's share (%), 0 not known */
     int      rate_keys;                 /* keyframes only: every picture would take more than it keeps up at */
     uint64_t pos_us;                    /* the clock, UTC microseconds */
+    int      held;                      /* the clock waits for a track's reader */
     int      at_end;                    /* nothing more that way (for now: recording goes on) */
     unsigned gap_seq;                   /* +1 at each jump over a gap */
     uint64_t gap_from_us, gap_to_us;    /* the last one */

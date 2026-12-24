@@ -273,6 +273,15 @@ class Api:
             return 0, None
 
 
+def packets(path):
+    """The video packets of a file: (time, size) each, a keyframe's size 0
+    (over RTSP it has the parameter sets with it, in an export not)."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,size,flags",
+                        "-of", "json", path], capture_output=True, text=True)
+    return [(float(p.get("pts_time", "nan")), 0 if p.get("flags", "").startswith("K") else int(p["size"]))
+            for p in json.loads(r.stdout or "{}").get("packets", [])]
+
+
 def wait_for(fn, secs, step=0.3):
     end = time.time() + secs
     while time.time() < end:
@@ -368,7 +377,14 @@ def run(vigild, data, tmp, procs):
         print(open(os.path.join(tmp, "vigild.log")).read()[-3000:])
         return
     t_start = time.time()
-    time.sleep(16)
+    time.sleep(8)
+    # The camera stops for a moment, its pictures late and then all at once:
+    # recorded a little closer together until they are in time again
+    # (rec_pool.c, map_time), in the part played below.
+    cam1.send_signal(signal.SIGSTOP)
+    time.sleep(0.3)
+    cam1.send_signal(signal.SIGCONT)
+    time.sleep(7.7)
     st, _ = api.json("POST", "/api/v1/channels/1/events", {"events": ["motion"]})
     check(st == 200, "a motion event for CAM1 (%s)" % st)
     time.sleep(2)
@@ -396,14 +412,14 @@ def run(vigild, data, tmp, procs):
     base = "rtsp://127.0.0.1:%d" % port
     auth = "rtsp://anna:secret@127.0.0.1:%d" % port
 
-    rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, spans(2))
+    rtsp_tests(base, auth, port, api_port, tmp, a0, a1, b0, b1, spans(2))
     onvif_tests(onvif_port, port, a0, a1, b0, b1)
     log.flush()
     text = open(os.path.join(tmp, "vigild.log")).read()
     check("plays CH1 main recorded from" in text, "the log says who played which recording")
 
 
-def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
+def rtsp_tests(base, auth, port, api_port, tmp, a0, a1, b0, b1, sp2):
     s = a0 + 5.3
     url = "/ch1/main?start=%s" % clock(s)
 
@@ -460,17 +476,30 @@ def rtsp_tests(base, auth, port, tmp, a0, a1, b0, b1, sp2):
     nfr = len(dec.stdout.split())
     check(dec.returncode == 0 and not dec.stderr.strip() and nfr == vpk,
           "... and it decodes cleanly (%d of %d pictures) %s" % (nfr, vpk, dec.stderr[-200:]))
-    # The pictures are on the camera's 40 ms and so are their RTP times;
-    # ffmpeg times them by the sender reports, so a report off the pacing
-    # clock (a late send) moved its times there, once two pictures into one
-    # frame. Not the first picture: ffmpeg's RTSP reading leaves an H.264
-    # stream's first picture without a time and guesses one (GStreamer's
-    # RTSP server's too), at times the second's.
-    pr = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
-                         "-of", "csv=p=0", out], capture_output=True, text=True)
-    pts = [float(x) for x in pr.stdout.split()][1:]
-    off = [(round(a, 3), round(b - a, 3)) for a, b in zip(pts, pts[1:]) if abs(b - a - 0.04) > 0.003]
-    check(len(pts) > 100 and not off, "... its pictures 40 ms apart all through (%d; off: %s)" % (len(pts), off[:4]))
+    # The pictures' RTP times are the recording's; ffmpeg times them by the
+    # sender reports, so a report off the pacing clock (a late send) moved
+    # its times there, once two pictures into one frame. Held against an
+    # export of the same part, not against the camera's 40 ms: pictures that
+    # came late are recorded closer together. Not the first picture:
+    # ffmpeg's RTSP reading leaves an H.264 stream's first picture without a
+    # time and guesses one (GStreamer's RTSP server's too), at times the
+    # second's.
+    mp4 = os.path.join(tmp, "cut.mp4")
+    with urllib.request.urlopen("http://127.0.0.1:%d/api/v1/record/export.mp4?camera=1&from=%.3f&to=%.3f"
+                                % (api_port, s, e + 2), timeout=30) as r, open(mp4, "wb") as f:
+        shutil.copyfileobj(r, f)
+    got, rec = packets(out)[1:], packets(mp4)
+    sizes = [n for _, n in got]
+    at = next((i for i in range(len(rec) - len(got) + 1) if [n for _, n in rec[i:i + len(got)]] == sizes), None)
+    check(len(got) > 100 and at is not None, "... the recording's pictures, one after another (%d of the export's %d, "
+          "from its picture %s)" % (len(got), len(rec), at))
+    if at is not None:
+        want = [b[0] - a[0] for a, b in zip(rec[at:], rec[at + 1:at + len(got)])]
+        off = [(round(a[0], 3), round(b[0] - a[0], 3), round(w, 3)) for a, b, w in zip(got, got[1:], want)
+               if abs(b[0] - a[0] - w) > 0.003]
+        check(not off, "... as far apart as recorded (%.0f to %.0f ms; off: %s)" % (min(want) * 1000, max(want) * 1000,
+                                                                                  off[:4]))
+        check(min(want) < 0.0375, "... some closer than the camera's 40 ms, after its stop")
 
     if sp2:
         s2 = sp2[0][0] + 3

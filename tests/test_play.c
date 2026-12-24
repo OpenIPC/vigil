@@ -237,25 +237,49 @@ static sent_t last(int slot)
 
 static void nap(int ms) { usleep((useconds_t)ms * 1000); }
 
-/* Real time for the threads to catch up, the clock standing. */
-static void settle(void) { nap(150); }
-
-/* The test's clock forward `ms`, a little at a time. */
-static void advance(int ms)
-{
-    for (int k = 0; k < ms / 10; ++k) {
-        __atomic_add_fetch(&g_clock, 10000, __ATOMIC_SEQ_CST);
-        nap(3);
-    }
-    settle();
-}
-
 static play_status_t status(play_t *p)
 {
     play_status_t st;
     play_status(p, &st);
     return st;
 }
+
+/* While the player's clock waits for its reader the test's stands too, up
+ * to 5 s (real time) a call: a player holds its clock through a slow read,
+ * and the test's went on, so one read of 0.4 s on a busy machine left the
+ * player short of where the checks have it. */
+static void let_read(play_t *p, int *left)
+{
+    while (*left > 0 && status(p).held) {
+        nap(2);
+        *left -= 2;
+    }
+}
+
+/* Real time for the threads to catch up, the clock standing. */
+static void settle(play_t *p)
+{
+    int left = 5000;
+    nap(150);
+    if (!status(p).held) return;
+    let_read(p, &left);
+    nap(150);
+}
+
+/* The test's clock forward `ms`, `real` ms of real time for each 10. */
+static void advance_at(play_t *p, int ms, int real)
+{
+    int left = 5000;
+    for (int k = 0; k < ms / 10; ++k) {
+        let_read(p, &left);
+        __atomic_add_fetch(&g_clock, 10000, __ATOMIC_SEQ_CST);
+        nap(real);
+    }
+    settle(p);
+}
+
+/* ... a little at a time, three times faster than real time. */
+static void advance(play_t *p, int ms) { advance_at(p, ms, 3); }
 
 /* Wait (real time) until `cond` holds for the player, up to 3 s. */
 #define WAIT_FOR(p, cond) do { for (int w_ = 0; w_ < 300 && !(cond); ++w_) nap(10); } while (0)
@@ -338,13 +362,13 @@ static void test_seek(play_t *p)
      * to the video after it. */
     forget();
     play_seek(p, T0 + 70 * S);
-    settle();
+    settle(p);
     play_status_t g = status(p);
     CHECK(count(0) == 0 && g.t[0].state == PLAY_T_NONE, "in the gap: nothing sent, no recording (%d, %d sent)",
           g.t[0].state, count(0));
     unsigned gaps = g.gap_seq;
     play_pause(p, 0);
-    advance(200);
+    advance(p, 200);
     g = status(p);
     CHECK(g.gap_seq == gaps + 1 && g.gap_to_us == T0 + 90 * S && g.pos_us >= T0 + 90 * S &&
               g.pos_us < T0 + 91 * S && count(0) > 0 && last(0).pts >= T0 + 90 * S,
@@ -354,14 +378,14 @@ static void test_seek(play_t *p)
     forget();
     play_seek(p, T0 - 3600 * S);
     play_pause(p, 0);
-    advance(100);
+    advance(p, 100);
     g = status(p);
     CHECK(count(0) > 0 && last(0).pts >= T0 && g.pos_us >= T0, "an hour early: the first video");
     /* Three days without video: played on into what came next. */
     play_pause(p, 1);
     play_seek(p, T0 + 149 * S);
     play_pause(p, 0);
-    advance(1500);
+    advance(p, 1500);
     g = status(p);
     CHECK(g.pos_us >= T0 + 3 * 86400 * S && last(0).pts >= T0 + 3 * 86400 * S,
           "three days later: on into the next video (+%.0f s)", (double)(g.pos_us - T0) / 1e6);
@@ -391,11 +415,11 @@ static void test_pace(play_t *p)
     for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
         CHECK(play_start(p, tr, 1, T0 + 20 * S, k[i].speed, 1) == 0, "start");
         WAIT_FOR(p, count(0) >= 1);
-        settle();
+        settle(p);
         forget();
         uint64_t pos0 = status(p).pos_us;
         play_pause(p, 0);
-        advance(k[i].ms);
+        advance(p, k[i].ms);
         play_status_t st = status(p);
         int n = count(0);
         uint64_t want = (uint64_t)k[i].ms * 1000 * (uint64_t)k[i].speed / PLAY_Q;
@@ -421,10 +445,10 @@ static void test_keyframes(play_t *p)
         play_speed_text(sp, name, sizeof name);
         uint64_t at = rev ? T0 + 140 * S : T0 + 2 * S;
         CHECK(play_start(p, tr, 1, at, sp, 0) == 0, "start %s", name);
-        settle();
+        settle(p);
         forget();
         uint64_t pos0 = status(p).pos_us;
-        advance(1000);
+        advance(p, 1000);
         play_status_t st = status(p);
         pthread_mutex_lock(&g_mu);
         int n = g_dec[0].n, keys = 1, order = 1, spaced = 1;
@@ -449,17 +473,17 @@ static void test_keyframes(play_t *p)
     }
     /* Reverse to the start of the recordings: it stops there. */
     CHECK(play_start(p, tr, 1, T0 + 10 * S, -16 * PLAY_Q, 0) == 0, "start -16x near the start");
-    advance(1500);
+    advance(p, 1500);
     play_status_t st = status(p);
     CHECK(st.at_end && last(0).pts == T0, "reverse: stopped at the first keyframe (+%.3f s, end %d)",
           (double)(last(0).pts - T0) / 1e6, st.at_end);
     /* From 128x to 1x: every picture again, from the clock. */
     CHECK(play_start(p, tr, 1, T0 + 30 * S, 128 * PLAY_Q, 0) == 0, "start 128x");
-    advance(500);
+    advance(p, 500);
     play_set_speed(p, PLAY_Q);
-    settle();
+    settle(p);
     forget();
-    advance(1000);
+    advance(p, 1000);
     st = status(p);
     CHECK(!st.keyframes && count(0) >= 20 && count(0) <= 30, "back to 1x: %d pictures in a second", count(0));
     play_stop(p);
@@ -469,14 +493,7 @@ static void test_keyframes(play_t *p)
 
 /* The test's clock on `ms` at real time, the reader given the time a disk
  * would take (advance's three times faster is too much at 64x here). */
-static void advance_real(int ms)
-{
-    for (int k = 0; k < ms / 10; ++k) {
-        __atomic_add_fetch(&g_clock, 10000, __ATOMIC_SEQ_CST);
-        nap(10);
-    }
-    settle();
-}
+static void advance_real(play_t *p, int ms) { advance_at(p, ms, 10); }
 
 /* Pictures sent since forget(), and how many were keyframes. */
 static int sent_keys(int *keys)
@@ -505,13 +522,13 @@ static void test_full(play_t *p)
         play_speed_text(k[i].speed, name, sizeof name);
         CHECK(play_start(p, tr, 1, T0 + 2 * S, k[i].speed, 1) == 0, "start %s", name);
         WAIT_FOR(p, count(0) >= 1);
-        settle();
+        settle(p);
         play_pause(p, 0);
         /* The GOP read: every picture first, keyframes from there when smooth. */
-        advance_real(300);
+        advance_real(p, 300);
         forget();
         uint64_t pos0 = status(p).pos_us;
-        advance_real(k[i].ms);
+        advance_real(p, k[i].ms);
         play_status_t st = status(p);
         int keys, n = sent_keys(&keys);
         uint64_t want = (uint64_t)k[i].ms * 1000 * (uint64_t)k[i].speed / PLAY_Q;
@@ -532,7 +549,7 @@ static void test_full(play_t *p)
             /* A seek forgets the GOP read (play_seek): read again there
              * (within milliseconds here, so only the outcome is seen). */
             play_seek(p, T0 + 3 * S);
-            advance_real(300);
+            advance_real(p, 300);
             CHECK(status(p).keyframes, "%s: after a seek, the GOP read again, keyframes again", name);
         }
     }
@@ -544,33 +561,33 @@ static void test_full(play_t *p)
     __atomic_store_n(&g_rate, 100, __ATOMIC_SEQ_CST);
     memset(g_rate_next, 0, sizeof g_rate_next);
     CHECK(play_start(p, tr, 1, T0 + 2 * S, 4 * PLAY_Q, 0) == 0, "start 4x, the decoder slow");
-    advance_real(1000);
+    advance_real(p, 1000);
     play_status_t st = status(p);
     CHECK(!st.keyframes && !st.fell_back, "4x on a decoder of 100 a second: every picture");
     play_seek(p, T0 + 2 * S);
     play_set_speed(p, 8 * PLAY_Q);
-    settle();
+    settle(p);
     CHECK(!status(p).keyframes, "8x: every picture tried");
-    for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(100);
+    for (int i = 0; i < 30 && !status(p).fell_back; ++i) advance_real(p, 100);
     st = status(p);
     CHECK(st.keyframes && st.fell_back, "8x on it: fell back to keyframes (keyframes %d, fell back %d)",
           st.keyframes, st.fell_back);
-    settle();
+    settle(p);
     forget();
-    advance_real(500);
+    advance_real(p, 500);
     int keys, n = sent_keys(&keys);
     CHECK(n > 0 && keys == n, "... keyframes only now (%d of %d)", keys, n);
     play_set_speed(p, 4 * PLAY_Q);
-    settle();
+    settle(p);
     CHECK(!status(p).keyframes, "4x again: every picture");
     play_seek(p, T0 + 2 * S);
     play_set_speed(p, 8 * PLAY_Q);
-    settle();
+    settle(p);
     st = status(p);
     CHECK(st.keyframes && st.fell_back, "8x again: keyframes at once");
     /* Other tracks (or the same started again): every picture tried again. */
     CHECK(play_start(p, tr, 1, T0 + 2 * S, 8 * PLAY_Q, 0) == 0, "8x started again");
-    settle();
+    settle(p);
     CHECK(!status(p).keyframes, "started again: every picture tried");
     play_stop(p);
     __atomic_store_n(&g_rate, 0, __ATOMIC_SEQ_CST);
@@ -584,7 +601,7 @@ static void test_cap(play_t *p)
     play_track_t tr[1] = { { 4, 0 } };
     forget();
     CHECK(play_start(p, tr, 1, T0 + 20 * S, PLAY_Q, 0) == 0, "CAM4's main stream, over the cap");
-    advance(1500);
+    advance(p, 1500);
     play_status_t st = status(p);
     CHECK(st.t[0].capped && st.t[0].sub && g_dec[0].sub && g_dec[0].codec == VG_CODEC_H264,
           "forward: its sub-stream decoded instead (capped %d, sub %d)", st.t[0].capped, g_dec[0].sub);
@@ -592,14 +609,14 @@ static void test_cap(play_t *p)
     forget();
     play_set_speed(p, -PLAY_Q);
     play_seek(p, T0 + 60 * S);
-    advance(1500);
+    advance(p, 1500);
     st = status(p);
     CHECK(st.t[0].capped && g_dec[0].n && last(0).sub, "backwards after a seek: the sub-stream (%d)", g_dec[0].n);
     play_stop(p);
     play_set_cap(0, 0);
     forget();
     CHECK(play_start(p, tr, 1, T0 + 20 * S, PLAY_Q, 0) == 0, "no cap");
-    advance(1500);
+    advance(p, 1500);
     st = status(p);
     CHECK(!st.t[0].capped && !g_dec[0].sub && g_dec[0].codec == VG_CODEC_H265, "no cap: the main stream");
     play_stop(p);
@@ -613,16 +630,16 @@ static void test_sync(play_t *p)
     forget();
     CHECK(play_start(p, tr, 4, T0 + 1 * S, PLAY_Q, 0) == 0, "four cameras");
     /* CAM2 starts at +5 s: no recording until then, the others play. */
-    advance(1000);
+    advance(p, 1000);
     play_status_t st = status(p);
     CHECK(st.t[0].state == PLAY_T_SHOWING && st.t[1].state == PLAY_T_NONE && st.t[2].state == PLAY_T_SHOWING &&
               st.t[3].state == PLAY_T_SHOWING,
           "at +2 s: CAM2 has nothing yet (%d %d %d %d)", st.t[0].state, st.t[1].state, st.t[2].state, st.t[3].state);
     CHECK(g_dec[3].sub && g_dec[3].codec == VG_CODEC_H264 && g_dec[1].opens == 0, "CAM4's sub-stream decoder");
-    advance(5000);
+    advance(p, 5000);
     int worst = 0;
     for (int k = 0; k < 20; ++k) {
-        advance(100);
+        advance(p, 100);
         st = status(p);
         for (int i = 0; i < 4; ++i) {
             sent_t l = last(i);
@@ -635,7 +652,7 @@ static void test_sync(play_t *p)
     /* The end of CAM2 (+125 s) and CAM1's gap at the same time: the
      * others go on, no jump. */
     play_seek(p, T0 + 59 * S);
-    advance(3500);
+    advance(p, 3500);
     st = status(p);
     CHECK(st.t[0].state == PLAY_T_NONE && st.t[2].state == PLAY_T_SHOWING && st.pos_us > T0 + 62 * S &&
               st.pos_us < T0 + 63 * S,
@@ -665,7 +682,7 @@ static void test_steps(play_t *p)
     forget();
     play_step(p, -1);
     WAIT_FOR(p, last(0).pts + 40000 >= b.pts && count(0) > 0);
-    settle();
+    settle(p);
     pthread_mutex_lock(&g_mu);
     sent_t f = g_dec[0].n ? g_dec[0].au[0] : (sent_t){ 0, 0, 0 };
     pthread_mutex_unlock(&g_mu);
@@ -686,13 +703,13 @@ static void test_steps(play_t *p)
     pthread_mutex_unlock(&g_mu);
     forget();
     CHECK(play_start(p, tr, 1, T0 + 50 * S, PLAY_Q, 0) == 0, "start");
-    advance(500);
+    advance(p, 500);
     st = status(p);
     CHECK(st.t[0].state == PLAY_T_NODEC && count(0) == 0, "no decoder: said (%d)", st.t[0].state);
     pthread_mutex_lock(&g_mu);
     g_refuse = 0;
     pthread_mutex_unlock(&g_mu);
-    advance(3000);
+    advance(p, 3000);
     st = status(p);
     CHECK(st.t[0].state == PLAY_T_SHOWING && g_dec[0].opens == opens + 1 && count(0) > 0,
           "a decoder at the next keyframe after the retry (%d)", st.t[0].state);
@@ -714,10 +731,10 @@ static void test_audio(play_t *p)
     memset(g_aud, 0, sizeof g_aud);
     CHECK(play_start(p, tr, 2, T0 + 10 * S, PLAY_Q, 1) == 0, "CAM1 and CAM5, paused");
     WAIT_FOR(p, count(1) > 0);
-    settle();
+    settle(p);
     CHECK(g_aud[1].n == 0, "paused: nothing heard");
     play_pause(p, 0);
-    advance(2000);
+    advance(p, 2000);
     play_status_t st = status(p);
     pthread_mutex_lock(&g_mu);
     int n = g_aud[1].n, order = g_aud[1].order, bad = g_aud[1].bad, n0 = g_aud[0].n;
@@ -731,15 +748,15 @@ static void test_audio(play_t *p)
           "the sound on the clock: from %+lld us, the last %lld us behind", (long long)(first - (T0 + 10 * S)),
           (long long)(st.pos_us - last));
     play_set_speed(p, 2 * PLAY_Q);
-    settle();
+    settle(p);
     pthread_mutex_lock(&g_mu);
     int breaks = g_aud[1].breaks;
     n = g_aud[1].n;
     pthread_mutex_unlock(&g_mu);
-    advance(1000);
+    advance(p, 1000);
     CHECK(breaks >= 1 && g_aud[1].n == n, "2x: the sound broke off, nothing more heard (%d breaks)", breaks);
     play_set_speed(p, PLAY_Q);
-    advance(1000);
+    advance(p, 1000);
     CHECK(g_aud[1].n > n + 30, "1x again: heard again");
     play_stop(p);
 }
@@ -784,12 +801,12 @@ static void test_offline(const char *work)
     rec_pool_offline(&g_ta, "unplugged");
     forget();
     play_seek(p, T0 + 10 * S);
-    settle();
+    settle(p);
     play_status_t st = status(p);
     CHECK(st.t[0].state == PLAY_T_OFFLINE && count(0) == 0, "A offline: the tile says disk offline (%d)",
           st.t[0].state);
     play_pause(p, 0);
-    advance(300);
+    advance(p, 300);
     st = status(p);
     CHECK(st.pos_us >= T0 + 30 * S && last(0).pts >= T0 + 30 * S && st.gap_to_us >= T0 + 30 * S,
           "played: on to B's video at +30 s (+%.1f s)", (double)(st.pos_us - T0) / 1e6);
@@ -864,12 +881,12 @@ static void test_auto(const char *work)
     forget();
     int opens = g_dec[0].opens;
     CHECK(play_start(p, tr, 1, T0 + 8 * S, PLAY_Q, 0) == 0, "Auto from +8 s");
-    advance(1000);
+    advance(p, 1000);
     play_status_t st = status(p);
     CHECK(st.t[0].state == PLAY_T_SHOWING && !st.t[0].sub && !last(0).sub && g_dec[0].codec == VG_CODEC_H265 &&
               st.t[0].tr.stream == PLAY_AUTO,
           "+9 s: the main stream (sub %d, codec %d)", st.t[0].sub, g_dec[0].codec);
-    advance(2500);
+    advance(p, 2500);
     st = status(p);
     sent_t l = last(0);
     CHECK(st.t[0].sub && l.sub && l.pts >= T0 + 10 * S && g_dec[0].codec == VG_CODEC_H264 && g_dec[0].opens > opens + 1,
@@ -885,21 +902,21 @@ static void test_auto(const char *work)
     pthread_mutex_unlock(&g_mu);
     CHECK(!wrong && order, "each picture of the stream recorded at its time (%d not), in order %d", wrong, order);
     play_seek(p, T0 + 19 * S);
-    advance(2000);
+    advance(p, 2000);
     st = status(p);
     l = last(0);
     CHECK(!st.t[0].sub && !l.sub && l.pts >= T0 + 20 * S && g_dec[0].codec == VG_CODEC_H265,
           "past the sub-stream's end at +20 s: the main stream again (+%.2f s)", (double)(l.pts - T0) / 1e6);
     /* The 40 ms span: its picture, then the main stream on. */
     play_seek(p, T0 + 39 * S);
-    advance(2500);
+    advance(p, 2500);
     st = status(p);
     l = last(0);
     CHECK(st.t[0].state == PLAY_T_SHOWING && !l.sub && l.pts >= T0 + 41 * S,
           "over the 40 ms span: the main stream on after it (+%.2f s)", (double)(l.pts - T0) / 1e6);
     /* The main stream's end at +60 s: on to the sub-stream's +70 s. */
     play_seek(p, T0 + 59 * S);
-    advance(3000);
+    advance(p, 3000);
     st = status(p);
     l = last(0);
     CHECK(st.pos_us >= T0 + 70 * S && l.sub && l.pts >= T0 + 70 * S && st.t[0].sub,
@@ -915,9 +932,9 @@ static void test_auto(const char *work)
     CHECK(last(0).sub, "a seek to +15 s: the sub-stream at once");
     /* Backwards (keyframes) from +25 s: main, then the sub-stream's below +20 s. */
     CHECK(play_start(p, tr, 1, T0 + 25 * S, -8 * PLAY_Q, 0) == 0, "Auto at -8x from +25 s");
-    settle();
+    settle(p);
     forget();
-    advance(1000);
+    advance(p, 1000);
     pthread_mutex_lock(&g_mu);
     wrong = 0;
     int subs = 0;
@@ -1011,7 +1028,7 @@ static void test_auto_unaligned(const char *work)
     play_track_t tr[1] = { { 9, PLAY_AUTO } };
     forget();
     CHECK(play_start(p, tr, 1, T0 + 8 * S, PLAY_Q, 0) == 0, "Auto from +8 s, the sub-stream from +10.52 s");
-    advance(4500);
+    advance(p, 4500);
     pthread_mutex_lock(&g_mu);
     int back = 0, late = 0, subs = 0;
     for (int i = 0; i < g_dec[0].n; ++i) {
