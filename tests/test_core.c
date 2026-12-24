@@ -6513,6 +6513,44 @@ static void test_ai_push_parse(void)
     r[4] = 1;
     CHECK(ai_push_parse(r, rl, &p, &need) < 0, "a reserved word not 0: not a push");
     r[4] = 0;
+    r[12] = 0xD7;
+    CHECK(ai_push_looks(r, rl), "leftovers at 0x0C before a JPEG: a push");
+    r[AI_PUSH_HDR] = 0;
+    CHECK(!ai_push_looks(r, rl), "leftovers at 0x0C and no JPEG at 0x20: not a push");
+    free(r);
+    {
+        /* A stock XM IPC's face (NT98566, V5.00.R02, measured): leftovers
+         * from 0x0C to 0x20, the JPEG, the JSON at once with its "\n\0"
+         * counted, on a claimed connection's msgid 3016. */
+        static const char stock[] =
+            "{ \"Name\" : \"OPIntelAnalysePushImg\", \"OPIntelAnalysePushImg\" : { \"AlgorithmVersion\" : 0, "
+            "\"Clearness\" : 89, \"EnterOrLeave\" : 0, \"FaceDetectType\" : \"FaceDetection\", \"FaceID\" : 553, "
+            "\"FaceSN\" : 553, \"OriginalCoordinates\" : { \"bottom\" : 6143, \"left\" : 2730, \"right\" : 6143, "
+            "\"top\" : 2730 }, \"PictureType\" : \"jpg\", \"Time\" : \"2026-12-24 14:26:11\" } }\n";
+        uint8_t *face_jpeg = fake_jpeg(48, 48, 1610);
+        size_t jl = sizeof stock;                   /* with the "\n" and the NUL */
+        rl = AI_PUSH_HDR + 1610 + jl;
+        r = calloc(1, rl);
+        put32le(r, 1610);
+        put32le(r + 8, (uint32_t)jl);
+        static const uint8_t left[20] = { 0xd7, 0xd7, 0xd4, 0xd7, 0xd4, 0xd7, 0xd7, 0xd7, 0xd7, 0xd7,
+                                          0xd7, 0xd4, 0xd7, 0xd7, 0xd7, 0xd4, 0xd7, 0xd7, 0xd7, 0xd4 };
+        memcpy(r + 12, left, sizeof left);
+        memcpy(r + AI_PUSH_HDR, face_jpeg, 1610);
+        memcpy(r + AI_PUSH_HDR + 1610, stock, jl);
+        memset(&p, 0, sizeof p);
+        CHECK(ai_push_looks(r, rl) && ai_push_parse(r, rl, &p, &need) == 0 && p.kind == AI_KIND_FACE &&
+                  p.jpeg == r + AI_PUSH_HDR && p.jpeg_w == 48 && p.jpeg_h == 48 && !strcmp(p.object, "553") &&
+                  p.enter == 0 && !strcmp(p.cam_time, "2026-12-24 14:26:11"),
+              "a stock XM camera's record: leftovers in the header, no padding (%d %dx%d %s)", p.kind, p.jpeg_w,
+              p.jpeg_h, p.object);
+        need = 0;
+        CHECK(ai_push_parse(r, AI_PUSH_HDR + 800, &p, &need) == 1 && need >= AI_PUSH_HDR + 1610,
+              "... and cut short, how much more it needs (%zu)", need);
+        free(r);
+        free(face_jpeg);
+        r = push_rec(crop, 2000, k_push_new, AI_PUSH_PAD, &rl);
+    }
     memset(r + AI_PUSH_HDR + 2000, 'x', AI_PUSH_PAD + 4);
     CHECK(ai_push_parse(r, rl, &p, &need) < 0, "no JSON where it should be");
     free(r);
@@ -6625,6 +6663,26 @@ static void test_ai_push_pair(void)
     ai_pair_add(&pr, &b, 8100, shot_keep, &k);
     CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 0, "a second frame starts a new detection");
     ai_pair_flush(&pr, NULL, NULL);
+    /* No box in pixels (a stock XM IPC's face: OriginalCoordinates in
+     * 0..8191), one picture alone: a crop under QVGA is the target, a
+     * picture as large as a frame the frame. */
+    static const char stock_face[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                     "\"FaceDetection\",\"FaceID\":553,\"OriginalCoordinates\":{\"bottom\":6143,"
+                                     "\"left\":2730,\"right\":6143,\"top\":2730}}}";
+    uint8_t *face = fake_jpeg(48, 48, 1610);
+    memset(&k, 0, sizeof k);
+    push_of(&a, stock_face, face, 1610);
+    CHECK(!a.box.w, "OriginalCoordinates are no box in pixels");
+    ai_pair_add(&pr, &a, 8500, shot_keep, &k);
+    ai_pair_due(&pr, 8500 + AI_PAIR_MS, shot_keep, &k);
+    CHECK(k.n == 1 && k.target_len[0] == 1610 && k.full_len[0] == 0 && k.s[0].meta.kind == AI_KIND_FACE,
+          "a stock face's crop alone: the target (%zu %zu)", k.full_len[0], k.target_len[0]);
+    memset(&k, 0, sizeof k);
+    push_of(&a, stock_face, full, 30000);
+    ai_pair_add(&pr, &a, 8600, shot_keep, &k);
+    ai_pair_flush(&pr, shot_keep, &k);
+    CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 0, "a frame alone, no box: the frame");
+    free(face);
     /* Only the frame asked for: nothing waits. */
     ai_pair_init(&pr, AI_PIC_FULL);
     memset(&k, 0, sizeof k);

@@ -27,10 +27,21 @@
  *               wants (source_t.ai: CarPlate, HumanDetection, Face, else
  *               FDR), one at a time, each answered 2061; then records of
  *               a JPEG and JSON pushed (ai_push.h), recognised by what
- *               they hold whatever their msgid (not known yet: said once
- *               when seen), a record that does not fit one message taken
- *               on from the next ones of the same msgid. A kind refused
- *               (Ret != 100) or unanswered is asked again an hour later.
+ *               they hold whatever their msgid (said once when seen), a
+ *               record that does not fit one message taken on from the
+ *               next ones of the same msgid. A kind refused (Ret != 100)
+ *               is asked again an hour later. OpenIPC majestic answers
+ *               2060 on the media connection and pushes there. Stock XM
+ *               cameras (NT98566 IPCs, V5.00.R02 firmwares) never answer
+ *               it on a connection that streams; their way, as XM's
+ *               clients do it (OpenIPC/vigil#60's captures, #136): 2060
+ *               on a logged-in connection that does not stream, and a
+ *               third connection, not logged in, that sends 2062 Claim
+ *               naming that session (answered 2063); the records come on
+ *               the claimed one (msgid 3016 measured), with an empty 2066
+ *               every 30 s. A first 2060 unanswered within AI_WAIT_S on
+ *               the media connection moves the camera to that way for as
+ *               long as the source lives (side_open).
  *   keyframe  : msgid 1562 (key_req.h), the channel in header byte 12 and
  *               the stream (0 Main, 1 Extra) in byte 13, answered 1563
  *               {"Ret": 100}; another Ret (101: it failed, or an unknown
@@ -76,6 +87,7 @@
 #include "log.h"
 #include "md5.h"
 #include "net.h"
+#include "netip_ctl.h"
 #include "netip_proto.h"
 #include "source.h"
 #include "vg_wait.h"
@@ -93,6 +105,11 @@
 #define AI_WAIT_S        5          /* for a subscription's answer */
 #define AI_RETRY_S       3600       /* a kind refused or unanswered: asked again after */
 #define PUSH_PART_S      5          /* a record split over messages: its rest within */
+#define MSG_AI_CLAIM     2062       /* OPIntelAnalysePushImg Claim: a connection takes a session's pushes */
+#define SIDE_WAIT_S      4          /* for the claim's answer (2063) */
+enum { SIDE_NONE, SIDE_CLAIMING, SIDE_UP };
+#define SIDE_RETRY_S     60         /* the AI push connections lost or refused: tried again after */
+#define SIDE_QUICK_S     5          /* ... or this soon, lost after SIDE_RETRY_S up at least */
 #define AI_ENTRIES       4
 #define FRAME_MAX        (4u << 20)
 
@@ -142,6 +159,18 @@ typedef struct {
     int      push_msgid;
     time_t   push_at;
     ai_pair_t pair;
+    /* A stock XM camera's AI push (side_open): the subscriptions on a
+     * connection of their own (ctl), the records on a claimed one. */
+    int      side_pref;             /* the media connection did not answer 2060; per source */
+    int      side;                  /* SIDE_NONE, SIDE_CLAIMING (2062 sent), SIDE_UP */
+    time_t   side_claim_until;      /* SIDE_CLAIMING: its answer by then */
+    time_t   side_up_at;            /* when the claim was answered */
+    time_t   side_retry;            /* not opened again before */
+    int      side_told;             /* a failure to open them logged; per source */
+    int      side_was_up;           /* they have worked: a failure is a hiccup, not a camera without them */
+    netip_ctl_t ctl;
+    int      claim_fd;
+    net_rx_t side_rx[2];            /* ctl, claim */
 } netip_t;
 
 /* The kinds asked for, in this order; FDR (detection and recognition)
@@ -209,6 +238,7 @@ static int recv_all(source_t *s, uint8_t *buf, size_t len, time_t deadline)
 
 static void take_title(source_t *s, const uint8_t *body, size_t len);
 static void ai_reset(source_t *s);
+static void side_close(netip_t *n);
 
 /* Request/response for the login, title and claim steps: the reply must
  * arrive within `secs`, however many unrelated messages come first. */
@@ -283,6 +313,8 @@ static int netip_create(source_t *s)
     snprintf(n->stream, sizeof n->stream, "%s", cam_stream_sub(a) ? "Extra" : "Main");
     n->fd = -1;
     n->ai_wait = -1;
+    n->ctl.fd = -1;
+    n->claim_fd = -1;
     ai_pair_init(&n->pair, AI_PIC_BOTH);
     snprintf(s->host, sizeof s->host, "%s", n->host);
     s->priv = n;
@@ -305,6 +337,9 @@ static void netip_close(source_t *s)
     if (n) {
         alarms_clear(s);
         ai_reset(s);
+        /* the subscriptions were the session's: a new connection, new ones */
+        side_close(n);
+        n->side_retry = 0;
         n->alarm_asked = 0;
         n->fd = -1;
         net_rx_reset(&n->rx);
@@ -565,12 +600,24 @@ static int push_take(source_t *s, int msgid, const uint8_t *b, size_t len)
     return 1;
 }
 
+static void side_lost(source_t *s, const char *why);
+static void side_failed(source_t *s, const char *err);
+static int side_open(source_t *s, char *err, size_t cap);
+static int side_claim_poll(source_t *s, char *err, size_t cap);
+
+/* 0 sent, 1 not (the side connection failed: the video goes on), -1 the
+ * media connection failed. */
 static int ai_send(source_t *s, int e, const char *opr)
 {
     netip_t *n = s->priv;
     char req[320];
-    if (!ai_push_sub_json(req, sizeof req, n->session, n->channel, k_ai[e].intel, opr, AI_PIC_BOTH)) return -1;
-    return send_msg(n, MSG_AI_SUB, req);
+    size_t len = ai_push_sub_json(req, sizeof req, n->side == SIDE_UP ? n->ctl.session : n->session, n->channel,
+                                  k_ai[e].intel, opr, AI_PIC_BOTH);
+    if (!len) return -1;
+    if (n->side != SIDE_UP) return send_msg(n, MSG_AI_SUB, req);
+    if (netip_ctl_send(&n->ctl, MSG_AI_SUB, req, len, 1) == 0) return 0;
+    side_lost(s, "send failed");
+    return 1;
 }
 
 /* The subscriptions the channel wants, one at a time; the ones it no
@@ -584,12 +631,31 @@ static int ai_tick(source_t *s)
         if (now < n->ai_wait_until) return 0;
         int e = n->ai_wait;
         n->ai_wait = -1;
-        n->ai_retry[e] = now + AI_RETRY_S;
-        if (!(n->ai_told & 1u << e)) {
-            n->ai_told |= 1u << e;
-            vg_log("CAM%d %s: no answer to OPIntelAnalysePushImg %s; asked again in an hour", s->index + 1, n->host,
-                   k_ai[e].intel);
+        if (!n->side_pref) {
+            /* Silence among the media: a stock XM camera, whose way is
+             * connections of their own. Nothing was taken here. */
+            n->side_pref = 1;
+            n->ai_asked = 0;
+            vg_log("CAM%d %s: no answer to OPIntelAnalysePushImg %s among the video: asked on a connection of its "
+                   "own, the pictures on a claimed one (2062)", s->index + 1, n->host, k_ai[e].intel);
+        } else {
+            n->ai_retry[e] = now + AI_RETRY_S;
+            if (!(n->ai_told & 1u << e)) {
+                n->ai_told |= 1u << e;
+                vg_log("CAM%d %s: no answer to OPIntelAnalysePushImg %s; asked again in an hour", s->index + 1,
+                       n->host, k_ai[e].intel);
+            }
         }
+    }
+    if (n->side_pref && n->side != SIDE_UP) {
+        /* the side connections, when there is something to ask for; the
+         * claim's answer is side_poll's */
+        if (n->side == SIDE_NONE && want && now >= n->side_retry) {
+            char err[160];
+            if (side_open(s, err, sizeof err) < 0) side_failed(s, err);
+        }
+        ai_pair_due(&n->pair, mono_ms(), shot_cb, s);
+        return 0;
     }
     unsigned gone = n->ai_on & ~want;
     for (int e = 0; gone && e < AI_ENTRIES; ++e)
@@ -603,7 +669,9 @@ static int ai_tick(source_t *s)
         unsigned bit = k_ai[e].bit;
         if (!(want & bit) || (n->ai_on & bit) || (n->ai_asked & 1u << e) || n->ai_retry[e] > now) continue;
         if (e == 3 && n->ai_retry[2] <= now) continue;      /* FDR where Face was refused */
-        if (ai_send(s, e, "Start") < 0) return -1;
+        int rc = ai_send(s, e, "Start");
+        if (rc < 0) return -1;
+        if (rc > 0) break;
         n->ai_asked |= 1u << e;
         n->ai_wait = e;
         n->ai_wait_until = now + AI_WAIT_S;
@@ -636,6 +704,203 @@ static void ai_answer(source_t *s, const uint8_t *body, size_t len)
     else
         vg_log("CAM%d %s: the camera does not push %s pictures (OPIntelAnalysePushImg: Ret %d); asked again in an hour",
                s->index + 1, n->host, k_ai[e].intel, ret);
+}
+
+/* ---- a stock XM camera's AI push: connections of their own ------------------------------------- */
+
+static void side_close(netip_t *n)
+{
+    if (n->claim_fd >= 0) close(n->claim_fd);
+    n->claim_fd = -1;
+    netip_ctl_close(&n->ctl);
+    net_rx_reset(&n->side_rx[0]);
+    net_rx_reset(&n->side_rx[1]);
+    n->side = SIDE_NONE;
+}
+
+/* They could not be opened, or the claim was refused or not answered. */
+static void side_failed(source_t *s, const char *err)
+{
+    netip_t *n = s->priv;
+    /* Never up: likely a camera without the pushes at all, which ignores
+     * 2060 everywhere; not a login a minute for it. */
+    int after = n->side_was_up ? SIDE_RETRY_S : AI_RETRY_S;
+    side_close(n);
+    n->side_retry = time(NULL) + after;
+    if (!n->side_told)
+        vg_log("CAM%d %s: the AI push connections could not be opened (%s); tried again in %d s", s->index + 1,
+               n->host, err, after);
+    n->side_told = 1;
+}
+
+/* The side connections failed: what they had subscribed is gone with
+ * them; opened again after SIDE_RETRY_S. */
+static void side_lost(source_t *s, const char *why)
+{
+    netip_t *n = s->priv;
+    /* Both NT98566 IPCs closed the subscriptions' connection now and then,
+     * at the same moment, minutes apart (cause not found): soon again
+     * after a connection that lasted, not a login every few seconds for
+     * one that does not. */
+    time_t now = time(NULL);
+    int after = now - n->side_up_at >= SIDE_RETRY_S ? SIDE_QUICK_S : SIDE_RETRY_S;
+    vg_log("CAM%d %s: the AI push connections ended (%s); opened again in %d s", s->index + 1, n->host, why, after);
+    side_close(n);
+    push_reset(n);
+    n->ai_on = n->ai_asked = 0;
+    ai_push_set_accepted(s->index, 0);
+    n->ai_wait = -1;
+    n->side_retry = now + after;
+}
+
+/* Whole messages in `rx`: subscriptions' answers, records; keepalive
+ * answers and the claim's empty 2066 every 30 s are dropped. */
+static int side_take(source_t *s, net_rx_t *rx, size_t *need)
+{
+    *need = 20;
+    while (net_rx_have(rx) >= 20) {
+        const uint8_t *h = net_rx_data(rx);
+        uint32_t len = get32(h + 16);
+        if (h[0] != 0xff || len > FRAME_MAX) return -1;
+        *need = 20 + (size_t)len;
+        if (net_rx_have(rx) < *need) return 0;
+        int msgid = h[14] | h[15] << 8;
+        if (msgid == MSG_AI_SUB + 1) ai_answer(s, h + 20, len);
+        else push_take(s, msgid, h + 20, len);
+        net_rx_take(rx, *need);
+        *need = 20;
+    }
+    return 0;
+}
+
+/* What one side connection has, without waiting. 0, or -1 with why it
+ * ended in `why`. */
+static int side_read(source_t *s, int fd, net_rx_t *rx, const char *name, char *why, size_t cap)
+{
+    size_t need = 20;
+    for (int reads = 0; reads < 16; ++reads) {
+        if (side_take(s, rx, &need) < 0) goto garbled;
+        ssize_t r = net_rx_fill(rx, fd, need, MSG_DONTWAIT);
+        if (r == 0) return 0;
+        if (r == -1) snprintf(why, cap, "the camera closed the %s connection", name);
+        else if (r < 0) snprintf(why, cap, "the %s connection failed: %s", name, strerror(errno));
+        if (r < 0) return -1;
+    }
+    if (side_take(s, rx, &need) == 0) return 0;
+garbled:;
+    const uint8_t *h = net_rx_data(rx);
+    snprintf(why, cap, "the %s connection sent what is not NETIP (%02x %02x %02x %02x, length %u)", name, h[0], h[1],
+             h[2], h[3], (unsigned)get32(h + 16));
+    return -1;
+}
+
+static void side_poll(source_t *s)
+{
+    netip_t *n = s->priv;
+    if (n->side == SIDE_CLAIMING) {
+        char err[160];
+        if (side_claim_poll(s, err, sizeof err) < 0) side_failed(s, err);
+        return;
+    }
+    if (n->side != SIDE_UP) return;
+    /* Every half AliveInterval: at the interval itself (30 s), both
+     * NT98566 IPCs closed the subscriptions' connection within minutes,
+     * where every 10 s kept it for half an hour. */
+    int every = n->ctl.alive > 1 ? n->ctl.alive / 2 : 10;
+    if (time(NULL) - n->ctl.last_sent >= every) {
+        char req[96];
+        int len = snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->ctl.session);
+        netip_ctl_send(&n->ctl, NETIP_KEEPALIVE, req, (size_t)len, 1);
+    }
+    if (n->ctl.fd < 0) side_lost(s, "send failed");
+    else {
+        char why[160];
+        if (side_read(s, n->ctl.fd, &n->side_rx[0], "subscriptions'", why, sizeof why) < 0 ||
+            side_read(s, n->claim_fd, &n->side_rx[1], "claimed", why, sizeof why) < 0)
+            side_lost(s, why);
+    }
+}
+
+/* Log in on a connection of its own (the subscriptions go there), and
+ * claim that session's pushes on another, as XM's clients do; the
+ * claim's answer is side_claim_poll's. 0, or -1 with `err` (side_failed
+ * closes what was opened). */
+static int side_open(source_t *s, char *err, size_t cap)
+{
+    netip_t *n = s->priv;
+    if (netip_ctl_init(&n->ctl, &s->addr, s->stop, err, cap) < 0 || netip_ctl_login(&n->ctl, err, cap) < 0)
+        return -1;
+    n->claim_fd = net_connect(n->host, n->port, 3000, s->stop, err, cap);
+    if (n->claim_fd < 0) return -1;
+    char req[192];
+    int jl = snprintf(req, sizeof req,
+                      "{\"Name\":\"OPIntelAnalysePushImg\",\"SessionID\":\"0x%08X\",\"OPIntelAnalysePushImg\":"
+                      "{\"Channel\":%d,\"Opr\":\"Claim\"}}",
+                      n->ctl.session, n->channel);
+    uint8_t buf[20 + sizeof req + 2];
+    netip_hdr_t h = { .version = 1, .session = n->ctl.session, .msgid = MSG_AI_CLAIM, .len = (uint32_t)jl + 2 };
+    netip_hdr_put(buf, &h);
+    memcpy(buf + 20, req, (size_t)jl);
+    buf[20 + jl] = '\n';
+    buf[21 + jl] = 0;
+    if (send(n->claim_fd, buf, 22 + (size_t)jl, MSG_NOSIGNAL) != 22 + jl) {
+        snprintf(err, cap, "the claim could not be sent");
+        return -1;
+    }
+    n->side = SIDE_CLAIMING;
+    n->side_claim_until = time(NULL) + SIDE_WAIT_S;
+    return 0;
+}
+
+/* SIDE_CLAIMING: the claim's answer (2063), read without waiting, so the
+ * video is not held up by a camera that never gives it. 0 claimed or
+ * still waiting, -1 with `err`. */
+static int side_claim_poll(source_t *s, char *err, size_t cap)
+{
+    netip_t *n = s->priv;
+    net_rx_t *rx = &n->side_rx[1];
+    for (int reads = 0; reads < 4; ++reads) {
+        while (net_rx_have(rx) >= 20) {
+            const uint8_t *m = net_rx_data(rx);
+            uint32_t len = get32(m + 16);
+            if (m[0] != 0xff || len > 64 * 1024) {
+                snprintf(err, cap, "the claim's answer is not NETIP");
+                return -1;
+            }
+            if (net_rx_have(rx) < 20 + (size_t)len) break;
+            if ((m[14] | m[15] << 8) == MSG_AI_CLAIM + 1) {
+                char j[256];
+                size_t l = len < sizeof j - 1 ? len : sizeof j - 1;
+                memcpy(j, m + 20, l);
+                j[l] = 0;
+                int ret = json_int(j, "Ret", -1);
+                net_rx_take(rx, 20 + (size_t)len);
+                if (ret != 100) {
+                    snprintf(err, cap, "claim refused (Ret %d)", ret);
+                    return -1;
+                }
+                n->side = SIDE_UP;
+                n->side_was_up = 1;
+                n->side_up_at = time(NULL);
+                vg_log("CAM%d %s: AI pushes claimed on a connection of their own (session 0x%08X)", s->index + 1,
+                       n->host, (unsigned)n->ctl.session);
+                return 0;
+            }
+            net_rx_take(rx, 20 + (size_t)len);
+        }
+        size_t need = net_rx_have(rx) >= 20 ? 20 + (size_t)get32(net_rx_data(rx) + 16) : 20;
+        ssize_t r = net_rx_fill(rx, n->claim_fd, need, MSG_DONTWAIT);
+        if (r < 0) {
+            snprintf(err, cap, "the claimed connection closed");
+            return -1;
+        }
+        if (r == 0) break;
+    }
+    if (time(NULL) >= n->side_claim_until) {
+        snprintf(err, cap, "no answer to the claim within %d s", SIDE_WAIT_S);
+        return -1;
+    }
+    return 0;
 }
 
 static int netip_open(source_t *s)
@@ -1049,6 +1314,7 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
         snprintf(s->err, sizeof s->err, "send failed");
         return -1;
     }
+    side_poll(s);
     /* The first read of each call waits (1 s socket timeout), and lets a
      * burst arrive (net_rx_t.msg_len); later ones only drain what is already
      * there. Never a busy loop. Each read takes all the socket holds, and
@@ -1104,6 +1370,9 @@ static void netip_destroy(source_t *s)
     netip_t *n = s->priv;
     if (!n) return;
     ai_pair_flush(&n->pair, NULL, NULL);
+    side_close(n);
+    net_rx_free(&n->side_rx[0]);
+    net_rx_free(&n->side_rx[1]);
     free(n->push);
     net_rx_free(&n->rx);
     free(n->frame);

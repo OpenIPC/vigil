@@ -35,7 +35,11 @@ int ai_push_looks(const uint8_t *b, size_t len)
 {
     if (len < AI_PUSH_HDR) return 0;
     uint32_t il = get32(b), jl = get32(b + 8);
-    return get32(b + 4) == 0 && get32(b + 12) == 0 && il <= AI_PUSH_IMG_MAX && jl >= 2 && jl <= AI_PUSH_JSON_MAX;
+    if (get32(b + 4) != 0 || il > AI_PUSH_IMG_MAX || jl < 2 || jl > AI_PUSH_JSON_MAX) return 0;
+    /* Stock XM cameras leave whatever was in their buffer at 0x0C..0x1F:
+     * then the JPEG where it starts is what says it is a record. */
+    return get32(b + 12) == 0 || (il >= 2 && len >= AI_PUSH_HDR + 2 && b[AI_PUSH_HDR] == 0xFF &&
+                                  b[AI_PUSH_HDR + 1] == 0xD8);
 }
 
 int ai_jpeg_size(const uint8_t *b, size_t len, int *w, int *h)
@@ -330,7 +334,7 @@ static void slot_free(ai_pair_t *p, int i)
 }
 
 /* Which of a slot's pictures is the frame: what the pushes said, else
- * the larger, else (one alone) by the box. */
+ * the larger, else (one alone) by the box or its size. */
 static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
 {
     __typeof__(p->s[0]) *s = &p->s[i];
@@ -357,6 +361,10 @@ static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
         if (p->mask == AI_PIC_FULL || p->mask == AI_PIC_TARGET) as[0] = p->mask;
         else if (b->w && s->w[0] && (s->w[0] >= 2 * b->w || s->h[0] >= 2 * b->h)) as[0] = AI_PIC_FULL;
         else if (b->w && s->w[0]) as[0] = AI_PIC_TARGET;
+        /* No box in pixels: a stock XM IPC asked for both sends its face's
+         * crop alone (48x48 measured), its box in 0..8191; no camera's
+         * frame is smaller than QVGA. */
+        else if (s->w[0] && s->w[0] < 320 && s->h[0] < 240) as[0] = AI_PIC_TARGET;
         else as[0] = AI_PIC_FULL;
     }
     for (int k = 0; k < s->n; ++k) {

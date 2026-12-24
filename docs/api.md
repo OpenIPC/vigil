@@ -956,6 +956,43 @@ as msgid N`). A kind the camera refuses (or does not answer within 5 s)
 is logged once and asked again an hour later; one of a kind vigil does
 not know is logged once and dropped. Turning a kind off sends Stop.
 
+That is majestic's way. XM's own firmwares (measured on NT98566 IPCs,
+V5.00.R02) never answer a 2060 on a connection that streams, though they
+answer at once on one that does not, and push the pictures only to a
+connection that claims the session's pushes. So when the first 2060 gets
+no answer within 5 s among the video, vigild logs it once (`CAM1 <host>:
+no answer to OPIntelAnalysePushImg … among the video: asked on a
+connection of its own, the pictures on a claimed one (2062)`) and does
+as XM's clients do: it logs in on a second connection, where the
+subscriptions go, and on a third, without a login, claims that session's
+pushes:
+
+```
+-> 2062 (header's session: the second connection's)
+        {"Name": "OPIntelAnalysePushImg", "SessionID": "0x0000008C",
+         "OPIntelAnalysePushImg": {"Channel": 0, "Opr": "Claim"}}
+<- 2063 {"Name": "", "Ret": 100, "SessionID": "0x0000008c"}
+<- 2066 (empty), every 30 s
+<- 3016 the records
+```
+
+Their records keep whatever was in the camera's buffer from 0x0C to 0x20
+(the reserved words are not 0 there), carry no padding between the JPEG
+and the JSON, and count the JSON's `\n\0`; a record is then told by its
+JPEG starting at 0x20. Asked for both pictures, they sent the target
+alone (a face's 48x48 crop, its box as `OriginalCoordinates` in
+0..8191); a picture alone smaller than QVGA is taken as the target. The
+two connections live beside the video (the claim's answer is waited for
+without holding it up), the logged-in one kept alive at half the login's
+`AliveInterval`: at the interval itself the cameras closed it within
+minutes. Even so, both cameras closed it now and then, at the same
+moment, minutes apart (the cause is not known): vigild opens them again 5 s
+later when they had lasted a minute (else a minute later) and asks for
+the kinds again there; the video does not notice. A camera
+where they never opened (no AI push at all) is tried again an hour
+later. The camera's alarms (1500) stay on the media
+connection, where XM's firmwares do send them.
+
 The wire, from OpenIPC/majestic#375 (`src/core/ai_push.h`):
 
 ```
@@ -985,7 +1022,7 @@ carries is not in the spec: a field that says so (`ImgType`, `PicType`,
 detection (the same `VehicleID`/`ObjectID`, else the same time and plate,
 either order, the first held 2 s for the other) are told apart by size,
 and a picture alone is the frame when it is much larger than the
-target's box. The same plate pushed again within 30 s (a car tracked
+target's box (with no box in pixels, the target when smaller than QVGA). The same plate pushed again within 30 s (a car tracked
 frame after frame), the same object within 30 s, or a detection without
 an id within 5 s keeps no new pictures.
 
