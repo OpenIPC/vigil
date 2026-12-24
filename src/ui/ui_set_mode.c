@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "icons.h"
+#include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -104,46 +105,46 @@ static void explain(mode_page_t *m)
     ui_mode_plan_t p;
     char err[200] = "", t[700];
     if (MO()->plan(r->id, &p, err, sizeof err) < 0) {
-        lv_label_set_text_fmt(m->what, LV_SYMBOL_WARNING "  %s cannot run here: %s", r->name, err);
+        lv_label_set_text_fmt(m->what, _(LV_SYMBOL_WARNING "  %s cannot run here: %s"), r->name, ui_tm(err));
         lv_obj_set_style_text_color(m->what, UI_C(BAD), 0);
         show(lv_obj_get_parent(m->apply), 0);
         return;
     }
     lv_obj_set_style_text_color(m->what, UI_C(WARN), 0);
     if (m->cat->nvr && m->cat->restart) {
-        static const char *const dn[] = { "live view", "menus only", "no local display" };
+        static const char *const dn[] = { N_("live view"), N_("menus only"), N_("no local display") };
         const char *rn = m->cat->res_sel;
         for (int i = 0; i < m->cat->n_res; ++i)
             if (!strcmp(m->cat->res[i], m->cat->res_sel)) rn = m->cat->res_name[i];
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  %s at %s, %s: the recorder reboots, no recording for about a minute.",
-                 r->name, rn, dn[disp_index(m->cat->disp_sel)]);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  %s at %s, %s: the recorder reboots, no recording for about a minute."),
+                 r->name, rn, _(dn[disp_index(m->cat->disp_sel)]));
     }
     else if (m->cat->restart && p.os_mb)
         snprintf(t, sizeof t,
-                 LV_SYMBOL_WARNING "  Applying %s restarts the recorder: the mode is saved, Linux gets %u MB and "
+                 _(LV_SYMBOL_WARNING "  Applying %s restarts the recorder: the mode is saved, Linux gets %u MB and "
                                    "the video %u MB of the memory, and the recorder reboots. Nothing is recorded "
-                                   "until it is back, about a minute.",
+                                   "until it is back, about a minute."),
                  r->name, p.os_mb, p.mmz_mb);
     else if (m->cat->restart)
         snprintf(t, sizeof t,
-                 LV_SYMBOL_WARNING "  Applying %s restarts the recorder: the mode is saved and the recorder reboots. "
-                                   "Nothing is recorded until it is back, about a minute.",
+                 _(LV_SYMBOL_WARNING "  Applying %s restarts the recorder: the mode is saved and the recorder reboots. "
+                                   "Nothing is recorded until it is back, about a minute."),
                  r->name);
     else
         snprintf(t, sizeof t,
-                 LV_SYMBOL_WARNING "  Applying %s saves it; vigild does not reboot this system, so restart vigild "
-                                   "for the new channels.",
+                 _(LV_SYMBOL_WARNING "  Applying %s saves it; vigild does not reboot this system, so restart vigild "
+                                   "for the new channels."),
                  r->name);
     lv_label_set_text(m->what, t);
     if (p.moved) {
-        snprintf(t, sizeof t, "Analog inputs come first: %s.", p.moves);
+        snprintf(t, sizeof t, _("Analog inputs come first: %s."), p.moves);
         lv_label_set_text(m->moves, t);
         show(m->moves, 1);
     }
     if (p.n_dropped) {
-        size_t k = (size_t)snprintf(t, sizeof t, LV_SYMBOL_CLOSE "  No room for %s IP camera%s, taken off the "
-                                                 "channels (their recordings stay on the disk): ",
-                                    p.n_dropped == 1 ? "this" : "these", p.n_dropped == 1 ? "" : "s");
+        size_t k = (size_t)snprintf(t, sizeof t, ui_tn(p.n_dropped, LV_SYMBOL_CLOSE "  No room for this IP camera, taken off the "
+                                                 "channels (their recordings stay on the disk): ", LV_SYMBOL_CLOSE "  No room for these IP cameras, taken off the "
+                                                 "channels (their recordings stay on the disk): "));
         for (int i = 0; i < p.n_dropped && k < sizeof t; ++i)
             k += (size_t)snprintf(t + k, sizeof t - k, "%s%s", i ? ", " : "", p.dropped[i]);
         lv_label_set_text(m->dropped, t);
@@ -160,8 +161,8 @@ static void nomatch_note(lv_obj_t *sec, const ui_mode_cat_t *cat)
     for (int i = 0; i < cat->n_rows; ++i)
         if (cat->rows[i].current || cat->rows[i].in_force_count) return;
     if (!cat->n_rows) return;
-    char t[120];
-    snprintf(t, sizeof t, "The mode running now, %s, is none of these rows.", cat->current_name);
+    char t[160];
+    snprintf(t, sizeof t, _("The mode running now, %s, is none of these rows."), cat->current_name);
     ui_set_note(sec, t, UI_C(WARN));
 }
 
@@ -195,10 +196,10 @@ static void poll_cb(lv_timer_t *t)
     if (rc < 0) {
         lv_obj_remove_state(m->apply, LV_STATE_DISABLED);
         show(m->status, 0);
-        ui_toast(UI_TOAST_BAD, "Not applied: %s", msg);
+        ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
         return;
     }
-    lv_label_set_text(m->status, msg[0] ? msg : LV_SYMBOL_REFRESH "  Saved: the recorder reboots...");
+    lv_label_set_text(m->status, msg[0] ? ui_tm(msg) : _(LV_SYMBOL_REFRESH "  Saved: the recorder reboots..."));
 }
 
 static void apply_yes(void *user)
@@ -211,11 +212,11 @@ static void apply_yes(void *user)
                                    sizeof msg)
                  : MO()->apply(m->cat->rows[m->sel].id, msg, sizeof msg);
     if (rc < 0) {
-        ui_toast(UI_TOAST_BAD, "Not applied: %s", msg);
+        ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
         return;
     }
     lv_obj_add_state(m->apply, LV_STATE_DISABLED);
-    lv_label_set_text(m->status, LV_SYMBOL_REFRESH "  Applying...");
+    lv_label_set_text(m->status, _(LV_SYMBOL_REFRESH "  Applying..."));
     lv_obj_set_style_text_color(m->status, UI_C(TEXT2), 0);
     show(m->status, 1);
     m->poll = lv_timer_create(poll_cb, 100, m);
@@ -227,10 +228,10 @@ static void apply_cb(lv_event_t *e)
     if (m->sel < 0) return;
     const ui_mode_row_t *r = &m->cat->rows[m->sel];
     char q[300];
-    snprintf(q, sizeof q, "Apply %s? %s", r->name,
-             m->cat->restart ? "The recorder reboots; recording stops until it is back." :
-                               "The channels change at once.");
-    ui_confirm_danger(q, m->cat->restart ? "Apply and reboot" : "Apply", apply_yes, m);
+    snprintf(q, sizeof q, _("Apply %s? %s"), r->name,
+             m->cat->restart ? _("The recorder reboots; recording stops until it is back.") :
+                               _("The channels change at once."));
+    ui_confirm_danger(q, m->cat->restart ? _("Apply and reboot") : _("Apply"), apply_yes, m);
 }
 
 
@@ -245,9 +246,9 @@ static int disp_index(const char *k) { return !strcmp(k, "menus") ? 1 : !strcmp(
 static const char *disp_help(int i)
 {
     switch (i) {
-    case 1: return "Menus only here; cameras on the web and the app.";
-    case 2: return "Nothing here, no zero channel; use the web and the app.";
-    default: return "Cameras and menus on this screen.";
+    case 1: return _("Menus only here; cameras on the web and the app.");
+    case 2: return _("Nothing here, no zero channel; use the web and the app.");
+    default: return _("Cameras and menus on this screen.");
     }
 }
 
@@ -283,15 +284,15 @@ static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
 {
     char t[200];
     if (r->dec_note[0]) {
-        snprintf(t, sizeof t, "Only shown tiles decode: %s.", r->dec_note);
+        snprintf(t, sizeof t, _("Only shown tiles decode: %s."), r->dec_note);
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->rate_note[0]) {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Near the limit: %s.", r->rate_note);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Near the limit: %s."), r->rate_note);
         ui_set_note(m->kinds, t, UI_C(WARN));
     }
     if (r->play_note[0]) {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Playback: %s.", r->play_note);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Playback: %s."), r->play_note);
         ui_set_note(m->kinds, t, UI_C(WARN));
     }
 }
@@ -310,12 +311,12 @@ static void nvr_kinds(mode_page_t *m)
         return;
     }
     if (!m->cat->analytics) {
-        snprintf(t, sizeof t, "%s: decoders %u MB, %u MB free.", r->name, r->dec_mb, r->left_mb);
+        snprintf(t, sizeof t, _("%s: decoders %u MB, %u MB free."), r->name, r->dec_mb, r->left_mb);
         ui_set_note(m->kinds, t, UI_C(TEXT));
         dec_note(m, r);
         return;
     }
-    snprintf(t, sizeof t, "%s: decoders %u MB, analytics %u MB.", r->name, r->dec_mb, r->left_mb);
+    snprintf(t, sizeof t, _("%s: decoders %u MB, analytics %u MB."), r->name, r->dec_mb, r->left_mb);
     ui_set_note(m->kinds, t, UI_C(TEXT));
     dec_note(m, r);
     for (int k = 0; k < UI_NVR_KINDS; ++k) {
@@ -324,8 +325,7 @@ static void nvr_kinds(mode_page_t *m)
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->analysed) {
-        snprintf(t, sizeof t, "Detection on up to %d camera%s, each every %.1f s.", r->analysed,
-                 r->analysed == 1 ? "" : "s", r->look_ms / 1000.0);
+        snprintf(t, sizeof t, ui_tn(r->analysed, "Detection on up to %d camera, each every %.1f s.", "Detection on up to %d cameras, each every %.1f s."), r->analysed, r->look_ms / 1000.0);
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
 }
@@ -341,12 +341,12 @@ static void nvr_build(mode_page_t *m)
     /* What is in force is what the dropdowns and the row chosen show; a
      * trade saved but not laid out yet says it waits. */
     if (cat->pending)
-        ui_set_note(pane, cat->restart ? LV_SYMBOL_REFRESH "  Saved: takes effect after the reboot."
-                                       : LV_SYMBOL_REFRESH "  Saved: takes effect after vigild restarts.",
+        ui_set_note(pane, cat->restart ? _(LV_SYMBOL_REFRESH "  Saved: takes effect after the reboot.")
+                                       : _(LV_SYMBOL_REFRESH "  Saved: takes effect after vigild restarts."),
                     UI_C(WARN));
 
-    lv_obj_t *sec = ui_set_section(pane, "Decoding");
-    lv_obj_t *box = ui_set_row(sec, "Max Resolution", "Larger cameras show their sub-stream.");
+    lv_obj_t *sec = ui_set_section(pane, _("Decoding"));
+    lv_obj_t *box = ui_set_row(sec, _("Max Resolution"), _("Larger cameras show their sub-stream."));
     char opts[UI_NVR_RES * 10] = "";
     int ri = 0;
     for (int i = 0; i < cat->n_res; ++i) {
@@ -356,14 +356,14 @@ static void nvr_build(mode_page_t *m)
     m->res_dd = ui_set_dropdown(m->s, box, opts, ri, 160);
     lv_obj_add_event_cb(m->res_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
     int di = disp_index(cat->disp_sel);
-    box = ui_set_row(sec, "Local display", disp_help(di));
-    m->disp_dd = ui_set_dropdown(m->s, box, "Live view\nMenus only\nNone", di, 160);
+    box = ui_set_row(sec, _("Local display"), disp_help(di));
+    m->disp_dd = ui_set_dropdown(m->s, box, _("Live view\nMenus only\nNone"), di, 160);
     lv_obj_add_event_cb(m->disp_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
     /* Playback: the main streams at once, a number; beside it the
      * sub-streams the row chosen leaves room for, read only */
     m->play_dd = m->subs = NULL;
     if (cat->n_play && di == 0) {
-        box = ui_set_row(sec, "Playback", "Main streams at once; sub-streams: cameras that record one.");
+        box = ui_set_row(sec, _("Playback"), _("Main streams at once; sub-streams: cameras that record one."));
         char popts[UI_NVR_PLAYS * 4] = "";
         int pi = 0;
         for (int i = 0; i < cat->n_play; ++i) {
@@ -372,7 +372,7 @@ static void nvr_build(mode_page_t *m)
         }
         m->play_dd = ui_set_dropdown(m->s, box, popts, pi, 90);
         lv_obj_add_event_cb(m->play_dd, choice_cb, LV_EVENT_VALUE_CHANGED, m);
-        lv_obj_t *l = ui_label(box, "Sub-stream playback", VG_FONT_MD_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(box, _("Sub-stream playback"), VG_FONT_MD_LV, UI_C(TEXT2));
         lv_obj_set_style_margin_left(l, VG_SPACE_LG, 0);
         m->subs = lv_textarea_create(box);
         lv_textarea_set_one_line(m->subs, 1);
@@ -382,13 +382,13 @@ static void nvr_build(mode_page_t *m)
         lv_obj_remove_flag(m->subs, LV_OBJ_FLAG_SCROLLABLE);
     }
 
-    sec = ui_set_section(pane, cat->analytics ? "Channels and analytics" : "Channels");
+    sec = ui_set_section(pane, cat->analytics ? _("Channels and analytics") : _("Channels"));
     char note[200];
-    snprintf(note, sizeof note, cat->analytics ? "What fits in %u MB of video memory at %s." :
-                                                 "No analytics engine. Video memory: %u MB at %s.",
+    snprintf(note, sizeof note, cat->analytics ? _("What fits in %u MB of video memory at %s.") :
+                                                 _("No analytics engine. Video memory: %u MB at %s."),
              cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
-    if (cat->no_decoder) snprintf(note + strlen(note), sizeof note - strlen(note), " No decoder yet.");
-    if (cat->estimated) snprintf(note + strlen(note), sizeof note - strlen(note), " Estimated, not measured.");
+    if (cat->no_decoder) snprintf(note + strlen(note), sizeof note - strlen(note), _(" No decoder yet."));
+    if (cat->estimated) snprintf(note + strlen(note), sizeof note - strlen(note), _(" Estimated, not measured."));
     ui_set_note(sec, note, UI_C(TEXT2));
     nomatch_note(sec, cat);
     lv_obj_t *table = lv_obj_create(sec);
@@ -399,10 +399,10 @@ static void nvr_build(mode_page_t *m)
     lv_obj_set_flex_flow(table, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_top(table, VG_SPACE_SM, 0);
     lv_obj_t *h = trow(table, 30);
-    cell(h, "Channels", NC_PICK, UI_C(TEXT2));
+    cell(h, _("Channels"), NC_PICK, UI_C(TEXT2));
     cell(h, "", NC_GAP, UI_C(TEXT2));
     for (int k = 0; k < UI_NVR_KINDS && cat->analytics; ++k) cell(h, cat->kinds[k], NC_KIND, UI_C(TEXT2));
-    cell(h, cat->analytics ? "For analytics" : "Video memory", NC_MEM, UI_C(TEXT2));
+    cell(h, cat->analytics ? _("For analytics") : _("Video memory"), NC_MEM, UI_C(TEXT2));
     for (int i = 0; i < cat->n_rows; ++i) {
         const ui_mode_row_t *r = &cat->rows[i];
         lv_obj_t *row = trow(table, 40);
@@ -419,12 +419,12 @@ static void nvr_build(mode_page_t *m)
         for (int k = 0; k < UI_NVR_KINDS && cat->analytics; ++k)
             cell(row, r->nvr_fits && r->kind_fits[k] ? LV_SYMBOL_OK : "-", NC_KIND,
                  r->nvr_fits && r->kind_fits[k] ? UI_C(OK) : UI_C(TEXT2));
-        char mem[24] = "";
+        char mem[32] = "";
         if (r->nvr_fits) snprintf(mem, sizeof mem, "%u MB", cat->analytics ? r->left_mb : r->dec_mb);
-        else snprintf(mem, sizeof mem, "does not fit");
+        else snprintf(mem, sizeof mem, _("does not fit"));
         cell(row, mem, NC_MEM, r->nvr_fits ? UI_C(TEXT) : UI_C(BAD));
     }
-    if (!cat->n_rows) ui_set_empty(table, "No mode fits this recorder.");
+    if (!cat->n_rows) ui_set_empty(table, _("No mode fits this recorder."));
     m->kinds = lv_obj_create(sec);
     ui_plain(m->kinds);
     lv_obj_set_size(m->kinds, LV_PCT(100), LV_SIZE_CONTENT);
@@ -439,7 +439,7 @@ static void nvr_build(mode_page_t *m)
     m->unverified = ui_set_note(pane, "", UI_C(TEXT2));
     box = ui_set_hbox(pane);
     lv_obj_set_style_pad_ver(box, VG_SPACE_SM, 0);
-    m->apply = ui_set_button(m->s, box, LV_SYMBOL_REFRESH, cat->restart ? "Apply and reboot" : "Apply");
+    m->apply = ui_set_button(m->s, box, LV_SYMBOL_REFRESH, cat->restart ? _("Apply and reboot") : _("Apply"));
     lv_obj_set_style_bg_color(m->apply, UI_C(BAD), 0);
     lv_obj_set_style_bg_color(m->apply, lv_color_lighten(UI_C(BAD), LV_OPA_20), LV_STATE_HOVERED);
     lv_obj_set_style_bg_opa(m->apply, LV_OPA_COVER, 0);
@@ -454,7 +454,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!MO() || !MO()->apply_poll) {
-        ui_set_note(pane, "This build has no channel modes.", UI_C(TEXT2));
+        ui_set_note(pane, _("This build has no channel modes."), UI_C(TEXT2));
         return NULL;
     }
     mode_page_t *m = calloc(1, sizeof *m);
@@ -462,7 +462,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
     if (!cat || (MO()->catalogue_nvr ? MO()->catalogue_nvr(NULL, NULL, 0, cat) : MO()->catalogue(cat)) < 0) {
         free(cat);
         free(m);
-        ui_set_note(pane, "The modes cannot be read.", UI_C(BAD));
+        ui_set_note(pane, _("The modes cannot be read."), UI_C(BAD));
         return NULL;
     }
     m->s = s;
@@ -474,12 +474,12 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
         return m;
     }
 
-    lv_obj_t *sec = ui_set_section(pane, cat->dvr ? "Channel modes" : "Channels");
+    lv_obj_t *sec = ui_set_section(pane, cat->dvr ? _("Channel modes") : _("Channels"));
     ui_set_note(sec,
-                cat->dvr ? "Each row is a mode: how many channels of each kind it runs. Analog inputs are always the "
+                cat->dvr ? _("Each row is a mode: how many channels of each kind it runs. Analog inputs are always the "
                            "first channels (CAM1 on), the IP cameras after them. Only the modes this recorder can "
-                           "run are listed."
-                         : "How many channels the recorder runs, as many as it can decode.",
+                           "run are listed.")
+                         : _("How many channels the recorder runs, as many as it can decode."),
                 UI_C(TEXT2));
     nomatch_note(sec, cat);
     lv_obj_t *table = lv_obj_create(sec);
@@ -493,7 +493,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_t *h = trow(table, 30);
         cell(h, "", MC_PICK, UI_C(TEXT2));
         for (int c = 0; c < cat->n_cols; ++c) cell(h, cat->cols[c], MC_CELL, UI_C(TEXT2));
-        cell(h, "Frame rate", MC_CELL, UI_C(TEXT2));
+        cell(h, _("Frame rate"), MC_CELL, UI_C(TEXT2));
         cell(h, "", MC_MARK, UI_C(TEXT2));
     }
     for (int i = 0; i < cat->n_rows; ++i) {
@@ -517,22 +517,22 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
             if (r->fps) snprintf(f, sizeof f, "%d fps", r->fps);
             cell(row, f, MC_CELL, r->fps && r->fps < 25 ? UI_C(WARN) : UI_C(TEXT));
         }
-        if (r->current) cell(row, "In force", MC_MARK, UI_C(OK));
-        else if (r->no_zero) cell(row, "Stream: no room", MC_MARK, UI_C(TEXT2));
-        else if (!r->verified) cell(row, "Not verified", MC_MARK, UI_C(TEXT2));
+        if (r->current) cell(row, _("In force"), MC_MARK, UI_C(OK));
+        else if (r->no_zero) cell(row, _("Stream: no room"), MC_MARK, UI_C(TEXT2));
+        else if (!r->verified) cell(row, _("Not verified"), MC_MARK, UI_C(TEXT2));
         else cell(row, "", MC_MARK, UI_C(TEXT2));
     }
-    if (!cat->n_rows) ui_set_empty(table, "No mode fits this recorder.");
+    if (!cat->n_rows) ui_set_empty(table, _("No mode fits this recorder."));
 
     if (cat->zero_note[0]) ui_set_note(pane, cat->zero_note, UI_C(WARN));
     m->what = ui_set_note(pane, "", UI_C(WARN));
     m->moves = ui_set_note(pane, "", UI_C(TEXT));
     m->dropped = ui_set_note(pane, "", UI_C(BAD));
-    m->unverified = ui_set_note(pane, "Not verified: this mode fits what the recorder's chips are rated for, but "
-                                      "has not been run on such a board yet.", UI_C(TEXT2));
+    m->unverified = ui_set_note(pane, _("Not verified: this mode fits what the recorder's chips are rated for, but "
+                                      "has not been run on such a board yet."), UI_C(TEXT2));
     lv_obj_t *box = ui_set_hbox(pane);
     lv_obj_set_style_pad_ver(box, VG_SPACE_SM, 0);
-    m->apply = ui_set_button(s, box, LV_SYMBOL_REFRESH, cat->restart ? "Apply and reboot" : "Apply");
+    m->apply = ui_set_button(s, box, LV_SYMBOL_REFRESH, cat->restart ? _("Apply and reboot") : _("Apply"));
     lv_obj_set_style_bg_color(m->apply, UI_C(BAD), 0);
     lv_obj_set_style_bg_color(m->apply, lv_color_lighten(UI_C(BAD), LV_OPA_20), LV_STATE_HOVERED);
     lv_obj_set_style_bg_opa(m->apply, LV_OPA_COVER, 0);

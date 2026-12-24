@@ -152,7 +152,7 @@ static void show(ui_set_t *s, int i)
     snprintf(title, sizeof title, "%s  " LV_SYMBOL_RIGHT "  %s", lv_obj_get_user_data(s->page->title)
                                                                      ? (const char *)lv_obj_get_user_data(s->page->title)
                                                                      : "",
-             item(s)->label);
+             _(item(s)->label));
     lv_label_set_text(s->page->title, title);
     s->no_actions = 0;
     s->st = item(s)->open ? item(s)->open(s, s->pane) : NULL;
@@ -300,7 +300,7 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
         lv_obj_set_style_bg_color(bt, UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(bt, LV_OPA_COVER, LV_STATE_CHECKED);
         if (items[i].icon) ui_icon(bt, items[i].icon, VG_COLOR_TEXT);
-        ui_label(bt, items[i].label, VG_FONT_MD_LV, UI_C(TEXT));
+        ui_label(bt, _(items[i].label), VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_add_event_cb(bt, nav_cb, LV_EVENT_CLICKED, s);
         s->nav_btn[i] = bt;
     }
@@ -561,12 +561,34 @@ lv_obj_t *ui_set_switch(ui_set_t *s, lv_obj_t *box, int on)
     return sw;
 }
 
+int32_t ui_names_width(int w, const char *const *names, size_t n)
+{
+    int32_t px = UI_PX(w);
+    for (size_t i = 0; i < n; ++i) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, _(names[i]), VG_FONT_SM_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        px = LV_MAX(px, sz.x + 2);
+    }
+    return px;
+}
+
+void ui_dropdown_fit(lv_obj_t *d)
+{
+    const char *o = lv_dropdown_get_options(d);
+    lv_point_t sz;
+    lv_text_get_size(&sz, o, lv_obj_get_style_text_font(d, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    int32_t mark = lv_font_get_glyph_width(lv_obj_get_style_text_font(d, LV_PART_MAIN), 0xF078, 0);
+    int32_t need = sz.x + mark + UI_PX(8) + lv_obj_get_style_pad_left(d, 0) + lv_obj_get_style_pad_right(d, 0);
+    if (need > lv_obj_get_style_width(d, 0)) lv_obj_set_width(d, need);
+}
+
 lv_obj_t *ui_set_dropdown(ui_set_t *s, lv_obj_t *box, const char *options, int sel, int w)
 {
     lv_obj_t *d = lv_dropdown_create(box);
     lv_dropdown_set_options(d, options);
     if (sel >= 0) lv_dropdown_set_selected(d, (uint32_t)sel);
     lv_obj_set_width(d, UI_PX(w > 0 ? w : 320));
+    ui_dropdown_fit(d);
     ui_focus_style(d);
     lv_group_add_obj(s->page->group, d);
     return d;
@@ -604,19 +626,19 @@ static void follow_tick(lv_timer_t *t)
     const ui_mgmt_t *m = ui_model()->mgmt;
     ui_mjob_t j;
     if (!m || !m->job || m->job(f->id, &j) < 0) {
-        if (f->done) f->done(f->user, 0, "the job is no longer known");
+        if (f->done) f->done(f->user, 0, _("the job is no longer known"));
         follow_end(f);
         return;
     }
     if (j.state <= UI_JOBST_RUNNING) {
         if (f->label)
-            lv_label_set_text(f->label, j.state == UI_JOBST_QUEUED ? LV_SYMBOL_REFRESH "  Waiting..."
-                                                                   : LV_SYMBOL_REFRESH "  Working...");
+            lv_label_set_text(f->label, j.state == UI_JOBST_QUEUED ? _(LV_SYMBOL_REFRESH "  Waiting...")
+                                                                   : _(LV_SYMBOL_REFRESH "  Working..."));
         return;
     }
     int ok = j.state == UI_JOBST_DONE;
     if (f->label) {
-        lv_label_set_text_fmt(f->label, "%s  %s", ok ? LV_SYMBOL_OK : LV_SYMBOL_WARNING, j.msg);
+        lv_label_set_text_fmt(f->label, "%s  %s", ok ? LV_SYMBOL_OK : LV_SYMBOL_WARNING, ui_tm(j.msg));
         lv_obj_set_style_text_color(f->label, ok ? UI_C(OK) : UI_C(BAD), 0);
     }
     void (*done)(void *, int, const char *) = f->done;
@@ -648,7 +670,7 @@ void ui_set_follow_job(ui_set_t *s, int id, lv_obj_t *label, void (*done)(void *
     f->timer = lv_timer_create(follow_tick, JOB_MS, f);
     if (label) {
         lv_obj_set_style_text_color(label, UI_C(TEXT2), 0);
-        lv_label_set_text(label, LV_SYMBOL_REFRESH "  Working...");
+        lv_label_set_text(label, _(LV_SYMBOL_REFRESH "  Working..."));
         lv_obj_add_event_cb(label, follow_label_deleted, LV_EVENT_DELETE, f);
     }
 }

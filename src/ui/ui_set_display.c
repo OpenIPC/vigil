@@ -54,7 +54,7 @@ static int save_fields(const char *key, const char *const *keys, const char *con
     if (sec < 0) return -1;
     const ui_section_t *u = &ui_model()->sections[sec];
     if (u->n_fields > SEC_FIELDS_MAX) {         /* the section outgrew this page: save nothing */
-        ui_toast(UI_TOAST_BAD, "Not saved: %s has more than %d settings", key, SEC_FIELDS_MAX);
+        ui_toast(UI_TOAST_BAD, _("Not saved: %s has more than %d settings"), key, SEC_FIELDS_MAX);
         return -1;
     }
     char buf[SEC_FIELDS_MAX][64];
@@ -70,7 +70,7 @@ static int save_fields(const char *key, const char *const *keys, const char *con
     memset(&errs, 0, sizeof errs);
     ui_save_rc_t rc = ui_model()->save(sec, 1, v, NULL, gen, &errs);
     if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) return 0;
-    ui_toast(UI_TOAST_BAD, "Not saved: %s", errs.n ? errs.e[0].msg : "the settings changed meanwhile");
+    ui_toast(UI_TOAST_BAD, _("Not saved: %s"), errs.n ? ui_tm(errs.e[0].msg) : _("the settings changed meanwhile"));
     return -1;
 }
 
@@ -156,14 +156,14 @@ static void keep_end(int keep)
     if (keep) {
         char key[24];
         snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
-        if (g_keep.autom) snprintf(key, sizeof key, "auto");
+        if (g_keep.autom) snprintf(key, sizeof key, _("auto"));
         const char *k = "output", *v = key;
         mode_text(&g_keep.now, t, sizeof t);
-        if (save_fields("display", &k, &v, 1) == 0) ui_toast(UI_TOAST_OK, "Resolution %s kept", t);
+        if (save_fields("display", &k, &v, 1) == 0) ui_toast(UI_TOAST_OK, _("Resolution %s kept"), t);
     } else {
         mode_text(&g_keep.old, t, sizeof t);
-        if (ui_model()->out_set(&g_keep.old) < 0) ui_toast(UI_TOAST_BAD, "Could not go back to %s", t);
-        else ui_toast(UI_TOAST_WARN, "Back to %s", t);
+        if (ui_model()->out_set(&g_keep.old) < 0) ui_toast(UI_TOAST_BAD, _("Could not go back to %s"), t);
+        else ui_toast(UI_TOAST_WARN, _("Back to %s"), t);
     }
     if (label) ui_popup_close();
     if (g_out) out_load(g_out);
@@ -177,7 +177,7 @@ static void keep_tick(lv_timer_t *t)
         keep_end(0);
         return;
     }
-    if (g_keep.label) lv_label_set_text_fmt(g_keep.label, "Going back to the old resolution in %d s.", left);
+    if (g_keep.label) lv_label_set_text_fmt(g_keep.label, _("Going back to the old resolution in %d s."), left);
 }
 
 static void keep_cb(lv_event_t *e) { keep_end((int)(intptr_t)lv_event_get_user_data(e)); }
@@ -198,9 +198,9 @@ static void keep_ask(void)
     lv_obj_set_style_pad_all(p, VG_SPACE_LG, 0);
     lv_obj_set_style_pad_row(p, VG_SPACE_MD, 0);
     lv_obj_set_style_border_color(p, UI_C(ACCENT), 0);
-    char t[48], q[80];
+    char t[48], q[96];
     mode_text(&g_keep.now, t, sizeof t);
-    snprintf(q, sizeof q, "Keep this resolution (%s)?", t);
+    snprintf(q, sizeof q, _("Keep this resolution (%s)?"), t);
     ui_label(p, q, VG_FONT_LG_LV, UI_C(TEXT));
     g_keep.label = ui_label(p, "", VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_t *row = ui_set_hbox(p);
@@ -282,8 +282,8 @@ static void fmt_cb(lv_event_t *e)
         return;
     }
     if (note) fmt_note(note, sel != now);
-    ui_toast(UI_TOAST_OK, sel == now ? "UI colours: %s" : "UI colours: %s, in force after a reboot",
-             sel ? "ARGB1555" : "ARGB8888");
+    ui_toast(UI_TOAST_OK, sel == now ? _("UI colours: %s") : _("UI colours: %s, in force after a reboot"),
+             sel ? _("ARGB1555") : _("ARGB8888"));
 }
 
 static void fmt_open(ui_set_t *s, lv_obj_t *sect)
@@ -293,24 +293,24 @@ static void fmt_open(ui_set_t *s, lv_obj_t *sect)
     if (bits <= 0) return;
     char v[16];
     stored("display", "ui_format", v, sizeof v);
-    lv_obj_t *box = ui_set_row(sect, "UI colours",
-                               "ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half "
+    lv_obj_t *box = ui_set_row(sect, _("UI colours"),
+                               _("ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half "
                                "the display's memory reads for the UI (about 200 MB/s at 1080p60) and 4 MB "
                                "of video memory, for a picture that tears or drops out under load; the UI is "
                                "opaque or a hole over the video, text edges are harder and colours dithered. "
-                               "In force after a reboot.");
+                               "In force after a reboot."));
     lv_obj_t *dd = ui_set_dropdown(s, box, FMT_OPTS, fmt_index(v), 320);
-    lv_obj_t *note = ui_set_note(box, "In force after a reboot.", UI_C(WARN));
+    lv_obj_t *note = ui_set_note(box, _("In force after a reboot."), UI_C(WARN));
     fmt_note(note, fmt_index(v) != (bits == 16));
     lv_obj_add_event_cb(dd, fmt_cb, LV_EVENT_VALUE_CHANGED, note);
 }
 
 static void size_open(ui_set_t *s, lv_obj_t *pane)
 {
-    lv_obj_t *sect = ui_set_section(pane, "Menus");
-    lv_obj_t *box = ui_set_row(sect, "UI size",
-                               "The menus, panels, buttons and text on this screen; smaller leaves more of it "
-                               "to the video. In force at once. The web interface keeps its own size.");
+    lv_obj_t *sect = ui_set_section(pane, _("Menus"));
+    lv_obj_t *box = ui_set_row(sect, _("UI size"),
+                               _("The menus, panels, buttons and text on this screen; smaller leaves more of it "
+                               "to the video. In force at once. The web interface keeps its own size."));
     char opts[UI_SCALES * 8] = "";
     int sel = 0;
     for (int i = 0; i < UI_SCALES; ++i) {
@@ -335,39 +335,39 @@ static void *out_open(ui_set_t *s, lv_obj_t *pane)
     int mon = 0;
     o->autos = o->n > 1 && m->out_auto;
     if (o->autos) mon = m->out_auto(&am);
-    lv_obj_t *sect = ui_set_section(pane, "Output");
+    lv_obj_t *sect = ui_set_section(pane, _("Output"));
     ui_mode_t cur = { 0, 0, 0 };
     if (m->out_mode) m->out_mode(&cur);
     char t[48];
     mode_text(&cur, t, sizeof t);
-    o->now = ui_set_info(sect, "In use", cur.w ? t : "-");
+    o->now = ui_set_info(sect, _("In use"), cur.w ? t : "-");
     if (o->n > 1) {
         char opts[(UI_MODES_MAX + 1) * 24] = "";
         if (o->autos) {
             mode_text(&am, t, sizeof t);
-            snprintf(opts, sizeof opts, "Auto (%s)", t);
+            snprintf(opts, sizeof opts, _("Auto (%s)"), t);
         }
         for (int i = 0; i < o->n; ++i) {
             mode_text(&o->modes[i], t, sizeof t);
             size_t l = strlen(opts);
             snprintf(opts + l, sizeof opts - l, "%s%s", l ? "\n" : "", t);
         }
-        lv_obj_t *box = ui_set_row(sect, "Resolution",
-                                   !o->autos ? "HDMI and VGA. After Save the new one has to be kept within 15 s, "
-                                               "or the old one comes back by itself."
-                                   : mon ? "HDMI and VGA. Auto: the monitor's own. After Save the new one has "
-                                           "to be kept within 15 s, or the old one comes back by itself."
-                                         : "HDMI and VGA. Auto: the monitor did not say its own, so the board's "
+        lv_obj_t *box = ui_set_row(sect, _("Resolution"),
+                                   !o->autos ? _("HDMI and VGA. After Save the new one has to be kept within 15 s, "
+                                               "or the old one comes back by itself.")
+                                   : mon ? _("HDMI and VGA. Auto: the monitor's own. After Save the new one has "
+                                           "to be kept within 15 s, or the old one comes back by itself.")
+                                         : _("HDMI and VGA. Auto: the monitor did not say its own, so the board's "
                                            "default. After Save the new one has to be kept within 15 s, or "
-                                           "the old one comes back by itself.");
+                                           "the old one comes back by itself."));
         o->dd = ui_set_dropdown(s, box, opts, 0, 320);
         ui_set_note(pane,
-                    "The menus keep their layout and are scaled to the output, stretched on a 4:3 or "
-                    "5:4 monitor; the video is shown at the output's own resolution.",
+                    _("The menus keep their layout and are scaled to the output, stretched on a 4:3 or "
+                    "5:4 monitor; the video is shown at the output's own resolution."),
                     UI_C(TEXT2));
     } else {
         ui_set_hide_actions(s);
-        ui_set_note(pane, o->n ? "This board's output has one resolution." : "This board has no display output.",
+        ui_set_note(pane, o->n ? _("This board's output has one resolution.") : _("This board has no display output."),
                     UI_C(TEXT2));
     }
     size_open(s, pane);
@@ -400,18 +400,18 @@ static int out_save(void *st)
     if (same_mode(&g_keep.now, &g_keep.old) && (g_keep.autom || pending)) {
         char key[24];
         snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
-        if (g_keep.autom) snprintf(key, sizeof key, "auto");
+        if (g_keep.autom) snprintf(key, sizeof key, _("auto"));
         const char *k = "output", *v = key;
         mode_text(&g_keep.now, t, sizeof t);
         if (save_fields("display", &k, &v, 1) == 0)
-            ui_toast(UI_TOAST_OK, g_keep.autom ? "Resolution: auto (%s)" : "Resolution %s", t);
+            ui_toast(UI_TOAST_OK, g_keep.autom ? _("Resolution: auto (%s)") : _("Resolution %s"), t);
         out_load(o);
         return 0;
     }
     mode_text(&g_keep.now, t, sizeof t);
     int rc = ui_model()->out_set(&g_keep.now);
     if (rc < 0) {
-        ui_toast(UI_TOAST_BAD, "The output did not take %s", t);
+        ui_toast(UI_TOAST_BAD, _("The output did not take %s"), t);
         out_load(o);
         return -1;
     }
@@ -420,10 +420,10 @@ static int out_save(void *st)
          * saved at once, and the output stays as it is until then */
         char key[24];
         snprintf(key, sizeof key, "%dx%d@%d", g_keep.now.w, g_keep.now.h, g_keep.now.hz);
-        if (g_keep.autom) snprintf(key, sizeof key, "auto");    /* Auto stays Auto */
+        if (g_keep.autom) snprintf(key, sizeof key, _("auto"));    /* Auto stays Auto */
         const char *k = "output", *v = key;
         if (save_fields("display", &k, &v, 1) == 0)
-            ui_toast(UI_TOAST_OK, "Resolution %s%s saved: in force after a reboot", g_keep.autom ? "auto, " : "", t);
+            ui_toast(UI_TOAST_OK, _("Resolution %s%s saved: in force after a reboot"), g_keep.autom ? _("auto, ") : "", t);
         out_load(o);
         return 0;
     }
@@ -449,7 +449,7 @@ static void out_close(void *st)
 
 #define MARGIN_MAX 10                   /* display.margin_*: % (OVERSCAN_MAX_PCT) */
 static const char *const k_margin_keys[4] = { "margin_top", "margin_bottom", "margin_left", "margin_right" };
-static const char *const k_margin_names[4] = { "Top", "Bottom", "Left", "Right" };
+static const char *const k_margin_names[4] = { N_("Top"), N_("Bottom"), N_("Left"), N_("Right") };
 static const char *const k_picture_keys[] = { "standard", "bright", "soft", "vivid" };
 static const char *const k_tv_keys[] = { "off", "pal", "ntsc" };
 #define N_TV 3
@@ -692,46 +692,46 @@ static void adj_open(ui_set_t *s, lv_obj_t *pane, lv_obj_t *out_sect)
     if (!a) return;
     lv_obj_t *first = NULL;
     if (caps & UI_OUT_PICTURE) {
-        lv_obj_t *sect = first = ui_set_section(pane, "Picture");
-        lv_obj_t *box = ui_set_row(sect, "Preset",
-                                   "HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, "
+        lv_obj_t *sect = first = ui_set_section(pane, _("Picture"));
+        lv_obj_t *box = ui_set_row(sect, _("Picture mode"),
+                                   _("HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, "
                                    "more contrast. Soft: less contrast, colour and sharpening. Vivid: "
-                                   "stronger colour and contrast.");
-        a->picture = ui_set_dropdown(s, box, "Standard\nBright\nSoft\nVivid", 0, 320);
+                                   "stronger colour and contrast."));
+        a->picture = ui_set_dropdown(s, box, _("Standard\nBright\nSoft\nVivid"), 0, 320);
         lv_obj_add_event_cb(a->picture, picture_cb, LV_EVENT_VALUE_CHANGED, NULL);
     }
     if (caps & UI_OUT_MARGINS) {
-        lv_obj_t *sect = ui_set_section(pane, "Margins (overscan)");
+        lv_obj_t *sect = ui_set_section(pane, _("Margins (overscan)"));
         if (!first) first = sect;
         for (int i = 0; i < 4; ++i) {
-            lv_obj_t *box = ui_set_row(sect, k_margin_names[i], NULL);
+            lv_obj_t *box = ui_set_row(sect, _(k_margin_names[i]), NULL);
             a->margin[i] = adj_slider(s, box, MARGIN_MAX, &a->margin_val[i], margin_cb);
         }
         lv_obj_t *box = ui_set_row(sect, "",
-                                   "For a TV that cuts off the edges of the picture: move each edge in until "
+                                   _("For a TV that cuts off the edges of the picture: move each edge in until "
                                    "it shows whole. The video, the menus and the pointer all shrink into what "
                                    "is left, black around it; % of the output, so it holds at every resolution. "
-                                   "Saved as you let go.");
-        lv_obj_t *reset = ui_set_button(s, box, LV_SYMBOL_REFRESH, "No margins");
+                                   "Saved as you let go."));
+        lv_obj_t *reset = ui_set_button(s, box, LV_SYMBOL_REFRESH, _("No margins"));
         lv_obj_add_event_cb(reset, margins_reset_cb, LV_EVENT_CLICKED, NULL);
     }
     if (caps & UI_OUT_TV) {
-        lv_obj_t *sect = ui_set_section(pane, "TV out (CVBS)");
+        lv_obj_t *sect = ui_set_section(pane, _("TV out (CVBS)"));
         if (!first) first = sect;
-        lv_obj_t *box = ui_set_row(sect, "Standard",
-                                   "The composite output: the same picture as HDMI and VGA, menus and all, "
-                                   "scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz.");
-        a->tv = ui_set_dropdown(s, box, "Off\nPAL\nNTSC", 0, 320);
+        lv_obj_t *box = ui_set_row(sect, _("Standard"),
+                                   _("The composite output: the same picture as HDMI and VGA, menus and all, "
+                                   "scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz."));
+        a->tv = ui_set_dropdown(s, box, _("Off\nPAL\nNTSC"), 0, 320);
         lv_obj_add_event_cb(a->tv, tv_cb, LV_EVENT_VALUE_CHANGED, NULL);
-        box = ui_set_row(sect, "Margin",
-                         "For a TV that cuts off the edges: the picture shrinks by this much from every "
-                         "edge, black around it. HDMI and VGA keep theirs. Saved as you let go.");
+        box = ui_set_row(sect, _("Margin"),
+                         _("For a TV that cuts off the edges: the picture shrinks by this much from every "
+                         "edge, black around it. HDMI and VGA keep theirs. Saved as you let go."));
         a->tv_margin = adj_slider(s, box, MARGIN_MAX, &a->tv_margin_val, tv_cb);
     }
     if (caps & UI_OUT_AUDIO) {
         /* In the Output section: HDMI and the line out play together. */
         if (!first) first = out_sect;
-        lv_obj_t *box = ui_set_row(out_sect, "Volume", NULL);
+        lv_obj_t *box = ui_set_row(out_sect, _("Volume"), NULL);
         a->volume = adj_slider(s, box, 100, &a->volume_val, volume_cb);
     }
     g_adj = a;
@@ -775,66 +775,66 @@ static void row_set(dpage_t *d, int i, int sel)
     else lv_obj_remove_state(d->dd[i], LV_STATE_CHECKED);
 }
 
-static const char *const k_pos_names[UI_N_POS] = { "Off", "Top left", "Top centre", "Top right", "Bottom left",
-                                                   "Bottom centre", "Bottom right" };
+static const char *const k_pos_names[UI_N_POS] = { N_("Off"), N_("Top left"), N_("Top centre"), N_("Top right"), N_("Bottom left"),
+                                                   N_("Bottom centre"), N_("Bottom right") };
 static const char *const k_corner_keys[] = { "off", "top-left", "top-right", "bottom-left", "bottom-right" };
-static const char *const k_corner_names[] = { "Off", "Top left", "Top right", "Bottom left", "Bottom right" };
-static const char *const k_size_names[UI_N_SIZES] = { "Small", "Medium", "Large", "Extra large" };
-static const char *const k_bg_names[UI_N_BGS] = { "Outline", "None", "Box" };
+static const char *const k_corner_names[] = { N_("Off"), N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right") };
+static const char *const k_size_names[UI_N_SIZES] = { N_("Small"), N_("Medium"), N_("Large"), N_("Extra large") };
+static const char *const k_bg_names[UI_N_BGS] = { N_("Outline"), N_("None"), N_("Box") };
 static const char *const k_datefmts[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY" };
 static const char *const k_timefmts[] = { "24h", "12h" };
-static const char *const k_timefmt_names[] = { "24-hour", "12-hour (AM/PM)" };
+static const char *const k_timefmt_names[] = { N_("24-hour"), N_("12-hour (AM/PM)") };
 
 #define BG_HELP "Outline: a thin dark edge around the text, readable on any picture. None: the text alone. " \
                 "Box: on a dark box."
 #define SIZE_HELP "In the UI's font, Montserrat (the only one built in)."
 
 static const drow_t k_clock_rows[] = {
-    { "display", "clock_position", "Position", "Off hides it. The navigation bar has its own.", ui_pos_keys,
+    { "display", "clock_position", N_("Position"), N_("Off hides it. The navigation bar has its own."), ui_pos_keys,
       k_pos_names, UI_N_POS },
-    { "display", "clock_size", "Size", SIZE_HELP, ui_size_keys, k_size_names, UI_N_SIZES },
-    { "display", "clock_background", "Background", BG_HELP, ui_bg_keys, k_bg_names, UI_N_BGS },
-    { "ui", "date_format", "Date", "Also in System, General: the UI's dates everywhere.", k_datefmts, k_datefmts, 3 },
-    { "ui", "time_format", "Time", NULL, k_timefmts, k_timefmt_names, 2 },
+    { "display", "clock_size", N_("Size"), N_(SIZE_HELP), ui_size_keys, k_size_names, UI_N_SIZES },
+    { "display", "clock_background", N_("Background"), N_(BG_HELP), ui_bg_keys, k_bg_names, UI_N_BGS },
+    { "ui", "date_format", N_("Date"), N_("Also in System, General: the UI's dates everywhere."), k_datefmts, k_datefmts, 3 },
+    { "ui", "time_format", N_("Time"), NULL, k_timefmts, k_timefmt_names, 2 },
 };
 static const drow_t k_name_rows[] = {
-    { "display", "name_position", "Position", "The corner of each tile; Off: no names.", k_corner_keys,
+    { "display", "name_position", N_("Position"), N_("The corner of each tile; Off: no names."), k_corner_keys,
       k_corner_names, 5 },
-    { "display", "name_size", "Size", SIZE_HELP " A size smaller in small tiles.", ui_size_keys, k_size_names,
+    { "display", "name_size", N_("Size"), N_(SIZE_HELP " A size smaller in small tiles."), ui_size_keys, k_size_names,
       UI_N_SIZES },
-    { "display", "name_background", "Background", BG_HELP, ui_bg_keys, k_bg_names, UI_N_BGS },
+    { "display", "name_background", N_("Background"), N_(BG_HELP), ui_bg_keys, k_bg_names, UI_N_BGS },
 };
 /* A corner, no Off: REC and the events each have a switch. */
 static const drow_t k_icon_rows[] = {
-    { "display", "rec_icon", "REC", "While the channel records.", k_bool, NULL, 2, 1 },
-    { "display", "alarm_icons", "Alarms",
-      "The events the camera reports (motion, people, vehicles, line crossing, video loss, tamper, alarm "
-      "input, ...), while they last.", k_bool, NULL, 2, 1 },
-    { "display", "icons_position", "Position",
-      "The corner of each tile with REC and the camera's events; in the names' corner they go just above "
-      "the name (below it at the top).",
+    { "display", "rec_icon", N_("REC"), N_("While the channel records."), k_bool, NULL, 2, 1 },
+    { "display", "alarm_icons", N_("Alarms"),
+      N_("The events the camera reports (motion, people, vehicles, line crossing, video loss, tamper, alarm "
+      "input, ...), while they last."), k_bool, NULL, 2, 1 },
+    { "display", "icons_position", N_("Position"),
+      N_("The corner of each tile with REC and the camera's events; in the names' corner they go just above "
+      "the name (below it at the top)."),
       k_corner_keys + 1, k_corner_names + 1, 4 },
-    { "display", "icons_background", "Background", BG_HELP, ui_bg_keys, k_bg_names, UI_N_BGS },
+    { "display", "icons_background", N_("Background"), N_(BG_HELP), ui_bg_keys, k_bg_names, UI_N_BGS },
 };
 
 static const char *const k_aspect_keys[] = { "fit", "stretch", "fill" };
-static const char *const k_aspect_names[] = { "Fit (keep its shape)", "Stretch to the tile", "Fill (crop to the tile)" };
+static const char *const k_aspect_names[] = { N_("Fit (keep its shape)"), N_("Stretch to the tile"), N_("Fill (crop to the tile)") };
 static const drow_t k_video_rows[] = {
-    { "display", "video_aspect", "Video aspect",
-      "Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its "
+    { "display", "video_aspect", N_("Video aspect"),
+      N_("Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its "
       "shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars "
       "where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture "
       "keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a "
-      "4:3 camera in a 16:9 tile).",
+      "4:3 camera in a 16:9 tile)."),
       k_aspect_keys, k_aspect_names, 3 },
 };
 
 static const drow_t k_tile_rows[] = {
-    { "display", "tile_dividers", "Lines between tiles",
-      "A thin line around each tile. Off: the pictures touch.", k_bool, NULL, 2, 1 },
-    { "display", "alert_frame", "Alarm frame",
-      "A red frame, blinking, inside the edge of a tile while its camera reports an event; none "
-      "otherwise.", k_bool, NULL, 2, 1 },
+    { "display", "tile_dividers", N_("Lines between tiles"),
+      N_("A thin line around each tile. Off: the pictures touch."), k_bool, NULL, 2, 1 },
+    { "display", "alert_frame", N_("Alarm frame"),
+      N_("A red frame, blinking, inside the edge of a tile while its camera reports an event; none "
+      "otherwise."), k_bool, NULL, 2, 1 },
 };
 
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
@@ -848,11 +848,11 @@ typedef struct {
 } dgroup_t;
 
 static const dgroup_t k_osd[] = {
-    { "Clock", k_clock_rows, N(k_clock_rows) },
-    { "Camera names", k_name_rows, N(k_name_rows) },
-    { "Status icons", k_icon_rows, N(k_icon_rows) },
-    { "Video", k_video_rows, N(k_video_rows) },
-    { "Tiles", k_tile_rows, N(k_tile_rows) },
+    { N_("Clock"), k_clock_rows, N(k_clock_rows) },
+    { N_("Camera names"), k_name_rows, N(k_name_rows) },
+    { N_("Status icons"), k_icon_rows, N(k_icon_rows) },
+    { N_("Video"), k_video_rows, N(k_video_rows) },
+    { N_("Tiles"), k_tile_rows, N(k_tile_rows) },
 };
 _Static_assert(N(k_clock_rows) + N(k_name_rows) + N(k_icon_rows) + N(k_video_rows) + N(k_tile_rows) <= DROWS_MAX,
                "the OSD page's rows fit dpage_t");
@@ -874,12 +874,12 @@ static void *osd_open(ui_set_t *s, lv_obj_t *pane)
     dpage_t *d = calloc(1, sizeof *d);
     if (!d) return NULL;
     for (int g = 0; g < N(k_osd); ++g) {
-        lv_obj_t *sect = ui_set_section(pane, k_osd[g].title);
+        lv_obj_t *sect = ui_set_section(pane, _(k_osd[g].title));
         for (int r = 0; r < k_osd[g].n && d->n < DROWS_MAX; ++r) {
             const drow_t *row = &k_osd[g].rows[r];
             int i = d->n++;
             d->rows[i] = row;
-            lv_obj_t *box = ui_set_row(sect, row->label, row->help);
+            lv_obj_t *box = ui_set_row(sect, _(row->label), _(row->help));
             if (row->sw) {
                 d->dd[i] = ui_set_switch(s, box, 0);
                 continue;
@@ -887,7 +887,7 @@ static void *osd_open(ui_set_t *s, lv_obj_t *pane)
             char opts[256] = "";
             for (int k = 0; k < row->n; ++k) {
                 size_t l = strlen(opts);
-                snprintf(opts + l, sizeof opts - l, "%s%s", k ? "\n" : "", row->names[k]);
+                snprintf(opts + l, sizeof opts - l, "%s%s", k ? "\n" : "", _(row->names[k]));
             }
             d->dd[i] = ui_set_dropdown(s, box, opts, 0, 320);
         }
@@ -946,13 +946,13 @@ static void dpage_cancel(void *st)
 static void dpage_close(void *st) { free(st); }
 
 static const ui_set_item_t g_items[] = {
-    { "Output", &ui_icon_nav_output, out_open, out_dirty, out_save, out_cancel, out_close },
-    { "OSD", &ui_icon_nav_osd, osd_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
+    { N_("Output"), &ui_icon_nav_output, out_open, out_dirty, out_save, out_cancel, out_close },
+    { N_("OSD"), &ui_icon_nav_osd, osd_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
 };
 
 void ui_display_open(void) { ui_display_open_at(UI_DISPLAY_OUTPUT); }
 
 void ui_display_open_at(int first)
 {
-    ui_settings_open("Display", g_items, N(g_items), first);
+    ui_settings_open(_("Display"), g_items, N(g_items), first);
 }

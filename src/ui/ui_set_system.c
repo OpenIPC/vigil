@@ -26,15 +26,15 @@ static const int k_offsets[] = { -720, -660, -600, -570, -540, -480, -420, -360,
                                  420,  480,  525,  540,  570,  600,  630,  660,  720,  765,  780,  840 };
 #define N_OFFSETS (int)(sizeof k_offsets / sizeof k_offsets[0])
 static const int k_dst_deltas[] = { 30, 60, 120 };
-static const char *const k_months[] = { "January", "February", "March", "April", "May", "June", "July",
-                                        "August", "September", "October", "November", "December" };
-static const char *const k_weeks[] = { "1st", "2nd", "3rd", "4th", "last" };
-static const char *const k_wdays[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
-                                       "Saturday" };
+static const char *const k_months[] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                        N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
+static const char *const k_weeks[] = { N_("1st"), N_("2nd"), N_("3rd"), N_("4th"), N_("last") };
+static const char *const k_wdays[] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"),
+                                       N_("Saturday") };
 static const char *const k_datefmts[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY" };
 static const char *const k_timefmts[] = { "24h", "12h" };
 static const char *const k_idle_values[] = { "0", "5", "10", "15", "30", "60" };
-static const char *const k_idle_names[] = { "Never", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour" };
+static const char *const k_idle_names[] = { N_("Never"), N_("5 minutes"), N_("10 minutes"), N_("15 minutes"), N_("30 minutes"), N_("1 hour") };
 
 static void off_text(int east, char *out, size_t cap)
 {
@@ -52,23 +52,23 @@ static int offset_index(int east)
 /* "the last Sunday of March 02:00" */
 static void rule_text(int month, int week, int wday, int min, char *out, size_t cap)
 {
-    snprintf(out, cap, "the %s %s of %s %02d:%02d", k_weeks[(week < 1 ? 1 : week > 5 ? 5 : week) - 1],
-             k_wdays[wday < 0 || wday > 6 ? 0 : wday], k_months[(month < 1 ? 1 : month > 12 ? 12 : month) - 1],
+    snprintf(out, cap, _("the %s %s of %s %02d:%02d"), _(k_weeks[(week < 1 ? 1 : week > 5 ? 5 : week) - 1]),
+             _(k_wdays[wday < 0 || wday > 6 ? 0 : wday]), _(k_months[(month < 1 ? 1 : month > 12 ? 12 : month) - 1]),
              min / 60, min % 60);
 }
 
 static void zone_text(const ui_tz_rule_t *r, char *out, size_t cap)
 {
-    char o[16], d[16], a[64], b[64];
+    char o[16], d[16], a[128], b[128];
     off_text(r->std_offset, o, sizeof o);
     if (!r->dst) {
-        snprintf(out, cap, "%s, no daylight saving time", o);
+        snprintf(out, cap, _("%s, no daylight saving time"), o);
         return;
     }
     off_text(r->dst_offset, d, sizeof d);
     rule_text(r->start_month, r->start_week, r->start_wday, r->start_min, a, sizeof a);
     rule_text(r->end_month, r->end_week, r->end_wday, r->end_min, b, sizeof b);
-    snprintf(out, cap, "%s; daylight saving time %s from %s to %s", o, d, a, b);
+    snprintf(out, cap, _("%s; daylight saving time %s from %s to %s"), o, d, a, b);
 }
 
 /* "\n"-joined `n` strings. */
@@ -77,7 +77,7 @@ static void opts(const char *const *v, int n, char *out, size_t cap)
     out[0] = 0;
     for (int i = 0; i < n; ++i) {
         size_t l = strlen(out);
-        snprintf(out + l, cap - l, "%s%s", i ? "\n" : "", v[i]);
+        snprintf(out + l, cap - l, "%s%s", i ? "\n" : "", _(v[i]));
     }
 }
 
@@ -152,14 +152,14 @@ static void zone_sync(gen_t *g)
     lv_obj_add_flag(g->zone_desc, LV_OBJ_FLAG_HIDDEN);
     char tz[96], err[160];
     if (custom_rule(g, &r) < 0) {
-        lv_label_set_text(g->preview, LV_SYMBOL_WARNING "  a time is HH:MM");
+        lv_label_set_text(g->preview, _(LV_SYMBOL_WARNING "  a time is HH:MM"));
         lv_obj_set_style_text_color(g->preview, UI_C(BAD), 0);
     } else if (MG()->tz_build(&r, tz, sizeof tz, err, sizeof err) < 0) {
-        lv_label_set_text_fmt(g->preview, LV_SYMBOL_WARNING "  %s", err);
+        lv_label_set_text_fmt(g->preview, LV_SYMBOL_WARNING "  %s", ui_tm(err));
         lv_obj_set_style_text_color(g->preview, UI_C(BAD), 0);
     } else {
         zone_text(&r, text, sizeof text);
-        lv_label_set_text_fmt(g->preview, "%s\nPOSIX: %s", text, tz);
+        lv_label_set_text_fmt(g->preview, _("%s\nPOSIX: %s"), text, tz);
         lv_obj_set_style_text_color(g->preview, UI_C(TEXT2), 0);
     }
 }
@@ -193,15 +193,15 @@ static void sync_line(gen_t *g)
     char when[48];
     ui_set_time_text(g->t.ntp_last_ok, when, sizeof when);
     if (g->t.ntp_last_try)
-        lv_label_set_text_fmt(g->sync_lbl, "Last synchronised: %s (%s)", when, g->t.ntp_result);
-    else lv_label_set_text(g->sync_lbl, "Last synchronised: never");
+        lv_label_set_text_fmt(g->sync_lbl, _("Last synchronised: %s (%s)"), when, g->t.ntp_result);
+    else lv_label_set_text(g->sync_lbl, _("Last synchronised: never"));
 }
 
 static void sync_done(void *user, int ok, const char *msg)
 {
     gen_t *g = user;
     (void)msg;
-    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, ok ? "Clock synchronised" : "NTP: %s", msg);
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, ok ? _("Clock synchronised") : "NTP: %s", ui_tm(msg));
     sync_line(g);
 }
 
@@ -210,7 +210,7 @@ static void sync_cb(lv_event_t *e)
     gen_t *g = lv_event_get_user_data(e);
     int id = MG()->ntp_sync ? MG()->ntp_sync() : -1;
     if (id <= 0) {
-        ui_toast(UI_TOAST_BAD, id == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : "Cannot sync now");
+        ui_toast(UI_TOAST_BAD, id == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : _("Cannot sync now"));
         return;
     }
     ui_set_follow_job(g->s, id, g->ntp_job, sync_done, g);
@@ -245,13 +245,13 @@ static void set_clock_cb(lv_event_t *e)
     gen_t *g = lv_event_get_user_data(e);
     time_t t;
     if (parse_clock(lv_textarea_get_text(g->date_ta), lv_textarea_get_text(g->clock_ta), &t) < 0) {
-        ui_toast(UI_TOAST_BAD, "The date is YYYY-MM-DD, the time HH:MM:SS");
+        ui_toast(UI_TOAST_BAD, _("The date is YYYY-MM-DD, the time HH:MM:SS"));
         return;
     }
     char err[160] = "";
     int rc = MG()->time_set(NULL, NULL, 1, (long long)t, err, sizeof err);
-    if (rc < 0) ui_toast(UI_TOAST_BAD, "Clock not set: %s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err);
-    else ui_toast(UI_TOAST_OK, "Clock set");
+    if (rc < 0) ui_toast(UI_TOAST_BAD, _("Clock not set: %s"), rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
+    else ui_toast(UI_TOAST_OK, _("Clock set"));
 }
 
 static lv_obj_t *dd_of(ui_set_t *s, lv_obj_t *box, const char *const *v, int n, int sel, int w)
@@ -351,7 +351,7 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     const ui_mgmt_t *m = MG();
     if (!m || !m->time_get || !m->hostname_get || !m->zones) {
         ui_set_hide_actions(s);
-        ui_set_note(pane, "Not available in this build.", UI_C(WARN));
+        ui_set_note(pane, _("Not available in this build."), UI_C(WARN));
         return NULL;
     }
     gen_t *g = calloc(1, sizeof *g);
@@ -360,28 +360,28 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     g->n_zones = m->zones();
     g->ui_sec = ui_set_section_index("ui");
     if (m->managed && !m->managed())
-        ui_set_note(pane, LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
-                          "the device name, the clock, the time zone and NTP are shown, not changed.", UI_C(WARN));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
+                          "the device name, the clock, the time zone and NTP are shown, not changed."), UI_C(WARN));
 
-    lv_obj_t *sec = ui_set_section(pane, "Device");
-    lv_obj_t *box = ui_set_row(sec, TR(S_DEVICE_NAME), "The host name: on the network, in the HTTP API's status.");
+    lv_obj_t *sec = ui_set_section(pane, _("Device"));
+    lv_obj_t *box = ui_set_row(sec, TR(S_DEVICE_NAME), _("The host name: on the network, in the HTTP API's status."));
     g->host_ta = ui_set_text(s, box, "", 63, 320);
     g->host_err = ui_set_note(lv_obj_get_parent(box), "", UI_C(BAD));
 
-    sec = ui_set_section(pane, "Language and formats");
+    sec = ui_set_section(pane, _("Language and formats"));
     char o[256] = "";
     for (int i = 0; ui_i18n_name(i); ++i) {
         size_t l = strlen(o);
         snprintf(o + l, sizeof o - l, "%s%s", i ? "\n" : "", ui_i18n_name(i));
     }
-    g->lang_dd = ui_set_dropdown(s, ui_set_row(sec, TR(S_LANGUAGE), "The languages the UI has been translated to."),
+    g->lang_dd = ui_set_dropdown(s, ui_set_row(sec, TR(S_LANGUAGE), _("The languages the UI has been translated to.")),
                                  o, 0, 240);
-    g->datefmt_dd = dd_of(s, ui_set_row(sec, "Date format", NULL), k_datefmts, 3, 0, 240);
-    g->timefmt_dd = ui_set_dropdown(s, ui_set_row(sec, "Time format", NULL), "24-hour\n12-hour", 0, 240);
+    g->datefmt_dd = dd_of(s, ui_set_row(sec, _("Date format"), NULL), k_datefmts, 3, 0, 240);
+    g->timefmt_dd = ui_set_dropdown(s, ui_set_row(sec, _("Time format"), NULL), _("24-hour\n12-hour"), 0, 240);
 
     sec = ui_set_section(pane, TR(S_DATE_TIME));
-    g->now = ui_set_info(sec, "Now", "");
-    box = ui_set_row(sec, "Set the clock", NULL);
+    g->now = ui_set_info(sec, _("Now"), "");
+    box = ui_set_row(sec, _("Set the clock"), NULL);
     time_t now = ui_model()->now ? ui_model()->now() : time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
@@ -390,10 +390,10 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     snprintf(t, sizeof t, "%02d:%02d:%02d", tm.tm_hour % 100, tm.tm_min % 100, tm.tm_sec % 100);
     g->date_ta = ui_set_text(s, box, d, 10, 150);
     g->clock_ta = ui_set_text(s, box, t, 8, 120);
-    lv_obj_t *set = ui_set_button(s, box, LV_SYMBOL_OK, "Set");
+    lv_obj_t *set = ui_set_button(s, box, LV_SYMBOL_OK, _("Set"));
     lv_obj_add_event_cb(set, set_clock_cb, LV_EVENT_CLICKED, g);
-    ui_set_note(lv_obj_get_parent(box), "Set at once, written to the RTC. With NTP on, the next synchronisation "
-                                        "corrects it.", UI_C(TEXT2));
+    ui_set_note(lv_obj_get_parent(box), _("Set at once, written to the RTC. With NTP on, the next synchronisation "
+                                        "corrects it."), UI_C(TEXT2));
 
     sec = ui_set_section(pane, TR(S_TIME_ZONE));
     char *zo = malloc(8192);
@@ -404,7 +404,7 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
             snprintf(zo + l, 8192 - l, "%s\n", m->zone_name(i));
         }
         size_t l = strlen(zo);
-        snprintf(zo + l, 8192 - l, "Custom (offset and DST)");
+        snprintf(zo + l, 8192 - l, _("Custom (offset and DST)"));
     }
     box = ui_set_row(sec, TR(S_TIME_ZONE), NULL);
     g->zone_dd = ui_set_dropdown(s, box, zo ? zo : "", 0, 360);
@@ -425,7 +425,7 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
         size_t l = strlen(offs);
         snprintf(offs + l, sizeof offs - l, "%s%s", i ? "\n" : "", x);
     }
-    g->off_dd = ui_set_dropdown(s, ui_set_row(g->custom, "UTC offset", NULL), offs, 14, 200);
+    g->off_dd = ui_set_dropdown(s, ui_set_row(g->custom, _("UTC offset"), NULL), offs, 14, 200);
     lv_obj_add_event_cb(g->off_dd, zone_cb, LV_EVENT_VALUE_CHANGED, g);
     g->dst_sw = ui_set_switch(s, ui_set_row(g->custom, TR(S_DST), NULL), 0);
     lv_obj_add_event_cb(g->dst_sw, zone_cb, LV_EVENT_VALUE_CHANGED, g);
@@ -435,17 +435,17 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_size(g->dst_box, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_layout(g->dst_box, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(g->dst_box, LV_FLEX_FLOW_COLUMN);
-    g->dstoff_dd = ui_set_dropdown(s, ui_set_row(g->dst_box, "Clocks go forward", NULL), "30 minutes\n1 hour\n2 hours",
+    g->dstoff_dd = ui_set_dropdown(s, ui_set_row(g->dst_box, _("Clocks go forward"), NULL), _("30 minutes\n1 hour\n2 hours"),
                                    1, 200);
     lv_obj_add_event_cb(g->dstoff_dd, zone_cb, LV_EVENT_VALUE_CHANGED, g);
-    static const char *const which[] = { "Starts", "Ends" };
+    static const char *const which[] = { N_("Starts"), N_("Ends") };
     for (int k = 0; k < 2; ++k) {
-        box = ui_set_row(g->dst_box, which[k], k ? "Local time, as the clock shows it then." : NULL);
+        box = ui_set_row(g->dst_box, _(which[k]), k ? _("Local time, as the clock shows it then.") : NULL);
         g->rule_dd[k][1] = dd_of(s, box, k_weeks, 5, 4, 100);
         g->rule_dd[k][2] = dd_of(s, box, k_wdays, 7, 0, 150);
-        ui_label(box, "of", VG_FONT_MD_LV, UI_C(TEXT2));
+        ui_label(box, _("of"), VG_FONT_MD_LV, UI_C(TEXT2));
         g->rule_dd[k][0] = dd_of(s, box, k_months, 12, 0, 150);
-        ui_label(box, "at", VG_FONT_MD_LV, UI_C(TEXT2));
+        ui_label(box, _("at"), VG_FONT_MD_LV, UI_C(TEXT2));
         g->rule_ta[k] = ui_set_text(s, box, "02:00", 5, 90);
         for (int j = 0; j < 3; ++j) lv_obj_add_event_cb(g->rule_dd[k][j], zone_cb, LV_EVENT_VALUE_CHANGED, g);
         lv_obj_add_event_cb(g->rule_ta[k], zone_cb, LV_EVENT_VALUE_CHANGED, g);
@@ -453,10 +453,10 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     g->preview = ui_set_note(g->custom, "", UI_C(TEXT2));
 
     sec = ui_set_section(pane, TR(S_NTP));
-    g->ntp_sw = ui_set_switch(s, ui_set_row(sec, "Synchronise with NTP",
-                                            "The firmware's ntpd keeps the clock from these servers."), 1);
-    g->srv_ta = ui_set_text(s, ui_set_row(sec, "Servers", "Up to four, separated by commas."), "", 255, 0);
-    g->iv_ta = ui_set_number(s, ui_set_row(sec, "Check every (min)", "How often vigild checks the clock itself."),
+    g->ntp_sw = ui_set_switch(s, ui_set_row(sec, _("Synchronise with NTP"),
+                                            _("The firmware's ntpd keeps the clock from these servers.")), 1);
+    g->srv_ta = ui_set_text(s, ui_set_row(sec, _("Servers"), _("Up to four, separated by commas.")), "", 255, 0);
+    g->iv_ta = ui_set_number(s, ui_set_row(sec, _("Check every (min)"), _("How often vigild checks the clock itself.")),
                              60, 10, 1440);
     box = ui_set_row(sec, TR(S_SYNC_NOW), NULL);
     lv_obj_t *sync = ui_set_button(s, box, LV_SYMBOL_REFRESH, TR(S_SYNC_NOW));
@@ -465,11 +465,11 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     g->sync_lbl = ui_set_note(lv_obj_get_parent(box), "", UI_C(TEXT2));
 
     sec = ui_set_section(pane, TR(S_LOG_IN));
-    g->login_sw = ui_set_switch(s, ui_set_row(sec, "Log in on screen",
-                                              "The menus and settings ask for a user and its password "
+    g->login_sw = ui_set_switch(s, ui_set_row(sec, _("Log in on screen"),
+                                              _("The menus and settings ask for a user and its password "
                                               "(Account); the live view stays. The system account always "
-                                              "logs in, so nobody is locked out."), 0);
-    g->idle_dd = dd_of(s, ui_set_row(sec, "Log out after", "Without a key or the mouse for this long."),
+                                              "logs in, so nobody is locked out.")), 0);
+    g->idle_dd = dd_of(s, ui_set_row(sec, _("Log out after"), _("Without a key or the mouse for this long.")),
                        k_idle_names, 6, 0, 240);
 
     load(g);
@@ -513,7 +513,14 @@ static int gen_dirty(void *st)
 
 static const char *why(int rc, const char *err)
 {
-    return rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err;
+    return rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : err;
+}
+
+/* This page again after the UI was made in the language chosen on it. */
+static void general_reopen(void)
+{
+    ui_sysset_open(0);
+    ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
 }
 
 static int gen_save(void *st)
@@ -533,7 +540,7 @@ static int gen_save(void *st)
             lv_label_set_text_fmt(g->host_err, LV_SYMBOL_CLOSE "  %s", why(rc, err));
             lv_obj_remove_flag(g->host_err, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_state(g->host_ta, LV_STATE_USER_1);
-            ui_toast(UI_TOAST_BAD, "Device name not saved: %s", why(rc, err));
+            ui_toast(UI_TOAST_BAD, _("Device name not saved: %s"), why(rc, err));
             failed = 1;
         }
     }
@@ -557,7 +564,7 @@ static int gen_save(void *st)
         memset(&errs, 0, sizeof errs);
         ui_save_rc_t rc = ui_model()->save(g->ui_sec, 1, v, NULL, gen, &errs);
         if (rc != UI_SAVE_OK && rc != UI_SAVE_UNSYNCED) {
-            ui_toast(UI_TOAST_BAD, "Language and formats not saved: %s", errs.n ? errs.e[0].msg : "error");
+            ui_toast(UI_TOAST_BAD, _("Language and formats not saved: %s"), errs.n ? ui_tm(errs.e[0].msg) : _("error"));
             failed = 1;
         }
     }
@@ -568,7 +575,7 @@ static int gen_save(void *st)
             ui_tz_rule_t r;
             char tz[96];
             if (custom_rule(g, &r) < 0) {
-                snprintf(err, sizeof err, "a time is HH:MM");
+                snprintf(err, sizeof err, _("a time is HH:MM"));
                 rc = UI_MGMT_EINVAL;
             } else if (MG()->tz_build(&r, tz, sizeof tz, err, sizeof err) < 0) {
                 rc = UI_MGMT_EINVAL;
@@ -579,7 +586,7 @@ static int gen_save(void *st)
             rc = MG()->time_set(MG()->zone_name(dd_sel(g->zone_dd)), NULL, 0, 0, err, sizeof err);
         }
         if (rc < 0) {
-            ui_toast(UI_TOAST_BAD, "Time zone not saved: %s", why(rc, err));
+            ui_toast(UI_TOAST_BAD, _("Time zone not saved: %s"), why(rc, err));
             failed = 1;
         }
     }
@@ -589,11 +596,16 @@ static int gen_save(void *st)
                                ui_set_number_get(g->iv_ta), err, sizeof err);
         if (rc < 0) {
             lv_obj_add_state(g->srv_ta, LV_STATE_USER_1);
-            ui_toast(UI_TOAST_BAD, "NTP not saved: %s", why(rc, err));
+            ui_toast(UI_TOAST_BAD, _("NTP not saved: %s"), why(rc, err));
             failed = 1;
         }
     }
     if (failed) return -1;
+    if (ui_i18n_other(ui_i18n_code(dd_sel(g->lang_dd)))) {      /* everything again, in the new language */
+        load(g);
+        ui_app_rescale(general_reopen);
+        return 0;
+    }
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
     load(g);
     return 0;
@@ -659,7 +671,7 @@ static void *zero_open(ui_set_t *s, lv_obj_t *pane)
     if (!z) return NULL;
     z->web = ui_set_form(s, pane, "web");
     ui_form_embed_hide(z->web, "listen");
-    lv_obj_t *h = ui_label(pane, "Video stream", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *h = ui_label(pane, _("Video stream"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_style_pad_top(h, VG_SPACE_LG, 0);
     if (ui_model()->zero_status) {
         z->state = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
@@ -711,8 +723,8 @@ void ui_sysset_open(int first)
 {
     const ui_set_item_t items[] = {
         { TR(S_GENERAL), &ui_icon_nav_general, gen_open, gen_dirty, gen_save, gen_cancel, gen_close },
-        { "HTTP API", &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
-        { "Zero channel", &ui_icon_nav_output, zero_open, zero_dirty, zero_save, zero_cancel, zero_close },
+        { _("HTTP API"), &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
+        { _("Zero channel"), &ui_icon_nav_output, zero_open, zero_dirty, zero_save, zero_cancel, zero_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_SYSTEM), g_items, 3, first);

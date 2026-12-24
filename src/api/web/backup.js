@@ -17,15 +17,15 @@
 'use strict';
 (function () {
   const { h, icon } = VG;
-  const EVENTS = [['', 'All recordings'], ['any', 'Events: any'], ['motion', 'Motion'], ['human', 'Human'], ['face', 'Face'], ['vehicle', 'Vehicle'],
-    ['line_crossing', 'Line crossing'], ['intrusion', 'Intrusion'], ['video_loss', 'Video loss'], ['tamper', 'Tamper'], ['alarm_input', 'Alarm input'], ['other', 'Other']];
-  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const EVENTS = [['', T('All recordings')], ['any', T('Events: any')], ['motion', T('Motion')], ['human', T('Human')], ['face', T('Face')], ['vehicle', T('Vehicle')],
+    ['line_crossing', T('Line crossing')], ['intrusion', T('Intrusion')], ['video_loss', T('Video loss')], ['tamper', T('Tamper')], ['alarm_input', T('Alarm input')], ['other', T('Other')]];
+  const MONTHS = [T('January'), T('February'), T('March'), T('April'), T('May'), T('June'), T('July'), T('August'), T('September'), T('October'), T('November'), T('December')];
   const pad = (n) => String(n).padStart(2, '0');
   const SPANS_MAX = 256;
   const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
   const hm = (t) => { const d = new Date(t * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const dt = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm(t) + ':' + pad(d.getSeconds()); };
-  const len = (s) => { s = Math.max(0, Math.round(s)); return (s >= 3600 ? Math.floor(s / 3600) + ' h ' : '') + pad(Math.floor(s / 60) % 60) + ' min ' + pad(s % 60) + ' s'; };
+  const len = (s) => { s = Math.max(0, Math.round(s)); return T('{0} min {1} s', (s >= 3600 ? Math.floor(s / 3600) + ' h ' : '') + pad(Math.floor(s / 60) % 60), pad(s % 60)); };
   const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
 
   // What a search chose stays while the page is open elsewhere, as the
@@ -44,33 +44,33 @@
     if (G.from == null) { G.from = G.to = midnight(today); }
     const left = h('div.bk-left'), right = h('div.bk-right');
     pane.appendChild(h('div.bk', left, right));
-    pane.appendChild(h('p.muted', 'Search finds the recordings: tick the spans, choose where they go, Back up. The backups run in vigild and go on when this page is left.'));
+    pane.appendChild(h('p.muted', T('Search finds the recordings: tick the spans, choose where they go, Back up. The backups run in vigild and go on when this page is left.')));
 
     // ---- left: what to look for ----
     const chips = h('div.chpick');
     const drawChips = () => {
       chips.textContent = '';
       const all = cams.length && cams.every((n) => G.cams.has(n));
-      chips.appendChild(h('button' + (all ? '.on' : ''), { type: 'button', on: { click: () => { G.cams = new Set(all ? [] : cams); drawChips(); loadDays(); } } }, 'All'));
+      chips.appendChild(h('button' + (all ? '.on' : ''), { type: 'button', on: { click: () => { G.cams = new Set(all ? [] : cams); drawChips(); loadDays(); } } }, T('All')));
       for (const n of cams) {
         chips.appendChild(h('button' + (G.cams.has(n) ? '.on' : ''), { type: 'button', on: { click: () => { if (G.cams.has(n)) G.cams.delete(n); else G.cams.add(n); drawChips(); loadDays(); } } }, String(n)));
       }
     };
-    const stream = h('select', h('option', { value: 'main' }, 'Main stream'), h('option', { value: 'sub' }, 'Sub-stream'));
+    const stream = h('select', h('option', { value: 'main' }, T('Main stream')), h('option', { value: 'sub' }, T('Sub-stream')));
     stream.value = G.stream;
     stream.onchange = () => { G.stream = stream.value; loadDays(); };
     const ev = h('select', EVENTS.map(([v, t]) => h('option', { value: v }, t)));
     ev.value = G.ev;
     ev.onchange = () => { G.ev = ev.value; };
     const calMon = h('b'), calDays = h('div.days');
-    const cal = h('div.cal', h('div.mon', h('button', { type: 'button', title: 'Previous month', on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() - 1, 1); loadDays(); } } }, '‹'),
-      calMon, h('button', { type: 'button', title: 'Next month', on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() + 1, 1); loadDays(); } } }, '›')), calDays);
+    const cal = h('div.cal', h('div.mon', h('button', { type: 'button', title: T('Previous month'), on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() - 1, 1); loadDays(); } } }, '‹'),
+      calMon, h('button', { type: 'button', title: T('Next month'), on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() + 1, 1); loadDays(); } } }, '›')), calDays);
     const fromL = h('span'), toL = h('span');
     const fromT = h('input', { value: G.fromHm, size: 5, maxlength: 5, placeholder: 'HH:MM' }), toT = h('input', { value: G.toHm, size: 5, maxlength: 5, placeholder: 'HH:MM' });
     const range = () => {
       const f = new Date(G.from * 1000), t = new Date(G.to * 1000);
-      fromL.textContent = f.toLocaleDateString();
-      toL.textContent = t.toLocaleDateString();
+      fromL.textContent = f.toLocaleDateString(T.loc);
+      toL.textContent = t.toLocaleDateString(T.loc);
     };
     let gen = 0;
     async function loadDays() {
@@ -83,13 +83,13 @@
       }
       if (my !== gen) return;
       calDays.textContent = '';
-      for (const w of ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']) calDays.appendChild(h('span.wd', w));
+      for (const w of [T('Mo'), T('Tu'), T('We'), T('Th'), T('Fr'), T('Sa'), T('Su')]) calDays.appendChild(h('span.wd', w));
       for (let i = (m.getDay() + 6) % 7; i > 0; --i) calDays.appendChild(h('span'));
       const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
       const tday = midnight(today);
       for (let d = 1; d <= n; ++d) {
         const t = new Date(m.getFullYear(), m.getMonth(), d).getTime() / 1000;
-        const b = h('button', { type: 'button', title: m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-' + pad(d) + (has.has(d) ? ': video' : ': no video') }, String(d));
+        const b = h('button', { type: 'button', title: m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-' + pad(d) + (has.has(d) ? T(': video') : T(': no video')) }, String(d));
         if (has.has(d)) b.classList.add('has');
         if (t >= G.from && t <= G.to) b.classList.add('sel');
         if (t === tday) b.classList.add('today');
@@ -103,40 +103,40 @@
       }
       range();
     }
-    const go = h('button.primary.wide', { type: 'button' }, icon('search'), ' Search');
-    left.append(h('div.muted', 'Cameras'), chips, h('div.acts', stream, ev), cal,
-      h('div.acts', h('span.muted.lab', 'From'), fromL, fromT), h('div.acts', h('span.muted.lab', 'To'), toL, toT), go);
+    const go = h('button.primary.wide', { type: 'button' }, icon('search'), T(' Search'));
+    left.append(h('div.muted', T('Cameras')), chips, h('div.acts', stream, ev), cal,
+      h('div.acts', h('span.muted.lab', T('From')), fromL, fromT), h('div.acts', h('span.muted.lab', T('To')), toL, toT), go);
 
     // ---- right: what was found, where it goes ----
-    const found = h('h4', 'Results'), selAll = h('button', { type: 'button' }, 'Choose all');
+    const found = h('h4', T('Results')), selAll = h('button', { type: 'button' }, T('Choose all'));
     const list = h('div.bk-list'), sum = h('p');
     const dest = h('select'), destNote = h('p.muted');
-    const layout = h('select', h('option', { value: 'frag' }, 'Fragmented MP4'));
+    const layout = h('select', h('option', { value: 'frag' }, T('Fragmented MP4')));
     layout.disabled = true;                 // classic MP4 waits for the store to make it (docs/api.md)
-    const gaps = h('select', [['keep', 'Gaps kept'], ['remove', 'Gaps removed'], ['split', 'A file per span']].map(([v, t]) => h('option', { value: v }, t)));
+    const gaps = h('select', [['keep', T('Gaps kept')], ['remove', T('Gaps removed')], ['split', T('A file per span')]].map(([v, t]) => h('option', { value: v }, t)));
     gaps.value = G.gaps;
     gaps.onchange = () => { G.gaps = gaps.value; };
-    const split = h('select', [[0, 'Size: auto'], [512, 'Up to 512 MB'], [1024, 'Up to 1 GB'], [2048, 'Up to 2 GB']].map(([v, t]) => h('option', { value: String(v) }, t)));
+    const split = h('select', [[0, T('Size: auto')], [512, T('Up to 512 MB')], [1024, T('Up to 1 GB')], [2048, T('Up to 2 GB')]].map(([v, t]) => h('option', { value: String(v) }, t)));
     split.value = String(G.split);
     split.onchange = () => { G.split = Number(split.value); };
     const eject = h('input.switch', { type: 'checkbox' });
     eject.checked = G.eject;
     eject.onchange = () => { G.eject = eject.checked; };
-    const back = h('button.primary', { type: 'button' }, icon('download'), ' Back up');
-    right.append(h('div.acts', found, selAll), list, sum, h('div.acts', h('span.muted.lab', 'To'), dest), destNote,
-      h('div.acts', h('span.muted.lab', 'Files'), layout, gaps, split), h('div.acts', h('span.muted.lab', ''), h('label', eject, ' Unmount when done (safe to remove)')),
-      h('p.muted', 'CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays on its own (VLC, a browser).'), back);
+    const back = h('button.primary', { type: 'button' }, icon('download'), T(' Back up'));
+    right.append(h('div.acts', found, selAll), list, sum, h('div.acts', h('span.muted.lab', T('Copy to')), dest), destNote,
+      h('div.acts', h('span.muted.lab', T('Files')), layout, gaps, split), h('div.acts', h('span.muted.lab', ''), h('label', eject, T(' Unmount when done (safe to remove)'))),
+      h('p.muted', T('CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays on its own (VLC, a browser).')), back);
     let dests = [];
     const chosenBytes = () => G.spans.reduce((a, s, i) => a + (G.ticked.has(i) ? s.bytes || 0 : 0), 0);
     function destSync() {
       const d = dests.find((x) => x.id === dest.value);
       const need = chosenBytes();
       destNote.className = 'muted';
-      if (!dests.length) destNote.textContent = 'No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).';
-      else if (d && !d.usable) { destNote.textContent = d.why || 'not usable'; destNote.className = 'st-warn'; }
+      if (!dests.length) destNote.textContent = T('No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).');
+      else if (d && !d.usable) { destNote.textContent = d.why || T('not usable'); destNote.className = 'st-warn'; }
       else if (d) {
-        destNote.textContent = mb(d.available) + ' free of ' + mb(d.total) + (d.fs ? ', ' + d.fs : '') + (d.split_4g ? '; files under 4 GB (vfat)' : '');
-        if (need > d.available) { destNote.textContent += ': the backup does not fit'; destNote.className = 'st-warn'; }
+        destNote.textContent = T('{0} free of {1}{2}{3}', mb(d.available), mb(d.total), d.fs ? ', ' + d.fs : '', d.split_4g ? T('; files under 4 GB (vfat)') : '');
+        if (need > d.available) { destNote.textContent += T(': the backup does not fit'); destNote.className = 'st-warn'; }
       }
       back.disabled = !G.ticked.size || !d || !d.usable;
     }
@@ -145,48 +145,48 @@
       const was = dest.value || G.dest;
       dests = r.ok ? r.data.destinations : [];
       dest.textContent = '';
-      if (!dests.length) dest.appendChild(h('option', { value: '' }, 'None'));
-      for (const d of dests) dest.appendChild(h('option', { value: d.id, disabled: !d.usable }, d.label + (d.removable ? ' (USB)' : '') + '  ' + mb(d.available) + ' free'));
+      if (!dests.length) dest.appendChild(h('option', { value: '' }, T('None')));
+      for (const d of dests) dest.appendChild(h('option', { value: d.id, disabled: !d.usable }, d.label + (d.removable ? ' (USB)' : '') + '  ' + mb(d.available) + T(' free')));
       if (dests.some((d) => d.id === was)) dest.value = was;
       destSync();
     }
     dest.onchange = () => { G.dest = dest.value; destSync(); };
     function drawResults() {
       list.textContent = '';
-      if (!G.searched) { list.appendChild(h('p.muted', 'Choose cameras and days, then Search.')); sum.textContent = ''; destSync(); return; }
-      if (!G.spans.length) { list.appendChild(h('p.muted', 'Nothing recorded then.')); sum.textContent = ''; destSync(); return; }
-      found.textContent = 'Results: ' + G.spans.length;
-      list.appendChild(h('table.t', h('thead', h('tr', ['', 'Camera', 'Start', 'End', 'Length', 'Size', ''].map((x) => h('th', x)))),
+      if (!G.searched) { list.appendChild(h('p.muted', T('Choose cameras and days, then Search.'))); sum.textContent = ''; destSync(); return; }
+      if (!G.spans.length) { list.appendChild(h('p.muted', T('Nothing recorded then.'))); sum.textContent = ''; destSync(); return; }
+      found.textContent = T('Results: {0}', G.spans.length);
+      list.appendChild(h('table.t', h('thead', h('tr', ['', T('Camera'), T('Start'), T('End'), T('Length'), T('Size'), ''].map((x) => h('th', x)))),
         h('tbody', G.spans.map((s, i) => {
           const cb = h('input', { type: 'checkbox' });
           cb.checked = G.ticked.has(i);
           cb.onchange = () => { if (cb.checked) G.ticked.add(i); else G.ticked.delete(i); total(); };
           return h('tr', h('td', cb), h('td', 'CAM' + s.camera), h('td', dt(s.from)), h('td', hm(s.to)), h('td', len(s.to - s.from)), h('td', mb(s.bytes || 0)),
-            h('td.muted', s.kind === 'event' ? (s.events || []).map((e) => (EVENTS.find((x) => x[0] === e) || [e, e])[1]).join(', ') || 'Event' : 'Continuous'));
+            h('td.muted', s.kind === 'event' ? (s.events || []).map((e) => (EVENTS.find((x) => x[0] === e) || [e, e])[1]).join(', ') || T('Event') : T('Continuous')));
         }))));
       total();
     }
     function total() {
       const n = G.ticked.size;
-      sum.textContent = n + ' of ' + G.spans.length + ' chosen, ' + mb(chosenBytes());
-      selAll.textContent = n === G.spans.length && n ? 'Choose none' : 'Choose all';
+      sum.textContent = T('{0} of {1} chosen, {2}', n, G.spans.length, mb(chosenBytes()));
+      selAll.textContent = n === G.spans.length && n ? T('Choose none') : T('Choose all');
       destSync();
     }
     selAll.onclick = () => { if (G.ticked.size === G.spans.length) G.ticked.clear(); else G.ticked = new Set(G.spans.map((_, i) => i)); drawResults(); };
     const hhmm = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s.trim()); return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? Number(m[1]) * 3600 + Number(m[2]) * 60 : -1; };
     go.onclick = async () => {
       const a = hhmm(fromT.value), b = hhmm(toT.value);
-      if (a < 0 || b < 0) { VG.toast('A time is HH:MM, 00:00 to 23:59', 'bad'); return; }
-      if (!G.cams.size) { VG.toast('Choose a camera first', 'bad'); return; }
+      if (a < 0 || b < 0) { VG.toast(T('A time is HH:MM, 00:00 to 23:59'), 'bad'); return; }
+      if (!G.cams.size) { VG.toast(T('Choose a camera first'), 'bad'); return; }
       G.fromHm = fromT.value.trim();
       G.toHm = toT.value.trim();
       const from = G.from + a, to = G.to + b + 59;
-      if (to <= from) { VG.toast('The range ends before it starts', 'bad'); return; }
+      if (to <= from) { VG.toast(T('The range ends before it starts'), 'bad'); return; }
       list.textContent = '';
-      list.appendChild(h('p.muted', 'Looking up the recordings...'));
+      list.appendChild(h('p.muted', T('Looking up the recordings...')));
       const r = await VG.api('GET', '/backup/search?cameras=' + [...G.cams].join(',') + '&stream=' + G.stream + '&from=' + from + '&to=' + to + (G.ev ? '&events=' + G.ev : ''));
       G.searched = true;
-      if (!r.ok) { list.textContent = ''; list.appendChild(h('p.st-bad', r.status === 503 ? 'The recordings cannot be searched now.' : VG.why(r))); return; }
+      if (!r.ok) { list.textContent = ''; list.appendChild(h('p.st-bad', r.status === 503 ? T('The recordings cannot be searched now.') : VG.why(r))); return; }
       G.spans = r.data.spans || [];
       G.ticked = new Set(G.spans.map((_, i) => i));
       drawResults();
@@ -194,12 +194,12 @@
     back.onclick = async () => {
       const spans = G.spans.filter((_, i) => G.ticked.has(i)).map((s) => ({ camera: s.camera, from: s.from, to: s.to, stream: s.stream || G.stream }));
       // One backup takes at most SPANS_MAX ranges (the API's, bak_jobs.h).
-      if (spans.length > SPANS_MAX) { VG.toast(spans.length + ' spans chosen: one backup takes at most ' + SPANS_MAX + '. Untick some, or back up fewer days at a time.', 'bad'); return; }
+      if (spans.length > SPANS_MAX) { VG.toast(T('{0} spans chosen: one backup takes at most {1}. Untick some, or back up fewer days at a time.', spans.length, SPANS_MAX), 'bad'); return; }
       const body = { spans, stream: G.stream, layout: 'frag', gaps: G.gaps, split_mb: G.split, dest: dest.value, eject: G.eject };
       if (G.ev) { body.events = G.ev === 'any' ? true : [G.ev]; }
       const r = await VG.api('POST', '/backup/jobs', body);
-      if (!r.ok) { VG.toast('The backup cannot start: ' + VG.why(r), 'bad'); return; }
-      VG.toast('Backup ' + r.data.id + ' queued', 'ok');
+      if (!r.ok) { VG.toast(T('The backup cannot start: {0}', VG.why(r)), 'bad'); return; }
+      VG.toast(T('Backup {0} queued', r.data.id), 'ok');
       VG.go('#/settings/backup/jobs');
     };
     drawChips();
@@ -213,31 +213,31 @@
   async function jobsPage(pane) {
     const box = h('div');
     pane.appendChild(box);
-    pane.appendChild(h('p.muted', 'Search finds the recordings: tick the spans, choose where they go, Back up. The backups run in vigild and go on when this page is left.'));
+    pane.appendChild(h('p.muted', T('Search finds the recordings: tick the spans, choose where they go, Back up. The backups run in vigild and go on when this page is left.')));
     const files = {}, open = new Set();     // a list opened stays open through the redraws
     async function draw() {
       const r = await VG.api('GET', '/backup/jobs');
       if (!r.ok) { box.textContent = VG.why(r); return; }
       const jobs = r.data.jobs || [];
       box.textContent = '';
-      if (!jobs.length) { box.appendChild(h('p.muted', 'No backups yet.')); return; }
+      if (!jobs.length) { box.appendChild(h('p.muted', T('No backups yet.'))); return; }
       for (const j of jobs) {
         const run = j.state === 'running' || j.state === 'queued';
         const pct = Math.max(0, Math.min(100, j.progress || 0));
         const card = h('div.panel.bk-job' + (j.state === 'failed' ? '.bad' : j.state === 'done' ? '.ok' : ''));
-        card.appendChild(h('div.acts', h('b', 'Backup ' + j.id + ': ' + (j.label || j.dest || '')), h('span.muted', j.state + (j.held ? ' (waiting for the recording)' : '')),
+        card.appendChild(h('div.acts', h('b', T('Backup {0}: {1}', j.id, j.label || j.dest || '')), h('span.muted', j.state + (j.held ? T(' (waiting for the recording)') : '')),
           h('span.sp'),
-          run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); VG.toast('Backup ' + j.id + ' cancelled', 'ok'); draw(); } } }, 'Cancel') : null,
+          run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); VG.toast(T('Backup {0} cancelled', j.id), 'ok'); draw(); } } }, T('Cancel')) : null,
           !run && j.dest && !/^(nas:|\/)/.test(String(j.dest)) && !j.ejected ? h('button', { type: 'button', on: { click: async () => {
             const q = await VG.api('POST', '/backup/destinations/' + encodeURIComponent(j.dest) + '/eject');
-            VG.toast(q.ok ? 'Unmounted: safe to remove' : 'Cannot unmount it: ' + VG.why(q), q.ok ? 'ok' : 'bad');
+            VG.toast(q.ok ? T('Unmounted: safe to remove') : T('Cannot unmount it: {0}', VG.why(q)), q.ok ? 'ok' : 'bad');
             draw();
-          } } }, 'Unmount ' + (j.label || j.dest)) : null,
-          !run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); draw(); } } }, 'Remove') : null));
+          } } }, T('Unmount {0}', j.label || j.dest)) : null,
+          !run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); draw(); } } }, T('Remove')) : null));
         if (run || j.state === 'done') card.appendChild(h('progress', { max: 100, value: pct, style: { width: '100%' } }));
-        card.appendChild(h('div.muted', [j.files_done + ' of ' + j.files_total + ' files', mb(j.bytes_done || 0) + ' of ' + mb(j.bytes_total || 0),
-          run && j.speed ? (j.speed / 1e6).toFixed(1) + ' MB/s' : '', run && j.eta ? len(j.eta) + ' left' : '', j.ejected ? 'unmounted: safe to remove' : ''].filter(Boolean).join(' · ')));
-        if (run && j.current) card.appendChild(h('div.muted', 'Writing ' + j.current));
+        card.appendChild(h('div.muted', [T('{0} of {1} files', j.files_done, j.files_total), T('{0} of {1}', mb(j.bytes_done || 0), mb(j.bytes_total || 0)),
+          run && j.speed ? (j.speed / 1e6).toFixed(1) + ' MB/s' : '', run && j.eta ? T('{0} left', len(j.eta)) : '', j.ejected ? T('unmounted: safe to remove') : ''].filter(Boolean).join(' · ')));
+        if (run && j.current) card.appendChild(h('div.muted', T('Writing {0}', j.current)));
         if (j.message) card.appendChild(h('div' + (j.state === 'failed' ? '.st-bad' : '.muted'), j.message));
         if (!run && j.files_total) {
           const fl = h('div');
@@ -245,9 +245,9 @@
             if (!files[j.id]) { const q = await VG.api('GET', '/backup/jobs/' + j.id); files[j.id] = q.ok ? q.data.files || [] : []; }
             fl.textContent = '';
             fl.appendChild(h('table.t', h('tbody', files[j.id].slice(0, 10).map((f) => h('tr', h('td', f.name), h('td', mb(f.bytes || 0)), h('td.muted', f.state))))));
-            if (files[j.id].length > 10) fl.appendChild(h('p.muted', '... and ' + (files[j.id].length - 10) + ' more, in ' + (j.dir || 'vigil-backup')));
+            if (files[j.id].length > 10) fl.appendChild(h('p.muted', T('... and {0} more, in {1}', files[j.id].length - 10, j.dir || 'vigil-backup')));
           };
-          const det = h('details', { on: { toggle: (e) => { if (e.target.open) { open.add(j.id); show(); } else open.delete(j.id); } } }, h('summary', 'Files'), fl);
+          const det = h('details', { on: { toggle: (e) => { if (e.target.open) { open.add(j.id); show(); } else open.delete(j.id); } } }, h('summary', T('Files')), fl);
           if (open.has(j.id)) { det.open = true; show(); }
           card.appendChild(det);
         }
@@ -259,6 +259,6 @@
     return () => clearInterval(t);
   }
 
-  VG.subpage({ group: 'backup', id: 'search', title: 'Search', perm: 'backup', render: searchPage, order: 10, icon: 'search' });
-  VG.subpage({ group: 'backup', id: 'jobs', title: 'Jobs', perm: 'backup', render: jobsPage, order: 20, icon: 'backup' });
+  VG.subpage({ group: 'backup', id: 'search', title: T('Search'), perm: 'backup', render: searchPage, order: 10, icon: 'search' });
+  VG.subpage({ group: 'backup', id: 'jobs', title: T('Jobs'), perm: 'backup', render: jobsPage, order: 20, icon: 'backup' });
 }());

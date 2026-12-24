@@ -32,6 +32,7 @@
 #include "icons.h"
 #include "ui_app.h"
 #include "ui_calendar.h"
+#include "ui_i18n.h"
 #include "ui_layout.h"
 #include "ui_play.h"
 #include "ui_settings.h"
@@ -77,7 +78,7 @@ static const long long k_zoom_ms[Z_N] = { 86400000LL, 6 * 3600000LL, 3600000LL, 
 static const char *const k_zoom_name[Z_N] = { "24h", "6h", "1h", "10m" };
 
 /* The tracks' kinds: the filter's words and colours, in drawing order. */
-static const char *const k_kind_name[UI_PLAY_K_N] = { "Recording", "Alarm", "Motion", "Vehicle", "Human", "Animal" };
+static const char *const k_kind_name[UI_PLAY_K_N] = { N_("Recording"), N_("Alarm"), N_("Motion"), N_("Vehicle"), N_("Human"), N_("Animal") };
 static const uint32_t k_kind_rgb[UI_PLAY_K_N] = { VG_COLOR_REC,           VG_COLOR_TRACK_ALARM, VG_COLOR_TRACK_MOTION,
                                                   VG_COLOR_TRACK_VEHICLE, VG_COLOR_TRACK_HUMAN, VG_COLOR_TRACK_ANIMAL };
 
@@ -687,7 +688,7 @@ static void tl_draw_cb(lv_event_t *e)
         if (i == ROW_ALL) {
             const lv_font_t *nf = num_font();
             text_in(layer, nf, a.x1 + UI_PX(2), y + (TL_ROW - lv_font_get_line_height(nf)) / 2, TL_NAMES - UI_PX(2),
-                    "All", UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
+                    _("All"), UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
             if (!g->have_day) continue;
             if (f & 1u << UI_PLAY_K_REC)
                 for (int j = 0; j < g->n_all; ++j)
@@ -722,7 +723,7 @@ static void tl_draw_cb(lv_event_t *e)
         if (k >= 0)
             ui_play_track_draw(layer, x0, x1, y, y + TL_ROW - 1, g->view0, g->view_len, g->day, k, g->want[i], f);
     }
-    if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, "Choose the cameras to play at the top", UI_C(TEXT2),
+    if (!g->n) text(layer, x0, ry0 + 2, x1 - x0, _("Choose the cameras to play at the top"), UI_C(TEXT2),
                     LV_TEXT_ALIGN_CENTER);
 
     /* the scissors' start and end */
@@ -847,7 +848,7 @@ static void transport_sync(pg_t *g)
     /* Keyframes, said: the picture jumps (backwards, 128x, or a decoder
      * that could not keep up with every picture). */
     int keys = g->started && !g->st.paused ? g->st.keyframes : g->speed < 0 || g->speed > 64 * UI_PLAY_Q;
-    lv_label_set_text_fmt(g->speed_lbl, "%s%s", sp, keys ? " keyframes" : "");
+    lv_label_set_text_fmt(g->speed_lbl, "%s%s", sp, keys ? _(" keyframes") : "");
     lv_obj_set_style_text_font(g->speed_lbl, keys ? VG_FONT_SM_LV : VG_FONT_MD_LV, 0);
     lv_obj_set_style_text_color(g->speed_lbl, (g->st.fell_back || g->st.rate_keys) && keys ? UI_C(WARN) : UI_C(TEXT),
                                 0);
@@ -953,7 +954,7 @@ static void do_fragment(pg_t *g, int dir)
     }
 #undef CONSIDER
     if (!best) {
-        ui_toast(UI_TOAST_WARN, "%s", dir > 0 ? "Nothing more this day" : "Nothing before this day");
+        ui_toast(UI_TOAST_WARN, "%s", dir > 0 ? _("Nothing more this day") : _("Nothing before this day"));
         return;
     }
     seek_to(g, best);
@@ -963,11 +964,11 @@ static void do_fragment(pg_t *g, int dir)
 static void do_snapshot(pg_t *g)
 {
     if (!g->started || !g->src->snapshot) {
-        ui_toast(UI_TOAST_WARN, "Snapshot: nothing playing");
+        ui_toast(UI_TOAST_WARN, _("Snapshot: nothing playing"));
         return;
     }
     g->snap_id = g->src->snapshot(g->cur);
-    if (g->snap_id < 0) ui_toast(UI_TOAST_WARN, "Snapshot: busy, try again");
+    if (g->snap_id < 0) ui_toast(UI_TOAST_WARN, _("Snapshot: busy, try again"));
 }
 
 static void scis_show(pg_t *g, int on)
@@ -1008,11 +1009,11 @@ static void backup_now(void *arg)
 static void do_backup(pg_t *g)
 {
     if (!ui_model()->vbackup) {
-        ui_not_yet("Backing up a range from here");
+        ui_not_yet(_("Backing up a range from here"));
         return;
     }
     if (!g->n || !g->in_ms || g->out_ms <= g->in_ms) {
-        ui_toast(UI_TOAST_WARN, "Save: set the start and the end first");
+        ui_toast(UI_TOAST_WARN, _("Save: set the start and the end first"));
         scis_show(g, 1);
         return;
     }
@@ -1030,12 +1031,12 @@ static int sound_on(pg_t *g, int quiet)
 {
     if (!g->src->audio || !g->started || g->cur >= g->n) return -1;
     if (g->cur < g->st.n && !g->st.t[g->cur].acodec[0]) {
-        if (!quiet) ui_toast(UI_TOAST_WARN, "No sound recorded for CAM%d here", g->sel[g->cur].ch + 1);
+        if (!quiet) ui_toast(UI_TOAST_WARN, _("No sound recorded for CAM%d here"), g->sel[g->cur].ch + 1);
         return -1;
     }
     if (g->src->volume) g->src->volume(g_keep.volume);
     if (g->src->audio(g->cur, 1) < 0) {
-        if (!quiet) ui_toast(UI_TOAST_WARN, "Sound: this recorder has no output for it");
+        if (!quiet) ui_toast(UI_TOAST_WARN, _("Sound: this recorder has no output for it"));
         return -1;
     }
     g->heard = g->cur;
@@ -1115,7 +1116,7 @@ static void ta_done_cb(lv_event_t *e)
             g->out_ms = x;
         }
     } else if (lv_textarea_get_text(ta)[0]) {
-        ui_toast(UI_TOAST_WARN, "A time is HH:MM:SS");
+        ui_toast(UI_TOAST_WARN, _("A time is HH:MM:SS"));
     }
     if (lv_event_get_code(e) == LV_EVENT_READY) lv_group_focus_next(g->page->group);
     scis_sync(g);
@@ -1124,7 +1125,7 @@ static void ta_done_cb(lv_event_t *e)
 
 /* ---- the drop-downs: stream, events, zoom, day --------------------------------------------- */
 
-static const char *const k_pref_name[] = { "Auto", "Main", "Sub" };
+static const char *const k_pref_name[] = { N_("Auto"), N_("Main"), N_("Sub") };
 
 /* A drop-down's popup over the control bar, from button `b`. */
 static lv_obj_t *drop_open(lv_obj_t *b, int w)
@@ -1163,7 +1164,7 @@ static void stream_pick_cb(lv_event_t *e)
     ui_popup_close();
     if (!g || g->cur >= g->n) return;
     if (v == PREF_MAIN && g->sel[g->cur].pref != PREF_MAIN && !mains_fit(g, 1)) {
-        ui_toast(UI_TOAST_WARN, "Main streams: %d at once (Operation > Mode)", g->lim_main);
+        ui_toast(UI_TOAST_WARN, _("Main streams: %d at once (Operation > Mode)"), g->lim_main);
         return;
     }
     g->sel[g->cur].pref = v;
@@ -1177,17 +1178,17 @@ static void stream_cb(lv_event_t *e)
     pg_t *g = G;
     if (!g) return;
     if (g->cur >= g->n) {
-        ui_toast(UI_TOAST_WARN, "Choose a camera first");
+        ui_toast(UI_TOAST_WARN, _("Choose a camera first"));
         return;
     }
     lv_obj_t *b = lv_event_get_target(e);
     lv_obj_t *panel = drop_open(b, 150);
     char t[32];
-    snprintf(t, sizeof t, "CAM%d's stream", g->sel[g->cur].ch + 1);
+    snprintf(t, sizeof t, _("CAM%d's stream"), g->sel[g->cur].ch + 1);
     ui_label(panel, t, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *first = NULL;
     for (int i = 0; i < 3; ++i) {
-        lv_obj_t *it = drop_item(panel, k_pref_name[i], g->sel[g->cur].pref == i, stream_pick_cb, i);
+        lv_obj_t *it = drop_item(panel, _(k_pref_name[i]), g->sel[g->cur].pref == i, stream_pick_cb, i);
         if (g->sel[g->cur].pref == i || !first) first = it;
     }
     drop_place(b, panel, first);
@@ -1211,17 +1212,17 @@ static void files_cb(lv_event_t *e)
     if (!g) return;
     int k = day_k(g, g->cur);
     if (g->cur >= g->n || k < 0) {
-        ui_toast(UI_TOAST_WARN, g->cur >= g->n ? "Choose a camera first" : "Still reading the day");
+        ui_toast(UI_TOAST_WARN, g->cur >= g->n ? _("Choose a camera first") : _("Still reading the day"));
         return;
     }
     int s = g->stream[g->cur], n = g->day->cam[k].n_segs[s];
     lv_obj_t *b = lv_event_get_target(e);
     lv_obj_t *panel = drop_open(b, 520);
-    char t[64];
-    snprintf(t, sizeof t, "CAM%d%s: %d file%s", g->sel[g->cur].ch + 1, s ? " (sub)" : "", n, n == 1 ? "" : "s");
+    char t[96];
+    snprintf(t, sizeof t, ui_tn(n, "CAM%d%s: %d file", "CAM%d%s: %d files"), g->sel[g->cur].ch + 1, s ? _(" (sub)") : "", n);
     ui_label(panel, t, VG_FONT_SM_LV, UI_C(TEXT2));
     if (!n) {
-        ui_label(panel, "Nothing recorded this day.", VG_FONT_MD_LV, UI_C(TEXT2));
+        ui_label(panel, _("Nothing recorded this day."), VG_FONT_MD_LV, UI_C(TEXT2));
         drop_place(b, panel, NULL);
         return;
     }
@@ -1241,10 +1242,10 @@ static void files_cb(lv_event_t *e)
         hm_text(x->from_ms, 1, a, sizeof a);
         hm_text(x->to_ms, 1, z, sizeof z);
         ui_set_size_text(x->bytes, sz, sizeof sz);
-        snprintf(kind, sizeof kind, "%s", x->event ? "Event" : "Continuous");
+        snprintf(kind, sizeof kind, "%s", x->event ? _("Event") : _("Continuous"));
         for (int j = 1, m = 0; j < UI_PLAY_K_N; ++j)
             if (x->kinds >> j & 1)
-                snprintf(kind + strlen(kind), sizeof kind - strlen(kind), "%s%s", m++ ? ", " : ": ", k_kind_name[j]);
+                snprintf(kind + strlen(kind), sizeof kind - strlen(kind), "%s%s", m++ ? ", " : ": ", _(k_kind_name[j]));
         char row[128];
         snprintf(row, sizeof row, "%s - %s   %s   %s", a, z, sz, kind);
         lv_obj_t *it = drop_item(list, row, g->st.pos_ms >= x->from_ms && g->st.pos_ms < x->to_ms, files_pick_cb,
@@ -1262,9 +1263,9 @@ static void filter_sync(pg_t *g)
     unsigned f = g_keep.filter;
     int n = 0;
     for (int k = 0; k < UI_PLAY_K_N; ++k) n += f >> k & 1;
-    char t[24];
-    if (n == UI_PLAY_K_N) snprintf(t, sizeof t, "All");
-    else snprintf(t, sizeof t, "%d of %d", n, UI_PLAY_K_N);
+    char t[32];
+    if (n == UI_PLAY_K_N) snprintf(t, sizeof t, _("All"));
+    else snprintf(t, sizeof t, _("%d of %d"), n, UI_PLAY_K_N);
     lv_label_set_text(g->filter_lbl, t);
     for (int i = 0; i <= UI_PLAY_K_N; ++i) {
         if (!g->filter_row[i]) continue;
@@ -1302,7 +1303,7 @@ static void filter_cb(lv_event_t *e)
     lv_obj_t *panel = drop_open(b, 190);
     lv_obj_add_event_cb(panel, filter_gone_cb, LV_EVENT_DELETE, NULL);
     for (int i = 0; i <= UI_PLAY_K_N; ++i) {
-        lv_obj_t *row = ui_btn(panel, NULL, i ? k_kind_name[i - 1] : "All");
+        lv_obj_t *row = ui_btn(panel, NULL, i ? _(k_kind_name[i - 1]) : _("All"));
         lv_obj_set_width(row, LV_PCT(100));
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_set_style_pad_column(row, VG_SPACE_SM, 0);
@@ -1383,11 +1384,11 @@ static void cams_sync(pg_t *g)
 {
     for (int k = 0; k < g->n_cams; ++k) on_off(g->cam_btn[k], sel_index(g, g->cam_ch[k]) >= 0);
     /* The chosen tile's: what was chosen, and for Auto what it plays. */
-    char t[40];
+    char t[64];
     if (g->cur < g->n && (g->sel[g->cur].pref == PREF_AUTO || g->want[g->cur] == UI_PLAY_AUTO))
-        snprintf(t, sizeof t, "Auto (%s) " LV_SYMBOL_DOWN, g->stream[g->cur] ? "sub" : "main");
+        snprintf(t, sizeof t, _("Auto (%s) " LV_SYMBOL_DOWN), g->stream[g->cur] ? _("sub") : _("main"));
     else
-        snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, k_pref_name[g->cur < g->n ? g->sel[g->cur].pref : PREF_AUTO]);
+        snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, _(k_pref_name[g->cur < g->n ? g->sel[g->cur].pref : PREF_AUTO]));
     lv_label_set_text(ui_btn_label(g->b_stream), t);
 }
 
@@ -1403,7 +1404,7 @@ static void cam_cb(lv_event_t *e)
         --g->n;
         if (g->heard >= 0) sound_off(g);
     } else if (g->n >= g->lim_sub) {
-        ui_toast(UI_TOAST_WARN, "At most %d cameras at once (Operation > Mode)", g->lim_sub);
+        ui_toast(UI_TOAST_WARN, _("At most %d cameras at once (Operation > Mode)"), g->lim_sub);
         cams_sync(g);
         return;
     } else {
@@ -1433,10 +1434,10 @@ static void choose_tile(pg_t *g, int i)
 static const char *state_word(int s)
 {
     switch (s) {
-    case UI_PLAY_T_READING: return "Loading...";
-    case UI_PLAY_T_NONE: return "No recording";
-    case UI_PLAY_T_NODEC: return "No decoder free";
-    case UI_PLAY_T_OFFLINE: return "Disk offline";
+    case UI_PLAY_T_READING: return _("Loading...");
+    case UI_PLAY_T_NONE: return _("No recording");
+    case UI_PLAY_T_NODEC: return _("No decoder free");
+    case UI_PLAY_T_OFFLINE: return _("Disk offline");
     default: return "";
     }
 }
@@ -1544,15 +1545,15 @@ static void card_sync(pg_t *g)
             snprintf(key, sizeof key, "img:%llu:t", ev->img);
             card_pic(g, 1, row, ev->img_pics & UI_AI_PIC_FULL ? CARD_TW : CARD_FW, CARD_FH, key);
         }
-        static const char *const kind[] = { "Motion",     "Person", "Face",        "Vehicle", "Line crossed",
-                                            "Intrusion",  "Video loss", "Tamper",  "Alarm input",
-                                            "Other",      "Disk",   "Plate",       "Animal",  "Loitering" };
+        static const char *const kind[] = { N_("Motion"),     N_("Person"), N_("Face"),        N_("Vehicle"), N_("Line crossed"),
+                                            N_("Intrusion"),  N_("Video loss"), N_("Tamper"),  N_("Alarm input"),
+                                            N_("Other"),      N_("Disk"),   N_("Plate"),       N_("Animal"),  N_("Loitering") };
         char cap[96], hm[16];
         hm_text(ev->t_ms, 1, hm, sizeof hm);
-        if (ev->plate) snprintf(cap, sizeof cap, "%s   Plate %s", hm, ev->text[0] ? ev->text : "");
+        if (ev->plate) snprintf(cap, sizeof cap, _("%s   Plate %s"), hm, ev->text[0] ? ev->text : "");
         else
             snprintf(cap, sizeof cap, "%s   %s", hm,
-                     ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? kind[ev->type] : "Event");
+                     ev->type >= 0 && ev->type < (int)(sizeof kind / sizeof kind[0]) ? _(kind[ev->type]) : _("Event"));
         ui_label(g->card, cap, VG_FONT_SM_LV, UI_C(TEXT));
         lv_obj_update_layout(g->card);
         /* In the panel between the calendar and the cameras (over the
@@ -1627,12 +1628,12 @@ static void poll_cb(lv_timer_t *t)
     if (changed) cams_sync(g);
     for (int i = 0; i < g->n && i < g->st.n; ++i) {
         const char *w = state_word(g->st.t[i].state);
-        if (g->st.at_end && g->st.t[i].state == UI_PLAY_T_NONE) w = "End of the recordings";
+        if (g->st.at_end && g->st.t[i].state == UI_PLAY_T_NONE) w = _("End of the recordings");
         /* over the Mode's largest picture: its sub-stream, or nothing where that was not recorded */
-        char cw[80];
+        char cw[160];
         if (g->st.t[i].capped && ui_model()->max_res[0]) {
-            snprintf(cw, sizeof cw, g->st.t[i].state == UI_PLAY_T_NONE ? "%s mode: its sub-stream, not recorded here"
-                                                                       : "%s mode: its sub-stream",
+            snprintf(cw, sizeof cw, g->st.t[i].state == UI_PLAY_T_NONE ? _("%s mode: its sub-stream, not recorded here")
+                                                                       : _("%s mode: its sub-stream"),
                      ui_model()->max_res);
             w = g->st.t[i].state == UI_PLAY_T_SHOWING || g->st.t[i].state == UI_PLAY_T_NONE ? cw : w;
         }
@@ -1646,18 +1647,18 @@ static void poll_cb(lv_timer_t *t)
         g->gap_seen = g->st.gap_seq;
         char b[32];
         hm_text(g->st.gap_to_ms, 1, b, sizeof b);
-        char note[64];
+        char note[128];
         int off = 0;
         for (int i = 0; i < g->st.n; ++i) off |= g->st.t[i].state == UI_PLAY_T_OFFLINE;
-        snprintf(note, sizeof note, "%s: on to %s", off ? "Disk offline" : "No recording", b);
+        snprintf(note, sizeof note, _("%s: on to %s"), off ? _("Disk offline") : _("No recording"), b);
         ui_outlined_set_text(g->note, note);
         lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
         g->gap_until = lv_tick_get() + GAP_NOTE_MS;
     } else if (g->st.rate_keys && !g->rate_told) {
         /* more than the decoder keeps up with: keyframes, said for a while */
-        char note[180];
-        snprintf(note, sizeof note, "Keyframes only: every picture of these cameras is about %u %% of the decoder; "
-                                    "fewer cameras or their sub-streams play every picture", g->st.rate_pct);
+        char note[320];
+        snprintf(note, sizeof note, _("Keyframes only: every picture of these cameras is about %u %% of the decoder; "
+                                    "fewer cameras or their sub-streams play every picture"), g->st.rate_pct);
         ui_outlined_set_text(g->note, note);
         lv_obj_remove_flag(g->note, LV_OBJ_FLAG_HIDDEN);
         g->gap_until = lv_tick_get() + 3 * GAP_NOTE_MS;
@@ -1674,8 +1675,8 @@ static void poll_cb(lv_timer_t *t)
         char msg[160];
         int r = ui_model()->snapshot_result(g->snap_id, msg, sizeof msg);
         if (r) {
-            if (r > 0) ui_toast(UI_TOAST_OK, "Snapshot kept: %s", msg);
-            else ui_toast(UI_TOAST_BAD, "Snapshot: %s", msg);
+            if (r > 0) ui_toast(UI_TOAST_OK, _("Snapshot kept: %s"), ui_tm(msg));
+            else ui_toast(UI_TOAST_BAD, _("Snapshot: %s"), ui_tm(msg));
             g->snap_id = 0;
         }
     }
@@ -1891,7 +1892,7 @@ static void solo_enter(pg_t *g, int i)
     cal_marks(g);
     day_ask(g);
     transport_sync(g);
-    ui_toast(UI_TOAST_OK, "CAM%d's main stream alone: double-click or Back for the %d cameras", g->sel[0].ch + 1,
+    ui_toast(UI_TOAST_OK, _("CAM%d's main stream alone: double-click or Back for the %d cameras"), g->sel[0].ch + 1,
              g->solo_n);
 }
 
@@ -1990,7 +1991,7 @@ static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
     lv_obj_set_flex_flow(g->cams_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(g->cams_box, VG_SPACE_XS, 0);
     lv_obj_remove_flag(g->cams_box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *head = ui_label(g->cams_box, "Channel:", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_t *head = ui_label(g->cams_box, _("Channel:"), VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_update_layout(head);
     max_h -= lv_obj_get_height(head) + VG_SPACE_XS;
     g->cams = lv_obj_create(g->cams_box);
@@ -2017,7 +2018,7 @@ static void cams_build(pg_t *g, lv_obj_t *side, lv_group_t *grp, int max_h)
         lv_obj_add_event_cb(b, cam_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
         g->cam_btn[k] = b;
     }
-    if (!g->n_cams) ui_label(g->cams, "No cameras", VG_FONT_MD_LV, UI_C(TEXT2));
+    if (!g->n_cams) ui_label(g->cams, _("No cameras"), VG_FONT_MD_LV, UI_C(TEXT2));
     ui_gridnav(g->cams, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_group_add_obj(grp, g->cams);
 }
@@ -2066,7 +2067,7 @@ static void build(pg_t *g)
             lv_obj_align(ui_zoom_chip(&g->zoom_t[i]), LV_ALIGN_TOP_RIGHT, -VG_SPACE_SM, VG_SPACE_SM);
         }
     }
-    g->empty = ui_label(g->video, "Choose the cameras to play at the top", VG_FONT_LG_LV, UI_C(TEXT2));
+    g->empty = ui_label(g->video, _("Choose the cameras to play at the top"), VG_FONT_LG_LV, UI_C(TEXT2));
     lv_obj_center(g->empty);
     g->note = ui_osd_text(g->video, VG_FONT_MD_LV, VG_COLOR_WARN, UI_OSD_BOX);
     lv_obj_align(g->note, LV_ALIGN_BOTTOM_MID, 0, -VG_SPACE_LG);
@@ -2106,15 +2107,15 @@ static void build(pg_t *g)
     divider(tr);
     g->b_scis = ibtn(tr, grp, &ui_icon_pb_scissors, ACT_SCIS);
     g->scis = box_row(tr);
-    g->ta_in = time_field(g->scis, grp, "start");
+    g->ta_in = time_field(g->scis, grp, _("start"));
     ui_label(g->scis, "-", VG_FONT_MD_LV, UI_C(TEXT2));
-    g->ta_out = time_field(g->scis, grp, "end");
+    g->ta_out = time_field(g->scis, grp, _("end"));
     g->b_save = ibtn(g->scis, grp, &ui_icon_pb_save, ACT_SAVE);
     if (!ui_model()->vbackup) lv_obj_add_state(g->b_save, LV_STATE_DISABLED);
     lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
     divider(tr);
-    g->b_stream = dbtn(tr, grp, "Auto " LV_SYMBOL_DOWN, stream_cb);
-    g->b_files = dbtn(tr, grp, "Files " LV_SYMBOL_DOWN, files_cb);
+    g->b_stream = dbtn(tr, grp, _("Auto " LV_SYMBOL_DOWN), stream_cb);
+    g->b_files = dbtn(tr, grp, _("Files " LV_SYMBOL_DOWN), files_cb);
     divider(tr);
     g->b_filter = dbtn(tr, grp, "", filter_cb);
     lv_obj_set_style_pad_column(g->b_filter, VG_SPACE_XS, 0);
@@ -2177,12 +2178,12 @@ static void open_now(void *arg)
     int ch = g_req.ch;
     long long at = g_req.at;
     if (!src) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     char why[200] = "";
     if (src->available && !src->available(why, sizeof why)) {
-        ui_toast(UI_TOAST_WARN, "Playback: %s", why[0] ? why : "no recordings");
+        ui_toast(UI_TOAST_WARN, _("Playback: %s"), why[0] ? ui_tm(why) : _("no recordings"));
         return;
     }
     if (G) return;                      /* one at a time */
@@ -2191,7 +2192,7 @@ static void open_now(void *arg)
         free(g);
         return;
     }
-    ui_page_t *p = ui_page_push("Playback");
+    ui_page_t *p = ui_page_push(_("Playback"));
     if (!p) {
         free(g->day);
         free(g);

@@ -71,6 +71,7 @@ input.switch:checked::after { left: 18px; background: #fff; }
 #clock { color: var(--vg-color-text2); white-space: pre; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 #who { color: var(--vg-color-text2); display: flex; align-items: center; gap: 6px; }
 #who form { display: inline; }
+#lang { max-width: 9.5em; padding: 2px 4px; }
 main { flex: 1; min-height: 0; overflow: auto; position: relative; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50; pointer-events: none;
          display: flex; flex-direction: column; gap: 6px; align-items: center; }

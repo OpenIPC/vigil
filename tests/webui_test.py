@@ -351,6 +351,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
     try:
         c.go(base + "/")
         check(c.wait("location.pathname === '/login' && !!document.querySelector('#password')"), "browser: / goes to the login form")
+        # Its languages: a script of its own, as the page's policy runs none inside it.
+        ru = "[...document.querySelectorAll('.langs a')].find((a) => a.textContent === 'Русский')"
+        check(c.wait("!!" + ru), "browser: the login form offers the other languages")
+        c.js(ru + ".click()")
+        check(c.wait("document.querySelector('button').textContent === 'Вход' && /Пароль/.test(document.body.textContent)"),
+              "browser: the login form in the language chosen on it")
+        c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
+        c.go(base + "/login")
+        check(c.wait("document.querySelector('button').textContent === 'Sign in'"), "browser: ... and in the recorder's again")
         c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
              "document.querySelector('form').submit()")
         check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
@@ -1071,7 +1080,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("!!document.querySelector('table.devs tbody tr')", 10), "browser: Channels shows the devices found")
         heads = c.js("JSON.stringify([...document.querySelectorAll('table.devs th')].map(t => t.textContent.replace(/ [\u25b2\u25bc]$/, '')))")
         check(json.loads(heads or "null") == (["#", "", "IP address", "Port", "MAC", "Vendor", "Model", "Hostname", "Protocols", "Status",
-                                   "Preview", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
+                                   "View", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
         rows = c.js("JSON.stringify([...document.querySelectorAll('table.devs tbody tr')].map(r => [...r.cells].slice(5, 10).map(t => t.textContent)))")
         check(json.loads(rows or "null") == ([["Xiongmai", "-", "warehouse-nvr-8-backup-east-wing-rack-2", "NETIP, SADP", "New"],
                                   ["Dahua", "IPC-HFW1230S", "Gate", "DHIP", "CH03"]]),

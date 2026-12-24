@@ -464,6 +464,32 @@ static int redirect(struct mg_connection *conn, int status, const char *to, cons
                      cookie ? "Set-Cookie" : NULL, cookie);
 }
 
+static const web_asset_t *asset(const char *name);
+
+/* The language the pages are in: the browser's choice (the cookie
+ * vigil_lang), else the recorder's (ui.language). The name of its table:
+ * i18n_<language>.js (docs/i18n.md). */
+static const web_asset_t *lang_asset(const struct mg_connection *conn)
+{
+    char l[8] = "", name[32];
+    const char *hdr = mg_get_header(conn, "Cookie");
+    if (hdr && mg_get_cookie(hdr, "vigil_lang", l, sizeof l) == 2) {
+        snprintf(name, sizeof name, "i18n_%s.js", l);
+        const web_asset_t *a = asset(name);
+        if (a) return a;
+    }
+    vigil_config_t *c = malloc(sizeof *c);
+    snprintf(l, sizeof l, "en");
+    if (c) {
+        config_get(c);
+        snprintf(l, sizeof l, "%s", c->ui.language);
+        free(c);
+    }
+    snprintf(name, sizeof name, "i18n_%s.js", l);
+    const web_asset_t *a = asset(name);
+    return a ? a : asset("i18n_en.js");
+}
+
 /* The login page with `msg` (plain text, escaped here) in its place. */
 static int login_page(struct mg_connection *conn, int status, const char *msg, const char *h, const char *v)
 {
@@ -481,12 +507,16 @@ static int login_page(struct mg_connection *conn, int status, const char *msg, c
         n += (size_t)snprintf(esc + n, sizeof esc - n, "</p>");
     }
     size_t len = web_login_html_len, pre = at ? (size_t)(at - page) : len;
+    const web_asset_t *la = lang_asset(conn);
     char *out = malloc(len + n + 1);
     if (!out) return send_body(conn, 500, "text/plain", "out of memory", 13, NULL, NULL, NULL, NULL);
     memcpy(out, page, pre);
     memcpy(out + pre, esc, n);
     size_t tail = at ? len - pre - strlen(mark) : 0;
     if (at) memcpy(out + pre + n, at + strlen(mark), tail);
+    /* The language: two letters, "en" in the page (its script does the rest). */
+    char *l = memmem(out, pre, "<html lang=\"en\"", 15);
+    if (l && la) memcpy(l + 12, la->name + 5, 2);           /* "i18n_xx.js" */
     int rc = send_body(conn, status, "text/html; charset=utf-8", out, pre + n + tail, h, v, NULL, NULL);
     free(out);
     return rc;
@@ -713,7 +743,7 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
         return send_body(conn, 400, "text/plain", "WebSocket upgrade required\n", 27, NULL, NULL, NULL, NULL);
     /* The pages' scripts and styles: nothing in them is secret, and the
      * login form needs none of them. The two pages are the routes above. */
-    const web_asset_t *a = uri[0] == '/' ? asset(uri + 1) : NULL;
+    const web_asset_t *a = !strcmp(uri, "/i18n.js") ? lang_asset(conn) : uri[0] == '/' ? asset(uri + 1) : NULL;
     if (a && strcmp(a->name, "index.html") != 0 && strcmp(a->name, "kvm.html") != 0) {
         if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
         return send_asset(conn, a);

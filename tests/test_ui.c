@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <math.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <mbedtls/sha256.h>
 #include <stdlib.h>
@@ -1379,6 +1380,198 @@ static uint32_t video_at(int x, int y)
     return scene((double)x / W, (double)y / H, 0);
 }
 
+/* --lang CODE: the screenshots in another language; --lang pseudo: every
+ * marked text as "<<text....>>" (the real brackets are Latin-1's), twice
+ * its bytes, which shows the texts nobody marked for translation and the
+ * buffers too small for a longer language (docs/i18n.md). The tests' own
+ * English texts then find the translated ones. */
+static const char *g_lang_opt;
+static int g_miss;
+static int         g_pseudo;
+
+#define PS_OPEN  "\xc2\xab"
+#define PS_CLOSE "\xc2\xbb"
+#define PS_PAD   "\xc2\xb7"
+
+static const char *pseudo(const char *en)
+{
+    static struct ps { struct ps *next; char *en, *out; } *tab[4096];
+    unsigned h = 5381;
+    for (const char *c = en; *c; ++c) h = h * 33 + (unsigned char)*c;
+    struct ps **b = &tab[h % 4096];
+    for (struct ps *e = *b; e; e = e->next)
+        if (!strcmp(e->en, en)) return e->out;
+    size_t n = strlen(en), pad = strstr(en, "\n") || n < 3 ? 0 : n / 2;
+    struct ps *e = calloc(1, sizeof *e);
+    e->en = strdup(en);
+    e->out = malloc(n + pad * 2 + 5);
+    char *o = e->out;
+    /* the symbol a text starts with stays first */
+    const char *t = en;
+    while ((unsigned char)*t >= 0xee || *t == ' ' || ((unsigned char)*t & 0xc0) == 0x80) *o++ = *t++;
+    o += sprintf(o, "%s", PS_OPEN);
+    o = stpcpy(o, t);
+    char tail = o[-1] == ' ' ? ' ' : 0;
+    for (size_t i = 0; i < pad; ++i) o = stpcpy(o, PS_PAD);
+    o = stpcpy(o, PS_CLOSE);
+    if (tail) *o++ = ' ';
+    *o = 0;
+    e->next = *b;
+    return (*b = e)->out;
+}
+
+/* A label's text without the pseudo-language's marks. */
+static const char *plain(const char *s)
+{
+    static char b[4096];
+    char *o = b;
+    for (; *s && o < b + sizeof b - 1; ++s) {
+        if (!strncmp(s, PS_OPEN, 2) || !strncmp(s, PS_CLOSE, 2) || !strncmp(s, PS_PAD, 2)) ++s;
+        else *o++ = *s;
+    }
+    *o = 0;
+    return b;
+}
+
+/* `text` in the language, its numbers ("4 windows") put back in place. */
+static const char *tnum(const char *text)
+{
+    static char out[256];
+    const char *t = ui_t(text);
+    char key[256];
+    int v[3] = { 0 }, n = 0;
+    size_t k = 0;
+    if (t != text || strlen(text) > 120) return t;
+    for (const char *c = text; *c;) {
+        if (isdigit((unsigned char)*c) && n < 3) {
+            v[n++] = (int)strtol(c, (char **)&c, 10);
+            k += (size_t)sprintf(key + k, "%%d");
+        } else key[k++] = *c++;
+    }
+    key[k] = 0;
+    t = n ? ui_t(key) : key;
+    if (t == key) {                             /* "8 windows" of "8 windows  (1+7)"; a card's title in capitals */
+        snprintf(key + k, sizeof key - k, "  (%%s)");
+        t = ui_t(key);
+        if (t != key) {
+            snprintf(key, sizeof key, "%.*s", (int)(strstr(t, "  (") - t), t);
+            snprintf(out, sizeof out, key, v[0]);
+            return out;
+        }
+        size_t w = strlen(text);
+        if (n || w < 2 || w > 60) return text;
+        key[0] = text[0];
+        for (size_t i = 1; i <= w; ++i) key[i] = (char)tolower((unsigned char)text[i]);
+        t = ui_t(key);
+        if (t == key) return text;
+        ui_upper(out, sizeof out, t);
+        return out;
+    }
+    snprintf(out, sizeof out, t, v[0], v[1], v[2]);
+    return out;
+}
+
+/* The English text whose translation the whole label is (one that begins
+ * with a symbol, a card's title in capitals), or NULL; `at` goes on from
+ * the last one, for two texts translated alike. */
+extern const unsigned char ui_i18n_strings[];
+extern const size_t        ui_i18n_strings_len;
+
+static const char *t_back(const char *label, int *at)
+{
+    static struct back { const char *tr, *en; int next; } *rows;
+    static int head[8192], n;
+    if (!rows) {
+        const char *s = (const char *)ui_i18n_strings, *end = s + ui_i18n_strings_len;
+        int lang = 0;
+        while (strcmp(ui_i18n_code(lang), g_lang_opt) != 0) ++lang;
+        rows = calloc(16384, sizeof *rows);
+        for (n = 1; s < end && *s == 2 && n < 16384; ++n) {
+            const char *f = s + 1;
+            rows[n].en = f;
+            for (int i = 0; i < 4 && f < end; ++i, f += strlen(f) + 1)
+                if (i == lang) rows[n].tr = f;
+            unsigned h = 5381;
+            for (const char *c = rows[n].tr; *c; ++c) h = h * 33 + (unsigned char)*c;
+            rows[n].next = head[h % 8192];
+            head[h % 8192] = n;
+            s = f;
+        }
+    }
+    unsigned h = 5381;
+    for (const char *c = label; *c; ++c) h = h * 33 + (unsigned char)*c;
+    for (int i = *at ? rows[*at].next : head[h % 8192]; i; i = rows[i].next)
+        if (!strcmp(rows[i].tr, label)) return *at = i, rows[i].en;
+    return NULL;
+}
+
+/* --miss: texts looked up and not in the catalogue, or not translated.
+ * Names and what a test makes up are among them: to look through. */
+static const char *miss(const char *en)
+{
+    ui_i18n_hook(NULL);
+    const char *r = ui_t(en);
+    ui_i18n_hook(miss);
+    if (r == en) printf("MISS %s\n", en);
+    return r;
+}
+
+static int tcmp(const char *label, const char *text)
+{
+    /* a button's symbol and its text (ui_btn) */
+    if (g_lang_opt && (unsigned char)*text == 0xef && !strncmp(label, text, 5) && text[3] == ' ' && text[5])
+        label += 5, text += 5;
+    int r = strcmp(label, text);
+    if (r && g_pseudo) r = strcmp(plain(label), text);
+    if (r && g_lang_opt && !g_pseudo) {
+        const char *en;
+        r = strcmp(label, tnum(text));
+        for (int at = 0; r && (en = t_back(label, &at));) r = strcmp(en, text);
+    }
+    return r;
+}
+
+static const char *tstr(const char *label, const char *text)
+{
+    const char *r = strstr(label, text);
+    if (!r && g_pseudo && strstr(plain(label), text)) r = label;
+    if (!r && g_lang_opt && !g_pseudo) {
+        const char *en;
+        r = strstr(label, tnum(text));
+        for (int at = 0; !r && (en = t_back(label, &at));) r = strstr(en, text) ? label : NULL;
+    }
+    return r;
+}
+
+/* Texts on the screen that are not marked, or lost their end. */
+static void pseudo_text(const char *shot_name, const char *t)
+{
+    static char *seen[8192];
+    int depth = 0, opens = 0, closes = 0, letters = 0, best = 0;
+    for (const char *c = t; *c; ++c) {
+        if (!strncmp(c, PS_OPEN, 2)) ++depth, ++opens, ++c, letters = 0;
+        else if (!strncmp(c, PS_CLOSE, 2)) --depth, ++closes, ++c, letters = 0;
+        else if (depth <= 0 && isalpha((unsigned char)*c)) best = ++letters > best ? letters : best;
+        else letters = 0;
+    }
+    if (best < 3 && opens == closes) return;
+    size_t i = 0;
+    for (; i < 8192 && seen[i]; ++i)
+        if (!strcmp(seen[i], t)) return;
+    if (i < 8192) seen[i] = strdup(t);
+    fprintf(stderr, "%s %s: ", opens != closes ? "CUTOFF" : "UNMARKED", shot_name);
+    for (const char *c = t; *c; ++c) fputs(*c == '\n' ? "\\n" : (char[]){ *c, 0 }, stderr);
+    fputc('\n', stderr);
+}
+
+static void pseudo_check(const char *shot_name, lv_obj_t *o)
+{
+    if (!lv_obj_is_visible(o) && lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+    if (lv_obj_check_type(o, &lv_label_class) && lv_label_get_text(o)) pseudo_text(shot_name, lv_label_get_text(o));
+    if (lv_obj_check_type(o, &lv_dropdown_class)) pseudo_text(shot_name, lv_dropdown_get_options(o));
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) pseudo_check(shot_name, lv_obj_get_child(o, (int32_t)i));
+}
+
 /* --lint (with --shots): what each screenshot shows clipped or on top of
  * other text, on stderr: a label whose text does not fit it, a widget
  * cut off by a container that does not scroll that way, or two texts
@@ -1850,6 +2043,7 @@ static void shot(const char *name)
     run(400);                           /* animations end, timers settle */
     lv_refr_now(NULL);
     if (g_lint) lint(name);
+    if (g_pseudo) pseudo_check(name, lv_screen_active()), pseudo_check(name, lv_layer_top());
     int ng = gaps(name);
     CHECK(!ng, "%s: %d control(s) over or against another (GAP lines above)", name, ng);
     char path[512];
@@ -3408,7 +3602,7 @@ static lv_obj_t *find_in(lv_obj_t *o, const char *text, int contains)
 {
     if (lv_obj_check_type(o, &lv_label_class) && visible(o)) {
         const char *t = lv_label_get_text(o);
-        if (contains ? strstr(t, text) != NULL : !strcmp(t, text)) return o;
+        if (contains ? tstr(t, text) != NULL : !tcmp(t, text)) return o;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = find_in(lv_obj_get_child(o, (int32_t)i), text, contains);
@@ -3427,7 +3621,7 @@ static lv_obj_t *find(const char *text, int contains)
 /* The nth (0-based) visible label with exactly this text, in tree order. */
 static lv_obj_t *nth_in(lv_obj_t *o, const char *text, int *n)
 {
-    if (lv_obj_check_type(o, &lv_label_class) && visible(o) && !strcmp(lv_label_get_text(o), text) &&
+    if (lv_obj_check_type(o, &lv_label_class) && visible(o) && !tcmp(lv_label_get_text(o), text) &&
         (*n)-- == 0)
         return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
@@ -3470,6 +3664,11 @@ static int click_text(const char *text)
     lv_obj_t *l = find(text, 0);
     if (!l) l = find(text, 1);
     CHECK(l, "no '%s' on screen", text);
+    if (!l && g_shots) {                        /* what there is instead */
+        char n[48];
+        snprintf(n, sizeof n, "lost-%d", g_fail);
+        shot(n);
+    }
     if (!l) return -1;
     int x, y;
     center_of(l, &x, &y);
@@ -3654,7 +3853,7 @@ static lv_obj_t *page_arrow(int next)
         for (uint32_t k = 0; k < lv_obj_get_child_count(b); ++k) {
             lv_obj_t *l = lv_obj_get_child(b, (int32_t)k);
             if (lv_obj_check_type(l, &lv_label_class) &&
-                !strcmp(lv_label_get_text(l), next ? LV_SYMBOL_RIGHT : LV_SYMBOL_LEFT))
+                !tcmp(lv_label_get_text(l), next ? LV_SYMBOL_RIGHT : LV_SYMBOL_LEFT))
                 return b;
         }
     }
@@ -4828,7 +5027,7 @@ static void test_channels_discovery(void)
     /* A cell cut with "...": its whole text in a tip while the pointer
      * rests on it, gone when it leaves. */
     lv_obj_t *cut = find("NETIP, DHIP", 1);
-    CHECK(cut && strcmp(lv_label_get_text(cut), "NETIP, DHIP, ONVIF, SADP") != 0, "the Protocols cell is cut (%s)",
+    CHECK(cut && tcmp(lv_label_get_text(cut), "NETIP, DHIP, ONVIF, SADP") != 0, "the Protocols cell is cut (%s)",
           cut ? lv_label_get_text(cut) : "-");
     if (cut) {
         int x, y;
@@ -4947,7 +5146,7 @@ static void test_channels_discovery(void)
      * the credentials Add would use; closing it stops that. */
     lv_textarea_set_text(textarea(1), "pw9");
     lv_obj_t *pv = preview_btn("192.168.1.108");
-    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("Preview", 0), "a Preview column, a button per device");
+    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("View", 0), "a View column, a button per device");
     click_obj(pv);
     CHECK(ui_popup_is_open() && g_fp_on && !strcmp(g_fp_key, "3c:ef:8c:12:34:56") && !strcmp(g_fp_user, "admin") &&
           !strcmp(g_fp_pass, "pw9") && find_in(lv_layer_top(), "asking for its ONVIF snapshot...", 1),
@@ -5062,7 +5261,7 @@ static void test_channels_discovery(void)
     }
 
     click_text("Auto add all");
-    CHECK(find("go to the 2 empty channels", 1), "Auto add: what it will do");
+    CHECK(find("2 empty channels: added in address order", 1), "Auto add: what it will do");
     click_text(LV_SYMBOL_OK "  Add all");
     run(400);
     CHECK(find("2 added, 2 not", 0) && find("no empty channel left", 0), "Auto add: the results");
@@ -5385,6 +5584,8 @@ static lv_obj_t *btn_in(lv_obj_t *o, const char *text)
             const char *t = lv_label_get_text(l);
             size_t a = strlen(t), b = strlen(text);
             if (a >= b && !strcmp(t + a - b, text) && (a == b || t[a - b - 1] == ' ')) return o;
+            const char *w = g_lang_opt && (unsigned char)*t == 0xef ? t + 3 + strspn(t + 3, " ") : t;
+            if (g_lang_opt && !tcmp(w, text)) return o;
         }
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
@@ -5532,7 +5733,7 @@ static void test_backup_pages(void)
 
 static lv_obj_t *dd_in(lv_obj_t *o, const char *option)
 {
-    if (lv_obj_check_type(o, &lv_dropdown_class) && strstr(lv_dropdown_get_options(o), option)) return o;
+    if (lv_obj_check_type(o, &lv_dropdown_class) && tstr(lv_dropdown_get_options(o), option)) return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = dd_in(lv_obj_get_child(o, (int32_t)i), option);
         if (r) return r;
@@ -5953,7 +6154,7 @@ static lv_obj_t *button_near(const char *text, int nth)
         lv_obj_t *b = nth_of(&lv_button_class, i);
         if (!b) break;
         lv_obj_t *l = lv_obj_get_child_count(b) ? lv_obj_get_child(b, -1) : NULL;
-        if (l && lv_obj_check_type(l, &lv_label_class) && strstr(lv_label_get_text(l), text) && seen++ == nth)
+        if (l && lv_obj_check_type(l, &lv_label_class) && tstr(lv_label_get_text(l), text) && seen++ == nth)
             return b;
     }
     return NULL;
@@ -7643,7 +7844,7 @@ static void test_storage_pages(void)
         center_of(fmt, &x, &y);
         click_at(x, y);
     }
-    lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format", 0);
+    lv_obj_t *go = find(LV_SYMBOL_TRASH "  Format the disk", 0);
     lv_obj_t *cancel = btn("Cancel"), *q = find("Format sdb?", 1);
     int seen_ta = 0;
     CHECK(q && find("SanDisk Ultra, 31.9 GB. Everything on it is erased", 1) && go &&
@@ -7718,7 +7919,7 @@ static void test_storage_pages(void)
     run(200);
     lv_obj_t *qc = btn_in(lv_layer_top(), "Cancel");
     CHECK(find("sda is recorded onto. Pause recording onto it during the read?", 1) &&
-              find("CAM1, CAM4 STOP RECORDING meanwhile", 1) && qc && lv_obj_has_state(qc, LV_STATE_FOCUSED) &&
+              find("NOT RECORDED meanwhile (no other disk in the group): CAM1, CAM4.", 1) && qc && lv_obj_has_state(qc, LV_STATE_FOCUSED) &&
               g_mg_scan.state != UI_SCAN_RUNNING,
           "the question: pause or keep recording, which cameras stop; Cancel focused, nothing started");
     shot("storage_maint_pause_question");
@@ -7766,7 +7967,7 @@ static void test_storage_pages(void)
           "Write: read back and compare, ticked");
     click_text(LV_SYMBOL_PLAY "  Start");
     lv_obj_t *wcancel = btn("Cancel");
-    CHECK(find("Recording onto it stops now. CAM1, CAM4 STOP RECORDING meanwhile", 1) &&
+    CHECK(find("Recording onto it stops now. NOT RECORDED meanwhile (no other disk in the group): CAM1, CAM4.", 1) &&
               find("It is unmounted first.", 1) && find("no filesystem", 1) && wcancel &&
               lv_obj_has_state(wcancel, LV_STATE_FOCUSED), "the write of a disk recorded onto, said in full");
     shot("storage_maint_write_recorded");
@@ -8267,7 +8468,7 @@ static lv_obj_t *osd_clock(void)
     lv_obj_t *f = lv_group_get_focused(ui_live_group()), *scr = f ? lv_obj_get_screen(f) : NULL;
     for (uint32_t i = 0; scr && i < lv_obj_get_child_count(scr); ++i) {
         lv_obj_t *o = lv_obj_get_child(scr, (int32_t)i);
-        if (lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), ":32:05")) return o;
+        if (lv_obj_check_type(o, &lv_label_class) && tstr(lv_label_get_text(o), ":32:05")) return o;
     }
     return NULL;
 }
@@ -8543,6 +8744,60 @@ static void test_ui_scale(void)
     move_to(W / 2, H / 2);
     CHECK(put_display("{}") == CONFIG_OK && ui_scale_pct == 80, "the default again: 80 %% (%d)", ui_scale_pct);
     run(VG_DURATION_NAVBAR_HIDE + 300);
+}
+
+/* The menus in another language (docs/i18n.md): in force as it is saved,
+ * on the page it was chosen on; from the API once nothing is open. */
+static void test_ui_language(void)
+{
+    CHECK(!strcmp(ui_t("Save"), "Save") && ui_t("no such text")[0] == 'n', "English: the texts themselves");
+    ui_i18n_set("ru");
+    CHECK(!strcmp(ui_t("Save"), "Сохранить") && !strcmp(ui_t("no such text"), "no such text"),
+          "Russian: Save is %s; a text not in the catalogue stays", ui_t("Save"));
+    char m[96];
+    snprintf(m, sizeof m, "%s", ui_tm("nvme9: No space left on device"));
+    CHECK(!strncmp(m, "nvme9: ", 7), "a message's own part stays: %s", m);
+    CHECK(!strcmp(ui_tm("a: b: c: d: Save"), "a: b: c: d: Сохранить") &&
+              !strcmp(ui_tm("a: Save: c: d"), "a: Сохранить: c: d") && !strcmp(ui_tm("a: b: c"), "a: b: c"),
+          "each part on its own, however many: %s", ui_tm("a: b: c: d: Save"));
+    ui_i18n_set("xx");
+    CHECK(!strcmp(ui_t("Save"), "Save"), "a language there is not: English");
+
+    ui_sysset_open(0);
+    run(200);
+    lv_obj_t *dd = dd_with(lv_screen_active(), "English\nEspañol");
+    CHECK(dd && lv_dropdown_get_selected(dd) == 0, "System -> General offers the languages, English chosen");
+    if (!dd) return;
+    dd_pick(dd, 1);
+    run(100);
+    click_text("Save");
+    run(400);
+    vigil_config_t c;
+    config_get(&c);
+    dd = dd_with(lv_screen_active(), "English\nEspañol");
+    CHECK(!strcmp(c.ui.language, "es") && find("Idioma", 0) && !find("Language", 0) && dd &&
+              lv_dropdown_get_selected(dd) == 1,
+          "Spanish saved (%s): the same page again, in Spanish", c.ui.language);
+    char up[64];
+    ui_upper(up, sizeof up, "Cámara, señal; ёлка и щит, 摄像机");
+    CHECK(!strcmp(up, "CÁMARA, SEÑAL; ЁЛКА И ЩИТ, 摄像机"), "capitals: %s", up);
+    ui_upper(up, 4, "жжж");
+    CHECK(!strcmp(up, "Ж"), "... no half a letter at the buffer's end (%s)", up);
+    ui_menu_open();
+    run(100);
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    const char *en = "{\"language\":\"en\"}";
+    CHECK(config_put_json("ui", en, strlen(en), &e) == CONFIG_OK, "English through the API");
+    run(1500);
+    CHECK(ui_i18n_other("en"), "... not over an open page");
+    for (int k = 0; k < 4 && ui_page_top(); ++k) {
+        ui_app_back();
+        run(100);
+    }
+    run(1500);
+    CHECK(!ui_i18n_other("en") && !ui_page_top(), "... but once it is closed");
+    run(VG_DURATION_TOAST);
 }
 
 static void test_display_pages(void)
@@ -8989,7 +9244,7 @@ static lv_obj_t *clock_now(void)
     lv_obj_t *scr = lv_screen_active();
     for (uint32_t i = 0; i < lv_obj_get_child_count(scr); ++i) {
         lv_obj_t *o = lv_obj_get_child(scr, (int32_t)i);
-        if (lv_obj_check_type(o, &lv_label_class) && !strcmp(lv_label_get_text(o), t)) return o;
+        if (lv_obj_check_type(o, &lv_label_class) && !tcmp(lv_label_get_text(o), t)) return o;
     }
     return NULL;
 }
@@ -12366,6 +12621,13 @@ static int setup(int channels, const char *json, char *path, size_t cap)
         memset(&e, 0, sizeof e);
         CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
     }
+    if (g_lang_opt && !g_pseudo) {
+        char js[48];
+        snprintf(js, sizeof js, "{\"language\":\"%s\"}", g_lang_opt);
+        schema_errors_t e;
+        memset(&e, 0, sizeof e);
+        CHECK(config_put_json("ui", js, strlen(js), &e) == CONFIG_OK, "language %s", g_lang_opt);
+    }
     lv_init();
     lv_tick_set_cb(fake_ms);
     lv_display_t *disp = lv_display_create(W, H);
@@ -12615,7 +12877,7 @@ static void shots_ai(void)
     shot("ai-search");
     /* The person's pictures, larger (the first row's thumbnail). */
     lv_obj_t *pthumb = NULL;
-    for (lv_obj_t *o = find("Person", 1); o && !pthumb; o = lv_obj_get_parent(o))
+    for (lv_obj_t *o = find("14:31:05", 1); o && !pthumb; o = lv_obj_get_parent(o))
         pthumb = lv_obj_get_child_count(o) && lv_obj_check_type(o, &lv_button_class) ? first_of(o, &lv_image_class) : NULL;
     if (pthumb) click_obj(lv_obj_get_parent(pthumb));
     for (int t = 0; t < 30; ++t) {
@@ -13022,7 +13284,9 @@ static int shots_4(void)
     shot("shutdown-confirm");
     click_text("Cancel");
     schema_errors_t se = { 0 };
-    static const char on[] = "{\"login\":true,\"idle_logout\":10}";
+    char on[80];
+    snprintf(on, sizeof on, "{\"login\":true,\"idle_logout\":10,\"language\":\"%s\"}",
+             g_lang_opt && !g_pseudo ? g_lang_opt : "en");
     config_put_json("ui", on, strlen(on), &se);
     ui_app_refresh();
     run(300);
@@ -13535,7 +13799,7 @@ static lv_obj_t *play_cam_in(lv_obj_t *o, const char *t)
     if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_width(o) == VG_SIZE_BUTTON &&
         lv_obj_get_height(o) == VG_SIZE_BUTTON && visible(o)) {
         lv_obj_t *l = lv_obj_get_child(o, 0);
-        if (l && lv_obj_check_type(l, &lv_label_class) && !strcmp(lv_label_get_text(l), t)) return o;
+        if (l && lv_obj_check_type(l, &lv_label_class) && !tcmp(lv_label_get_text(l), t)) return o;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = play_cam_in(lv_obj_get_child(o, (int32_t)i), t);
@@ -16210,7 +16474,7 @@ static lv_obj_t *refused_chan(lv_obj_t *o, const char *num)
 {
     if (lv_obj_check_type(o, &lv_button_class) && ui_chan_btn_refused(o) && lv_obj_get_child_count(o) &&
         lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
-        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
+        !tcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
         return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = refused_chan(lv_obj_get_child(o, (int32_t)i), num);
@@ -16224,7 +16488,7 @@ static lv_obj_t *chan_btn_of(lv_obj_t *o, const char *num)
 {
     if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_child_count(o) &&
         lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
-        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
+        !tcmp(lv_label_get_text(lv_obj_get_child(o, 0)), num))
         return o;
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = chan_btn_of(lv_obj_get_child(o, (int32_t)i), num);
@@ -16477,7 +16741,7 @@ static void test_mode_page(void)
         lv_obj_t *line = lv_obj_get_parent(r);
         /* cells: 1080P 1080N 720P 960H IP1080P IP4MP */
         lv_obj_t *c720 = lv_obj_get_child(line, 3), *cip = lv_obj_get_child(line, 5);
-        if (c720 && cip && !strcmp(lv_label_get_text(c720), "4") && !strcmp(lv_label_get_text(cip), "2")) row = i;
+        if (c720 && cip && !tcmp(lv_label_get_text(c720), "4") && !tcmp(lv_label_get_text(cip), "2")) row = i;
     }
     CHECK(row >= 0, "a row 4x720P + 2xIP 1080P");
     if (row >= 0) {
@@ -16628,7 +16892,12 @@ int main(int argc, char **argv)
         for (int i = 3; i < argc; ++i) {
             if (!strcmp(argv[i], "--scale") && i + 1 < argc) g_scale_opt = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--lint")) g_lint = 1;
+            else if (!strcmp(argv[i], "--miss")) g_miss = 1;
+            else if (!strcmp(argv[i], "--lang") && i + 1 < argc) g_lang_opt = argv[++i];
         }
+        g_pseudo = g_lang_opt && !strcmp(g_lang_opt, "pseudo");
+        if (g_pseudo) ui_i18n_hook(pseudo);
+        else if (g_lang_opt && g_miss) ui_i18n_hook(miss);
         mkdir(g_out, 0755);                     /* may be there */
         setenv("TZ", "UTC", 1);
         tzset();
@@ -16764,6 +17033,7 @@ int main(int argc, char **argv)
     test_playback_page();
     test_mode_page();
     test_ui_scale();
+    test_ui_language();
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);

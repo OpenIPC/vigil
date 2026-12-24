@@ -508,8 +508,8 @@ int smart_read(const char *name, smart_info_t *s)
     int rc = ata_cmd(fd, &tf, ATA_PIO_IN, id, 512, CMD_TIMEOUT_MS, why, sizeof why);
     if (rc != ATA_OK || smart_parse_identify(id, s) < 0) {
         if (rc == ATA_EUNSUP || rc == ATA_OK)
-            snprintf(s->why, sizeof s->why, "%s does not pass ATA commands (a USB stick, a memory card, or a USB "
-                                            "enclosure without SAT)", name);
+            snprintf(s->why, sizeof s->why, "the disk does not pass ATA commands (a USB stick, a memory card, or "
+                                            "a USB enclosure without SAT)");
         else snprintf(s->why, sizeof s->why, "IDENTIFY failed: %.140s", why);
         free(buf);
         close(fd);

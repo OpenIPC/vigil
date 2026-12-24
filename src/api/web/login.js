@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// login.js: the sign-in page's few texts in the other languages
+// (docs/i18n.md) and its choice of them. Not i18n.js, whose table is every
+// page's. web.c writes the language into <html lang>; without this script
+// the page is English and signs in all the same.
+'use strict';
+(function () {
+  var W = {
+    es: ['Iniciar sesión', 'Usuario', 'Contraseña', 'Mantener la sesión en este dispositivo',
+      'Usuario o contraseña incorrectos.', 'Este inicio de sesión no viene de esta página.',
+      'El grabador acaba de arrancar: inténtelo de nuevo en unos segundos.', 'Demasiados intentos fallidos: espere $1 s.'],
+    ru: ['Вход', 'Пользователь', 'Пароль', 'Не выходить на этом устройстве',
+      'Неверное имя пользователя или пароль.', 'Этот вход выполнен не с этой страницы.',
+      'Регистратор только что запустился: повторите через несколько секунд.', 'Слишком много неудачных попыток: подождите $1 с.'],
+    zh: ['登录', '用户名', '密码', '在此设备上保持登录',
+      '用户名或密码错误。', '此登录请求不是来自本页面。', '录像机刚刚启动：请几秒后重试。', '失败次数过多：请等待 $1 秒。']
+  };
+  var EN = ['Sign in', 'Username', 'Password', 'Stay signed in on this device',
+    'Wrong user name or password.', 'This login did not come from this page.',
+    'The recorder has just started: try again in a few seconds.'];
+  var l = document.documentElement.lang, t = W[l], $ = function (s) { return document.querySelector(s); };
+  if (t) {
+    document.title = t[0] + ' · OpenIPC';
+    $('button').textContent = t[0];
+    $('label[for=user]').textContent = t[1];
+    $('label[for=password]').textContent = t[2];
+    $('.check').lastChild.data = ' ' + t[3];
+    var e = $('.err');
+    if (e) {
+      var i = EN.indexOf(e.textContent), w = /(\d+) s\b/.exec(e.textContent);
+      if (i > 3) e.textContent = t[i];
+      else if (w) e.textContent = t[7].replace('$1', w[1]);
+    }
+  }
+  [['en', 'English'], ['es', 'Español'], ['ru', 'Русский'], ['zh', '简体中文']].forEach(function (x) {
+    var a = document.createElement(x[0] === l ? 'b' : 'a');
+    a.textContent = x[1];
+    if (x[0] !== l) {
+      a.href = '/login';
+      a.onclick = function () { document.cookie = 'vigil_lang=' + x[0] + '; Path=/; SameSite=Strict; Max-Age=31536000'; };
+    }
+    $('.langs').appendChild(a);
+  });
+})();

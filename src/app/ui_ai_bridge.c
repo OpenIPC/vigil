@@ -40,6 +40,7 @@
 #include "rec_read.h"
 #include "rec_store.h"
 #include "ui_ai_bridge.h"
+#include "ui_i18n.h"
 #include "ui_play.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
@@ -794,7 +795,7 @@ static int face_ready(char *why, size_t cap)
     if (!st) return 0;
     recdet_status(st);
     int ok = st->face_embed;
-    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : "This recorder has no neural-network engine");
+    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : _("This recorder has no neural-network engine"));
     free(st);
     return ok;
 }
@@ -860,9 +861,9 @@ static void *frame_main(void *arg)
         char why[96] = "";
         uint32_t *px = NULL;
         int pw = 0, ph = 0, rc = -1;
-        if (!fn) snprintf(why, sizeof why, "this build makes no pictures of recordings");
+        if (!fn) snprintf(why, sizeof why, _("this build makes no pictures of recordings"));
         else if (fn(cam, (time_t)t, 10, (unsigned)w, (unsigned)h, &j, &len, &jw, &jh, why, sizeof why) == 0)
-            rc = jpeg_dec_xrgb(j, len, w, h, &px, &pw, &ph) == 0 ? 1 : (snprintf(why, sizeof why, "not decoded"), -1);
+            rc = jpeg_dec_xrgb(j, len, w, h, &px, &pw, &ph) == 0 ? 1 : (snprintf(why, sizeof why, _("not decoded")), -1);
         free(j);
         pthread_mutex_lock(&g_fr_mu);
         free(F.done_px);                    /* made and never given: a newer one was asked */
@@ -890,7 +891,7 @@ static int frame_ask(int cam, long long t, int max_w, int max_h)
     if (!F.thread) {                        /* none to make it: said, not waited for */
         F.done_id = id;
         F.done_rc = -1;
-        snprintf(F.done_why, sizeof F.done_why, "out of memory");
+        snprintf(F.done_why, sizeof F.done_why, _("out of memory"));
     }
     F.want_cam = cam;
     F.want_t = t;
@@ -918,7 +919,7 @@ static int frame_get(int id, ui_pic_t *out, char *why, size_t cap)
         F.done_rc = 0;
     } else if (F.done_id != id && F.want_id != id) {
         rc = -1;                            /* asked again since */
-        if (cap) snprintf(why, cap, "asked again");
+        if (cap) snprintf(why, cap, _("asked again"));
     }
     pthread_mutex_unlock(&g_fr_mu);
     return rc;
@@ -971,7 +972,7 @@ static int lost_start(int cam, const ui_ai_area_t *box, long long at, long long 
     if (by[1] + by[3] > 255) by[3] = (uint8_t)(255 - by[1]);
     snprintf(hx, sizeof hx, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
     if (lost_box_parse(hx, &r.box) < 0) {
-        snprintf(err, cap, "draw a box round the thing");
+        snprintf(err, cap, _("draw a box round the thing"));
         return -1;
     }
     r.cam1 = cam;

@@ -71,7 +71,7 @@ function mount(root) {
   }
   function pump() {
     if (!sb || sb.updating || !ms || ms.readyState !== 'open' || !q.length) return;
-    try { sb.appendBuffer(q.shift()); } catch (e) { pictures('the player refused the video stream'); }
+    try { sb.appendBuffer(q.shift()); } catch (e) { pictures(T('the player refused the video stream')); }
   }
   function edge() {
     const b = vid.buffered;
@@ -83,7 +83,7 @@ function mount(root) {
   }
   function track(m) {
     const mime = 'video/mp4; codecs="' + m.codecs + '"', MS = mse();
-    if (!MS || !MS.isTypeSupported(mime)) { pictures('this browser cannot play the video stream'); return; }
+    if (!MS || !MS.isTypeSupported(mime)) { pictures(T('this browser cannot play the video stream')); return; }
     q = [];
     ms = new MS();
     sb = null;
@@ -95,10 +95,10 @@ function mount(root) {
         sb = ms.addSourceBuffer(mime);
         sb.mode = 'segments';
         sb.addEventListener('updateend', () => { edge(); pump(); });
-      } catch (e) { pictures('the player refused the video stream'); return; }
+      } catch (e) { pictures(T('the player refused the video stream')); return; }
       pump();
     }, { once: true });
-    $('rate').textContent = 'video ' + m.width + 'x' + m.height + ' ' + m.codec.toUpperCase();
+    $('rate').textContent = T('video {0}x{1} {2}', m.width, m.height, m.codec.toUpperCase());
     message('');
   }
   function stopVideo() {
@@ -136,12 +136,12 @@ function mount(root) {
         return;
       }
       let m;
-      try { m = JSON.parse(e.data); } catch (err) { return; }
+      try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
       if (m.type === 'hello') lv.send(JSON.stringify({ t: 'play', codecs: codecs(), tiles: [{ id: 0, camera: 0, stream: 'main' }] }));
       else if (m.type === 'track' && m.id === 0) track(m);
-      else if (m.type === 'error' && m.id === 0) pictures('video stream: ' + m.message);
+      else if (m.type === 'error' && m.id === 0) pictures(T('video stream: {0}', m.message));
     };
-    lv.onclose = () => { lv = null; if (useStream && !stopped) pictures('the video stream ended'); };
+    lv.onclose = () => { lv = null; if (useStream && !stopped) pictures(T('the video stream ended')); };
   }
   const srcSel = $('src');
   if (srcSel) {
@@ -192,7 +192,7 @@ function mount(root) {
     ws.onmessage = (e) => {
       if (typeof e.data !== 'string') { picture(e.data); return; }
       let m;
-      try { m = JSON.parse(e.data); } catch (err) { return; }
+      try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
       if (m.type === 'hello') {
         hello = true;
         scrW = m.width; scrH = m.height; fit();
@@ -205,10 +205,10 @@ function mount(root) {
         opts();
         cv.focus();
       } else if (m.type === 'stats') {
-        if (!useStream) $('rate').textContent = Math.round(m.kbps) + ' kbit/s, ' + m.ms + ' ms to encode';
+        if (!useStream) $('rate').textContent = T('{0} kbit/s, {1} ms to encode', Math.round(m.kbps), m.ms);
       } else if (m.type === 'pong') {
         rtt = performance.now() - m.c;
-        $('rtt').textContent = 'RTT ' + Math.round(rtt) + ' ms';
+        $('rtt').textContent = T('RTT {0} ms', Math.round(rtt));
       } else if (m.type === 'error') {
         message(m.message);
       }
@@ -231,7 +231,7 @@ function mount(root) {
   }
   function again() {
     const s = Math.min(10, 1 << Math.min(retry++, 4));
-    state('reconnecting in ' + s + ' s', 'bad');
+    state(T('reconnecting in {0} s', s), 'bad');
     setTimeout(connect, s * 1000);
   }
 
@@ -338,23 +338,23 @@ if (window.VG) {
   const { h } = VG;
   const K = (key, label, title) => h('button', { type: 'button', dataset: { key }, title }, label);
   VG.page({
-    id: 'console', title: 'Console', icon: 'desktop', order: 90, perm: 'remote',
+    id: 'console', title: T('Console'), icon: 'desktop', order: 90, perm: 'remote',
     hidden: () => !VG.me.console,          // no screen on this platform
     render(el) {
       if (!VG.me.console) {
-        el.appendChild(h('div.na-page', h('h2', 'Console'), h('p', 'This recorder has no screen to show (no display on this platform).')));
+        el.appendChild(h('div.na-page', h('h2', T('Console')), h('p', T('This recorder has no screen to show (no display on this platform).'))));
         return null;
       }
       const sel = (id, opts) => h('select#k-' + id, opts.map(([v, t, on]) => h('option', { value: v, selected: !!on }, t)));
       const root = h('div.console',
-        h('div.bar', h('span.kdot#k-dot'), h('span#k-state', 'connecting'),
+        h('div.bar', h('span.kdot#k-dot'), h('span#k-state', T('connecting')),
           h('span.num#k-fps'), h('span.num#k-rtt'), h('span.num#k-rate'), h('span.sp'),
-          K('Escape', 'Esc', 'Esc: back'), K('F1', 'F1', 'F1: help'), K('ContextMenu', 'Menu', 'Menu key: the menu'),
-          sel('src', [['video', 'Video stream', 1], ['pictures', 'Pictures']]),
-          sel('size', [['1', 'Full size'], ['2', 'Half size']]),
-          sel('quality', [['85', 'High'], ['70', 'Normal', 1], ['45', 'Low']]),
-          h('span.num#k-user'), h('a', { href: '/console', target: '_blank', title: 'The console alone in a window' }, 'Own window')),
-        h('div.kwrap#k-wrap', h('canvas#k-screen', { tabindex: '0', width: '1280', height: '720' }), h('div.kmsg#k-msg', 'Connecting\u2026')));
+          K(T('Escape'), T('Esc'), T('Esc: back')), K('F1', 'F1', T('F1: help')), K('ContextMenu', T('Menu'), T('Menu key: the menu')),
+          sel('src', [['video', T('Video stream'), 1], ['pictures', T('Pictures')]]),
+          sel('size', [['1', T('Full size')], ['2', T('Half size')]]),
+          sel('quality', [['85', T('High')], ['70', T('Normal'), 1], ['45', T('Low')]]),
+          h('span.num#k-user'), h('a', { href: '/console', target: '_blank', title: T('The console alone in a window') }, T('Own window'))),
+        h('div.kwrap#k-wrap', h('canvas#k-screen', { tabindex: '0', width: '1280', height: '720' }), h('div.kmsg#k-msg', T('Connecting…'))));
       el.appendChild(root);
       return mount(root);
     },

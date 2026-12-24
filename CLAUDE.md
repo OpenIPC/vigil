@@ -199,6 +199,11 @@ comments; options override the file.
   Linux, outside the POSIX-only core; every file and command goes through
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.
+- `i18n/strings.tsv` — the menus' languages (`docs/i18n.md`): every text
+  of the screen and the web in English, Spanish, Russian and Chinese; new
+  texts are marked `_("...")` in C and `T('...')` in the web's JavaScript,
+  then `scripts/i18n.py update` and a translation in each column (ctest
+  `i18n` fails without). Whole sentences, never words glued together.
 - `cmake/platforms/<name>.cmake` — sources, includes, libraries per platform.
 - `scripts/` — board bring-up (HiSilicon module staging, Rockchip library build).
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),

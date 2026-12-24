@@ -33,6 +33,7 @@
 #include "sys_stat.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
+#include "ui_i18n.h"
 
 _Static_assert(UI_STAT_N == STAT_HIST_N, "a graph is the ring");
 _Static_assert(UI_STAT_NONE == STAT_NONE, "unknown samples");

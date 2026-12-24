@@ -22,7 +22,7 @@
     animal: 'M14.7 13.5c-1.1 -2 -1.441 -2.5 -2.7 -2.5c-1.259 0 -1.736 .755 -2.836 2.747c-.942 1.703 -2.846 1.845 -3.321 3.291c-.097 .265 -.145 .677 -.143 .962c0 1.176 .787 2 1.8 2c1.259 0 3 -1 4.5 -1s3.241 1 4.5 1c1.013 0 1.8 -.823 1.8 -2c0 -.285 -.049 -.697 -.146 -.962c-.475 -1.451 -2.512 -1.835 -3.454 -3.538z|M20.188 8.082a1.039 1.039 0 0 0 -.406 -.082h-.015c-.735 .012 -1.56 .75 -1.993 1.866c-.519 1.335 -.28 2.7 .538 3.052c.129 .055 .267 .082 .406 .082c.739 0 1.575 -.742 2.011 -1.866c.516 -1.335 .273 -2.7 -.54 -3.052z|M9.474 9c.055 0 .109 0 .163 -.011c.944 -.128 1.533 -1.346 1.32 -2.722c-.203 -1.297 -1.047 -2.267 -1.932 -2.267c-.055 0 -.109 0 -.163 .011c-.944 .128 -1.533 1.346 -1.32 2.722c.204 1.293 1.048 2.267 1.933 2.267z|M16.456 6.733c.214 -1.376 -.375 -2.594 -1.32 -2.722a1.164 1.164 0 0 0 -.162 -.011c-.885 0 -1.728 .97 -1.93 2.267c-.214 1.376 .375 2.594 1.32 2.722c.054 .007 .108 .011 .162 .011c.885 0 1.73 -.974 1.93 -2.267z|M5.69 12.918c.816 -.352 1.054 -1.719 .536 -3.052c-.436 -1.124 -1.271 -1.866 -2.009 -1.866c-.14 0 -.277 .027 -.407 .082c-.816 .352 -1.054 1.719 -.536 3.052c.436 1.124 1.271 1.866 2.009 1.866c.14 0 .277 -.027 .407 -.082z',
     loitering: 'M6.5 7h11|M6.5 17h11|M6 20v-2a6 6 0 1 1 12 0v2a1 1 0 0 1 -1 1h-10a1 1 0 0 1 -1 -1z|M6 4v2a6 6 0 1 0 12 0v-2a1 1 0 0 0 -1 -1h-10a1 1 0 0 0 -1 1z',
     grid: 'M4 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z|M14 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z|M4 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z|M14 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1z',
-    rec: 'FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z',
+    rec: T('FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z'),
     cctv: 'M3 4a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1l0 -2|M8 14a4 4 0 1 0 8 0a4 4 0 1 0 -8 0|M19 7v7a7 7 0 0 1 -14 0v-7|M12 14l.01 0',
     settings: 'M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065|M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0',
     storage: 'M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0|M4 6v6a8 3 0 0 0 16 0v-6|M4 12v6a8 3 0 0 0 16 0v-6',
@@ -165,12 +165,12 @@
   // input, no camera analytics"). VG.chanOptions(n, cap, sel): <option>s
   // CAM1..CAMn for a <select>, those lacking `cap` disabled (greyed, as the
   // screen's) with the reason as their title.
-  const LACK = { analytics: 'no camera analytics', camset: 'no camera settings', ptz: 'no PTZ', talk: 'no talk',
-    camera_events: 'no camera events' };
+  const LACK = { analytics: T('no camera analytics'), camset: T('no camera settings'), ptz: T('no PTZ'), talk: T('no talk'),
+    camera_events: T('no camera events') };
   VG.lacks = function (cam, cap) {
     const c = ((VG.status && VG.status.channels) || [])[cam - 1];
     if (!c || !Array.isArray(c.caps) || c.caps.indexOf(cap) >= 0) return '';
-    return 'CAM' + cam + ': ' + (c.kind === 'analog' ? 'analog input' : 'this channel') + ', ' + (LACK[cap] || 'not here');
+    return 'CAM' + cam + ': ' + (c.kind === 'analog' ? T('analog input') : T('this channel')) + ', ' + (LACK[cap] || T('not here'));
   };
   // A channel's status `s` (its own or a stream's) as the screen says it
   // (ui_chan_signal_status, ui_system.c): an analog input never connects,
@@ -199,10 +199,11 @@
     const opt = { method, cache: 'no-store', credentials: 'same-origin', headers: { 'X-Vigil-Request': '1' } };
     if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
     let r;
-    try { r = await fetch('/api/v1' + path, opt); } catch (e) { return { status: 0, ok: false, data: { error: 'the recorder does not answer' } }; }
-    if (r.status === 401) { location.href = '/login'; return { status: 401, ok: false, data: { error: 'log in first' } }; }
+    try { r = await fetch('/api/v1' + path, opt); } catch (e) { return { status: 0, ok: false, data: { error: T('the recorder does not answer') } }; }
+    if (r.status === 401) { location.href = '/login'; return { status: 401, ok: false, data: { error: T('log in first') } }; }
     let data = null;
     try { data = await r.json(); } catch (e) { /* none */ }
+    if (!path.startsWith('/config')) T.data(data);
     return { status: r.status, ok: r.ok, data };
   };
   // A request whose body or answer is not JSON (a file up, a file down):
@@ -285,7 +286,7 @@
     // the scale, and the picture's corner in fractions of the tile (0 .. 1 - s):
     // a tile resized (a phone turned) keeps the same part in view
     const z = { s: 1, x: 0, y: 0 };
-    const chip = h('button.dzchip.hidden', { type: 'button', title: 'The whole picture again' });
+    const chip = h('button.dzchip.hidden', { type: 'button', title: T('The whole picture again') });
     chip.addEventListener('click', (e) => { e.stopPropagation(); set(1, 0, 0); });
     chip.addEventListener('dblclick', (e) => e.stopPropagation());
     chip.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -367,8 +368,10 @@
   VG.stamp = (d) => { const p = (n) => String(n).padStart(2, '0'); d = d || new Date();
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };
   VG.get = async function (path) { const r = await VG.api('GET', path); if (!r.ok) throw new Error(VG.why(r)); return r.data; };
-  VG.why = (r) => (r.data && (r.data.error === 'permission denied' && r.data.needs ? 'permission denied: needs ' + r.data.needs : r.data.error)) ||
-    (r.status ? 'HTTP ' + r.status : 'no answer');
+  // The error in the API's own words, to decide by.
+  VG.whyEn = (r) => (r.data && (r.data.errorEn || r.data.error)) || '';
+  VG.why = (r) => (r.data && (VG.whyEn(r) === 'permission denied' && r.data.needs ? T('permission denied: needs {0}', r.data.needs) : r.data.error)) ||
+    (r.status ? T('HTTP {0}', r.status) : T('no answer'));
   // A job (202 {"job": n}) followed to its end.
   VG.job = async function (id, onStep) {
     for (;;) {
@@ -387,7 +390,7 @@
   VG.ask = function (opt) {
     return new Promise((done) => {
       const yes = h('button.danger.solid', { type: 'button' }, opt.yes || 'OK');
-      const no = h('button', { type: 'button' }, 'Cancel');
+      const no = h('button', { type: 'button' }, T('Cancel'));
       const box = h('div.ask', { role: 'dialog', 'aria-modal': 'true' }, h('h3', opt.title || ''), opt.body || null,
         h('div.acts', no, yes));
       const veil = h('div.veil', box);
@@ -409,9 +412,9 @@
     const key = (e) => { if (e.key === 'Escape') end(); };
     const power = (what, label) => async () => {
       end();
-      if (!(await VG.ask({ title: label + ' the recorder?', yes: label,
-        body: h('p', 'vigild closes the recordings, syncs the disks, then the board ' +
-          (what === 'reboot' ? 'starts again' : 'turns off') + '. This page goes with it.') }))) return;
+      if (!(await VG.ask({ title: what === 'reboot' ? T('Reboot the recorder?') : T('Shut down the recorder?'), yes: label,
+        body: h('p', what === 'reboot' ? T('vigild closes the recordings, syncs the disks, then the board starts again. This page goes with it.')
+          : T('vigild closes the recordings, syncs the disks, then the board turns off. This page goes with it.')) }))) return;
       const r = await VG.api('POST', '/system/' + what);
       VG.toast(r.ok ? label + '…' : VG.why(r), r.ok ? 'ok' : 'bad');
     };
@@ -421,12 +424,12 @@
       location.href = '/login';
     };
     const sys = VG.can('system');
-    const box = h('div.ask.exit', { role: 'dialog', 'aria-modal': 'true' }, h('h3', 'Exit'),
+    const box = h('div.ask.exit', { role: 'dialog', 'aria-modal': 'true' }, h('h3', T('Exit')),
       h('div.acts',
-        h('button', { type: 'button', on: { click: logout } }, 'Logout'),
-        sys ? h('button', { type: 'button', on: { click: power('reboot', 'Reboot') } }, 'Reboot') : null,
-        sys ? h('button.danger', { type: 'button', on: { click: power('shutdown', 'Shutdown') } }, 'Shutdown') : null,
-        h('button', { type: 'button', on: { click: end } }, 'Cancel')));
+        h('button', { type: 'button', on: { click: logout } }, T('Logout')),
+        sys ? h('button', { type: 'button', on: { click: power('reboot', T('Reboot')) } }, T('Reboot')) : null,
+        sys ? h('button.danger', { type: 'button', on: { click: power('shutdown', T('Shutdown')) } }, T('Shutdown')) : null,
+        h('button', { type: 'button', on: { click: end } }, T('Cancel'))));
     veil.appendChild(box);
     document.addEventListener('keydown', key);
     document.body.appendChild(veil);
@@ -443,10 +446,10 @@
     const side = opt.side || [];
     const crumbs = [];
     (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', c)); });
-    const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), 'Back') : null, h('h1', crumbs));
+    const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), T('Back')) : null, h('h1', crumbs));
     const pane = h('div.pane');
     const aside = side.length > 1 ? h('aside', side.map((x) => {
-      const a = h('a', { href: x.href, title: x.dim ? 'not available yet' : '' }, x.icon ? icon(x.icon) : null, h('span', x.title));
+      const a = h('a', { href: x.href, title: x.dim ? T('not available yet') : '' }, x.icon ? icon(x.icon) : null, h('span', x.title));
       if (x.cur) { a.classList.add('cur'); a.setAttribute('aria-current', 'page'); }
       if (x.dim) a.classList.add('dim');
       return a;
@@ -488,7 +491,7 @@
     ws.onopen = () => { wsRetry = 0; };
     ws.onmessage = (e) => {
       let m;
-      try { m = JSON.parse(e.data); } catch (err) { return; }
+      try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
       if (m.type === 'status') {
         VG.status = m.data;
         const host = document.getElementById('host');
@@ -526,8 +529,8 @@
         const avail = VG.pages[id].avail;
         el.appendChild(h('div.na-page', icon(ic),
           h('h2', title),
-          h('p', avail ? 'This recorder\'s API has it, but its web page is not built in yet.' : 'Not available yet: ' + what),
-          VG.me.console ? h('p', 'The ', h('a', { href: '#/console' }, 'Console'), ' (the recorder\'s own screen) may have it.') : null));
+          h('p', avail ? T('This recorder\'s API has it, but its web page is not built in yet.') : T('Not available yet: {0}', what)),
+          VG.me.console ? h('p', T('The '), h('a', { href: '#/console' }, T('Console')), T(' (the recorder\'s own screen) may have it.')) : null));
       },
     });
   }
@@ -536,27 +539,27 @@
   // As on the screen (ui_menu.c): six cards, then MANAGEMENT's five
   // settings screens, each a link.
   const CARDS = [
-    ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
-    ['ai', 'AI', 'View, search and play back smart events.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
-    ['alarm', 'EVENTS', 'Live alarms, camera, recorder and system events.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
-    ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
-    ['backup', 'BACKUP', 'Search and back up video files.', '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
-    ['display', 'DISPLAY', 'Display settings and OSD.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
+    ['playback', T('PLAYBACK'), T('View, search and play recorded video.'), '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
+    ['ai', T('AI'), T('View, search and play back smart events.'), '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
+    ['alarm', T('EVENTS'), T('Live alarms, camera, recorder and system events.'), '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['operation', T('OPERATION'), T('System information; update, configuration import and export.'), '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
+    ['backup', T('BACKUP'), T('Search and back up video files.'), '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
+    ['display', T('DISPLAY'), T('Display settings and OSD.'), '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
   ];
-  const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
-    ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];
+  const MGMT = [[T('CAMERA'), '#/settings/camera', 'cctv'], [T('NETWORK'), '#/settings/network', 'network'],
+    [T('STORAGE'), '#/settings/storage', 'storage'], [T('SYSTEM'), '#/settings/system', 'settings'], [T('ACCOUNT'), '#/settings/account', 'user']];
   VG.page({
-    id: 'menu', title: 'Menu', icon: 'menu', order: 5,
+    id: 'menu', title: T('Menu'), icon: 'menu', order: 5,
     render(el) {
       const cards = CARDS.map(([id, t, text, href, perm, color, ic]) => {
         const p = VG.pages[id];
         const off = (perm && !VG.can(perm)) || (p && p.avail === false);
-        const a = h('a.card', { href, title: off ? (perm && !VG.can(perm) ? 'Your group has no ' + perm + ' permission' : 'Not in the web interface yet') : '' },
+        const a = h('a.card', { href, title: off ? (perm && !VG.can(perm) ? T('Your group has no {0} permission', perm) : T('Not in the web interface yet')) : '' },
           h('span.ic', { style: { color: 'var(' + color + ')' } }, icon(ic)), h('span.tx', h('b', t), h('span', text)));
         if (off) a.classList.add('off');
         return a;
       });
-      el.appendChild(h('div.menu', h('div.cards', cards), h('h3', 'MANAGEMENT'),
+      el.appendChild(h('div.menu', h('div.cards', cards), h('h3', T('MANAGEMENT')),
         h('div.mgmt', MGMT.map(([t, href, ic]) => h('a', { href }, icon(ic), t)))));
     },
   });
@@ -571,7 +574,7 @@
     const list = Object.values(VG.pages).filter((p) => p.nav && allowed(p) && p.avail !== 'hidden' && !(p.hidden && p.hidden()))
       .sort((a, b) => a.order - b.order);
     for (const p of list) {
-      const a = h('a', { href: '#/' + p.id, title: p.title + (p.avail === false ? ': not available yet' : '') },
+      const a = h('a', { href: '#/' + p.id, title: p.title + (p.avail === false ? T(': not available yet') : '') },
         icon(p.icon), h('span', p.title));
       if (p.avail === false) a.classList.add('na');
       if (cur && (cur.id === p.id || cur.navAs === p.id)) a.classList.add('cur');
@@ -620,9 +623,9 @@
     el.textContent = '';
     cur = p;
     buildNav();
-    if (!p) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'))); return; }
+    if (!p) { el.appendChild(h('div.na-page', h('h2', T('Nothing here')))); return; }
     if (!allowed(p)) {
-      el.appendChild(h('div.na-page', h('h2', p.title), h('p', 'Your group has no ' + p.perm + ' permission.')));
+      el.appendChild(h('div.na-page', h('h2', p.title), h('p', T('Your group has no {0} permission.', p.perm))));
       return;
     }
     document.title = p.title + ' - vigil';
@@ -640,6 +643,12 @@
     document.getElementById('brand').prepend(icon('film'));
     document.getElementById('user').before(icon('user'));
     document.getElementById('exit').onclick = VG.exit;
+    // the browser's language: its own choice, else the recorder's
+    const lang = document.getElementById('lang');
+    for (const [k, n] of [['', T('As the recorder')]].concat(T.langs)) lang.appendChild(h('option', { value: k }, n));
+    lang.value = T.chosen();
+    lang.onchange = () => T.choose(lang.value);
+    T.page(document.getElementById('top'));
     setInterval(clock, 1000);
     started = true;
     statusWs();
@@ -650,5 +659,5 @@
     for (const p of Object.values(VG.pages)) probe(p);
   }
   // after the other files' pages (all scripts are deferred, in order)
-  document.addEventListener('DOMContentLoaded', () => { start().catch((e) => { main().textContent = 'Cannot start: ' + e; }); });
+  document.addEventListener('DOMContentLoaded', () => { start().catch((e) => { main().textContent = T('Cannot start: {0}', e); }); });
 })();

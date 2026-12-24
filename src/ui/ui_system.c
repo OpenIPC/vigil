@@ -8,6 +8,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_layout.h"
 #include "ui_logs.h"
 #include "ui_settings.h"
@@ -28,8 +29,8 @@ static lv_obj_t *info_panel(ui_page_t *p)
 /* ---- Channel info: every channel's state and stream --------------------------------------- */
 
 #define CI_COLS 10
-static const char *const k_ci_head[CI_COLS] = { "#", "Name", "State", "Stream", "Codec", "Resolution",
-                                                "FPS", "Main stream", "Recording", "Events" };
+static const char *const k_ci_head[CI_COLS] = { "#", N_("Name"), N_("State"), N_("Stream"), N_("Codec"), N_("Resolution"),
+                                                N_("FPS"), N_("Main stream"), N_("Recording"), N_("Events") };
 static const int k_ci_w[CI_COLS] = { 40, 150, 170, 70, 70, 110, 50, 200, 140, 130 };   /* px at 100 % */
 
 /* Column `c`'s width at the UI's size: the table keeps its width at 100 %,
@@ -56,14 +57,14 @@ static const char *status_word(ui_ch_status_t status, int no_decoder, const char
 {
     switch (status) {
     case UI_CH_EMPTY:      return "-";
-    case UI_CH_DISABLED:   return "Disabled";
-    case UI_CH_CONNECTING: return "Connecting";
-    case UI_CH_LIVE:       return no_decoder ? "Live, no decoder" : "Live";
-    case UI_CH_NO_VIDEO:   return "No video";
-    case UI_CH_OFFLINE:    return "Offline";
-    case UI_CH_AUTH:       return "Authentication error";
-    case UI_CH_CODEC:      return "Unsupported codec";
-    default:               return state[0] ? state : "Error";
+    case UI_CH_DISABLED:   return _("Disabled");
+    case UI_CH_CONNECTING: return _("Connecting");
+    case UI_CH_LIVE:       return no_decoder ? _("Live, no decoder") : _("Live");
+    case UI_CH_NO_VIDEO:   return _("No video");
+    case UI_CH_OFFLINE:    return _("Offline");
+    case UI_CH_AUTH:       return _("Authentication error");
+    case UI_CH_CODEC:      return _("Unsupported codec");
+    default:               return state[0] ? state : _("Error");
     }
 }
 
@@ -93,19 +94,19 @@ static lv_color_t status_color(ui_ch_status_t s)
 
 static void ci_fill(ci_t *ci)
 {
-    static const char *const ev[UI_EV_N] = { "motion", "human", "face", "vehicle", "line", "intrusion",
-                                             "video loss", "tamper", "alarm in", "other", "animal",
-                                             "loitering" };
+    static const char *const ev[UI_EV_N] = { N_("motion"), N_("human"), N_("face"), N_("vehicle"), N_("line"), N_("intrusion"),
+                                             N_("video loss"), N_("tamper"), N_("alarm in"), N_("other"), N_("animal"),
+                                             N_("loitering") };
     for (int ch = 0; ch < ci->n; ++ch) {
         const ui_chan_t *st = ui_channel(ch);
-        char v[CI_COLS][64];
+        char v[CI_COLS][192];
         ui_ch_status_t shown = ui_chan_signal_status(st, st->status);
         int live = shown == UI_CH_LIVE;
         snprintf(v[0], sizeof v[0], "%d", ch + 1);
         if (st->status == UI_CH_EMPTY) snprintf(v[1], sizeof v[1], "-");
         else ui_chan_title(ch, v[1], sizeof v[1]);
         snprintf(v[2], sizeof v[2], "%s", ui_chan_status_word(st));
-        snprintf(v[3], sizeof v[3], "%s", live && st->view[0] ? st->view : "-");
+        snprintf(v[3], sizeof v[3], "%s", live && st->view[0] ? ui_tm(st->view) : "-");
         snprintf(v[4], sizeof v[4], "%s", live && st->codec[0] ? st->codec : "-");
         /* An analog input's: the format its chip detects ("1080P (AHD)"). */
         if (live && st->analog && st->sig_label[0]) snprintf(v[5], sizeof v[5], "%s", st->sig_label);
@@ -118,12 +119,12 @@ static void ci_fill(ci_t *ci)
         int has_main = st->configured && st->status != UI_CH_DISABLED;
         ui_ch_status_t main_shown = ui_chan_signal_status(st, st->main_status);
         snprintf(v[7], sizeof v[7], "%s", has_main ? status_word(main_shown, 0, st->main_state) : "-");
-        snprintf(v[8], sizeof v[8], "%s", st->rec_state[0] ? st->rec_state : "off");
+        snprintf(v[8], sizeof v[8], "%s", st->rec_state[0] ? ui_tm(st->rec_state) : _("off"));
         v[9][0] = 0;
         for (int b = 0; b < UI_EV_N; ++b)
             if (st->events & (1u << b)) {
                 size_t n = strlen(v[9]);
-                snprintf(v[9] + n, sizeof v[9] - n, "%s%s", n ? ", " : "", ev[b]);
+                snprintf(v[9] + n, sizeof v[9] - n, "%s%s", n ? ", " : "", _(ev[b]));
             }
         if (!v[9][0]) snprintf(v[9], sizeof v[9], "-");
         for (int c = 0; c < CI_COLS; ++c)
@@ -161,7 +162,7 @@ void ui_channel_info_open(void)
 {
     ci_t *ci = lv_malloc_zeroed(sizeof *ci);
     if (!ci) return;
-    ui_page_t *p = ui_page_push("Channel info");
+    ui_page_t *p = ui_page_push(_("Channel info"));
     if (!p) {
         lv_free(ci);
         return;
@@ -173,7 +174,7 @@ void ui_channel_info_open(void)
     lv_obj_set_style_pad_ver(table, VG_SPACE_SM, 0);
     lv_obj_t *r = ci_row(table, 1);
     for (int c = 0; c < CI_COLS; ++c) {
-        lv_obj_t *l = ui_label(r, k_ci_head[c], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(r, _(k_ci_head[c]), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, ci_w(c));
     }
     for (int ch = 0; ch < ci->n; ++ch) {
@@ -187,10 +188,10 @@ void ui_channel_info_open(void)
             ci->cell[ch][c] = l;
         }
     }
-    lv_obj_t *note = ui_label(p->body, "Stream: the camera's stream on the screen (main, or sub in a small tile); "
+    lv_obj_t *note = ui_label(p->body, _("Stream: the camera's stream on the screen (main, or sub in a small tile); "
                                        "state, codec, resolution and FPS are that stream's. Main stream: the one "
                                        "recorded. Events: what the camera reports now, until it says they "
-                                       "are over (a moment's, a few seconds).",
+                                       "are over (a moment's, a few seconds)."),
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(note, LV_PCT(100));
     ci_fill(ci);
@@ -209,7 +210,7 @@ static void channel_info_cb(lv_event_t *e)
 
 #define BR_COLS 5
 #define BR_POLL 2000                    /* ms: the core's averages are over 2 s */
-static const char *const k_br_head[BR_COLS] = { "#", "Main res", "Sub res", "State", "Bitrate" };
+static const char *const k_br_head[BR_COLS] = { "#", N_("Main res"), N_("Sub res"), N_("State"), N_("Bitrate") };
 static const int k_br_w[BR_COLS] = { 50, 140, 140, 220, 220 };     /* px at 100 % */
 
 typedef struct {
@@ -245,7 +246,7 @@ static void br_fill(br_t *b)
         snprintf(v[0], sizeof v[0], "%d", ch + 1);
         res_text(v[1], sizeof v[1], st->main_w, st->main_h);
         res_text(v[2], sizeof v[2], st->sub_w, st->sub_h);
-        snprintf(v[3], sizeof v[3], "%s", s == UI_CH_LIVE ? "Connected" : status_word(s, 0, st->main_state));
+        snprintf(v[3], sizeof v[3], "%s", s == UI_CH_LIVE ? _("Connected") : status_word(s, 0, st->main_state));
         if (on && kbps) kbps_text(v[4], sizeof v[4], kbps);
         else snprintf(v[4], sizeof v[4], "-");
         for (int c = 0; c < BR_COLS; ++c)
@@ -254,7 +255,7 @@ static void br_fill(br_t *b)
     }
     char t[32], line[48];
     kbps_text(t, sizeof t, sum);
-    snprintf(line, sizeof line, "Total: %s", t);
+    snprintf(line, sizeof line, _("Total: %s"), t);
     if (strcmp(lv_label_get_text(b->total), line)) lv_label_set_text(b->total, line);
 }
 
@@ -276,7 +277,7 @@ static void *bitrate_open(ui_set_t *st, lv_obj_t *pane)
     lv_obj_set_style_pad_hor(table, VG_SPACE_LG, 0);
     lv_obj_set_style_pad_ver(table, VG_SPACE_SM, 0);
     lv_obj_t *r = ci_row(table, 1);
-    for (int c = 0; c < BR_COLS; ++c) lv_obj_set_width(ui_label(r, k_br_head[c], VG_FONT_SM_LV, UI_C(TEXT2)), UI_PX(k_br_w[c]));
+    for (int c = 0; c < BR_COLS; ++c) lv_obj_set_width(ui_label(r, _(k_br_head[c]), VG_FONT_SM_LV, UI_C(TEXT2)), UI_PX(k_br_w[c]));
     for (int ch = 0; ch < b->n; ++ch) {
         r = ci_row(table, 0);
         for (int c = 0; c < BR_COLS; ++c) {
@@ -289,7 +290,7 @@ static void *bitrate_open(ui_set_t *st, lv_obj_t *pane)
     }
     b->total = ui_label(pane, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_t *row = ui_set_hbox(pane);
-    lv_obj_t *ci = ui_set_button(st, row, LV_SYMBOL_LIST, "Channel info");
+    lv_obj_t *ci = ui_set_button(st, row, LV_SYMBOL_LIST, _("Channel info"));
     lv_obj_add_event_cb(ci, channel_info_cb, LV_EVENT_CLICKED, NULL);
     br_fill(b);
     b->timer = lv_timer_create(br_tick_cb, BR_POLL, b);
@@ -318,9 +319,9 @@ static void *maint_open(ui_set_t *s, lv_obj_t *pane)
 {
     maint_t *m = calloc(1, sizeof *m);
     if (!m) return NULL;
-    ui_label(pane, "Scheduled reboot", VG_FONT_LG_LV, UI_C(TEXT));
+    ui_label(pane, _("Scheduled reboot"), VG_FONT_LG_LV, UI_C(TEXT));
     m->reboot = ui_set_form(s, pane, "reboot");
-    ui_label(pane, "Watchdog", VG_FONT_LG_LV, UI_C(TEXT));
+    ui_label(pane, _("Watchdog"), VG_FONT_LG_LV, UI_C(TEXT));
     m->wd = ui_set_form(s, pane, "watchdog");
     return m;
 }
@@ -362,20 +363,20 @@ static void maint_close(void *st)
  * configuration's three (ui_set_backup.c) check their own permissions:
  * system and users, the accounts being part of it. */
 static const ui_set_item_t g_items[] = {
-    { "Status", &ui_icon_nav_status, ui_status_open, NULL, NULL, NULL, ui_status_close },
-    { "Bitrate", &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
-    { "Upgrade", &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
-    { "Maintenance", &ui_icon_nav_schedule, maint_open, maint_dirty, maint_save, maint_cancel, maint_close },
-    { "Mode", &ui_icon_nav_encoding, ui_mode_open, NULL, NULL, NULL, ui_mode_close },
-    { "Export", &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
-    { "Import", &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
-    { "Factory reset", &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
-    { "Logs", &ui_icon_nav_logs, logs_open, NULL, NULL, NULL, ui_logs_pane_close },
+    { N_("Status"), &ui_icon_nav_status, ui_status_open, NULL, NULL, NULL, ui_status_close },
+    { N_("Bitrate"), &ui_icon_nav_bitrate, bitrate_open, NULL, NULL, NULL, bitrate_close },
+    { N_("Upgrade"), &ui_icon_nav_upgrade, ui_fwup_open, NULL, NULL, NULL, ui_fwup_close },
+    { N_("Maintenance"), &ui_icon_nav_schedule, maint_open, maint_dirty, maint_save, maint_cancel, maint_close },
+    { N_("Mode"), &ui_icon_nav_encoding, ui_mode_open, NULL, NULL, NULL, ui_mode_close },
+    { N_("Export"), &ui_icon_nav_basic, ui_cfg_export_open, NULL, NULL, NULL, ui_cfg_export_close },
+    { N_("Import"), &ui_icon_nav_disks, ui_cfg_import_open, NULL, NULL, NULL, ui_cfg_import_close },
+    { N_("Factory reset"), &ui_icon_nav_maint, ui_cfg_reset_open, NULL, NULL, NULL, ui_cfg_reset_close },
+    { N_("Logs"), &ui_icon_nav_logs, logs_open, NULL, NULL, NULL, ui_logs_pane_close },
 };
 
-void ui_system_open(void) { ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), 0); }
+void ui_system_open(void) { ui_settings_open(_("Operation"), g_items, (int)(sizeof g_items / sizeof g_items[0]), 0); }
 
 void ui_operation_open(int first)
 {
-    ui_settings_open("Operation", g_items, (int)(sizeof g_items / sizeof g_items[0]), first);
+    ui_settings_open(_("Operation"), g_items, (int)(sizeof g_items / sizeof g_items[0]), first);
 }

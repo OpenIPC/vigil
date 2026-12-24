@@ -63,16 +63,16 @@ static void to_text(const ui_fw_t *f, char *out, size_t cap)
     } else if (f->kernel[0]) {
         char d[16];
         day(f->kernel_time, d, sizeof d);
-        snprintf(out, cap, "not known before writing (kernel %s, built %s)", f->kernel, d);
+        snprintf(out, cap, _("not known before writing (kernel %s, built %s)"), f->kernel, d);
     } else {
-        snprintf(out, cap, "not known before writing");
+        snprintf(out, cap, _("not known before writing"));
     }
 }
 
 static void from_text(const ui_fw_t *f, char *out, size_t cap)
 {
     if (f->from.version[0]) snprintf(out, cap, "%s (%s)", f->from.build[0] ? f->from.build : "?", f->from.version);
-    else snprintf(out, cap, "%s", f->from.build[0] ? f->from.build : "unknown");
+    else snprintf(out, cap, "%s", f->from.build[0] ? f->from.build : _("unknown"));
 }
 
 static const char *base(const char *path)
@@ -89,9 +89,9 @@ static struct {
     ui_fw_t   fw;
 } O;
 
-static const char *const DONE[5] = { "", "Checked", "Recording stopped", "Written", "" };
-static const char *const STEP[5] = { "Get the firmware", "Check it", "Stop recording", "Write it to the flash",
-                                     "Restart on the new firmware" };
+static const char *const DONE[5] = { "", N_("Checked"), N_("Recording stopped"), N_("Written"), "" };
+static const char *const STEP[5] = { N_("Get the firmware"), N_("Check it"), N_("Stop recording"), N_("Write it to the flash"),
+                                     N_("Restart on the new firmware") };
 
 static void overlay_build(void)
 {
@@ -110,7 +110,7 @@ static void overlay_build(void)
     lv_obj_set_style_pad_row(card, VG_SPACE_LG, 0);
     lv_obj_set_layout(card, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    ui_label(card, LV_SYMBOL_DOWNLOAD "  Firmware upgrade", VG_FONT_XL_LV, UI_C(TEXT));
+    ui_label(card, _(LV_SYMBOL_DOWNLOAD "  Firmware upgrade"), VG_FONT_XL_LV, UI_C(TEXT));
     O.route = ui_label(card, "", VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_set_width(O.route, LV_PCT(100));
     lv_label_set_long_mode(O.route, LV_LABEL_LONG_WRAP);
@@ -140,12 +140,12 @@ static void overlay_build(void)
     lv_obj_align(O.stage, LV_ALIGN_LEFT_MID, 0, 0);
     O.pct = ui_label(row, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_align(O.pct, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_obj_t *warn = ui_label(card, LV_SYMBOL_WARNING "  Do not power off or unplug the recorder.", VG_FONT_XL_LV,
+    lv_obj_t *warn = ui_label(card, _(LV_SYMBOL_WARNING "  Do not power off or unplug the recorder."), VG_FONT_XL_LV,
                               UI_C(WARN));
     (void)warn;
-    lv_obj_t *n = ui_label(card, "The recording has stopped. While the flash is written vigil is not running: this "
+    lv_obj_t *n = ui_label(card, _("The recording has stopped. While the flash is written vigil is not running: this "
                                  "picture stays as it is, and the recorder restarts by itself on the new firmware "
-                                 "when it is done, in a few minutes.", VG_FONT_MD_LV, UI_C(TEXT));
+                                 "when it is done, in a few minutes."), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(n, LV_PCT(100));
     lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
     O.settings = ui_label(card, "", VG_FONT_MD_LV, UI_C(TEXT2));
@@ -160,13 +160,13 @@ static void overlay_fill(const ui_fw_t *f)
     to_text(f, b, sizeof b);
     snprintf(t, sizeof t, "%s  " LV_SYMBOL_RIGHT "  %s", a, b);
     lv_label_set_text(O.route, t);
-    const char *got = f->source == UI_FW_SRC_UPLOAD ? "Received the file" : f->source == UI_FW_SRC_ONLINE
-                                                                            ? "Downloaded" : "Read from the disk";
+    const char *got = f->source == UI_FW_SRC_UPLOAD ? _("Received the file") : f->source == UI_FW_SRC_ONLINE
+                                                                            ? _("Downloaded") : _("Read from the disk");
     /* Steps 0..2 are vigild's and done by now; the flash is sysupgrade's. */
     int cur = f->state == UI_FW_STOPPING ? 2 : 3;
     for (int i = 0; i < 5; ++i) {
         const char *mark = i < cur ? LV_SYMBOL_OK : i == cur ? LV_SYMBOL_RIGHT : "  ";
-        snprintf(t, sizeof t, "%s   %s", mark, i >= cur ? STEP[i] : i == 0 ? got : DONE[i]);
+        snprintf(t, sizeof t, "%s   %s", mark, i >= cur ? _(STEP[i]) : i == 0 ? got : _(DONE[i]));
         lv_label_set_text(O.steps[i], t);
         lv_obj_set_style_text_color(O.steps[i], i < cur ? UI_C(OK) : i == cur ? UI_C(TEXT) : UI_C(TEXT2), 0);
     }
@@ -176,9 +176,9 @@ static void overlay_fill(const ui_fw_t *f)
     lv_label_set_text(O.pct, t);
     snprintf(t, sizeof t, "%s", f->stage[0] ? f->stage : "");
     lv_label_set_text(O.stage, t);
-    lv_label_set_text(O.settings, f->wipe ? "The settings are reset to the factory defaults: cameras, users and "
-                                            "passwords are erased."
-                                          : "The settings are kept.");
+    lv_label_set_text(O.settings, f->wipe ? _("The settings are reset to the factory defaults: cameras, users and "
+                                            "passwords are erased.")
+                                          : _("The settings are kept."));
     lv_obj_set_style_text_color(O.settings, f->wipe ? UI_C(BAD) : UI_C(TEXT2), 0);
 }
 
@@ -207,9 +207,9 @@ static void announce(const ui_fw_t *f)
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_LG, 0);
     lv_obj_set_style_border_color(panel, ok ? UI_C(OK) : UI_C(BAD), 0);
-    ui_label(panel, ok ? LV_SYMBOL_OK "  Firmware upgraded" : LV_SYMBOL_WARNING "  The firmware upgrade did not happen",
+    ui_label(panel, ok ? _(LV_SYMBOL_OK "  Firmware upgraded") : _(LV_SYMBOL_WARNING "  The firmware upgrade did not happen"),
              VG_FONT_LG_LV, ok ? UI_C(OK) : UI_C(BAD));
-    lv_obj_t *l = ui_label(panel, f->msg[0] ? f->msg : "-", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(panel, f->msg[0] ? ui_tm(f->msg) : "-", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_t *row = lv_obj_create(panel);
@@ -220,10 +220,10 @@ static void announce(const ui_fw_t *f)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
-    lv_obj_t *more = ui_btn(row, NULL, "Details");
+    lv_obj_t *more = ui_btn(row, NULL, _("Details"));
     lv_obj_set_user_data(more, (void *)1);
     lv_obj_add_event_cb(more, announce_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *close = ui_btn(row, NULL, "Close");
+    lv_obj_t *close = ui_btn(row, NULL, _("Close"));
     ui_btn_accent(close);
     lv_obj_add_event_cb(close, announce_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(row, close, LV_GRIDNAV_CTRL_ROLLOVER);
@@ -331,7 +331,7 @@ static void progress_text(const fwup_t *u, char *out, size_t cap)
     mb(f->bytes, a, sizeof a);
     mb(f->total, b, sizeof b);
     if ((f->state == UI_FW_DOWNLOADING || f->state == UI_FW_RECEIVING) && f->total)
-        snprintf(out, cap, "%s: %s of %s", f->stage, a, b);
+        snprintf(out, cap, _("%s: %s of %s"), f->stage, a, b);
     else if (f->state == UI_FW_RECEIVING) snprintf(out, cap, "%s: %s", f->stage, a);
     else snprintf(out, cap, "%s", f->stage);
 }
@@ -351,10 +351,10 @@ static void ask_cb(lv_event_t *e)
     ui_popup_close();
     char err[256] = "";
     if (yes) {
-        if (MG()->fw_confirm(err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "not started");
+        if (MG()->fw_confirm(err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("not started"));
     } else {
         MG()->fw_cancel();
-        ui_toast(UI_TOAST_OK, "Upgrade cancelled: nothing was changed");
+        ui_toast(UI_TOAST_OK, _("Upgrade cancelled: nothing was changed"));
     }
     poll(u);
     build(u);
@@ -384,28 +384,28 @@ static void ask(fwup_t *u)
     lv_obj_set_style_border_color(panel, f->wipe ? UI_C(BAD) : UI_C(ACCENT), 0);
     lv_obj_add_event_cb(panel, ask_gone_cb, LV_EVENT_DELETE, u);
     u->asking = 1;
-    ui_label(panel, "Upgrade the firmware?", VG_FONT_XL_LV, UI_C(TEXT));
+    ui_label(panel, _("Upgrade the firmware?"), VG_FONT_XL_LV, UI_C(TEXT));
     char a[200], b[200], c[400];
     from_text(f, a, sizeof a);
     to_text(f, b, sizeof b);
-    kv(panel, "Running now", a, UI_C(TEXT));
-    kv(panel, "New firmware", b, f->to[0] ? UI_C(ACCENT) : UI_C(TEXT));
+    kv(panel, _("Running now"), a, UI_C(TEXT));
+    kv(panel, _("New firmware"), b, f->to[0] ? UI_C(ACCENT) : UI_C(TEXT));
     char size[24];
     mb(f->size, size, sizeof size);
     if (f->source == UI_FW_SRC_FILE) snprintf(c, sizeof c, "%s (%s)", f->what, size);
     else if (f->source == UI_FW_SRC_ONLINE) {
         int chan = !strcmp(f->what, "nightly") || !strcmp(f->what, "latest");
-        snprintf(c, sizeof c, "downloaded from the build index%s%s%s (%s)", chan ? ", the " : "", chan ? f->what : "",
-                 chan ? " channel" : "", size);
+        if (chan) snprintf(c, sizeof c, _("downloaded from the build index, the %s channel (%s)"), f->what, size);
+        else snprintf(c, sizeof c, _("downloaded from the build index (%s)"), size);
     }
-    else snprintf(c, sizeof c, "uploaded: %s", f->what);
-    kv(panel, "From", c, UI_C(TEXT2));
-    kv(panel, "Settings", f->wipe ? "RESET to the factory defaults: every camera, user, password and setting is "
-                                    "erased"
-                                  : "kept (cameras, users, recordings)",
+    else snprintf(c, sizeof c, _("uploaded: %s"), f->what);
+    kv(panel, _("Source"), c, UI_C(TEXT2));
+    kv(panel, _("Settings"), f->wipe ? _("RESET to the factory defaults: every camera, user, password and setting is "
+                                    "erased")
+                                  : _("kept (cameras, users, recordings)"),
        f->wipe ? UI_C(BAD) : UI_C(TEXT));
-    lv_obj_t *n = ui_label(panel, "Recording stops, the flash is written and the recorder restarts by itself in a "
-                                  "few minutes. Do not power it off meanwhile. The boot loader is not touched.",
+    lv_obj_t *n = ui_label(panel, _("Recording stops, the flash is written and the recorder restarts by itself in a "
+                                  "few minutes. Do not power it off meanwhile. The boot loader is not touched."),
                            VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(n, LV_PCT(100));
     lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
@@ -417,9 +417,9 @@ static void ask(fwup_t *u)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
-    lv_obj_t *no = ui_btn(row, NULL, "Cancel");
+    lv_obj_t *no = ui_btn(row, NULL, _("Cancel"));
     lv_obj_add_event_cb(no, ask_cb, LV_EVENT_CLICKED, u);
-    lv_obj_t *yes = ui_btn(row, LV_SYMBOL_DOWNLOAD, f->wipe ? "Reset and upgrade" : "Upgrade");
+    lv_obj_t *yes = ui_btn(row, LV_SYMBOL_DOWNLOAD, f->wipe ? _("Reset and upgrade") : _("Upgrade now"));
     if (f->wipe) {
         lv_obj_set_style_bg_color(yes, UI_C(BAD), 0);
         lv_obj_set_style_bg_opa(yes, LV_OPA_COVER, 0);
@@ -440,7 +440,7 @@ static void start(fwup_t *u, int source, const char *what)
     char err[256] = "";
     u->wipe = u->wipe_dd ? (int)lv_dropdown_get_selected(u->wipe_dd) : 0;
     if (MG()->fw_start(source, what, u->wipe, 0, err, sizeof err) < 0) {
-        ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "the upgrade did not start");
+        ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("the upgrade did not start"));
         return;
     }
     u->asked = 0;
@@ -491,7 +491,7 @@ static void check_cb(lv_event_t *e)
     fwup_t *u = lv_event_get_user_data(e);
     char err[256] = "";
     if (!MG()->fw_check || MG()->fw_check(err, sizeof err) < 0) {
-        ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "cannot check");
+        ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("cannot check"));
         return;
     }
     poll(u);
@@ -530,45 +530,45 @@ static void offer_text(const ui_fw_offer_t *o, char *out, size_t cap)
     char d[16], s[24];
     day(o->date, d, sizeof d);
     mb(o->size, s, sizeof s);
-    snprintf(out, cap, "%s  (%s, %s%s)", o->build, d, s, o->current ? ", running now" : "");
+    snprintf(out, cap, "%s  (%s, %s%s)", o->build, d, s, o->current ? _(", running now") : "");
 }
 
 static void online_build(fwup_t *u)
 {
-    lv_obj_t *p = ui_set_section(u->body, "Online");
+    lv_obj_t *p = ui_set_section(u->body, _("Online"));
     lv_obj_set_style_pad_row(p, VG_SPACE_SM, 0);
     lv_obj_t *row = ui_set_hbox(p);
-    lv_obj_t *btn = ui_set_button(u->s, row, LV_SYMBOL_REFRESH, u->on.running ? "Checking..." : "Check online");
+    lv_obj_t *btn = ui_set_button(u->s, row, LV_SYMBOL_REFRESH, u->on.running ? _("Checking...") : _("Check online"));
     lv_obj_add_event_cb(btn, check_cb, LV_EVENT_CLICKED, u);
     if (u->on.running || !MG()->fw_check) lv_obj_add_state(btn, LV_STATE_DISABLED);
     char t[320];
     if (!u->on.checked) {
-        ui_label(row, "  The OpenIPC build index: which builds exist for this recorder.", VG_FONT_SM_LV,
+        ui_label(row, _("  The OpenIPC build index: which builds exist for this recorder."), VG_FONT_SM_LV,
                  UI_C(TEXT2));
         return;
     }
     char when[32];
     ui_set_time_text(u->on.checked, when, sizeof when);
     if (!u->on.ok) {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  The check at %s failed: %s", when, u->on.error);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  The check at %s failed: %s"), when, ui_tm(u->on.error));
         ui_set_note(p, t, UI_C(WARN));
         return;
     }
     if (!u->on.n) {
-        snprintf(t, sizeof t, "Checked %s: the build index has no builds for %s yet. Upgrade from a file instead "
-                 "(below, or through the API).", when, u->on.platform[0] ? u->on.platform : "this board");
+        snprintf(t, sizeof t, _("Checked %s: the build index has no builds for %s yet. Upgrade from a file instead "
+                 "(below, or through the API)."), when, u->on.platform[0] ? u->on.platform : _("this board"));
         ui_set_note(p, t, UI_C(TEXT2));
         return;
     }
     const ui_fw_offer_t *n = u->on.nightly[0] ? offer(u, u->on.nightly) : NULL;
-    if (n && n->current) snprintf(t, sizeof t, "Checked %s: this is the newest nightly build.", when);
-    else if (n && n->date > u->fw.from.date) snprintf(t, sizeof t, "Checked %s: a newer build is out.", when);
-    else snprintf(t, sizeof t, "Checked %s: %d build(s) for %s.", when, u->on.n, u->on.platform);
+    if (n && n->current) snprintf(t, sizeof t, _("Checked %s: this is the newest nightly build."), when);
+    else if (n && n->date > u->fw.from.date) snprintf(t, sizeof t, _("Checked %s: a newer build is out."), when);
+    else snprintf(t, sizeof t, _("Checked %s: %d build(s) for %s."), when, u->on.n, u->on.platform);
     ui_set_note(p, t, n && !n->current && n->date > u->fw.from.date ? UI_C(OK) : UI_C(TEXT2));
     /* Nightly, latest, then each build. */
     char opts[UI_FW_OFFERS * 96 + 256] = "";
     int count = 0;
-    static const char *const CH[2] = { "Nightly", "Latest" };
+    static const char *const CH[2] = { N_("Nightly"), N_("Latest") };
     const char *ids[2] = { u->on.nightly, u->on.latest };
     for (int c = 0; c < 2; ++c) {
         if (!ids[c][0]) continue;
@@ -577,7 +577,7 @@ static void online_build(fwup_t *u)
         if (o) offer_text(o, line, sizeof line);
         else snprintf(line, sizeof line, "%s", ids[c]);
         size_t l = strlen(opts);
-        snprintf(opts + l, sizeof opts - l, "%s%s: %s", count ? "\n" : "", CH[c], line);
+        snprintf(opts + l, sizeof opts - l, "%s%s: %s", count ? "\n" : "", _(CH[c]), line);
         ++count;
     }
     for (int i = 0; i < u->on.n; ++i) {
@@ -587,29 +587,29 @@ static void online_build(fwup_t *u)
         snprintf(opts + l, sizeof opts - l, "%s%s", count ? "\n" : "", line);
         ++count;
     }
-    lv_obj_t *box = ui_set_row(p, "Version", NULL);
+    lv_obj_t *box = ui_set_row(p, _("Version"), NULL);
     lv_obj_t *hb = ui_set_hbox(box);
     u->ver_dd = ui_set_dropdown(u->s, hb, opts, u->ver < count ? u->ver : 0, 470);
     lv_obj_add_event_cb(u->ver_dd, ver_cb, LV_EVENT_VALUE_CHANGED, u);
-    lv_obj_t *go = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, "Upgrade...");
+    lv_obj_t *go = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, _("Upgrade..."));
     ui_btn_accent(go);
     lv_obj_add_event_cb(go, online_cb, LV_EVENT_CLICKED, u);
     if (!u->on.listed && u->fw.from.build[0]) {
-        snprintf(t, sizeof t, "%s is not in the index (a local build, or an old one): a build chosen here cannot "
-                 "take you back to it.", u->fw.from.build);
+        snprintf(t, sizeof t, _("%s is not in the index (a local build, or an old one): a build chosen here cannot "
+                 "take you back to it."), u->fw.from.build);
         ui_set_note(p, t, UI_C(TEXT2));
     }
 }
 
 static void files_build(fwup_t *u)
 {
-    lv_obj_t *p = ui_set_section(u->body, "From a USB stick or disk");
-    char t[300];
+    lv_obj_t *p = ui_set_section(u->body, _("From a USB stick or disk"));
+    char t[384];
     if (!u->n_files) {
-        snprintf(t, sizeof t, "No firmware archive found. Copy openipc.%s-nor-lite-split.tgz (from the OpenIPC "
-                 "release for this board) to a USB stick, in its top folder, and plug it in.%s",
+        snprintf(t, sizeof t, _("No firmware archive found. Copy openipc.%s-nor-lite-split.tgz (from the OpenIPC "
+                 "release for this board) to a USB stick, in its top folder, and plug it in.%s"),
                  u->fw.from.soc[0] ? u->fw.from.soc : "<soc>",
-                 u->others ? " (Other .tgz files are there, not named like a release archive.)" : "");
+                 u->others ? _(" (Other .tgz files are there, not named like a release archive.)") : "");
         ui_set_note(p, t, UI_C(TEXT2));
         return;
     }
@@ -623,18 +623,18 @@ static void files_build(fwup_t *u)
         char dir[192];
         snprintf(dir, sizeof dir, "%.*s", (int)(base(f->path) - f->path > 1 ? base(f->path) - f->path - 1 : 1),
                  f->path);
-        snprintf(t, sizeof t, "%s   %s   in %s", size, when, dir);
+        snprintf(t, sizeof t, _("%s   %s   in %s"), size, when, dir);
         lv_obj_t *l = ui_label(hb, t, VG_FONT_SM_LV, UI_C(TEXT2));
         /* What a smaller UI leaves of the row's width goes to it. */
         int sw = lv_display_get_horizontal_resolution(NULL);
         lv_obj_set_width(l, UI_PX(380) + sw - UI_PX(sw));
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         if (f->ours) {
-            lv_obj_t *b = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, "Upgrade...");
+            lv_obj_t *b = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, _("Upgrade..."));
             lv_obj_set_user_data(b, (void *)(intptr_t)i);
             lv_obj_add_event_cb(b, file_cb, LV_EVENT_CLICKED, u);
         } else {
-            snprintf(t, sizeof t, "for %s", f->soc);
+            snprintf(t, sizeof t, _("for %s"), f->soc);
             ui_label(hb, t, VG_FONT_SM_LV, UI_C(WARN));
         }
     }
@@ -653,16 +653,16 @@ static void build(fwup_t *u)
 
     char t[512], a[200];
     lv_obj_t *p = ui_set_section(u->body, NULL);
-    ui_set_info(p, "Firmware", f->from.build[0] ? f->from.build : "unknown");
-    ui_set_info(p, "Version", f->from.version[0] ? f->from.version : "-");
-    snprintf(t, sizeof t, "%s%s%s", f->from.platform[0] ? f->from.platform : "-", f->from.soc[0] ? "   SoC " : "",
+    ui_set_info(p, _("Firmware"), f->from.build[0] ? f->from.build : "unknown");
+    ui_set_info(p, _("Version"), f->from.version[0] ? f->from.version : "-");
+    snprintf(t, sizeof t, "%s%s%s", f->from.platform[0] ? f->from.platform : "-", f->from.soc[0] ? _("   SoC ") : "",
              f->from.soc);
-    ui_set_info(p, "Platform", t);
+    ui_set_info(p, _("Platform"), t);
     day(f->from.date, a, sizeof a);
-    ui_set_info(p, "Built", a);
+    ui_set_info(p, _("Built"), a);
 
     if (busy_state(f->state) || f->state == UI_FW_READY) {
-        lv_obj_t *s = ui_set_section(u->body, f->state == UI_FW_READY ? "Ready to upgrade" : "Getting the firmware");
+        lv_obj_t *s = ui_set_section(u->body, f->state == UI_FW_READY ? _("Ready to upgrade") : _("Getting the firmware"));
         lv_obj_set_style_pad_row(s, VG_SPACE_MD, 0);
         lv_obj_set_style_pad_ver(s, VG_SPACE_LG, 0);
         if (f->state == UI_FW_READY) {
@@ -671,7 +671,7 @@ static void build(fwup_t *u)
             to_text(f, b, sizeof b);
             snprintf(t, sizeof t, "%s  " LV_SYMBOL_RIGHT "  %s", a, b);
             ui_set_note(s, t, UI_C(TEXT));
-            ui_set_note(s, f->wipe ? "The settings will be reset to the factory defaults." : "The settings are kept.",
+            ui_set_note(s, f->wipe ? _("The settings will be reset to the factory defaults.") : _("The settings are kept."),
                         f->wipe ? UI_C(BAD) : UI_C(TEXT2));
         } else {
             track(s, &u->fill);
@@ -683,7 +683,7 @@ static void build(fwup_t *u)
         lv_obj_t *c = ui_set_button(u->s, hb, LV_SYMBOL_CLOSE, TR(S_CANCEL));
         lv_obj_add_event_cb(c, cancel_cb, LV_EVENT_CLICKED, u);
         if (f->state == UI_FW_READY) {
-            lv_obj_t *r = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, "Upgrade...");
+            lv_obj_t *r = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, _("Upgrade..."));
             ui_btn_accent(r);
             lv_obj_add_event_cb(r, review_cb, LV_EVENT_CLICKED, u);
             if (!u->asked) {
@@ -694,7 +694,7 @@ static void build(fwup_t *u)
         return;
     }
     if (flash_state(f->state)) {
-        ui_set_note(u->body, "Upgrading...", UI_C(TEXT2));
+        ui_set_note(u->body, _("Upgrading..."), UI_C(TEXT2));
         return;
     }
     if (f->state == UI_FW_FAILED || f->state == UI_FW_DONE) {
@@ -704,26 +704,26 @@ static void build(fwup_t *u)
         lv_obj_set_style_pad_ver(s, VG_SPACE_LG, 0);
         lv_obj_set_style_border_color(s, ok ? UI_C(OK) : UI_C(BAD), 0);
         lv_obj_set_style_border_width(s, 2, 0);
-        ui_label(s, ok ? LV_SYMBOL_OK "  Upgraded" : LV_SYMBOL_WARNING "  The upgrade did not happen", VG_FONT_LG_LV,
+        ui_label(s, ok ? _(LV_SYMBOL_OK "  Upgraded") : _(LV_SYMBOL_WARNING "  The upgrade did not happen"), VG_FONT_LG_LV,
                  ok ? UI_C(OK) : UI_C(BAD));
-        ui_set_note(s, f->msg[0] ? f->msg : "-", UI_C(TEXT));
+        ui_set_note(s, f->msg[0] ? ui_tm(f->msg) : "-", UI_C(TEXT));
         lv_obj_t *hb = ui_set_hbox(s);
-        lv_obj_t *b = ui_set_button(u->s, hb, LV_SYMBOL_OK, "OK");
+        lv_obj_t *b = ui_set_button(u->s, hb, LV_SYMBOL_OK, _("OK"));
         lv_obj_add_event_cb(b, dismiss_cb, LV_EVENT_CLICKED, u);
     }
     online_build(u);
     files_build(u);
-    lv_obj_t *s = ui_set_section(u->body, "After the upgrade");
-    lv_obj_t *box = ui_set_row(s, "Settings", NULL);
-    u->wipe_dd = ui_set_dropdown(u->s, box, "Keep them\nReset to the factory defaults", u->wipe, 360);
+    lv_obj_t *s = ui_set_section(u->body, _("After the upgrade"));
+    lv_obj_t *box = ui_set_row(s, _("Settings"), NULL);
+    u->wipe_dd = ui_set_dropdown(u->s, box, _("Keep them\nReset to the factory defaults"), u->wipe, 360);
     lv_obj_add_event_cb(u->wipe_dd, wipe_cb, LV_EVENT_VALUE_CHANGED, u);
-    ui_set_note(s, u->wipe ? LV_SYMBOL_WARNING "  Every camera, user, password and setting is erased: the recorder "
-                             "starts as from the factory. Recordings on the disks stay."
-                           : "Cameras, users, passwords and every setting carry over to the new firmware.",
+    ui_set_note(s, u->wipe ? _(LV_SYMBOL_WARNING "  Every camera, user, password and setting is erased: the recorder "
+                             "starts as from the factory. Recordings on the disks stay.")
+                           : _("Cameras, users, passwords and every setting carry over to the new firmware."),
                 u->wipe ? UI_C(BAD) : UI_C(TEXT2));
-    ui_set_note(u->body, "The upgrade writes the kernel and the system (OpenIPC's sysupgrade); the boot loader is "
+    ui_set_note(u->body, _("The upgrade writes the kernel and the system (OpenIPC's sysupgrade); the boot loader is "
                          "never touched. An archive can also be sent from a computer: POST "
-                         "/api/v1/system/firmware/upgrade.", UI_C(TEXT2));
+                         "/api/v1/system/firmware/upgrade."), UI_C(TEXT2));
 }
 
 static void tick(lv_timer_t *t)
@@ -754,7 +754,7 @@ void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!have()) {
-        ui_set_note(pane, "This build has no firmware upgrade.", UI_C(WARN));
+        ui_set_note(pane, _("This build has no firmware upgrade."), UI_C(WARN));
         return NULL;
     }
     fwup_t *u = calloc(1, sizeof *u);
@@ -762,8 +762,8 @@ void *ui_fwup_open(ui_set_t *s, lv_obj_t *pane)
     u->s = s;
     u->pane = pane;
     if (MG()->managed && !MG()->managed())
-        ui_set_note(pane, LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
-                                            "there is no firmware to upgrade here.", UI_C(WARN));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
+                                            "there is no firmware to upgrade here."), UI_C(WARN));
     u->body = lv_obj_create(pane);
     ui_plain(u->body);
     lv_obj_set_size(u->body, LV_PCT(100), LV_SIZE_CONTENT);

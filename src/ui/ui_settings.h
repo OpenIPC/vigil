@@ -223,7 +223,14 @@ lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w);
 lv_obj_t *ui_set_number(ui_set_t *s, lv_obj_t *box, int value, int min, int max);
 int       ui_set_number_get(lv_obj_t *ta);
 lv_obj_t *ui_set_switch(ui_set_t *s, lv_obj_t *box, int on);
-/* A drop-down of '\n'-separated `options`, `sel` selected. */
+/* The width of a column of names (VG_FONT_SM_LV): `w` px (at 100 %), more
+ * when one of the `n` names is longer in the language used. */
+int32_t   ui_names_width(int w, const char *const *names, size_t n);
+/* Drop-down `d` made wider when its longest option would run under the
+ * arrow: other languages' words are longer. */
+void      ui_dropdown_fit(lv_obj_t *d);
+/* A drop-down of '\n'-separated `options`, `sel` selected; `w` px (at
+ * 100 %), or as wide as its options take. */
 lv_obj_t *ui_set_dropdown(ui_set_t *s, lv_obj_t *box, const char *options, int sel, int w);
 lv_obj_t *ui_set_button(ui_set_t *s, lv_obj_t *box, const char *symbol, const char *text);
 /* A row of widgets side by side (inside a row's box). */

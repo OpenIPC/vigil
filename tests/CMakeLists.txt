@@ -278,6 +278,9 @@ add_test(NAME cli_too_long COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_cli.sh $<TARG
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+  # Every text the menus show is in i18n/strings.tsv, translated (docs/i18n.md)
+  add_test(NAME i18n COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/i18n.py check)
+  set_tests_properties(i18n PROPERTIES ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
   # src/ui/theme_tokens.h and web/theme.css are generated from src/ui/theme.json
   # and committed: they must match it.
   add_test(NAME theme_tokens COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/gen-theme.py --check)

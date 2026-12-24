@@ -39,6 +39,7 @@
 #include "users.h"
 #include "web.h"
 #include "vg_thread.h"
+#include "ui_i18n.h"
 #endif
 
 #define ETH "eth0"
@@ -190,7 +191,7 @@ static int scan_now(ui_wifi_net_t *out, int max, char *err, size_t cap)
     wifi_info_t w;
     wifi_info(&w);
     if (!w.ifname[0]) {
-        snprintf(err, cap, "no Wi-Fi adapter");
+        snprintf(err, cap, _("no Wi-Fi adapter"));
         return -1;
     }
     wifi_net_t nets[32];
@@ -232,7 +233,7 @@ static void *scan_main(void *arg)
 static int wifi_scan_start(char *err, size_t cap)
 {
     if (!sys_have("iw")) {
-        snprintf(err, cap, "this firmware has no iw to scan with");
+        snprintf(err, cap, _("this firmware has no iw to scan with"));
         return UI_MGMT_EFAIL;
     }
     pthread_mutex_lock(&g_scan_lock);
@@ -250,7 +251,7 @@ static int wifi_scan_start(char *err, size_t cap)
         pthread_mutex_lock(&g_scan_lock);
         g_scan.running = 0;
         pthread_mutex_unlock(&g_scan_lock);
-        snprintf(err, cap, "cannot start the scan");
+        snprintf(err, cap, _("cannot start the scan"));
         return UI_MGMT_EFAIL;
     }
     return 0;
@@ -272,7 +273,7 @@ static int wifi_set_(const char *ssid, const char *pass, const char *profile, ch
     wifi_info_t w;
     wifi_info(&w);
     if (!w.ifname[0] && !w.n_adapters) {
-        snprintf(err, cap, "no Wi-Fi adapter");
+        snprintf(err, cap, _("no Wi-Fi adapter"));
         return UI_MGMT_EINVAL;
     }
     if ((!profile || !*profile) && !w.profile[0] && w.n_adapters) profile = w.adapters[0].profile;
@@ -583,14 +584,14 @@ static int rec_takeover(const char *id, const char *user, char *err, size_t cap)
     for (int i = 0; id && i < nt; ++i) foreign |= ts[i].foreign && !strcmp(ts[i].id, id);
     free(ts);
     if (!foreign) {
-        snprintf(err, cap, "%s holds no pool of another recorder", id && id[0] ? id : "the target");
+        snprintf(err, cap, _("%s holds no pool of another recorder"), id && id[0] ? id : _("the target"));
         return -1;
     }
     char *arg = strdup(id);
     pthread_t th;
     if (!arg || pthread_create(&th, NULL, takeover_main, arg) != 0) {
         free(arg);
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     pthread_detach(th);
@@ -814,7 +815,7 @@ static int ntp_set(int enabled, const char *list, int interval, char *err, size_
         p += l;
     }
     if (!n && enabled) {
-        snprintf(err, cap, "give at least one NTP server");
+        snprintf(err, cap, _("give at least one NTP server"));
         return UI_MGMT_EINVAL;
     }
     return mgmt_ntp_set(enabled, servers, n, interval, err, cap);
@@ -829,9 +830,9 @@ static int urc(users_rc_t rc, const users_err_t *e, char *field, size_t fcap, ch
     if (field) snprintf(field, fcap, "%s", e->field);
     snprintf(err, cap, "%s", e->msg);
     if (rc == USERS_OK) return 0;
-    if (!err[0]) snprintf(err, cap, rc == USERS_ENOENT ? "no such name" : rc == USERS_EEXIST ? "the name is taken"
-                                    : rc == USERS_EPROTECTED ? "a built-in group cannot be changed so"
-                                    : rc == USERS_EINUSE ? "the group still has users" : "cannot save");
+    if (!err[0]) snprintf(err, cap, rc == USERS_ENOENT ? _("no such name") : rc == USERS_EEXIST ? _("the name is taken")
+                                    : rc == USERS_EPROTECTED ? _("a built-in group cannot be changed so")
+                                    : rc == USERS_EINUSE ? _("the group still has users") : _("cannot save"));
     return rc == USERS_EIO ? UI_MGMT_EFAIL : UI_MGMT_EINVAL;
 }
 
@@ -926,7 +927,7 @@ static int system_password(const char *current, const char *pass, char *field, s
     int rc = users_login(user, current, &perms, why, sizeof why);
     if (rc != 1) {
         snprintf(field, fcap, "current");
-        snprintf(err, cap, "%s", rc < 0 ? why : "not the current password");
+        snprintf(err, cap, "%s", rc < 0 ? why : _("not the current password"));
         return -1;
     }
     users_err_t e = { 0 };
@@ -1079,14 +1080,14 @@ static int fw_files(ui_fw_file_t *out, int max, int *others)
 static int fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap)
 {
     int rc = mgmt_fw_start(source, what, wipe, confirm, err, cap);
-    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, _("vigild does not manage this system (it is not OpenIPC firmware)"));
     return rc;
 }
 
 static int fw_check(char *err, size_t cap)
 {
     int rc = mgmt_fw_check(err, cap);
-    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, _("vigild does not manage this system (it is not OpenIPC firmware)"));
     return rc;
 }
 
@@ -1147,7 +1148,7 @@ static void *cfg_worker(void *arg)
         free(s);
         pthread_mutex_lock(&g_cj.lock);
         g_cj.r.rc = UI_CFG_EIO;
-        snprintf(g_cj.r.msg, sizeof g_cj.r.msg, "out of memory");
+        snprintf(g_cj.r.msg, sizeof g_cj.r.msg, _("out of memory"));
         g_cj.busy = 0;
         g_cj.done = 1;
         pthread_mutex_unlock(&g_cj.lock);
@@ -1155,7 +1156,7 @@ static void *cfg_worker(void *arg)
     }
     if (g_cj.op == 0) {
         r->rc = backup_export_to(g_cj.dir, g_cj.pw[0] ? g_cj.pw : NULL, r->path, sizeof r->path, err, sizeof err);
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Saved as %s", r->path);
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, _("Saved as %s"), r->path);
     } else if (g_cj.op == 1) {
         backup_import_opts_t o = { .password = g_cj.pw, .apply = g_cj.apply, .hostname = g_cj.hostname };
         r->rc = backup_import_file(g_cj.path, &o, s, err, sizeof err);
@@ -1168,16 +1169,16 @@ static void *cfg_worker(void *arg)
             CP(r->line[i], s->line[i]);
         }
         r->n_lines = s->n_lines < UI_CFG_LINES ? s->n_lines : UI_CFG_LINES;
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "%s", s->applied ? "Imported" : "Checked");
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "%s", s->applied ? _("Imported") : _("Checked"));
     } else if (g_cj.level == 0) {
         r->rc = backup_reset_vigil(g_cj.network, &r->reboot, err, sizeof err);
         if (r->rc == BACKUP_OK)
-            snprintf(err, sizeof err, "vigil's settings are the image's again%s",
-                     r->reboot ? "; rebooting for the network" : "");
+            snprintf(err, sizeof err, _("vigil's settings are the image's again%s"),
+                     r->reboot ? _("; rebooting for the network") : "");
     } else {
         r->rc = backup_reset_factory(err, sizeof err);
         r->reboot = r->rc == BACKUP_OK;
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Factory reset: vigild stops, the firmware resets and reboots");
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, _("Factory reset: vigild stops, the firmware resets and reboots"));
     }
     CP(r->msg, err);
     pthread_mutex_lock(&g_cj.lock);
@@ -1206,7 +1207,7 @@ static int cfg_start_locked(char *err, size_t cap)
     if (rc != 0) {
         g_cj.busy = 0;
         secret_wipe(g_cj.pw, sizeof g_cj.pw);
-        snprintf(err, cap, "cannot start it (no thread)");
+        snprintf(err, cap, _("cannot start it (no thread)"));
         return UI_MGMT_EFAIL;
     }
     return 0;
@@ -1217,7 +1218,7 @@ static int cfg_begin(char *err, size_t cap)
     pthread_mutex_lock(&g_cj.lock);
     if (g_cj.busy) {
         pthread_mutex_unlock(&g_cj.lock);
-        snprintf(err, cap, "another export, import or reset is under way");
+        snprintf(err, cap, _("another export, import or reset is under way"));
         return UI_MGMT_EBUSY;
     }
     return 0;

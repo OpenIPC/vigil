@@ -47,10 +47,10 @@ enum { PAGE_SEARCH, PAGE_JOBS };
 
 static const ui_vbackup_t *BK(void) { return ui_model()->vbackup; }
 
-static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          "Motion",      "Human",  "Face",
-                                                       "Vehicle",   "Line crossing", "Intrusion", "Video loss",
-                                                       "Tamper",    "Alarm input", "Other", "Disk",
-                                                       "Plate",     "Animal",      "Loitering" };
+static const char *const EV_NAMES[UI_BAK_EV_TYPES] = { "",          N_("Motion"),      N_("Human"),  N_("Face"),
+                                                       N_("Vehicle"),   N_("Line crossing"), N_("Intrusion"), N_("Video loss"),
+                                                       N_("Tamper"),    N_("Alarm input"), N_("Other"), N_("Disk"),
+                                                       N_("Plate"),     N_("Animal"),      N_("Loitering") };
 
 /* ---- what the search had ---------------------------------------------------------------------- */
 
@@ -325,16 +325,16 @@ static void search_cb(lv_event_t *e)
     g.picking_to = 0;
     int a = hm_parse(g.from_hm), b = hm_parse(g.to_hm);
     if (a < 0 || b < 0) {
-        ui_toast(UI_TOAST_WARN, "A time is HH:MM, 00:00 to 23:59");
+        ui_toast(UI_TOAST_WARN, _("A time is HH:MM, 00:00 to 23:59"));
         return;
     }
     if (!g.cams) {
-        ui_toast(UI_TOAST_WARN, "Choose a camera first");
+        ui_toast(UI_TOAST_WARN, _("Choose a camera first"));
         return;
     }
     long long from = g.from_day + a, to = g.to_day + b + 60;
     if (to <= from) {
-        ui_toast(UI_TOAST_WARN, "The range ends before it starts");
+        ui_toast(UI_TOAST_WARN, _("The range ends before it starts"));
         return;
     }
     ui_bak_row_t *rows = malloc(FOUND_MAX * sizeof *rows);
@@ -412,27 +412,27 @@ static void summary_sync(search_t *k)
     unsigned long long b = chosen_bytes(&n);
     char t[24], f[24];
     ui_set_size_text(b, t, sizeof t);
-    lv_label_set_text_fmt(k->sum, "%d of %d chosen, about %s", n, g.n, t);
+    lv_label_set_text_fmt(k->sum, _("%d of %d chosen, about %s"), n, g.n, t);
     int all = g.n > 0;
     for (int i = 0; i < g.n; ++i) all &= g.sel[i];
-    lv_label_set_text(ui_btn_label(k->selall), all ? "Choose none" : "Choose all");
+    lv_label_set_text(ui_btn_label(k->selall), all ? _("Choose none") : _("Choose all"));
     const ui_bak_dest_t *d = dest_cur(k);
     if (!d) {
-        lv_label_set_text(k->dest_note, "No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or "
-                                        "set up Network Storage.");
+        lv_label_set_text(k->dest_note, _("No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or "
+                                        "set up Network Storage."));
         lv_obj_set_style_text_color(k->dest_note, UI_C(WARN), 0);
     } else if (!d->usable) {
-        lv_label_set_text_fmt(k->dest_note, LV_SYMBOL_WARNING "  %s", d->why);
+        lv_label_set_text_fmt(k->dest_note, LV_SYMBOL_WARNING "  %s", ui_tm(d->why));
         lv_obj_set_style_text_color(k->dest_note, UI_C(BAD), 0);
     } else if (b > d->avail) {
         ui_set_size_text(d->avail, f, sizeof f);
-        lv_label_set_text_fmt(k->dest_note, LV_SYMBOL_WARNING "  Does not fit: about %s chosen, %s free", t, f);
+        lv_label_set_text_fmt(k->dest_note, _(LV_SYMBOL_WARNING "  Does not fit: about %s chosen, %s free"), t, f);
         lv_obj_set_style_text_color(k->dest_note, UI_C(BAD), 0);
     } else {
         ui_set_size_text(d->avail, f, sizeof f);
         char extra[160] = "";
-        if (!strcmp(d->fs, "vfat")) snprintf(extra, sizeof extra, "; vfat: files over 4 GB are split");
-        lv_label_set_text_fmt(k->dest_note, "%s free, about %s needed%s", f, t, extra);
+        if (!strcmp(d->fs, "vfat")) snprintf(extra, sizeof extra, _("; vfat: files over 4 GB are split"));
+        lv_label_set_text_fmt(k->dest_note, _("%s free, about %s needed%s"), f, t, extra);
         lv_obj_set_style_text_color(k->dest_note, UI_C(TEXT2), 0);
     }
     if (is_disk(d)) lv_obj_remove_state(k->eject_sw, LV_STATE_DISABLED);
@@ -450,22 +450,22 @@ static void results_build(search_t *k)
     lv_obj_clean(k->list);
     memset(k->row, 0, sizeof k->row);
     char msg[160] = "";
-    if (!BK()->available || !BK()->available()) snprintf(msg, sizeof msg, "No recordings to back up here yet.");
-    else if (!g.searched) snprintf(msg, sizeof msg, "Choose cameras and days, then Search.");
-    else if (g.found < 0) snprintf(msg, sizeof msg, "The recordings cannot be searched now.");
-    else if (!g.found) snprintf(msg, sizeof msg, "Nothing recorded then.");
+    if (!BK()->available || !BK()->available()) snprintf(msg, sizeof msg, _("No recordings to back up here yet."));
+    else if (!g.searched) snprintf(msg, sizeof msg, _("Choose cameras and days, then Search."));
+    else if (g.found < 0) snprintf(msg, sizeof msg, _("The recordings cannot be searched now."));
+    else if (!g.found) snprintf(msg, sizeof msg, _("Nothing recorded then."));
     if (msg[0]) {
-        lv_obj_t *l = ui_label(k->list, msg, VG_FONT_MD_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(k->list, ui_tm(msg), VG_FONT_MD_LV, UI_C(TEXT2));
         lv_obj_set_style_pad_all(l, VG_SPACE_MD, 0);
-        lv_label_set_text(k->found, "Results");
+        lv_label_set_text(k->found, _("Results"));
     } else {
         unsigned long long all = 0;
         for (int i = 0; i < g.n; ++i) all += g.rows[i].bytes;
         char t[24];
         ui_set_size_text(all, t, sizeof t);
         if (g.found > g.n)
-            lv_label_set_text_fmt(k->found, "Results: the first %d of %d segments, about %s", g.n, g.found, t);
-        else lv_label_set_text_fmt(k->found, "Results: %d segment%s, about %s", g.n, g.n == 1 ? "" : "s", t);
+            lv_label_set_text_fmt(k->found, _("Results: the first %d of %d segments, about %s"), g.n, g.found, t);
+        else lv_label_set_text_fmt(k->found, ui_tn(g.n, "Results: %d segment, about %s", "Results: %d segments, about %s"), g.n, t);
     }
     /* The lengths' column as wide as the longest ("24:00:00"), at every
      * UI size: the small fonts are a little larger than the scale. */
@@ -492,7 +492,7 @@ static void results_build(search_t *k)
         k->mark[i] = cell(b, "", 20, UI_C(ACCENT));
         char cam[48], date[48], a[48], z[48], dz[48], len[32], sz[24];
         cam_text(r->cam, cam, sizeof cam);
-        if (r->stream) snprintf(cam + strlen(cam), sizeof cam - strlen(cam), " (sub)");
+        if (r->stream) snprintf(cam + strlen(cam), sizeof cam - strlen(cam), _(" (sub)"));
         cell(b, cam, 124, UI_C(TEXT));
         when_text(r->from_us, date, sizeof date, a, sizeof a);
         when_text(r->to_us, dz, sizeof dz, z, sizeof z);
@@ -516,10 +516,10 @@ static void results_build(search_t *k)
         /* Its kind, and the events in it. */
         {
             char ev[80];
-            snprintf(ev, sizeof ev, "%s", r->event ? "Event" : "Continuous");
+            snprintf(ev, sizeof ev, "%s", r->event ? _("Event") : _("Continuous"));
             for (int t = 1, n = 0; t < UI_BAK_EV_TYPES; ++t)
                 if (r->events & (1u << t))
-                    snprintf(ev + strlen(ev), sizeof ev - strlen(ev), "%s%s", n++ ? ", " : ": ", EV_NAMES[t]);
+                    snprintf(ev + strlen(ev), sizeof ev - strlen(ev), "%s%s", n++ ? ", " : ": ", _(EV_NAMES[t]));
             lv_obj_t *el = small(b, ev, r->event || r->events ? UI_C(WARN) : UI_C(TEXT2));
             lv_obj_set_flex_grow(el, 1);
             lv_label_set_long_mode(el, LV_LABEL_LONG_DOT);
@@ -543,7 +543,7 @@ static void dests_load(search_t *k)
     if (!strcmp(sig, k->dest_sig) && k->dest_sig[0]) return;
     snprintf(k->dest_sig, sizeof k->dest_sig, "%s", sig);
     if (!k->nd) {
-        lv_dropdown_set_options(k->dest_dd, "None");
+        lv_dropdown_set_options(k->dest_dd, _("None"));
         lv_obj_add_state(k->dest_dd, LV_STATE_DISABLED);
         return;
     }
@@ -556,8 +556,8 @@ static void dests_load(search_t *k)
         const ui_bak_dest_t *d = &k->d[i];
         char f[24];
         ui_set_size_text(d->avail, f, sizeof f);
-        snprintf(opts + strlen(opts), 140, "%s%s  (%s, %s free)%s", i ? "\n" : "", d->label, d->fs[0] ? d->fs : "?",
-                 f, !d->usable ? ", not usable" : "");
+        snprintf(opts + strlen(opts), 140, _("%s%s  (%s, %s free)%s"), i ? "\n" : "", d->label, d->fs[0] ? d->fs : "?",
+                 f, !d->usable ? _(", not usable") : "");
         if (!strcmp(d->id, cur)) pick = i;
     }
     /* The one chosen before, else the first usable (recording disks are
@@ -608,10 +608,10 @@ static void start_now(search_t *k)
     int id = BK()->start(&r, err, sizeof err);
     free(rows);
     if (id <= 0) {
-        ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "The backup cannot start");
+        ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("The backup cannot start"));
         return;
     }
-    ui_toast(UI_TOAST_OK, "Backup %d to %s queued", id, d->label);
+    ui_toast(UI_TOAST_OK, _("Backup %d to %s queued"), id, d->label);
     ui_set_goto(k->s, PAGE_JOBS);
 }
 
@@ -627,8 +627,7 @@ static void go_cb(lv_event_t *e)
 
 static lv_obj_t *dd(ui_set_t *s, lv_obj_t *parent, const char *opts, int sel, int w)
 {
-    lv_obj_t *d = ui_set_dropdown(s, parent, opts, sel, w);
-    return d;
+    return ui_set_dropdown(s, parent, opts, sel, w);
 }
 
 static void *search_open(ui_set_t *s, lv_obj_t *pane)
@@ -645,9 +644,9 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *left = box(pane, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_width(left, LEFT_W);
     lv_obj_set_style_pad_row(left, VG_SPACE_SM, 0);
-    small(left, "Cameras", UI_C(TEXT2));
+    small(left, _("Cameras"), UI_C(TEXT2));
     k->chips = box(left, LV_FLEX_FLOW_ROW_WRAP);
-    k->chip[0] = ui_btn(k->chips, NULL, "All");
+    k->chip[0] = ui_btn(k->chips, NULL, _("All"));
     k->n_chips = 1;
     int n_ch = ui_model()->channels < UI_REC_CAMS ? ui_model()->channels : UI_REC_CAMS, any = 0;
     for (int i = 0; i < n_ch; ++i) any |= ui_channel(i) && ui_channel(i)->configured;
@@ -665,9 +664,10 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     chips_sync(k);
 
     lv_obj_t *r = box(left, LV_FLEX_FLOW_ROW);
-    k->stream_dd = dd(s, r, "Main stream\nSub-stream", g.stream, 150);
-    k->type_dd = dd(s, r, "All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\n"
-                          "Intrusion\nVideo loss\nTamper\nAlarm input\nOther", g.type, 176);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);      /* longer words: a second line */
+    k->stream_dd = dd(s, r, _("Main stream\nSub-stream"), g.stream, 150);
+    k->type_dd = dd(s, r, _("All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\n"
+                          "Intrusion\nVideo loss\nTamper\nAlarm input\nOther"), g.type, 176);
 
     /* The calendar: the days with video marked (ui_calendar.c, PLAYBACK's too). */
     ui_cal_cb_t cb = { day_cb, month_cb, k };
@@ -678,12 +678,14 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_width(ui_cal_obj(k->cal), LV_PCT(100));
 
     lv_obj_t *fr = box(left, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(fr, "From", UI_C(TEXT2)), UI_PX(44));
+    static const char *const span[] = { N_("From"), N_("To") }, *const dest[] = { N_("Copy to"), N_("Files") };
+    int32_t span_w = ui_names_width(44, span, 2), dest_w = ui_names_width(70, dest, 2);
+    lv_obj_set_width(small(fr, _("From"), UI_C(TEXT2)), span_w);
     k->from_lbl = ui_label(fr, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(k->from_lbl, UI_PX(130));
     k->from_ta = ui_set_text(s, fr, g.from_hm, 5, 92);
     lv_obj_t *tr = box(left, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(tr, "To", UI_C(TEXT2)), UI_PX(44));
+    lv_obj_set_width(small(tr, _("To"), UI_C(TEXT2)), span_w);
     k->to_lbl = ui_label(tr, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(k->to_lbl, UI_PX(130));
     k->to_ta = ui_set_text(s, tr, g.to_hm, 5, 92);
@@ -697,10 +699,10 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_width(right, 0);
     lv_obj_set_flex_grow(right, 1);
     lv_obj_t *top = box(right, LV_FLEX_FLOW_ROW);
-    k->found = ui_label(top, "Results", VG_FONT_LG_LV, UI_C(TEXT));
+    k->found = ui_label(top, _("Results"), VG_FONT_LG_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(k->found, 1);
     lv_label_set_long_mode(k->found, LV_LABEL_LONG_DOT);
-    k->selall = ui_set_button(s, top, NULL, "Choose all");
+    k->selall = ui_set_button(s, top, NULL, _("Choose all"));
     lv_obj_add_event_cb(k->selall, selall_cb, LV_EVENT_CLICKED, k);
     k->list = lv_obj_create(right);
     ui_plain(k->list);
@@ -717,26 +719,27 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     k->sum = ui_label(right, "", VG_FONT_MD_LV, UI_C(TEXT));
 
     lv_obj_t *dr = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(dr, "To", UI_C(TEXT2)), UI_PX(70));
-    k->dest_dd = dd(s, dr, "None", 0, 520);
+    lv_obj_set_width(small(dr, _("Copy to"), UI_C(TEXT2)), dest_w);
+    k->dest_dd = dd(s, dr, _("None"), 0, 520);
     lv_obj_add_event_cb(k->dest_dd, dest_cb, LV_EVENT_VALUE_CHANGED, k);
     k->dest_note = ui_set_note(right, "", UI_C(TEXT2));
 
     lv_obj_t *or = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(or, "Files", UI_C(TEXT2)), UI_PX(70));
+    lv_obj_set_width(small(or, _("Files"), UI_C(TEXT2)), dest_w);
     /* Classic MP4 only where the store makes it. */
     int fs = BK()->faststart && BK()->faststart();
-    k->layout_dd = dd(s, or, fs ? "Fragmented MP4\nMP4 (index first)" : "Fragmented MP4", fs ? g.layout : 0, 196);
+    lv_obj_set_flex_flow(or, LV_FLEX_FLOW_ROW_WRAP);      /* longer words: a second line */
+    k->layout_dd = dd(s, or, fs ? _("Fragmented MP4\nMP4 (index first)") : _("Fragmented MP4"), fs ? g.layout : 0, 196);
     if (!fs) lv_obj_add_state(k->layout_dd, LV_STATE_DISABLED);
-    k->gaps_dd = dd(s, or, "Gaps kept\nGaps removed\nA file per span", g.gaps, 172);
-    k->split_dd = dd(s, or, "Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB", g.split, 150);
+    k->gaps_dd = dd(s, or, _("Gaps kept\nGaps removed\nA file per span"), g.gaps, 172);
+    k->split_dd = dd(s, or, _("Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB"), g.split, 150);
     lv_obj_t *er = box(right, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(small(er, "", UI_C(TEXT2)), UI_PX(70));
+    lv_obj_set_width(small(er, "", UI_C(TEXT2)), dest_w);
     k->eject_sw = ui_set_switch(s, er, g.eject);
-    ui_label(er, "Unmount when done (safe to remove)", VG_FONT_MD_LV, UI_C(TEXT));
-    ui_set_note(right, "CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays "
-                       "on its own (VLC, a browser).", UI_C(TEXT2));
-    k->go = ui_set_button(s, right, LV_SYMBOL_DOWNLOAD, "Back up");
+    ui_label(er, _("Unmount when done (safe to remove)"), VG_FONT_MD_LV, UI_C(TEXT));
+    ui_set_note(right, _("CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays "
+                       "on its own (VLC, a browser)."), UI_C(TEXT2));
+    k->go = ui_set_button(s, right, LV_SYMBOL_DOWNLOAD, _("Back up"));
     ui_btn_accent(k->go);
     lv_obj_add_event_cb(k->go, go_cb, LV_EVENT_CLICKED, k);
 
@@ -791,11 +794,11 @@ typedef struct {
 static const char *state_word(int st)
 {
     switch (st) {
-    case UI_BAK_QUEUED:  return "queued";
-    case UI_BAK_RUNNING: return "under way";
-    case UI_BAK_DONE:    return "done";
-    case UI_BAK_FAILED:  return "failed";
-    default:             return "cancelled";
+    case UI_BAK_QUEUED:  return _("queued");
+    case UI_BAK_RUNNING: return _("under way");
+    case UI_BAK_DONE:    return _("done");
+    case UI_BAK_FAILED:  return _("failed");
+    default:             return _("cancelled");
     }
 }
 
@@ -811,7 +814,7 @@ static void cancel_cb(lv_event_t *e)
 {
     jobs_t *J = lv_event_get_user_data(e);
     unsigned id = (unsigned)(uintptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    if (BK()->cancel(id) == 0) ui_toast(UI_TOAST_OK, "Backup %u cancelled", id);
+    if (BK()->cancel(id) == 0) ui_toast(UI_TOAST_OK, _("Backup %u cancelled"), id);
     (void)J;
 }
 
@@ -826,8 +829,8 @@ static void forget_cb(lv_event_t *e)
 static void eject_done(void *user, int ok, const char *msg)
 {
     (void)user;
-    if (ok) ui_toast(UI_TOAST_OK, "%s", msg[0] ? msg : "Unmounted: safe to remove");
-    else ui_toast(UI_TOAST_BAD, "%s", msg);
+    if (ok) ui_toast(UI_TOAST_OK, "%s", msg[0] ? ui_tm(msg) : _("Unmounted: safe to remove"));
+    else ui_toast(UI_TOAST_BAD, "%s", ui_tm(msg));
 }
 
 static void eject_cb(lv_event_t *e)
@@ -838,7 +841,7 @@ static void eject_cb(lv_event_t *e)
         if (J->j[i].id == id) {
             char err[200] = "";
             int jid = BK()->eject(J->j[i].dest, err, sizeof err);
-            if (jid <= 0) ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "Cannot unmount it");
+            if (jid <= 0) ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("Cannot unmount it"));
             else ui_set_follow_job(J->s, jid, J->c[i].eject_lbl, eject_done, NULL);
         }
 }
@@ -846,7 +849,7 @@ static void eject_cb(lv_event_t *e)
 static void speed_text(unsigned bps, char *out, size_t cap)
 {
     if (bps >= 1000000) snprintf(out, cap, "%.1f MB/s", bps / 1e6);
-    else snprintf(out, cap, "%u KB/s", bps / 1000);
+    else snprintf(out, cap, _("%u KB/s"), bps / 1000);
 }
 
 static void eta_text(long s, char *out, size_t cap)
@@ -860,8 +863,8 @@ static void card_sync(jobs_t *J, int i)
 {
     const ui_bak_job_t *j = &J->j[i];
     card_t *c = &J->c[i];
-    lv_label_set_text_fmt(c->title, "Backup %u to %s: %s", j->id, j->label[0] ? j->label : j->dest,
-                          state_word(j->state));
+    lv_label_set_text_fmt(c->title, _("Backup %u to %s: %s"), j->id, j->label[0] ? j->label : j->dest,
+                          ui_tm(state_word(j->state)));
     lv_obj_set_style_text_color(c->title, state_color(j->state), 0);
     double pct = j->state == UI_BAK_DONE ? 100.0 : j->total ? (double)j->done * 100.0 / (double)j->total : 0;
     if (pct > 100) pct = 100;
@@ -871,26 +874,25 @@ static void card_sync(jobs_t *J, int i)
     char a[24], b[24], sp[24], eta[24];
     ui_set_size_text(j->done, a, sizeof a);
     ui_set_size_text(j->total, b, sizeof b);
-    if (j->state == UI_BAK_QUEUED) lv_label_set_text(c->stats, "Waiting for the backup before it");
-    else if (j->state == UI_BAK_RUNNING && !j->planned) lv_label_set_text(c->stats, "Looking up the recordings");
+    if (j->state == UI_BAK_QUEUED) lv_label_set_text(c->stats, _("Waiting for the backup before it"));
+    else if (j->state == UI_BAK_RUNNING && !j->planned) lv_label_set_text(c->stats, _("Looking up the recordings"));
     else if (j->state == UI_BAK_RUNNING) {
         speed_text(j->bps, sp, sizeof sp);
         eta_text(j->eta, eta, sizeof eta);
-        lv_label_set_text_fmt(c->stats, "%s of %s   file %d of %d   %s   %s left%s", a, b,
+        lv_label_set_text_fmt(c->stats, _("%s of %s   file %d of %d   %s   %s left%s"), a, b,
                               j->cur >= 0 ? j->cur + 1 : j->files_done, j->n_files, sp, eta,
-                              j->held ? "   waiting: recording is busy" : "");
+                              j->held ? _("   waiting: recording is busy") : "");
     } else if (j->state == UI_BAK_DONE) {
         /* vigild's own summary: files, size, and what could not be read */
-        lv_label_set_text(c->stats, j->msg[0] ? j->msg : "done");
+        lv_label_set_text(c->stats, j->msg[0] ? ui_tm(j->msg) : _("done"));
     } else {
-        lv_label_set_text_fmt(c->stats, "%d of %d file%s written, %s", j->files_done, j->n_files,
-                              j->n_files == 1 ? "" : "s", a);
+        lv_label_set_text_fmt(c->stats, ui_tn(j->n_files, "%d of %d file written, %s", "%d of %d files written, %s"), j->files_done, j->n_files, a);
     }
     if (c->msg) {
         char m[240] = "";
         if (j->state != UI_BAK_DONE) snprintf(m, sizeof m, "%s", j->msg);
         else if (j->ejected && !strstr(j->msg, "safe to remove"))
-            snprintf(m, sizeof m, "%s unmounted: safe to remove", j->dest);
+            snprintf(m, sizeof m, _("%s unmounted: safe to remove"), j->dest);
         lv_label_set_text(c->msg, m);
         if (m[0]) lv_obj_remove_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
@@ -907,13 +909,13 @@ static void card_sync(jobs_t *J, int i)
         lv_obj_clean(c->files);
         for (int k = 0; k < n; ++k) {
             static const char *const SYM[] = { " ", LV_SYMBOL_RIGHT, LV_SYMBOL_OK, LV_SYMBOL_CLOSE, "-" };
-            char sz[56], line[160];
+            char sz[96], line[160];
             if (f[k].state == UI_BAK_F_DONE) ui_set_size_text(f[k].bytes, sz, sizeof sz);
             else if (f[k].state == UI_BAK_F_WRITING) {
                 char s1[24];
                 ui_set_size_text(j->cur_bytes, s1, sizeof s1);
                 ui_set_size_text(f[k].est, a, sizeof a);
-                snprintf(sz, sizeof sz, "%s of %s", s1, a);
+                snprintf(sz, sizeof sz, _("%s of %s"), s1, a);
             } else ui_set_size_text(f[k].est, sz, sizeof sz);
             snprintf(line, sizeof line, "%s  %.96s", SYM[f[k].state >= 0 && f[k].state <= 4 ? f[k].state : 0],
                      f[k].name);
@@ -926,7 +928,7 @@ static void card_sync(jobs_t *J, int i)
             small(r, sz, UI_C(TEXT2));
         }
         if (j->n_files > n && n)
-            small(c->files, j->n_files - n == 1 ? "and 1 more file" : "and more files", UI_C(TEXT2));
+            small(c->files, j->n_files - n == 1 ? _("and 1 more file") : _("and more files"), UI_C(TEXT2));
     }
 }
 
@@ -955,9 +957,9 @@ static void jobs_build(jobs_t *J)
     lv_obj_clean(pane);
     memset(J->c, 0, sizeof J->c);
     if (!J->n) {
-        ui_label(pane, "No backups yet.", VG_FONT_LG_LV, UI_C(TEXT));
-        ui_set_note(pane, "Search finds the recordings: tick the spans, choose where they go, Back up. The backups "
-                          "run in vigild and go on when this page is left.", UI_C(TEXT2));
+        ui_label(pane, _("No backups yet."), VG_FONT_LG_LV, UI_C(TEXT));
+        ui_set_note(pane, _("Search finds the recordings: tick the spans, choose where they go, Back up. The backups "
+                          "run in vigild and go on when this page is left."), UI_C(TEXT2));
         return;
     }
     for (int i = 0; i < J->n; ++i) {
@@ -973,18 +975,18 @@ static void jobs_build(jobs_t *J)
         lv_label_set_long_mode(c->title, LV_LABEL_LONG_DOT);
         int disk = j->dest[0] && strncmp(j->dest, "nas:", 4) && strcmp(j->dest, "dir");
         if (j->state <= UI_BAK_RUNNING) {
-            lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_STOP, "Cancel");
+            lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_STOP, _("Cancel"));
             lv_obj_set_user_data(b, (void *)(uintptr_t)j->id);
             lv_obj_add_event_cb(b, cancel_cb, LV_EVENT_CLICKED, J);
         } else {
             if (j->state == UI_BAK_DONE && disk && !j->ejected) {
                 char t[64];
-                snprintf(t, sizeof t, "Unmount %s", j->dest);
+                snprintf(t, sizeof t, _("Unmount %s"), j->dest);
                 lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_EJECT, t);
                 lv_obj_set_user_data(b, (void *)(uintptr_t)j->id);
                 lv_obj_add_event_cb(b, eject_cb, LV_EVENT_CLICKED, J);
             }
-            lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_TRASH, "Remove");
+            lv_obj_t *b = ui_set_button(J->s, top, LV_SYMBOL_TRASH, _("Remove"));
             lv_obj_set_user_data(b, (void *)(uintptr_t)j->id);
             lv_obj_add_event_cb(b, forget_cb, LV_EVENT_CLICKED, J);
         }
@@ -1053,7 +1055,7 @@ static ui_set_item_t g_items[2];
 void ui_vbackup_open(void)
 {
     if (!BK()) {
-        ui_not_yet("Backup");
+        ui_not_yet(_("Backup"));
         return;
     }
     const ui_set_item_t items[] = {
@@ -1074,7 +1076,7 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
     char cam[64];
     cam_text(ch + 1, cam, sizeof cam);
     if (!b || !b->available || !b->available()) {
-        ui_toast(UI_TOAST_WARN, "No recordings to back up here");
+        ui_toast(UI_TOAST_WARN, _("No recordings to back up here"));
         return -1;
     }
     ui_bak_dest_t d[DESTS];
@@ -1082,13 +1084,13 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
     for (int i = 0; i < nd && pick < 0; ++i)
         if (d[i].usable) pick = i;
     if (pick < 0) {
-        ui_toast(UI_TOAST_WARN, "No USB disk or share to back up to: plug one in");
+        ui_toast(UI_TOAST_WARN, _("No USB disk or share to back up to: plug one in"));
         return -1;
     }
     ui_bak_row_t rows[32];
     int n = b->search(1ull << ch, stream, from, to, 0, rows, 32);
     if (n <= 0) {
-        ui_toast(UI_TOAST_WARN, "Nothing recorded on %s %s", cam, what);
+        ui_toast(UI_TOAST_WARN, _("Nothing recorded on %s %s"), cam, what);
         return -1;
     }
     /* Only the range asked for, not the whole spans around it. */
@@ -1103,25 +1105,25 @@ static int vbackup_range(int ch, int stream, unsigned long long from, unsigned l
     char err[200] = "";
     int id = b->start(&r, err, sizeof err);
     if (id <= 0) {
-        ui_toast(UI_TOAST_BAD, "%s", err[0] ? err : "The backup cannot start");
+        ui_toast(UI_TOAST_BAD, "%s", err[0] ? ui_tm(err) : _("The backup cannot start"));
         return -1;
     }
-    ui_toast(UI_TOAST_OK, "Backing up %s %s to %s", cam, what, d[pick].label);
+    ui_toast(UI_TOAST_OK, _("Backing up %s %s to %s"), cam, what, d[pick].label);
     return id;
 }
 
 int ui_vbackup_quick(int ch, int minutes)
 {
     unsigned long long to = (unsigned long long)now_s() * 1000000, from = to - (unsigned long long)minutes * 60000000;
-    char what[48];
-    snprintf(what, sizeof what, "in the last %d minutes", minutes);
+    char what[64];
+    snprintf(what, sizeof what, _("in the last %d minutes"), minutes);
     return vbackup_range(ch, 0, from, to, what);
 }
 
 int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us, const char *what)
 {
     if (to_us <= from_us) return -1;
-    char t[64], a[16], b[16];
+    char t[96], a[16], b[16];
     if (!what) {
         time_t fa = (time_t)(from_us / 1000000), tb = (time_t)(to_us / 1000000);
         struct tm tm;
@@ -1129,7 +1131,7 @@ int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned lo
         strftime(a, sizeof a, "%H:%M:%S", &tm);
         localtime_r(&tb, &tm);
         strftime(b, sizeof b, "%H:%M:%S", &tm);
-        snprintf(t, sizeof t, "from %s to %s", a, b);
+        snprintf(t, sizeof t, _("from %s to %s"), a, b);
         what = t;
     }
     return vbackup_range(ch, stream, from_us, to_us, what);

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 #include "ui_week.h"
 
@@ -18,7 +19,7 @@
 #define DAY_H   (w->rows * ROW_H + DAY_GAP)
 #define DOT     UI_PX(8)
 
-const char *const ui_week_day_names[7] = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+const char *const ui_week_day_names[7] = { N_("Mon"), N_("Tue"), N_("Wed"), N_("Thu"), N_("Fri"), N_("Sat"), N_("Sun") };
 
 static void draw_cb(lv_event_t *e)
 {
@@ -46,7 +47,7 @@ static void draw_cb(lv_event_t *e)
     int lh = lv_font_get_line_height(VG_FONT_SM_LV);
     for (int d = 0; d < 7; ++d) {
         int y = a.y1 + HEAD_H + d * DAY_H;
-        ld.text = ui_week_day_names[d];
+        ld.text = _(ui_week_day_names[d]);
         ld.align = LV_TEXT_ALIGN_LEFT;
         ld.color = d == w->cy / w->rows ? UI_C(TEXT) : UI_C(TEXT2);
         int ty = w->rows > 1 ? y + (w->rows * ROW_H - lh) / 2 : y + UI_PX(4);

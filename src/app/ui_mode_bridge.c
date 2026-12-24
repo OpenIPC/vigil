@@ -19,6 +19,7 @@
 #include "sys.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
+#include "ui_i18n.h"
 
 static const hal_mode_budget_t *g_override;
 static hal_mode_budget_t        g_tmp;
@@ -112,11 +113,11 @@ static int catalogue(ui_mode_cat_t *o)
         o->resplit = room == 1;
         if (room == 1)
             snprintf(o->zero_note, sizeof o->zero_note,
-                     "The zero channel's video stream is on, and the memory split in force has no room for it: "
-                     "applying the mode in force again sets %u MB of video memory and %u MB for Linux.", rm, ro);
+                     _("The zero channel's video stream is on, and the memory split in force has no room for it: "
+                     "applying the mode in force again sets %u MB of video memory and %u MB for Linux."), rm, ro);
         else if (room < 0 && chmode_check(b, &g_row, total, CHANNEL_MAX, NULL, 0) == 0)
-            snprintf(o->zero_note, sizeof o->zero_note, "The zero channel's video stream is on but does not fit "
-                                                        "the mode in force: %.150s.", why);
+            snprintf(o->zero_note, sizeof o->zero_note, _("The zero channel's video stream is on but does not fit "
+                                                        "the mode in force: %.150s."), why);
     }
     chmode_row_id(&g_row, o->current, sizeof o->current);
     chmode_row_label(b, &g_row, o->current_name, sizeof o->current_name);
@@ -299,7 +300,7 @@ static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
     memset(o, 0, sizeof *o);
     chmode_row_t row;
     if (chmode_row_parse(id, &row) < 0) {
-        snprintf(err, cap, "no such mode");
+        snprintf(err, cap, _("no such mode"));
         return -1;
     }
     chmode_plan_t p;
@@ -313,10 +314,10 @@ static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
         int to = p.new_of_old[i];
         if (to < 0 || to == i || !c->cameras[i].addr.protocol[0] || cam_is(&c->cameras[i].addr, "capture")) continue;
         if (shown++ == 3) {
-            snprintf(o->moves + k, sizeof o->moves - k, " and %d more", p.moved - 3);
+            snprintf(o->moves + k, sizeof o->moves - k, _(" and %d more"), p.moved - 3);
             break;
         }
-        k += (size_t)snprintf(o->moves + k, sizeof o->moves - k, "%sCAM%d becomes CAM%d", k ? ", " : "", i + 1, to + 1);
+        k += (size_t)snprintf(o->moves + k, sizeof o->moves - k, _("%sCAM%d becomes CAM%d"), k ? ", " : "", i + 1, to + 1);
     }
     for (int i = 0; i < p.n_dropped && o->n_dropped < UI_MODE_DROPPED; ++i)
         ref(c, p.dropped[i], o->dropped[o->n_dropped++], sizeof o->dropped[0]);
@@ -368,13 +369,13 @@ static int apply_nvr(const char *id, const char *res, const char *disp, int play
     chmode_row_t row;
     msg[0] = 0;
     if (chmode_row_parse(id, &row) < 0) {
-        snprintf(msg, cap, "no such mode");
+        snprintf(msg, cap, _("no such mode"));
         return -1;
     }
     pthread_mutex_lock(&g_ap.lock);
     if (g_ap.busy) {
         pthread_mutex_unlock(&g_ap.lock);
-        snprintf(msg, cap, "a mode is being applied already");
+        snprintf(msg, cap, _("a mode is being applied already"));
         return -1;
     }
     g_ap.row = row;
@@ -391,7 +392,7 @@ static int apply_nvr(const char *id, const char *res, const char *disp, int play
     pthread_attr_destroy(&at);
     if (rc != 0) {
         g_ap.busy = 0;
-        snprintf(msg, cap, "cannot start it (no thread)");
+        snprintf(msg, cap, _("cannot start it (no thread)"));
     }
     pthread_mutex_unlock(&g_ap.lock);
     return rc ? -1 : 0;

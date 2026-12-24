@@ -44,15 +44,15 @@ typedef struct {
 } card_t;
 
 static const card_t k_cards[] = {
-    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, "PLAYBACK", "View, search and play recorded video.", NULL,
+    { &ui_icon_playback, VG_COLOR_ICON_PLAYBACK, N_("PLAYBACK"), N_("View, search and play recorded video."), NULL,
       FN_PLAYBACK },
-    { &ui_icon_ai, VG_COLOR_ICON_AI, "AI", "View, search and play back smart events.", NULL, FN_AI },
-    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, "EVENTS", "Live alarms, camera, recorder and system events.", NULL,
+    { &ui_icon_ai, VG_COLOR_ICON_AI, N_("AI"), N_("View, search and play back smart events."), NULL, FN_AI },
+    { &ui_icon_alarm, VG_COLOR_ICON_ALARM, N_("EVENTS"), N_("Live alarms, camera, recorder and system events."), NULL,
       FN_ALARM },
-    { &ui_icon_operation, VG_COLOR_ICON_OPERATION, "OPERATION",
-      "System information; update, configuration import and export.", NULL, FN_OPERATION },
-    { &ui_icon_backup, VG_COLOR_ICON_BACKUP, "BACKUP", "Search and back up video files.", NULL, FN_BACKUP },
-    { &ui_icon_display, VG_COLOR_ICON_DISPLAY, "DISPLAY", "Display settings and OSD.", NULL,
+    { &ui_icon_operation, VG_COLOR_ICON_OPERATION, N_("OPERATION"),
+      N_("System information; update, configuration import and export."), NULL, FN_OPERATION },
+    { &ui_icon_backup, VG_COLOR_ICON_BACKUP, N_("BACKUP"), N_("Search and back up video files."), NULL, FN_BACKUP },
+    { &ui_icon_display, VG_COLOR_ICON_DISPLAY, N_("DISPLAY"), N_("Display settings and OSD."), NULL,
       FN_DISPLAY },
 };
 
@@ -108,7 +108,7 @@ static void open_fn(int fn, const char *later)
         return;
     }
     if (later || fn == FN_PLAYBACK) {
-        ui_not_yet(later ? later : "Playback");
+        ui_not_yet(later ? later : _("Playback"));
         return;
     }
     ui_with_perm(perm_of(fn), open_now, (void *)(intptr_t)fn);
@@ -163,8 +163,8 @@ static void card(lv_obj_t *grid, const card_t *c, int w, int h)
     lv_obj_set_layout(col, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(col, VG_SPACE_SM, 0);
-    ui_label(col, c->title, VG_FONT_LG_LV, UI_C(TEXT));
-    lv_obj_t *t = ui_label(col, c->text, VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(col, _(c->title), VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_t *t = ui_label(col, _(c->text), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(t, LV_PCT(100));
     lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
 }
@@ -198,10 +198,8 @@ static void mgmt_btn(lv_obj_t *row, const lv_image_dsc_t *img, const char *label
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_event_cb(b, mgmt_cb, LV_EVENT_CLICKED, m);
     ui_icon(b, img, VG_COLOR_TEXT);
-    char up[48];
-    size_t i = 0;
-    for (; label[i] && i < sizeof up - 1; ++i) up[i] = (char)toupper((unsigned char)label[i]);
-    up[i] = 0;
+    char up[96];
+    ui_upper(up, sizeof up, label);
     ui_label(b, up, VG_FONT_MD_LV, UI_C(TEXT));
 }
 
@@ -225,7 +223,7 @@ static void top_bar(ui_page_t *p)
     lv_obj_set_style_pad_column(bar, VG_SPACE_MD, 0);
 
     ui_label(bar, LV_SYMBOL_VIDEO, VG_FONT_LG_LV, UI_C(ACCENT));
-    ui_label(bar, "vigil", VG_FONT_XL_LV, UI_C(TEXT));
+    ui_label(bar, _("vigil"), VG_FONT_XL_LV, UI_C(TEXT));
     ui_label(bar, ui_model()->role ? ui_model()->role : "", VG_FONT_SM_LV, UI_C(TEXT2));
     /* The device name (System > General): which recorder this is. */
     const ui_mgmt_t *mg = ui_model()->mgmt;
@@ -234,13 +232,13 @@ static void top_bar(ui_page_t *p)
         mg->hostname_get(host, sizeof host);
         if (host[0]) ui_label(bar, host, VG_FONT_MD_LV, UI_C(TEXT));
     }
-    lv_obj_t *title = ui_label(bar, "Main menu", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_t *title = ui_label(bar, _("Main menu"), VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_set_style_pad_left(title, VG_SPACE_LG, 0);
     lv_obj_set_flex_grow(title, 1);
     lv_obj_t *clk = ui_label(bar, "", VG_FONT_SM_LV, UI_C(TEXT2));
     ui_tnum(clk);
     lv_label_bind_text(clk, &ui_subj_clock, NULL);
-    lv_obj_t *live = ui_btn(bar, LV_SYMBOL_VIDEO, "LIVE");
+    lv_obj_t *live = ui_btn(bar, LV_SYMBOL_VIDEO, _("LIVE"));
     lv_obj_add_event_cb(live, live_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(p->group, live);
     /* The bell: the alarms to acknowledge and the unread notifications;
@@ -309,7 +307,7 @@ void ui_menu_open(void)
     lv_group_add_obj(p->group, grid);
 
     int y = y0 + 2 * card_h + GAP + VG_SPACE_XL;
-    lv_obj_t *l = ui_label(p->body, "MANAGEMENT", VG_FONT_LG_LV, UI_C(TEXT2));
+    lv_obj_t *l = ui_label(p->body, _("MANAGEMENT"), VG_FONT_LG_LV, UI_C(TEXT2));
     lv_obj_set_pos(l, x0, y);
     lv_obj_t *row = lv_obj_create(p->body);
     ui_plain(row);

@@ -244,8 +244,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 /* ---- text over the video ------------------------------------------------------------- */
 
 /* Enough for the four sizes at two UI sizes (before and after a change),
- * each plain and with equal digits (a clock), at both cuts. */
-#define HARD_FONTS 32
+ * each plain and with equal digits (a clock), and the four Chinese fonts
+ * behind them, at both cuts. */
+#define HARD_FONTS 40
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
@@ -301,7 +302,8 @@ static const lv_font_t *hard_font(const lv_font_t *base, uint8_t cut)
     g_hard[i].font = *base;
     g_hard[i].font.get_glyph_dsc = hard_glyph_dsc;
     g_hard[i].font.get_glyph_bitmap = hard_bitmap;
-    g_hard[i].font.fallback = NULL;
+    /* The Chinese fonts behind it, cut the same: a base without one has none. */
+    g_hard[i].font.fallback = base->fallback ? hard_font(base->fallback, cut) : NULL;
     return &g_hard[i].font;
 }
 
