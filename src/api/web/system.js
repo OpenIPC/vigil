@@ -11,7 +11,7 @@
 
   // ---- System ---------------------------------------------------------------------------
   // System > General, in the screen's sections (ui_set_system.c):
-  // Device, Language and formats, Date and time, Time zone, NTP, Log in.
+  // Device, Language and formats, Date and time, NTP, Log in.
   const LANGS = Object.fromEntries(T.langs);
   async function general(pane) {
     title(pane, T('General'), T('The device name, the language, the clock and logging in on the screen.'));
@@ -43,15 +43,13 @@
     pane.appendChild(fmt.el);
 
     pane.appendChild(h('h4', T('Date and time')));
-    pane.appendChild(h('div.panel', row(T('Now'), h('span', VG.fmt.local(tm.local) + ' (' + (tm.zone || tm.tz || '') + ')')),
+    pane.appendChild(h('div.panel', row(T('Now'), h('span', VG.fmt.local(tm.local))),
       row(T('Set the clock'), h('div.acts', nowD, nowT, h('button', { type: 'button', on: { click: async () => {
         if (!nowD.value || nowT.seconds == null) { VG.toast(T('Type a time as {0}', VG.fmt.hint(true)), 'bad'); return; }
         const r = await VG.api('PUT', '/system/time', { time: utc(nowD.value, nowT.seconds) - zoneOff });
         VG.toast(r.ok ? T('Clock set') : VG.why(r), r.ok ? 'ok' : 'bad');
-      } } }, T('Set'))), null, 'time')));
-
-    pane.appendChild(h('h4', T('Time zone')));
-    pane.appendChild(h('div.panel', row(T('Time zone'), zone, null, 'zone')));
+      } } }, T('Set'))), null, 'time'),
+      row(T('Time zone'), zone, null, 'zone')));
 
     pane.appendChild(h('h4', 'NTP'));
     pane.appendChild(h('div.panel', row(T('Synchronise with NTP'), ntp, T('Set the clock from time servers.'), 'ntp.enabled'),

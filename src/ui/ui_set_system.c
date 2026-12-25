@@ -411,7 +411,6 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_note(lv_obj_get_parent(box), _("Set at once, written to the RTC. With NTP on, the next synchronisation "
                                         "corrects it."), UI_C(TEXT2));
 
-    sec = ui_set_section(pane, TR(S_TIME_ZONE));
     char *zo = malloc(8192);
     if (zo) {
         zo[0] = 0;
