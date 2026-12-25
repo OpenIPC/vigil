@@ -30,7 +30,7 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `network.js` | Network's pages. |
 | `system.js` | System's, Operation's and Account's pages. |
 | `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
-| `login.html` | The login form (sent as it is: vigild puts its message in). |
+| `login.html`, `login.js` | The login form (sent as it is: vigild puts its message in), and its few texts in the other languages. |
 
 Size: about 32 KB gzip-compressed in all (app.js 6, live.js 5, settings.js
 13, kvm.js 4, the styles 4). With the server code (`web.c`, `web_live.c`)
@@ -164,6 +164,14 @@ Not every special page of the on-screen UI has its full web version yet:
 the surface scan is shown, not started (start it on the screen or in the
 Console), and the Ethernet page asks to keep a change with two buttons
 instead of the screen's countdown dialog.
+
+### The language
+
+`/i18n.js` has the texts of the browser's language (the cookie `vigil_lang`,
+set by the drop-down in the header bar and the links on the sign-in page,
+else `ui.language`), in the order of the English ones in `/i18n_keys.js`, and
+`T()`; both are loaded before every other script. A page's texts go through
+`T('...')` (docs/i18n.md).
 
 ### Adding a page (other features)
 

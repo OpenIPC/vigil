@@ -102,25 +102,25 @@ static void state_text(const ui_p2p_state_t *s, int enabled, char *out, size_t c
 {
     *c = UI_C(TEXT2);
     if (!enabled || !s || s->state == UI_P2P_OFF) {
-        snprintf(out, cap, "off");
+        snprintf(out, cap, _("off"));
         return;
     }
     switch (s->state) {
     case UI_P2P_CONNECTED:
-        snprintf(out, cap, "connected, %s %s", s->iface, s->address);
+        snprintf(out, cap, _("connected, %s %s"), s->iface, s->address);
         *c = UI_C(OK);
         break;
     case UI_P2P_ERROR:
-        if (s->retry_in > 0) snprintf(out, cap, "again in %d s: %s", s->retry_in, s->message);
-        else snprintf(out, cap, "%s", s->message[0] ? s->message : "error");
+        if (s->retry_in > 0) snprintf(out, cap, _("again in %d s: %s"), s->retry_in, s->message);
+        else snprintf(out, cap, "%s", s->message[0] ? s->message : _("error"));
         *c = UI_C(BAD);
         break;
     case UI_P2P_UNAVAILABLE:
-        snprintf(out, cap, "%s", s->message[0] ? s->message : "not available");
+        snprintf(out, cap, "%s", s->message[0] ? s->message : _("not available"));
         *c = UI_C(WARN);
         break;
     default:
-        snprintf(out, cap, "connecting...");
+        snprintf(out, cap, _("connecting..."));
         *c = UI_C(WARN);
     }
 }
@@ -133,17 +133,17 @@ static void detail_text(p2p_page_t *p, const ui_p2p_state_t *st, int n)
     }
     const ui_p2p_state_t *s = state_of(p, p->sel, st, n);
     char t[600];
-    int l = snprintf(t, sizeof t, "Client ID: %s", s && s->client_id[0] ? s->client_id
+    int l = snprintf(t, sizeof t, _("Client ID: %s"), s && s->client_id[0] ? s->client_id
                                                    : cell(p, p->sel, "client_id")[0] ? cell(p, p->sel, "client_id")
-                                                                                      : "the MAC");
+                                                                                      : _("the MAC"));
     if (s && s->n_peers) {
-        l += snprintf(t + l, sizeof t - (size_t)l, "   Peers:");
+        l += snprintf(t + l, sizeof t - (size_t)l, _("   Peers:"));
         for (int k = 0; k < s->n_peers && l < (int)sizeof t - 48; ++k)
             l += snprintf(t + l, sizeof t - (size_t)l, "%s %s (%s)", k ? "," : "", s->peers[k],
-                          s->direct[k] ? "direct" : "via server");
+                          s->direct[k] ? _("direct") : _("via server"));
     }
     if (s && s->restarts && l < (int)sizeof t - 32)
-        l += snprintf(t + l, sizeof t - (size_t)l, "   Restarts: %d", s->restarts);
+        l += snprintf(t + l, sizeof t - (size_t)l, _("   Restarts: %d"), s->restarts);
     if (s && s->state == UI_P2P_CONNECTING && s->message[0] && l < (int)sizeof t - 8)
         snprintf(t + l, sizeof t - (size_t)l, "\n%s", s->message);
     lv_label_set_text(p->detail, t);
@@ -242,14 +242,14 @@ static void build(p2p_page_t *p)
     memset(p->row, 0, sizeof p->row);
     memset(p->state, 0, sizeof p->state);
     if (!p->n_items) {
-        ui_set_empty(p->table, "No networks yet: Add one.");
+        ui_set_empty(p->table, _("No networks yet: Add one."));
         select_row(p, -1);
         return;
     }
     lv_obj_t *h = trow(p, 1);
-    static const char *const head[] = { "Name", "Server", "State" };
+    static const char *const head[] = { N_("Name"), N_("Server"), N_("State") };
     static const int pct[] = { 20, 30, 0 };
-    for (int k = 0; k < 3; ++k) tcell(h, head[k], pct[k], UI_C(TEXT2));
+    for (int k = 0; k < 3; ++k) tcell(h, _(head[k]), pct[k], UI_C(TEXT2));
     for (int i = 0; i < p->n_items; ++i) {
         char where[200];
         const char *port = cell(p, i, "port");
@@ -288,19 +288,19 @@ static int save_list(p2p_page_t *p, int n, char (*vals)[VAL_MAX], const int *ori
     free(v);
     if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) {
         ui_toast(rc == UI_SAVE_OK ? UI_TOAST_OK : UI_TOAST_WARN, "%s",
-                 rc == UI_SAVE_OK ? TR(S_SAVED) : errs.n ? errs.e[0].msg : "Saved, but may not survive a power cut");
+                 rc == UI_SAVE_OK ? TR(S_SAVED) : errs.n ? ui_tm(errs.e[0].msg) : _("Saved, but may not survive a power cut"));
         return 0;
     }
     char why[200];
     const ui_error_t *e = errs.n ? &errs.e[0] : NULL;
-    if (rc == UI_SAVE_STALE) snprintf(why, sizeof why, "Changed elsewhere meanwhile: open it again");
-    else if (e && e->field >= 0) snprintf(why, sizeof why, "%.40s: %.150s", sec->fields[e->field].label, e->msg);
-    else snprintf(why, sizeof why, "%.190s", e ? e->msg : "error");
+    if (rc == UI_SAVE_STALE) snprintf(why, sizeof why, _("Changed elsewhere meanwhile: open it again"));
+    else if (e && e->field >= 0) snprintf(why, sizeof why, "%s: %.150s", _(sec->fields[e->field].label), ui_tm(e->msg));
+    else snprintf(why, sizeof why, "%.190s", e ? e->msg : _("error"));
     if (msg) {
-        lv_label_set_text_fmt(msg, LV_SYMBOL_WARNING "  %s", why);
+        lv_label_set_text_fmt(msg, LV_SYMBOL_WARNING "  %s", ui_tm(why));
         lv_obj_set_style_text_color(msg, UI_C(BAD), 0);
     } else {
-        ui_toast(UI_TOAST_BAD, "Not saved: %s", why);
+        ui_toast(UI_TOAST_BAD, _("Not saved: %s"), ui_tm(why));
     }
     return -1;
 }
@@ -407,24 +407,24 @@ static void window(p2p_page_t *p, int item)
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
     lv_obj_set_style_text_font(panel, VG_FONT_MD_LV, 0);
     lv_obj_add_event_cb(panel, win_free_cb, LV_EVENT_DELETE, w);
-    ui_label(panel, item >= 0 ? "Edit network" : "Add network", VG_FONT_LG_LV, UI_C(TEXT));
+    ui_label(panel, item >= 0 ? _("Edit network") : _("Add network"), VG_FONT_LG_LV, UI_C(TEXT));
 
     lv_obj_t *sec = ui_set_section(panel, NULL);
-    w->name = win_text(w, ui_set_row(sec, "Name", NULL), item >= 0 ? cell(p, item, "name") : "", 23, 0, "office");
+    w->name = win_text(w, ui_set_row(sec, _("Name"), NULL), item >= 0 ? cell(p, item, "name") : "", 23, 0, "office");
     lv_textarea_set_accepted_chars(w->name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ._-");
-    w->server = win_text(w, ui_set_row(sec, "Server", NULL), item >= 0 ? cell(p, item, "server") : "", 127, 0,
+    w->server = win_text(w, ui_set_row(sec, _("Server"), NULL), item >= 0 ? cell(p, item, "server") : "", 127, 0,
                          "vpn.example.org");
-    w->port = win_text(w, ui_set_row(sec, "Port", NULL), item >= 0 ? cell(p, item, "port") : "5800", 5, 0, NULL);
+    w->port = win_text(w, ui_set_row(sec, _("Port"), NULL), item >= 0 ? cell(p, item, "port") : "5800", 5, 0, NULL);
     lv_textarea_set_accepted_chars(w->port, "0123456789");
     /* The key: dots, its stored value "***" (kept unless typed over). */
-    w->net = win_text(w, ui_set_row(sec, "Network name", NULL), item >= 0 ? cell(p, item, "network") : "", 63, 1,
-                      "the network's secret name");
-    w->key = win_text(w, ui_set_row(sec, "Server key", NULL), item >= 0 ? cell(p, item, "server_pubkey") : "", 44, 0,
+    w->net = win_text(w, ui_set_row(sec, _("Network name"), NULL), item >= 0 ? cell(p, item, "network") : "", 63, 1,
+                      _("the network's secret name"));
+    w->key = win_text(w, ui_set_row(sec, _("Server key"), NULL), item >= 0 ? cell(p, item, "server_pubkey") : "", 44, 0,
                       "optional");
-    w->id = win_text(w, ui_set_row(sec, "Client ID", NULL), item >= 0 ? cell(p, item, "client_id") : "", 31, 0,
-                     "optional: the MAC");
+    w->id = win_text(w, ui_set_row(sec, _("Client ID"), NULL), item >= 0 ? cell(p, item, "client_id") : "", 31, 0,
+                     _("optional: the MAC"));
     w->en = lv_checkbox_create(ui_set_row(sec, "", NULL));
-    lv_checkbox_set_text(w->en, "Enabled");
+    lv_checkbox_set_text(w->en, _("Enabled"));
     if (item < 0 || !strcmp(cell(p, item, "enabled"), "1")) lv_obj_add_state(w->en, LV_STATE_CHECKED);
     ui_focus_style(w->en);
     ui_popup_focus_add(w->en);
@@ -441,7 +441,7 @@ static void window(p2p_page_t *p, int item)
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
     lv_obj_t *no = ui_btn(row, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(no, win_cancel_cb, LV_EVENT_CLICKED, w);
-    lv_obj_t *ok = ui_btn(row, LV_SYMBOL_OK, "OK");
+    lv_obj_t *ok = ui_btn(row, LV_SYMBOL_OK, _("OK"));
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, win_ok_cb, LV_EVENT_CLICKED, w);
     ui_popup_focus(row, ok, LV_GRIDNAV_CTRL_ROLLOVER);
@@ -460,7 +460,7 @@ static void add_cb(lv_event_t *e)
 {
     p2p_page_t *p = lv_event_get_user_data(e);
     if (p->n_items >= UI_P2P_MAX) {
-        ui_toast(UI_TOAST_WARN, "At most %d networks", UI_P2P_MAX);
+        ui_toast(UI_TOAST_WARN, _("At most %d networks"), UI_P2P_MAX);
         return;
     }
     window(p, -1);
@@ -497,7 +497,7 @@ static void remove_cb(lv_event_t *e)
     p2p_page_t *p = lv_event_get_user_data(e);
     if (p->sel < 0) return;
     char q[160];
-    snprintf(q, sizeof q, "Remove %s? Its client stops.", cell(p, p->sel, "name"));
+    snprintf(q, sizeof q, _("Remove %s? Its client stops."), cell(p, p->sel, "name"));
     ui_confirm(q, TR(S_REMOVE), remove_yes, p);
 }
 
@@ -510,16 +510,16 @@ void *ui_p2p_open(ui_set_t *s, lv_obj_t *pane)
     p->sec = ui_set_section_index("p2p");
     if (p->sec < 0 || rows_load(p) < 0) {
         free(p);
-        ui_set_note(pane, "This build has no P2P settings.", UI_C(WARN));
+        ui_set_note(pane, _("This build has no P2P settings."), UI_C(WARN));
         return NULL;
     }
     char bin[256] = "";
     if (!MG() || !MG()->p2p_available || !MG()->p2p_available(bin, sizeof bin))
-        ui_set_note(pane, LV_SYMBOL_WARNING "  P2P is not available on this image: it has no camex.", UI_C(WARN));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  P2P is not available on this image: it has no camex."), UI_C(WARN));
     else if (!managed())
-        ui_set_note(pane, LV_SYMBOL_WARNING "  vigild does not manage this system: nothing is started.", UI_C(WARN));
-    ui_set_note(pane, "Camex networks this recorder joins. Its web page and cameras are then reached "
-                      "through the network's tunnel.", UI_C(TEXT2));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  vigild does not manage this system: nothing is started."), UI_C(WARN));
+    ui_set_note(pane, _("Camex networks this recorder joins. Its web page and cameras are then reached "
+                      "through the network's tunnel."), UI_C(TEXT2));
     p->sel = 0;
     p->table = ui_set_section(pane, NULL);
     lv_obj_set_style_pad_row(p->table, 0, 0);

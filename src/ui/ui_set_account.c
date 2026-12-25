@@ -31,8 +31,8 @@ static void no_accounts(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     lv_obj_t *sec = ui_set_section(pane, NULL);
-    ui_label(sec, "Accounts need vigild built with the HTTP API", VG_FONT_LG_LV, UI_C(TEXT));
-    ui_set_note(sec, "This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts file.",
+    ui_label(sec, _("Accounts need vigild built with the HTTP API"), VG_FONT_LG_LV, UI_C(TEXT));
+    ui_set_note(sec, _("This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts file."),
                 UI_C(TEXT2));
 }
 
@@ -40,13 +40,13 @@ static void no_accounts(ui_set_t *s, lv_obj_t *pane)
 static const char *perm_label(const char *name)
 {
     static const struct { const char *k, *v; } m[] = {
-        { "live", "Live" }, { "playback", "Playback" }, { "ptz", "PTZ" }, { "cameras", "Cameras" },
-        { "storage", "Storage" }, { "network", "Network" }, { "system", "System" }, { "users", "Users" },
-        { "remote", "Remote" }, { "backup", "Backup" },
-        { "talk", "Talk" },
+        { "live", N_("Live") }, { "playback", N_("Playback") }, { "ptz", "PTZ" }, { "cameras", N_("Cameras") },
+        { "storage", N_("Storage") }, { "network", N_("Network") }, { "system", N_("System") }, { "users", N_("Users") },
+        { "remote", N_("Remote") }, { "backup", N_("Backup") },
+        { "talk", N_("Talk") },
     };
     for (size_t i = 0; i < sizeof m / sizeof m[0]; ++i)
-        if (!strcmp(m[i].k, name)) return m[i].v;
+        if (!strcmp(m[i].k, name)) return _(m[i].v);
     return name;
 }
 
@@ -111,7 +111,7 @@ static void editor_err(users_t *u, const char *field, const char *msg)
     int i = !strcmp(field, "name") || !strcmp(field, "current") ? 0 : !strcmp(field, "group") ? 1 : 2;
     lv_obj_t *w = i == 0 ? (u->system ? u->cur : u->name_ta) : i == 1 ? u->group_dd : u->pass;
     if (w) lv_obj_add_state(w, LV_STATE_USER_1);
-    lv_label_set_text_fmt(u->err[i], LV_SYMBOL_CLOSE "  %s", msg);
+    lv_label_set_text_fmt(u->err[i], LV_SYMBOL_CLOSE "  %s", ui_tm(msg));
     lv_obj_remove_flag(u->err[i], LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -124,26 +124,26 @@ static void editor_save_cb(lv_event_t *e)
     lv_obj_remove_state(u->pass, LV_STATE_USER_1);
     const char *p1 = lv_textarea_get_text(u->pass), *p2 = lv_textarea_get_text(u->pass2);
     if (strcmp(p1, p2)) {
-        editor_err(u, "password", "the two passwords differ");
+        editor_err(u, "password", _("the two passwords differ"));
         return;
     }
     if (u->system) {
         char field[16] = "", err[160] = "";
         if (!*p1) {
-            editor_err(u, "password", "enter the new password");
+            editor_err(u, "password", _("enter the new password"));
             return;
         }
         if (MG()->system_password(lv_textarea_get_text(u->cur), p1, field, sizeof field, err, sizeof err) < 0) {
             editor_err(u, field[0] ? field : "password", err);
-            ui_toast(UI_TOAST_BAD, "Not changed: %s", err);
+            ui_toast(UI_TOAST_BAD, _("Not changed: %s"), ui_tm(err));
             return;
         }
-        ui_toast(UI_TOAST_OK, "The system account's password changed");
+        ui_toast(UI_TOAST_OK, _("The system account's password changed"));
         editor_close(u);
         return;
     }
     if (u->adding && !*p1) {
-        editor_err(u, "password", "a new user needs a password");
+        editor_err(u, "password", _("a new user needs a password"));
         return;
     }
     char group[32], field[16] = "", err[160] = "";
@@ -156,10 +156,10 @@ static void editor_save_cb(lv_event_t *e)
         rc = MG()->user_update(u->name, group, en, *p1 ? p1 : NULL, field, sizeof field, err, sizeof err);
     if (rc < 0) {
         editor_err(u, field[0] ? field : "name", err);
-        ui_toast(UI_TOAST_BAD, "Not saved: %s", err);
+        ui_toast(UI_TOAST_BAD, _("Not saved: %s"), ui_tm(err));
         return;
     }
-    ui_toast(UI_TOAST_OK, u->adding ? "User %s added" : "User %s changed",
+    ui_toast(UI_TOAST_OK, u->adding ? _("User %s added") : _("User %s changed"),
              u->adding ? lv_textarea_get_text(u->name_ta) : u->name);
     editor_close(u);
     users_list(u);
@@ -176,8 +176,8 @@ static void editor_open(users_t *u, int i)
     const ui_user_t *x = i >= 0 ? &u->users[i] : NULL;
     snprintf(u->name, sizeof u->name, "%s", x ? x->name : "");
     ui_set_t *s = u->s;
-    lv_obj_t *sec = ui_set_section(u->editor, x ? "Change the user" : "A new user");
-    lv_obj_t *box = ui_set_row(sec, "Name", x ? NULL : "Letters, digits, '.', '_' and '-'; not root.");
+    lv_obj_t *sec = ui_set_section(u->editor, x ? _("Change the user") : _("A new user"));
+    lv_obj_t *box = ui_set_row(sec, _("Name"), x ? NULL : _("Letters, digits, '.', '_' and '-'; not root."));
     if (x) {
         ui_label(box, x->name, VG_FONT_MD_LV, UI_C(TEXT));
     } else {
@@ -191,19 +191,19 @@ static void editor_open(users_t *u, int i)
         snprintf(o + l, sizeof o - l, "%s%s", k ? "\n" : "", u->groups[k]);
         if (!strcmp(u->groups[k], x ? x->group : "user")) sel = k;
     }
-    box = ui_set_row(sec, "Group", "What the user may do: Account > Groups.");
+    box = ui_set_row(sec, _("Group"), _("What the user may do: Account > Groups."));
     u->group_dd = ui_set_dropdown(s, box, o, sel, 240);
     u->err[1] = ui_set_note(lv_obj_get_parent(box), "", UI_C(BAD));
-    u->en_sw = ui_set_switch(s, ui_set_row(sec, "Enabled", "A disabled user cannot log in."), x ? x->enabled : 1);
-    box = ui_set_row(sec, "Password", x ? "Empty: unchanged." : "At least four characters.");
+    u->en_sw = ui_set_switch(s, ui_set_row(sec, _("Enabled"), _("A disabled user cannot log in.")), x ? x->enabled : 1);
+    box = ui_set_row(sec, _("Password"), x ? _("Empty: unchanged.") : _("At least four characters."));
     u->pass = ui_set_password(s, box, 128, 320);
     u->err[2] = ui_set_note(lv_obj_get_parent(box), "", UI_C(BAD));
-    u->pass2 = ui_set_password(s, ui_set_row(sec, "Repeat it", NULL), 128, 320);
+    u->pass2 = ui_set_password(s, ui_set_row(sec, _("Repeat it"), NULL), 128, 320);
     for (int k = 0; k < 3; ++k) lv_obj_add_flag(u->err[k], LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *row = ui_set_hbox(u->editor);
     lv_obj_t *cancel = ui_set_button(s, row, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(cancel, editor_cancel_cb, LV_EVENT_CLICKED, u);
-    lv_obj_t *ok = ui_set_button(s, row, LV_SYMBOL_OK, x ? "Save user" : "Add user");
+    lv_obj_t *ok = ui_set_button(s, row, LV_SYMBOL_OK, x ? _("Save user") : _("Add user"));
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, editor_save_cb, LV_EVENT_CLICKED, u);
     if (u->name_ta) lv_group_focus_obj(u->name_ta);
@@ -220,24 +220,24 @@ static void system_open(users_t *u)
     char who[64] = "root";
     if (MG()->system_user) MG()->system_user(who, sizeof who);
     ui_set_t *s = u->s;
-    char title[96];
-    snprintf(title, sizeof title, "The system account's password (%s)", who);
+    char title[128];
+    snprintf(title, sizeof title, _("The system account's password (%s)"), who);
     lv_obj_t *sec = ui_set_section(u->editor, title);
-    ui_set_note(sec, "Also the board's console and SSH login. RTSP, ONVIF and NETIP clients log in with it at once.",
+    ui_set_note(sec, _("Also the board's console and SSH login. RTSP, ONVIF and NETIP clients log in with it at once."),
                 UI_C(TEXT2));
-    lv_obj_t *box = ui_set_row(sec, "Current password", NULL);
+    lv_obj_t *box = ui_set_row(sec, _("Current password"), NULL);
     u->cur = ui_set_password(s, box, 128, 320);
     u->err[0] = ui_set_note(lv_obj_get_parent(box), "", UI_C(BAD));
     u->err[1] = ui_set_note(sec, "", UI_C(BAD));
-    box = ui_set_row(sec, "New password", "At least four characters.");
+    box = ui_set_row(sec, _("New password"), _("At least four characters."));
     u->pass = ui_set_password(s, box, 128, 320);
     u->err[2] = ui_set_note(lv_obj_get_parent(box), "", UI_C(BAD));
-    u->pass2 = ui_set_password(s, ui_set_row(sec, "Repeat it", NULL), 128, 320);
+    u->pass2 = ui_set_password(s, ui_set_row(sec, _("Repeat it"), NULL), 128, 320);
     for (int k = 0; k < 3; ++k) lv_obj_add_flag(u->err[k], LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *row = ui_set_hbox(u->editor);
     lv_obj_t *cancel = ui_set_button(s, row, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(cancel, editor_cancel_cb, LV_EVENT_CLICKED, u);
-    lv_obj_t *ok = ui_set_button(s, row, LV_SYMBOL_OK, "Change password");
+    lv_obj_t *ok = ui_set_button(s, row, LV_SYMBOL_OK, _("Change password"));
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, editor_save_cb, LV_EVENT_CLICKED, u);
     lv_group_focus_obj(u->cur);
@@ -259,8 +259,8 @@ static void remove_yes(void *user)
     if (u->remove_i < 0 || u->remove_i >= u->n_users) return;
     char err[160] = "";
     if (MG()->user_delete(u->users[u->remove_i].name, err, sizeof err) < 0)
-        ui_toast(UI_TOAST_BAD, "Not removed: %s", err);
-    else ui_toast(UI_TOAST_OK, "User %s removed", u->users[u->remove_i].name);
+        ui_toast(UI_TOAST_BAD, _("Not removed: %s"), ui_tm(err));
+    else ui_toast(UI_TOAST_OK, _("User %s removed"), u->users[u->remove_i].name);
     editor_close(u);
     users_list(u);
 }
@@ -270,7 +270,7 @@ static void remove_cb(lv_event_t *e)
     users_t *u = lv_event_get_user_data(e);
     u->remove_i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     char q[96];
-    snprintf(q, sizeof q, "Remove the user %s?", u->users[u->remove_i].name);
+    snprintf(q, sizeof q, _("Remove the user %s?"), u->users[u->remove_i].name);
     ui_confirm(q, TR(S_REMOVE), remove_yes, u);
 }
 
@@ -283,18 +283,18 @@ static void users_list(users_t *u)
     u->n_users = MG()->users(u->users, UI_USERS_MAX);
     lv_obj_clean(u->list);
     lv_obj_t *h = trow(u->list, 1);
-    cell(h, "Name", 220, UI_C(TEXT2));
-    cell(h, "Group", 180, UI_C(TEXT2));
-    cell(h, "Enabled", 110, UI_C(TEXT2));
-    cell(h, "Password", 120, UI_C(TEXT2));
-    if (!u->n_users) ui_set_empty(u->list, "No users yet: only the system account logs in.");
+    cell(h, _("Name"), 220, UI_C(TEXT2));
+    cell(h, _("Group"), 180, UI_C(TEXT2));
+    cell(h, _("Enabled"), 110, UI_C(TEXT2));
+    cell(h, _("Password"), 120, UI_C(TEXT2));
+    if (!u->n_users) ui_set_empty(u->list, _("No users yet: only the system account logs in."));
     for (int i = 0; i < u->n_users; ++i) {
         const ui_user_t *x = &u->users[i];
         lv_obj_t *r = trow(u->list, 0);
         cell(r, x->name, 220, UI_C(TEXT));
         cell(r, x->group, 180, UI_C(TEXT));
-        cell(r, x->enabled ? "yes" : "no", 110, x->enabled ? UI_C(OK) : UI_C(WARN));
-        cell(r, x->password_set ? "set" : "none", 120, UI_C(TEXT2));
+        cell(r, x->enabled ? _("yes") : _("no"), 110, x->enabled ? UI_C(OK) : UI_C(WARN));
+        cell(r, x->password_set ? _("set") : _("none"), 120, UI_C(TEXT2));
         lv_obj_t *ed = ui_set_button(u->s, r, LV_SYMBOL_EDIT, TR(S_EDIT));
         lv_obj_set_user_data(ed, (void *)(intptr_t)i);
         lv_obj_add_event_cb(ed, edit_cb, LV_EVENT_CLICKED, u);
@@ -324,14 +324,14 @@ static void *users_open(ui_set_t *s, lv_obj_t *pane)
     if (!u) return NULL;
     u->s = s;
     u->remove_i = -1;
-    ui_set_note(pane, "The system account (root) always logs in to the HTTP API with every permission, and so "
+    ui_set_note(pane, _("The system account (root) always logs in to the HTTP API with every permission, and so "
                       "does 'admin' until a user of that name exists. The on-screen UI does not ask for a login "
-                      "yet; these accounts are enforced on the HTTP API.", UI_C(TEXT2));
+                      "yet; these accounts are enforced on the HTTP API."), UI_C(TEXT2));
     lv_obj_t *top = ui_set_hbox(pane);
-    lv_obj_t *add = ui_set_button(s, top, LV_SYMBOL_PLUS, "Add user");
+    lv_obj_t *add = ui_set_button(s, top, LV_SYMBOL_PLUS, _("Add user"));
     lv_obj_add_event_cb(add, add_cb, LV_EVENT_CLICKED, u);
     if (MG()->system_password) {
-        lv_obj_t *sys = ui_set_button(s, top, LV_SYMBOL_EDIT, "System account password");
+        lv_obj_t *sys = ui_set_button(s, top, LV_SYMBOL_EDIT, _("System account password"));
         lv_obj_add_event_cb(sys, system_cb, LV_EVENT_CLICKED, u);
     }
     u->editor = lv_obj_create(pane);
@@ -396,8 +396,8 @@ static void group_remove_yes(void *user)
     if (g->remove_i < 0 || g->remove_i >= g->n) return;
     char err[160] = "";
     if (MG()->group_delete(g->g[g->remove_i].name, err, sizeof err) < 0)
-        ui_toast(UI_TOAST_BAD, "Not removed: %s", err);
-    else ui_toast(UI_TOAST_OK, "Group %s removed", g->g[g->remove_i].name);
+        ui_toast(UI_TOAST_BAD, _("Not removed: %s"), ui_tm(err));
+    else ui_toast(UI_TOAST_OK, _("Group %s removed"), g->g[g->remove_i].name);
     groups_list(g);
 }
 
@@ -406,7 +406,7 @@ static void group_remove_cb(lv_event_t *e)
     groups_t *g = lv_event_get_user_data(e);
     g->remove_i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     char q[96];
-    snprintf(q, sizeof q, "Remove the group %s?", g->g[g->remove_i].name);
+    snprintf(q, sizeof q, _("Remove the group %s?"), g->g[g->remove_i].name);
     ui_confirm(q, TR(S_REMOVE), group_remove_yes, g);
 }
 
@@ -418,11 +418,20 @@ static void group_add_cb(lv_event_t *e)
     lv_obj_remove_state(g->new_ta, LV_STATE_USER_1);
     if (MG()->group_set(name, 0, 1, field, sizeof field, err, sizeof err) < 0) {
         lv_obj_add_state(g->new_ta, LV_STATE_USER_1);
-        ui_toast(UI_TOAST_BAD, "Not added: %s", err);
+        ui_toast(UI_TOAST_BAD, _("Not added: %s"), ui_tm(err));
         return;
     }
-    ui_toast(UI_TOAST_OK, "Group %s added: tick what it may do, then Save", name);
+    ui_toast(UI_TOAST_OK, _("Group %s added: tick what it may do, then Save"), name);
     groups_list(g);
+}
+
+/* A column of `w` px (at 100 %), wider where its head's word in the
+ * language is longer. */
+static int32_t col_width(const char *head, int w, const lv_font_t *font)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, head, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return LV_MAX(UI_PX(w), sz.x + 1);
 }
 
 static void groups_list(groups_t *g)
@@ -432,10 +441,14 @@ static void groups_list(groups_t *g)
     lv_obj_clean(g->list);
     int np = MG()->n_perms;
     lv_obj_t *h = trow(g->list, 1);
-    cell(h, "Group", 130, UI_C(TEXT2));
-    cell(h, "Users", 56, UI_C(TEXT2));
-    for (int b = 0; b < np; ++b) {
-        lv_obj_t *l = cell(h, perm_label(MG()->perm_names[b]), 70, UI_C(TEXT2));
+    cell(h, _("Group"), 130, UI_C(TEXT2));
+    int32_t wu = col_width(_("Users"), 56, VG_FONT_MD_LV), wp[32];
+    lv_obj_set_width(cell(h, _("Users"), 56, UI_C(TEXT2)), wu);
+    for (int b = 0; b < np && b < 32; ++b) {
+        const char *name = perm_label(MG()->perm_names[b]);
+        lv_obj_t *l = cell(h, name, 70, UI_C(TEXT2));
+        wp[b] = col_width(name, 70, VG_FONT_SM_LV);
+        lv_obj_set_width(l, wp[b]);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(l, VG_FONT_SM_LV, 0);
     }
@@ -445,10 +458,10 @@ static void groups_list(groups_t *g)
         cell(r, x->name, 130, UI_C(TEXT));
         char m[16];
         snprintf(m, sizeof m, "%d", x->members);
-        cell(r, m, 56, UI_C(TEXT2));
+        lv_obj_set_width(cell(r, m, 56, UI_C(TEXT2)), wu);
         for (int b = 0; b < np && b < 32; ++b) {
             lv_obj_t *t = ui_btn(r, NULL, " ");
-            lv_obj_set_size(t, UI_PX(70), UI_PX(32));
+            lv_obj_set_size(t, wp[b], UI_PX(32));
             lv_obj_add_flag(t, LV_OBJ_FLAG_CHECKABLE);
             if (x->perms & (1u << b)) lv_obj_add_state(t, LV_STATE_CHECKED);
             if (!x->editable) lv_obj_add_state(t, LV_STATE_DISABLED);
@@ -462,7 +475,7 @@ static void groups_list(groups_t *g)
             lv_obj_set_user_data(rm, (void *)(intptr_t)i);
             lv_obj_add_event_cb(rm, group_remove_cb, LV_EVENT_CLICKED, g);
         } else {
-            ui_label(r, "built-in", VG_FONT_SM_LV, UI_C(TEXT2));
+            ui_label(r, _("built-in"), VG_FONT_SM_LV, UI_C(TEXT2));
         }
     }
 }
@@ -477,8 +490,8 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     if (!g) return NULL;
     g->s = s;
     g->remove_i = -1;
-    ui_set_note(pane, "A group is what its users may do. admin may do everything and cannot be changed; user "
-                      "cannot be removed.", UI_C(TEXT2));
+    ui_set_note(pane, _("A group is what its users may do. admin may do everything and cannot be changed; user "
+                      "cannot be removed."), UI_C(TEXT2));
     lv_obj_t *sec = ui_set_section(pane, TR(S_GROUPS));
     g->list = lv_obj_create(sec);
     ui_plain(g->list);
@@ -487,7 +500,7 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_layout(g->list, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(g->list, LV_FLEX_FLOW_COLUMN);
     groups_list(g);
-    lv_obj_t *box = ui_set_row(ui_set_section(pane, "Add a group"), "Name", NULL);
+    lv_obj_t *box = ui_set_row(ui_set_section(pane, _("Add a group")), _("Name"), NULL);
     g->new_ta = ui_set_text(s, box, "", 31, 240);
     lv_obj_t *add = ui_set_button(s, box, LV_SYMBOL_PLUS, TR(S_ADD));
     lv_obj_add_event_cb(add, group_add_cb, LV_EVENT_CLICKED, g);
@@ -513,7 +526,7 @@ static int groups_save(void *st)
         if (!g->g[i].editable || p == g->g[i].perms) continue;
         char field[16] = "", err[160] = "";
         if (MG()->group_set(g->g[i].name, p, 0, field, sizeof field, err, sizeof err) < 0) {
-            ui_toast(UI_TOAST_BAD, "%s not saved: %s", g->g[i].name, err);
+            ui_toast(UI_TOAST_BAD, _("%s not saved: %s"), g->g[i].name, ui_tm(err));
             failed = 1;
         } else {
             ++saved;
@@ -536,8 +549,8 @@ static ui_set_item_t g_items[2];
 void ui_account_open(int first)
 {
     const ui_set_item_t items[] = {
-        { TR(S_USERS), &ui_icon_nav_users, users_open, NULL, NULL, NULL, users_close },
-        { TR(S_GROUPS), &ui_icon_nav_groups, groups_open, groups_dirty, groups_save, groups_cancel, free },
+        { N_("Users"), &ui_icon_nav_users, users_open, NULL, NULL, NULL, users_close },
+        { N_("Groups"), &ui_icon_nav_groups, groups_open, groups_dirty, groups_save, groups_cancel, free },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_ACCOUNT), g_items, 2, first);

@@ -61,12 +61,12 @@ static struct {
 
 static const ui_camset_t *CS(void) { return ui_model()->camset; }
 
-static const char *const DN_WORDS[UI_DN_N] = { "Auto", "Day (colour)", "Night (black and white)" };
+static const char *const DN_WORDS[UI_DN_N] = { N_("Auto"), N_("Day (colour)"), N_("Night (black and white)") };
 static const char *const CODEC_WORDS[UI_CODEC_N] = { "H.264", "H.265" };
-static const char *const RC_WORDS[UI_RC_N] = { "Constant (CBR)", "Variable (VBR)" };
-static const char *const PROF_WORDS[UI_PROF_N] = { "Baseline", "Main", "High" };
-static const char *const POS_WORDS[UI_CSPOS_N] = { "Top left", "Top right", "Bottom left", "Bottom right",
-                                                   "Where the camera has it" };
+static const char *const RC_WORDS[UI_RC_N] = { N_("Constant (CBR)"), N_("Variable (VBR)") };
+static const char *const PROF_WORDS[UI_PROF_N] = { N_("Baseline"), N_("Main"), N_("High") };
+static const char *const POS_WORDS[UI_CSPOS_N] = { N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right"),
+                                                   N_("Where the camera has it") };
 
 static int offered(ui_range_t r) { return r.min <= r.max; }
 
@@ -138,7 +138,7 @@ static lv_obj_t *choices(page_t *p, lv_obj_t *box, const char *const *words, int
     for (int i = 0; i < n && tmp.n_map < 8; ++i) {
         if (!(mask & 1u << i) && i != *v) continue;
         if (i == *v) sel = tmp.n_map;
-        snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "\n" : "", words[i]);
+        snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "\n" : "", _(words[i]));
         tmp.map[tmp.n_map++] = i;
     }
     lv_obj_t *d = ui_set_dropdown(p->s, box, opts, sel, w);
@@ -171,7 +171,7 @@ static void reopen_async(void *u)
     if (g.page && g.page->s) ui_set_reopen(g.page->s);
 }
 
-static const char *part_words(int part) { return part == P_IMAGE ? "image" : part == P_ENC ? "encoding" : "OSD"; }
+static const char *part_words(int part) { return part == P_IMAGE ? _("image") : part == P_ENC ? _("encoding") : _("OSD"); }
 
 static void start_read(void)
 {
@@ -189,31 +189,31 @@ static void result_of_write(const ui_cs_t *got, int part)
     g.result[0] = 0;
     g.result_bad = 0;
     if (got->state != UI_CS_READY) {
-        snprintf(g.result, sizeof g.result, "Not written: %s", got->error[0] ? got->error : "the camera refused");
+        snprintf(g.result, sizeof g.result, _("Not written: %s"), got->error[0] ? ui_tm(got->error) : _("the camera refused"));
         g.result_bad = 1;
-        ui_toast(UI_TOAST_BAD, "%s: %s", cam, got->error[0] ? got->error : "the camera refused the settings");
+        ui_toast(UI_TOAST_BAD, "%s: %s", cam, got->error[0] ? ui_tm(got->error) : _("the camera refused the settings"));
         return;
     }
     if (!got->written) {
-        ui_toast(UI_TOAST_OK, "%s already has these %s settings", cam, part_words(part));
+        ui_toast(UI_TOAST_OK, _("%s already has these %s settings"), cam, part_words(part));
         return;
     }
     /* snprintf says what it would have written: four long refusals add up
      * past the buffer, and the next one would start beyond it. */
     size_t o = 0;
     for (int k = 0; k < got->n_refused && k < UI_CS_REFUSED && o < sizeof g.result - 1; ++k) {
-        int w = snprintf(g.result + o, sizeof g.result - o, "%s%s", k ? "; " : "The camera refused: ",
+        int w = snprintf(g.result + o, sizeof g.result - o, "%s%s", k ? "; " : _("The camera refused: "),
                          got->refused[k]);
         if (w < 0) break;
         o += (size_t)w;
     }
     if (o > sizeof g.result - 1) o = sizeof g.result - 1;
     if (o < sizeof g.result - 1 && got->verified == 0 && got->mismatch[0])
-        snprintf(g.result + o, sizeof g.result - o, "%sIt reads back otherwise: %s", o ? ". " : "", got->mismatch);
+        snprintf(g.result + o, sizeof g.result - o, _("%sIt reads back otherwise: %s"), o ? ". " : "", got->mismatch);
     g.result_bad = g.result[0] != 0;
-    if (!g.result[0]) ui_toast(UI_TOAST_OK, "Written to %s and read back", cam);
-    else if (got->n_refused) ui_toast(UI_TOAST_WARN, "%s refused part of it: %s", cam, got->refused[0]);
-    else ui_toast(UI_TOAST_WARN, "%s answered, but reads back otherwise: %s", cam, got->mismatch);
+    if (!g.result[0]) ui_toast(UI_TOAST_OK, _("Written to %s and read back"), cam);
+    else if (got->n_refused) ui_toast(UI_TOAST_WARN, _("%s refused part of it: %s"), cam, ui_tm(got->refused[0]));
+    else ui_toast(UI_TOAST_WARN, _("%s answered, but reads back otherwise: %s"), cam, got->mismatch);
 }
 
 static void poll_cb(lv_timer_t *t)
@@ -269,7 +269,7 @@ static void reload_cb(lv_event_t *e)
     if (g.waiting) return;
     collect(p);
     if (part_dirty(p->part)) {
-        ui_confirm("Discard the changes and read the camera again?", "Discard", reload_yes, NULL);
+        ui_confirm(_("Discard the changes and read the camera again?"), _("Discard"), reload_yes, NULL);
         return;
     }
     reload_yes(NULL);
@@ -287,31 +287,31 @@ static int head(page_t *p, lv_obj_t *pane)
     snprintf(t, sizeof t, strcmp(cam, name) ? "%s  %s" : "%s", cam, name);
     ui_label(top, t, VG_FONT_MD_LV, UI_C(TEXT));
     const char *be = g.cur.backend[p->part];
-    if (g.waiting == 2) snprintf(t, sizeof t, LV_SYMBOL_REFRESH "  Writing to the camera...");
-    else if (g.waiting) snprintf(t, sizeof t, LV_SYMBOL_REFRESH "  Reading the camera...");
+    if (g.waiting == 2) snprintf(t, sizeof t, _(LV_SYMBOL_REFRESH "  Writing to the camera..."));
+    else if (g.waiting) snprintf(t, sizeof t, _(LV_SYMBOL_REFRESH "  Reading the camera..."));
     else if (g.cur.state == UI_CS_READY && be[0])
-        snprintf(t, sizeof t, "Read from the camera over %s", !strcmp(be, "netip") ? "NETIP" : !strcmp(be, "onvif") ? "ONVIF" : be);
+        snprintf(t, sizeof t, _("Read from the camera over %s"), !strcmp(be, "netip") ? "NETIP" : !strcmp(be, "onvif") ? "ONVIF" : be);
     else t[0] = 0;
     lv_obj_t *st = ui_label(top, t, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_flex_grow(st, 1);
     lv_label_set_long_mode(st, LV_LABEL_LONG_DOT);
-    lv_obj_t *rb = ui_set_button(p->s, top, LV_SYMBOL_REFRESH, "Read again");
+    lv_obj_t *rb = ui_set_button(p->s, top, LV_SYMBOL_REFRESH, _("Read again"));
     lv_obj_add_event_cb(rb, reload_cb, LV_EVENT_CLICKED, p);
     if (g.waiting) lv_obj_add_state(rb, LV_STATE_DISABLED);
     if (!ui_allowed(UI_PERM_CAMERAS))
-        ui_set_note(pane, LV_SYMBOL_WARNING "  Changing a camera's settings needs the cameras permission.", UI_C(WARN));
-    if (g.result[0]) ui_set_note(pane, g.result, g.result_bad ? UI_C(WARN) : UI_C(TEXT2));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  Changing a camera's settings needs the cameras permission."), UI_C(WARN));
+    if (g.result[0]) ui_set_note(pane, ui_tm(g.result), g.result_bad ? UI_C(WARN) : UI_C(TEXT2));
     /* Nothing to edit while the camera is being asked: what comes back
      * replaces it. */
     if (g.waiting) return 0;
     if (g.cur.state == UI_CS_OFF || g.cur.state == UI_CS_IDLE) {
-        ui_set_note(pane, g.cur.state == UI_CS_OFF ? "No camera on this channel, or it is switched off."
-                                                   : "Not read yet.", UI_C(TEXT2));
+        ui_set_note(pane, g.cur.state == UI_CS_OFF ? _("No camera on this channel, or it is switched off.")
+                                                   : _("Not read yet."), UI_C(TEXT2));
         return 0;
     }
     if (g.cur.state != UI_CS_READY) {
-        snprintf(t, sizeof t, "%s%s", g.cur.state == UI_CS_NONE ? "The camera has no settings vigil can set: "
-                                                                : "The camera cannot be read: ", g.cur.error);
+        snprintf(t, sizeof t, "%s%s", g.cur.state == UI_CS_NONE ? _("The camera has no settings vigil can set: ")
+                                                                : _("The camera cannot be read: "), g.cur.error);
         ui_set_note(pane, t, UI_C(WARN));
         return 0;
     }
@@ -321,7 +321,7 @@ static int head(page_t *p, lv_obj_t *pane)
 static void none_here(lv_obj_t *pane, const char *what)
 {
     char t[160];
-    snprintf(t, sizeof t, "The camera offers no %s settings over NETIP or ONVIF.", what);
+    snprintf(t, sizeof t, _("The camera offers no %s settings over NETIP or ONVIF."), what);
     ui_set_note(pane, t, UI_C(TEXT2));
 }
 
@@ -352,31 +352,31 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
     }
     if (offered(c->brightness) || offered(c->contrast) || offered(c->saturation) || offered(c->sharpness) ||
         offered(c->hue)) {
-        lv_obj_t *sec = ui_set_section(pane, "Picture");
-        number_row(p, sec, "Brightness", NULL, c->brightness, &v->brightness);
-        number_row(p, sec, "Contrast", NULL, c->contrast, &v->contrast);
-        number_row(p, sec, "Saturation", NULL, c->saturation, &v->saturation);
-        number_row(p, sec, "Sharpness", NULL, c->sharpness, &v->sharpness);
-        number_row(p, sec, "Hue", NULL, c->hue, &v->hue);
+        lv_obj_t *sec = ui_set_section(pane, _("Picture"));
+        number_row(p, sec, _("Brightness"), NULL, c->brightness, &v->brightness);
+        number_row(p, sec, _("Contrast"), NULL, c->contrast, &v->contrast);
+        number_row(p, sec, _("Saturation"), NULL, c->saturation, &v->saturation);
+        number_row(p, sec, _("Sharpness"), NULL, c->sharpness, &v->sharpness);
+        number_row(p, sec, _("Hue"), NULL, c->hue, &v->hue);
     }
     if (c->daynight || c->mirror || c->flip) {
-        lv_obj_t *sec = ui_set_section(pane, "Day, night and orientation");
+        lv_obj_t *sec = ui_set_section(pane, _("Day, night and orientation"));
         if (c->daynight)
-            choices(p, ui_set_row(sec, "Day and night", "Auto: the camera switches its IR-cut filter by the light."),
+            choices(p, ui_set_row(sec, _("Day and night"), _("Auto: the camera switches its IR-cut filter by the light.")),
                     DN_WORDS, UI_DN_N, c->daynight, &v->daynight, 320);
         if (c->rotate_only && c->mirror && c->flip) {
-            lv_obj_t *box = ui_set_row(sec, "Turned 180 degrees", "Mirrored and flipped at once: the camera turns "
-                                                                  "its picture, it does not do one alone.");
+            lv_obj_t *box = ui_set_row(sec, _("Turned 180 degrees"), _("Mirrored and flipped at once: the camera turns "
+                                                                  "its picture, it does not do one alone."));
             bind(p, ui_set_switch(s, box, v->mirror && v->flip), B_ROT, NULL);
         } else {
-            if (c->mirror) switch_row(p, sec, "Mirror", "Left and right swapped.", &v->mirror);
-            if (c->flip) switch_row(p, sec, "Flip", "Upside down.", &v->flip);
+            if (c->mirror) switch_row(p, sec, _("Mirror"), _("Left and right swapped."), &v->mirror);
+            if (c->flip) switch_row(p, sec, _("Flip"), _("Upside down."), &v->flip);
         }
     }
     if (c->wdr || offered(c->wdr_level)) {
-        lv_obj_t *sec = ui_set_section(pane, "Wide dynamic range");
-        if (c->wdr) switch_row(p, sec, "WDR", "Bright and dark parts both visible (a window behind a person).", &v->wdr);
-        number_row(p, sec, "Level", NULL, c->wdr_level, &v->wdr_level);
+        lv_obj_t *sec = ui_set_section(pane, _("Wide dynamic range"));
+        if (c->wdr) switch_row(p, sec, _("WDR"), _("Bright and dark parts both visible (a window behind a person)."), &v->wdr);
+        number_row(p, sec, _("Level"), NULL, c->wdr_level, &v->wdr_level);
     }
     return p;
 }
@@ -399,7 +399,7 @@ static void profiles_fill(page_t *p, int s)
         for (int k = 0; k < UI_PROF_N; ++k)
             if (m & 1u << k) {
                 if (k == v->profile) sel = b->n_map;
-                snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "\n" : "", PROF_WORDS[k]);
+                snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "\n" : "", _(PROF_WORDS[k]));
                 b->map[b->n_map++] = k;
             }
         lv_dropdown_set_options(d, m ? opts : "-");
@@ -422,9 +422,9 @@ static void stream_section(page_t *p, lv_obj_t *pane, int s)
     const ui_cs_stream_caps_t *c = &g.cur.caps.stream[s];
     ui_cs_stream_t *v = &g.edit.stream[s];
     if (!c->present) return;
-    lv_obj_t *sec = ui_set_section(pane, s ? "Sub-stream" : "Main stream");
+    lv_obj_t *sec = ui_set_section(pane, s ? _("Sub-stream") : _("Main stream"));
     if (c->codecs) {
-        p->codec[s] = choices(p, ui_set_row(sec, "Codec", NULL), CODEC_WORDS, UI_CODEC_N, c->codecs, &v->codec, 200);
+        p->codec[s] = choices(p, ui_set_row(sec, _("Codec"), NULL), CODEC_WORDS, UI_CODEC_N, c->codecs, &v->codec, 200);
         lv_obj_add_event_cb(p->codec[s], codec_cb, LV_EVENT_VALUE_CHANGED, p);
     }
     if (c->n_res) {
@@ -433,21 +433,21 @@ static void stream_section(page_t *p, lv_obj_t *pane, int s)
             res_text(&c->res[i], t, sizeof t);
             snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", i ? "\n" : "", t);
         }
-        lv_obj_t *d = ui_set_dropdown(p->s, ui_set_row(sec, "Resolution", NULL), opts, res_index(c, &v->res), 320);
+        lv_obj_t *d = ui_set_dropdown(p->s, ui_set_row(sec, _("Resolution"), NULL), opts, res_index(c, &v->res), 320);
         bind(p, d, B_RES, v);
     }
-    number_row(p, sec, "Frame rate", "Frames a second.", c->fps, &v->fps);
-    if (c->rcs) choices(p, ui_set_row(sec, "Bitrate mode", NULL), RC_WORDS, UI_RC_N, c->rcs, &v->rc, 260);
-    number_row(p, sec, "Bitrate", "kbit/s; with a variable bitrate, its most.", c->bitrate, &v->bitrate);
-    number_row(p, sec, "GOP", c->gop_secs ? "Seconds between keyframes." : "Frames between keyframes.", c->gop,
+    number_row(p, sec, _("Frame rate"), _("Frames a second."), c->fps, &v->fps);
+    if (c->rcs) choices(p, ui_set_row(sec, _("Bitrate mode"), NULL), RC_WORDS, UI_RC_N, c->rcs, &v->rc, 260);
+    number_row(p, sec, _("Bitrate"), _("kbit/s; with a variable bitrate, its most."), c->bitrate, &v->bitrate);
+    number_row(p, sec, _("GOP"), c->gop_secs ? _("Seconds between keyframes.") : _("Frames between keyframes."), c->gop,
                &v->gop);
     if (c->profiles[0] || c->profiles[1]) {
-        lv_obj_t *box = ui_set_row(sec, "Profile", NULL);
+        lv_obj_t *box = ui_set_row(sec, _("Profile"), NULL);
         p->prof[s] = ui_set_dropdown(p->s, box, "-", 0, 200);
         bind(p, p->prof[s], B_DD, &v->profile);
         profiles_fill(p, s);
     }
-    number_row(p, sec, "Quality", "Higher is better; with a variable bitrate.", c->quality, &v->quality);
+    number_row(p, sec, _("Quality"), _("Higher is better; with a variable bitrate."), c->quality, &v->quality);
 }
 
 static void *enc_open(ui_set_t *s, lv_obj_t *pane)
@@ -463,7 +463,7 @@ static void *enc_open(ui_set_t *s, lv_obj_t *pane)
     const ui_chan_t *st = ui_channel(g.ch);
     const ui_model_t *um = ui_model();
     if (st && st->main_capped && um->max_res[0]) {
-        char t[400], fit[160] = "";
+        char t[480], fit[160] = "";
         const ui_cs_stream_caps_t *c = &g.cur.caps.stream[0];
         for (int i = 0, n = 0; i < c->n_res && n < 4; ++i)
             if (c->res[i].w && (unsigned long long)c->res[i].w * c->res[i].h <=
@@ -473,16 +473,16 @@ static void *enc_open(ui_set_t *s, lv_obj_t *pane)
                 snprintf(fit + strlen(fit), sizeof fit - strlen(fit), "%s%s", n++ ? ", " : "", r);
             }
         snprintf(t, sizeof t,
-                 LV_SYMBOL_WARNING "  %s mode (Operation > Mode): this camera's %ux%u main stream is over it, so "
-                                   "full screen and playback show its sub-stream. %s%s%s",
+                 _(LV_SYMBOL_WARNING "  %s mode (Operation > Mode): this camera's %ux%u main stream is over it, so "
+                                   "full screen and playback show its sub-stream. %s%s%s"),
                  um->max_res, st->main_w, st->main_h,
-                 fit[0] ? "Lower its resolution below to show the main stream: " : "Its resolutions are all over it.",
+                 fit[0] ? _("Lower its resolution below to show the main stream: ") : _("Its resolutions are all over it."),
                  fit, fit[0] ? "." : "");
         ui_set_note(pane, t, UI_C(WARN));
     }
     stream_section(p, pane, 0);
     stream_section(p, pane, 1);
-    ui_set_note(pane, "After a change the recorder connects to the camera again and records the new stream.",
+    ui_set_note(pane, _("After a change the recorder connects to the camera again and records the new stream."),
                 UI_C(TEXT2));
     return p;
 }
@@ -490,7 +490,7 @@ static void *enc_open(ui_set_t *s, lv_obj_t *pane)
 static void position_row(page_t *p, lv_obj_t *sec, unsigned mask, int *pos)
 {
     if (!mask) return;
-    choices(p, ui_set_row(sec, "Position", NULL), POS_WORDS, UI_CSPOS_N, mask, pos, 300);
+    choices(p, ui_set_row(sec, _("Position"), NULL), POS_WORDS, UI_CSPOS_N, mask, pos, 300);
 }
 
 static void *osd_open(ui_set_t *s, lv_obj_t *pane)
@@ -500,19 +500,19 @@ static void *osd_open(ui_set_t *s, lv_obj_t *pane)
     const ui_cs_osd_caps_t *c = &g.cur.caps.osd;
     ui_cs_osd_t *v = &g.edit.osd;
     if (!c->name_len && !c->name_switch && !c->time_switch && !c->positions) {
-        none_here(pane, "OSD");
+        none_here(pane, _("OSD"));
         return p;
     }
-    lv_obj_t *sec = ui_set_section(pane, "Channel name");
+    lv_obj_t *sec = ui_set_section(pane, _("Channel name"));
     if (c->name_len) {
-        lv_obj_t *box = ui_set_row(sec, "Name", "What the camera writes on its picture (the recordings too).");
+        lv_obj_t *box = ui_set_row(sec, _("Name"), _("What the camera writes on its picture (the recordings too)."));
         bind_t *b = bind(p, ui_set_text(s, box, v->name, c->name_len, 360), B_TEXT, v->name);
         if (b) b->cap = sizeof v->name;
     }
-    if (c->name_switch) switch_row(p, sec, "Shown", NULL, &v->title.on);
+    if (c->name_switch) switch_row(p, sec, _("Shown"), NULL, &v->title.on);
     position_row(p, sec, c->positions, &v->title.pos);
-    sec = ui_set_section(pane, "Date and time");
-    if (c->time_switch) switch_row(p, sec, "Shown", NULL, &v->time.on);
+    sec = ui_set_section(pane, _("Date and time"));
+    if (c->time_switch) switch_row(p, sec, _("Shown"), NULL, &v->time.on);
     position_row(p, sec, c->positions, &v->time.pos);
     return p;
 }
@@ -535,7 +535,7 @@ static void write_yes(void *u)
     CS()->get(g.ch, &now);
     unsigned parts = p->part == P_IMAGE ? UI_CS_PART_IMAGE : p->part == P_ENC ? UI_CS_PART_ENC : UI_CS_PART_OSD;
     if (CS()->write(g.ch, parts, &g.edit) < 0) {
-        ui_toast(UI_TOAST_BAD, "The camera is busy: try again");
+        ui_toast(UI_TOAST_BAD, _("The camera is busy: try again"));
         return;
     }
     g.gen = now.gen;
@@ -549,17 +549,17 @@ static int save(void *st)
     page_t *p = st;
     if (!p || g.waiting || g.cur.state != UI_CS_READY) return -1;
     if (!ui_allowed(UI_PERM_CAMERAS)) {
-        ui_toast(UI_TOAST_WARN, "Changing a camera's settings needs the cameras permission");
+        ui_toast(UI_TOAST_WARN, _("Changing a camera's settings needs the cameras permission"));
         return -1;
     }
     collect(p);
     if (!part_dirty(p->part)) return 0;
-    static char q[200];
+    static char q[256];
     char cam[48];
     ui_chan_ref(g.ch, cam, sizeof cam);
-    snprintf(q, sizeof q, "Write these %s settings to %s? The camera's own settings change%s.", part_words(p->part),
-             cam, p->part == P_ENC ? ", and its stream connects again" : "");
-    ui_confirm(q, "Write to the camera", write_yes, p);
+    snprintf(q, sizeof q, _("Write these %s settings to %s? The camera's own settings change%s."), part_words(p->part),
+             cam, p->part == P_ENC ? _(", and its stream connects again") : "");
+    ui_confirm(q, _("Write to the camera"), write_yes, p);
     return 1;
 }
 
@@ -585,21 +585,21 @@ static void close_page(void *st)
 static void *det_open(ui_set_t *s, lv_obj_t *pane) { return ui_det_open(s, pane, g.ch); }
 
 static const ui_set_item_t k_items[] = {
-    { "Image", &ui_icon_nav_image, image_open, dirty, save, cancel, close_page },
-    { "Encoding", &ui_icon_nav_encoding, enc_open, dirty, save, cancel, close_page },
-    { "OSD", &ui_icon_nav_osd, osd_open, dirty, save, cancel, close_page },
-    { "Detection", &ui_icon_nav_cam_events, det_open, ui_det_dirty, ui_det_save, ui_det_cancel, ui_det_close },
+    { N_("Image"), &ui_icon_nav_image, image_open, dirty, save, cancel, close_page },
+    { N_("Encoding"), &ui_icon_nav_encoding, enc_open, dirty, save, cancel, close_page },
+    { N_("OSD"), &ui_icon_nav_osd, osd_open, dirty, save, cancel, close_page },
+    { N_("Detection"), &ui_icon_nav_cam_events, det_open, ui_det_dirty, ui_det_save, ui_det_cancel, ui_det_close },
 };
 
 void ui_camset_open(int ch, int first)
 {
     if (!CS()) {
-        ui_not_yet("Camera settings");
+        ui_not_yet(_("Camera settings"));
         return;
     }
     char why[96];
     if (ui_chan_lacks(ch, UI_CAP_CAMSET, why, sizeof why)) {
-        ui_toast(UI_TOAST_WARN, "%s", why);
+        ui_toast(UI_TOAST_WARN, "%s", ui_tm(why));
         return;
     }
     memset(&g.cur, 0, sizeof g.cur);
@@ -612,6 +612,6 @@ void ui_camset_open(int ch, int first)
     start_read();
     char cam[48];
     ui_chan_ref(ch, cam, sizeof cam);
-    snprintf(g.title, sizeof g.title, "%s camera settings", cam);
+    snprintf(g.title, sizeof g.title, _("%s camera settings"), cam);
     ui_settings_open(g.title, k_items, (int)(sizeof k_items / sizeof k_items[0]), first);
 }

@@ -5,6 +5,7 @@
 
 #include "ui_app.h"
 #include "ui_calendar.h"
+#include "ui_i18n.h"
 #include "ui_theme.h"
 
 struct ui_cal {
@@ -16,8 +17,8 @@ struct ui_cal {
     ui_cal_cb_t cb;
 };
 
-static const char *const k_months[] = { "January", "February", "March",     "April",   "May",      "June",
-                                        "July",    "August",   "September", "October", "November", "December" };
+static const char *const k_months[] = { N_("January"), N_("February"), N_("March"),     N_("April"),   N_("May"),      N_("June"),
+                                        N_("July"),    N_("August"),   N_("September"), N_("October"), N_("November"), N_("December") };
 
 /* The weekday of the month's first day (0 Monday) and its days, from the
  * calendar itself (no time zone involved: noon UTC). */
@@ -40,7 +41,7 @@ static void month_shape(int year, int month, int *lead, int *days)
 
 static void build(ui_cal_t *c)
 {
-    lv_label_set_text_fmt(c->title, "%s %d", k_months[c->month - 1], c->year);
+    lv_label_set_text_fmt(c->title, "%s %d", _(k_months[c->month - 1]), c->year);
     int lead, n;
     month_shape(c->year, c->month, &lead, &n);
     for (int i = 0; i < 42; ++i) {
@@ -165,9 +166,9 @@ ui_cal_t *ui_cal_create(lv_obj_t *parent, lv_group_t *grp, int cell_w, int cell_
     }
 
     lv_obj_t *wd = row(c->root);
-    static const char *const WD[] = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+    static const char *const WD[] = { N_("Mo"), N_("Tu"), N_("We"), N_("Th"), N_("Fr"), N_("Sa"), N_("Su") };
     for (int i = 0; i < 7; ++i) {
-        lv_obj_t *l = ui_label(wd, WD[i], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(wd, _(WD[i]), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, cell_w);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }

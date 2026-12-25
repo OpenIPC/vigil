@@ -2,6 +2,7 @@
 /* ui_models_bridge.c — the models directory and the plate sets for the
  * screen (ui_model.h's ui_models_t), from models.h and mgmt_models.h: what
  * GET /api/v1/ai/models says, as C. */
+#include "ui_i18n.h"
 #include "ui_models_bridge.h"
 
 #include <pthread.h>
@@ -157,7 +158,7 @@ static void status_async(ui_models_st_t *out)
         *out = g_scan;
     } else {
         memset(out, 0, sizeof *out);
-        snprintf(out->install_error, sizeof out->install_error, "the models directories have not answered yet");
+        snprintf(out->install_error, sizeof out->install_error, _("the models directories have not answered yet"));
     }
     pthread_mutex_unlock(&g_scan_mu);
 }
@@ -170,14 +171,14 @@ static int set_ui(const char *path, const char *plates, char *err, size_t cap)
     char *t = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     if (!t) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     schema_errors_t errs = { 0 };
     config_rc_t rc = config_put_json("models", t, strlen(t), &errs);
     free(t);
     if (rc == CONFIG_OK || rc == CONFIG_EUNSYNCED) return 0;
-    snprintf(err, cap, "%s", errs.n ? errs.e[0].msg : "not saved");
+    snprintf(err, cap, "%s", errs.n ? errs.e[0].msg : _("not saved"));
     return -1;
 }
 

@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_osk.h"
 #include "ui_theme.h"
 
@@ -109,21 +110,21 @@ static void report(ui_save_rc_t rc, const ui_errors_t *errs, int restart_needed)
 {
     switch (rc) {
     case UI_SAVE_OK:
-        if (restart_needed) ui_toast(UI_TOAST_WARN, "Saved. Some changes apply after vigild restarts.");
-        else ui_toast(UI_TOAST_OK, "Saved");
+        if (restart_needed) ui_toast(UI_TOAST_WARN, _("Saved. Some changes apply after vigild restarts."));
+        else ui_toast(UI_TOAST_OK, _("Saved"));
         break;
     case UI_SAVE_UNSYNCED:
-        ui_toast(UI_TOAST_WARN, "%s", errs->n ? errs->e[0].msg : "Saved, but may not survive a power cut");
+        ui_toast(UI_TOAST_WARN, "%s", errs->n ? ui_tm(errs->e[0].msg) : _("Saved, but may not survive a power cut"));
         break;
     case UI_SAVE_INVALID:
-        ui_toast(UI_TOAST_BAD, "Not saved: %d problem%s", errs->total, errs->total == 1 ? "" : "s");
+        ui_toast(UI_TOAST_BAD, ui_tn(errs->total, "Not saved: %d problem", "Not saved: %d problems"), errs->total);
         break;
     case UI_SAVE_FAILED:
-        ui_toast(UI_TOAST_BAD, "Not saved: %s", errs->n ? errs->e[0].msg : "error");
+        ui_toast(UI_TOAST_BAD, _("Not saved: %s"), errs->n ? ui_tm(errs->e[0].msg) : _("error"));
         break;
     case UI_SAVE_STALE:
-        ui_toast(UI_TOAST_WARN, "Not saved: the settings were changed elsewhere meanwhile "
-                                "(HTTP API). Showing them now; make the change again.");
+        ui_toast(UI_TOAST_WARN, _("Not saved: the settings were changed elsewhere meanwhile "
+                                "(HTTP API). Showing them now; make the change again."));
         break;
     }
 }
@@ -280,10 +281,10 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(left, VG_SPACE_XS, 0);
     lv_obj_set_style_pad_top(left, VG_SPACE_SM, 0);
-    lv_obj_t *l = ui_label(left, fd->label ? fd->label : fd->key, VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(left, fd->label ? _(fd->label) : fd->key, VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    if (!fd->live) ui_label(left, LV_SYMBOL_REFRESH "  applies after restart", VG_FONT_SM_LV, UI_C(WARN));
+    if (!fd->live) ui_label(left, _(LV_SYMBOL_REFRESH "  applies after restart"), VG_FONT_SM_LV, UI_C(WARN));
 
     lv_obj_t *right = lv_obj_create(row);
     ui_plain(right);
@@ -334,7 +335,7 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
         for (int k = 0; fd->values && fd->values[k]; ++k) {
             size_t n = strlen(opts);
             /* An empty value (a camera's protocol: no camera) shows as "-". */
-            snprintf(opts + n, sizeof opts - n, "%s%s", k ? "\n" : "", fd->values[k][0] ? fd->values[k] : "-");
+            snprintf(opts + n, sizeof opts - n, "%s%s", k ? "\n" : "", fd->values[k][0] ? ui_t_choice(fd->values[k]) : "-");
             if (!strcmp(fd->values[k], value)) sel = k;
         }
         lv_dropdown_set_options(f->w[i], opts);
@@ -348,7 +349,7 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
     if (fd->hidden) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
     else lv_group_add_obj(f->group, f->w[i]);
     if (fd->help && *fd->help) {
-        lv_obj_t *h = ui_label(right, fd->help, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *h = ui_label(right, _(fd->help), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(h, LV_PCT(100));
         lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
     }
@@ -375,7 +376,7 @@ static void errors_show(form_t *f, const ui_errors_t *errs)
         const ui_error_t *e = &errs->e[k];
         int mine = section(f->sec)->is_array ? e->item == f->item : 1;
         if (mine && e->field >= 0 && e->field < f->n_fields) {
-            lv_label_set_text_fmt(f->err[e->field], LV_SYMBOL_CLOSE "  %s", e->msg);
+            lv_label_set_text_fmt(f->err[e->field], LV_SYMBOL_CLOSE "  %s", ui_tm(e->msg));
             lv_obj_remove_flag(f->err[e->field], LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_state(f->w[e->field], LV_STATE_USER_1);
             if (!first) first = f->w[e->field];
@@ -386,7 +387,7 @@ static void errors_show(form_t *f, const ui_errors_t *errs)
     }
     if (errs->total > errs->n) {
         size_t n = strlen(general);
-        snprintf(general + n, sizeof general - n, "%s%d more", n ? "\n" : "", errs->total - errs->n);
+        snprintf(general + n, sizeof general - n, _("%s%d more"), n ? "\n" : "", errs->total - errs->n);
     }
     if (general[0]) {
         lv_label_set_text(f->general, general);
@@ -400,10 +401,10 @@ static void form_title(form_t *f)
 {
     const ui_section_t *s = section(f->sec);
     if (!f->page) return;
-    if (!s->is_array) lv_label_set_text(f->page->title, s->label);
-    else if (f->is_new && s->slots) lv_label_set_text_fmt(f->page->title, "%s %d: new", s->label, f->item + 1);
-    else if (f->is_new) lv_label_set_text_fmt(f->page->title, "%s: new", s->label);
-    else lv_label_set_text_fmt(f->page->title, "%s: %d", s->label, f->item + 1);
+    if (!s->is_array) lv_label_set_text(f->page->title, _(s->label));
+    else if (f->is_new && s->slots) lv_label_set_text_fmt(f->page->title, _("%s %d: new"), _(s->label), f->item + 1);
+    else if (f->is_new) lv_label_set_text_fmt(f->page->title, _("%s: new"), _(s->label));
+    else lv_label_set_text_fmt(f->page->title, "%s: %d", _(s->label), f->item + 1);
 }
 
 /* The widgets show f->vals' row again. */
@@ -463,7 +464,7 @@ static ui_save_rc_t form_save(form_t *f)
                           : UI_SAVE_FAILED;
     if (rc == UI_SAVE_FAILED && !(ok && f->n_items <= UI_MAX_ITEMS)) {
         memset(&errs, 0, sizeof errs);
-        snprintf(errs.e[0].msg, sizeof errs.e[0].msg, "out of memory");
+        snprintf(errs.e[0].msg, sizeof errs.e[0].msg, _("out of memory"));
         errs.n = errs.total = 1;
     }
     vals_free(v, total);
@@ -516,7 +517,7 @@ static int form_back(ui_page_t *p)
         return 1;
     }
     if (form_dirty(f)) {
-        ui_confirm("Discard the changes on this page?", "Discard", discard_cb, f);
+        ui_confirm(_("Discard the changes on this page?"), _("Discard"), discard_cb, f);
         return 1;
     }
     return 0;
@@ -557,11 +558,18 @@ static void storage_state(lv_obj_t *parent)
     char text[256] = "";
     for (int k = 0; k < n; ++k) {
         size_t len = strlen(text);
-        snprintf(text + len, sizeof text - len, "%s%c%s: %d camera%s.", k ? "  " : "", toupper((unsigned char)states[k][0]),
-                 states[k] + 1, counts[k], counts[k] == 1 ? "" : "s");
+        char name[64], up[64];
+        snprintf(name, sizeof name, "%s", ui_tm(states[k]));
+        ui_upper(up, sizeof up, name);
+        size_t c = 1;                           /* the first letter alone, whatever its bytes */
+        while (((unsigned char)name[c] & 0xc0) == 0x80) ++c;
+        memcpy(name, up, c);
+        snprintf(text + len, sizeof text - len, "%s", k ? "  " : "");
+        len = strlen(text);
+        snprintf(text + len, sizeof text - len, ui_tn(counts[k], "%s: %d camera.", "%s: %d cameras."), name, counts[k]);
     }
     lv_obj_t *l = ui_label(parent, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_label_set_text_fmt(l, LV_SYMBOL_DRIVE "  %s", n ? text : "Not recording: no directory set.");
+    lv_label_set_text_fmt(l, LV_SYMBOL_DRIVE "  %s", n ? text : _("Not recording: no directory set."));
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
 }
@@ -589,14 +597,14 @@ static void form_open(int sec, int item, int at_slot)
         }
         if (f->is_new && f->item >= s->max_items) {
             free(f);
-            ui_toast(UI_TOAST_BAD, "At most %d", s->max_items);
+            ui_toast(UI_TOAST_BAD, _("At most %d"), s->max_items);
             return;
         }
     } else {
         f->item = -1;
     }
     f->vals = vals_load(sec, f->item + 1, &f->n_items, &f->gen);
-    ui_page_t *p = f->vals ? ui_page_push(s->label) : NULL;
+    ui_page_t *p = f->vals ? ui_page_push(_(s->label)) : NULL;
     if (!p) {
         vals_free(f->vals, f->n_items * f->n_fields);
         free(f);
@@ -609,16 +617,16 @@ static void form_open(int sec, int item, int at_slot)
     p->on_close = form_close;
     form_title(f);
 
-    lv_obj_t *cancel = ui_btn(p->actions, LV_SYMBOL_CLOSE, "Cancel");
+    lv_obj_t *cancel = ui_btn(p->actions, LV_SYMBOL_CLOSE, _("Cancel"));
     lv_obj_add_event_cb(cancel, cancel_cb, LV_EVENT_CLICKED, f);
-    lv_obj_t *save = ui_btn(p->actions, LV_SYMBOL_SAVE, "Save");
+    lv_obj_t *save = ui_btn(p->actions, LV_SYMBOL_SAVE, _("Save"));
     ui_btn_accent(save);
     lv_obj_add_event_cb(save, save_cb, LV_EVENT_CLICKED, f);
     p->save = save;
     f->save_btn = save;
 
     if (s->help && *s->help) {
-        lv_obj_t *h = ui_label(p->body, s->help, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *h = ui_label(p->body, _(s->help), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(h, LV_PCT(100));
         lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP);
     }
@@ -848,9 +856,9 @@ static void remove_ask(list_t *l, int item)
 {
     l->remove_item = item;
     char q[160];
-    snprintf(q, sizeof q, "Remove item %d from %s? It is saved at once.", l->remove_item + 1,
-             section(l->sec)->label);
-    ui_confirm(q, "Remove", remove_now, l);
+    snprintf(q, sizeof q, _("Remove item %d from %s? It is saved at once."), l->remove_item + 1,
+             _(section(l->sec)->label));
+    ui_confirm(q, _("Remove"), remove_now, l);
 }
 
 static void remove_cb(lv_event_t *e)
@@ -878,13 +886,13 @@ static void list_build(list_t *l)
     lv_obj_t *r = table_row(l->table, 1);
     ui_inert(r);
     cell(r, NULL, "#", UI_C(TEXT2));
-    for (int f = 0; f < s->n_fields; ++f) cell(r, &s->fields[f], s->fields[f].label, UI_C(TEXT2));
+    for (int f = 0; f < s->n_fields; ++f) cell(r, &s->fields[f], _(s->fields[f].label), UI_C(TEXT2));
     lv_obj_t *pad = lv_obj_create(r);
     ui_plain(pad);
     lv_obj_set_size(pad, UI_PX(230), 1);
 
     if (!n) {
-        lv_obj_t *e = ui_label(l->table, "Nothing here yet: add one with \"Add\".", VG_FONT_MD_LV,
+        lv_obj_t *e = ui_label(l->table, _("Nothing here yet: add one with \"Add\"."), VG_FONT_MD_LV,
                                UI_C(TEXT2));
         lv_obj_set_style_pad_ver(e, VG_SPACE_XL, 0);
     }
@@ -902,9 +910,9 @@ static void list_build(list_t *l)
         if (s->slots) {
             m->get_value(l->sec, k, 0, buf, sizeof buf);
             if (!buf[0]) {                  /* an empty slot: offered for a camera */
-                lv_obj_t *e = cell(r, &s->fields[0], "Empty", UI_C(TEXT2));
+                lv_obj_t *e = cell(r, &s->fields[0], _("Empty"), UI_C(TEXT2));
                 lv_obj_set_flex_grow(e, 100);
-                lv_obj_t *add = ui_btn(r, LV_SYMBOL_PLUS, "Add here");
+                lv_obj_t *add = ui_btn(r, LV_SYMBOL_PLUS, _("Add here"));
                 lv_obj_set_user_data(add, (void *)(intptr_t)k);
                 lv_obj_add_event_cb(add, edit_cb, LV_EVENT_CLICKED, l);
                 continue;
@@ -915,15 +923,15 @@ static void list_build(list_t *l)
             m->get_value(l->sec, k, f, buf, sizeof buf);
             if (fd->kind == UI_FIELD_BOOL) {
                 int on = !strcmp(buf, "1");
-                cell(r, fd, on ? "On" : "Off", on ? UI_C(OK) : UI_C(TEXT2));
+                cell(r, fd, on ? _("On") : _("Off"), on ? UI_C(OK) : UI_C(TEXT2));
             } else {
                 cell(r, fd, buf[0] ? buf : "-", buf[0] ? UI_C(TEXT) : UI_C(TEXT2));
             }
         }
-        lv_obj_t *ed = ui_btn(r, LV_SYMBOL_EDIT, "Edit");
+        lv_obj_t *ed = ui_btn(r, LV_SYMBOL_EDIT, _("Edit"));
         lv_obj_set_user_data(ed, (void *)(intptr_t)k);
         lv_obj_add_event_cb(ed, edit_cb, LV_EVENT_CLICKED, l);
-        lv_obj_t *rm = ui_btn(r, LV_SYMBOL_TRASH, "Remove");
+        lv_obj_t *rm = ui_btn(r, LV_SYMBOL_TRASH, _("Remove"));
         lv_obj_set_user_data(rm, (void *)(intptr_t)k);
         lv_obj_add_event_cb(rm, remove_cb, LV_EVENT_CLICKED, l);
     }
@@ -944,7 +952,7 @@ void ui_list_open(int sec)
     const ui_section_t *s = section(sec);
     list_t *l = calloc(1, sizeof *l);
     if (!l) return;
-    ui_page_t *p = ui_page_push(s->label);
+    ui_page_t *p = ui_page_push(_(s->label));
     if (!p) {
         free(l);
         return;
@@ -953,10 +961,10 @@ void ui_list_open(int sec)
     l->page = p;
     p->user = l;
     p->on_close = list_close;
-    l->add = ui_btn(p->actions, LV_SYMBOL_PLUS, "Add");
+    l->add = ui_btn(p->actions, LV_SYMBOL_PLUS, _("Add"));
     ui_btn_accent(l->add);
     lv_obj_add_event_cb(l->add, add_cb, LV_EVENT_CLICKED, l);
-    if (s->help && *s->help) ui_label(p->body, s->help, VG_FONT_SM_LV, UI_C(TEXT2));
+    if (s->help && *s->help) ui_label(p->body, _(s->help), VG_FONT_SM_LV, UI_C(TEXT2));
     l->table = lv_obj_create(p->body);
     ui_plain(l->table);
     lv_obj_add_style(l->table, &ui_st_panel, 0);

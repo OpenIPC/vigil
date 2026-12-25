@@ -13,15 +13,15 @@
   // MANAGEMENT's Camera (the Channels screen), Network, Storage, System
   // and Account, and the cards Operation and Display (ui_menu.c).
   const GROUPS = [
-    { id: 'camera', title: 'Channels', icon: 'cctv' },
-    { id: 'network', title: 'Network', icon: 'network' },
-    { id: 'storage', title: 'Storage', icon: 'storage' },
-    { id: 'system', title: 'System', icon: 'settings' },
-    { id: 'account', title: 'Account', icon: 'user' },
-    { id: 'operation', title: 'Operation', icon: 'operation' },
-    { id: 'display', title: 'Display', icon: 'display' },
-    { id: 'alarm', title: 'Events', icon: 'alarm' },
-    { id: 'backup', title: 'Backup', icon: 'backup' },
+    { id: 'camera', title: T('Channels'), icon: 'cctv' },
+    { id: 'network', title: T('Network'), icon: 'network' },
+    { id: 'storage', title: T('Storage'), icon: 'storage' },
+    { id: 'system', title: T('System'), icon: 'settings' },
+    { id: 'account', title: T('Account'), icon: 'user' },
+    { id: 'operation', title: T('Operation'), icon: 'operation' },
+    { id: 'display', title: T('Display'), icon: 'display' },
+    { id: 'alarm', title: T('Events'), icon: 'alarm' },
+    { id: 'backup', title: T('Backup'), icon: 'backup' },
     { id: 'ai', title: 'AI', icon: 'ai' },
   ];
   // Where the pages were before they followed the screen's menus: a
@@ -66,7 +66,12 @@
     if (!schema) {
       const d = await VG.get('/schema');
       schema = {};
-      for (const s of d.sections) schema[s.key] = s;
+      for (const s of d.sections) {
+        s.label = T(s.label || '');
+        s.help = T(s.help || '');
+        for (const f of s.fields || []) { f.label = T(f.label || ''); f.help = T(f.help || ''); }
+        schema[s.key] = s;
+      }
     }
     return schema;
   }
@@ -79,7 +84,7 @@
   function choice(x) {
     if (!x) return '—';
     if (UPPER.has(x)) return x.toUpperCase();
-    return /^[a-z][a-z-]*$/.test(x) ? x[0].toUpperCase() + x.slice(1) : x;
+    return /^[a-z][a-z-]*$/.test(x) ? T(x[0].toUpperCase() + x.slice(1)) : x;
   }
 
   // `step`: a number between - and + with its range after it, as the
@@ -108,15 +113,15 @@
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: 'Less', on: { click: by(-1) } }, icon('minus')), el,
-        h('button.step', { type: 'button', tabindex: '-1', title: 'More', on: { click: by(1) } }, icon('plus')),
+      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: T('Less'), on: { click: by(-1) } }, icon('minus')), el,
+        h('button.step', { type: 'button', tabindex: '-1', title: T('More'), on: { click: by(1) } }, icon('plus')),
         f.min != null && f.max != null ? h('span.range', f.min + ' … ' + f.max) : null);
       return w;
     }
     el = h('input', { type: f.secret === 'password' ? 'password' : 'text', maxlength: f.max_length || null,
                       autocomplete: f.secret ? 'new-password' : 'off', spellcheck: 'false' });
     el.value = v == null ? '' : v;
-    if (f.secret === 'password') el.placeholder = v ? 'set (kept unless changed)' : '';
+    if (f.secret === 'password') el.placeholder = v ? T('set (kept unless changed)') : '';
     return { el, get: () => el.value, set: (x) => { el.value = x; } };
   }
 
@@ -141,7 +146,7 @@
       const o = (over && over[f.key]) || {};
       const w = ws[f.key] = o.widget ? o.widget(f, doc) : widget(f, doc[f.key], true);
       if (o.names) for (const x of w.el.querySelectorAll('option')) if (o.names[x.value]) x.textContent = o.names[x.value];
-      const help = 'help' in o ? o.help : (f.help || '') + (f.live === false ? ' Takes effect when vigild starts again.' : '');
+      const help = 'help' in o ? o.help : (f.help || '') + (f.live === false ? T(' Takes effect when vigild starts again.') : '');
       const r = rowOf[f.key] = row(o.label || f.label || f.key, w.el, help, f.path);
       rows.push(r);
       el.appendChild(r);
@@ -180,17 +185,17 @@
   const SAVE_WAIT_MS = 30000;
   function saveBar(onSave, onCancel, extra) {
     let busy = Promise.resolve(), pending = 0;
-    const btn = h('button.primary', { type: 'button' }, icon('floppy'), 'Save');
+    const btn = h('button.primary', { type: 'button' }, icon('floppy'), T('Save'));
     const mark = (d) => { pending += d; btn.classList.toggle('busy', pending > 0); btn.setAttribute('aria-busy', String(pending > 0)); };
     btn.onclick = () => {
       mark(1);
       const before = Promise.race([busy, new Promise((res) => setTimeout(res, SAVE_WAIT_MS))]);
-      const mine = before.then(() => onSave()).catch((e) => { VG.toast('Not saved: ' + e.message, 'bad'); }).finally(() => mark(-1));
+      const mine = before.then(() => onSave()).catch((e) => { VG.toast(T('Not saved: {0}', e.message), 'bad'); }).finally(() => mark(-1));
       busy = mine;
       return mine;
     };
     return h('div.acts.sticky', extra || null,
-      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), 'Cancel') : null, btn);
+      onCancel ? h('button', { type: 'button', on: { click: onCancel } }, icon('x'), T('Cancel')) : null, btn);
   }
   VG.saveBar = saveBar;
   // For the pages in their own files (alarm.js).
@@ -236,7 +241,7 @@
         if (!r.ok) { showErrors(pane, r); return; }
         Object.assign(doc, r.data);
         for (const f of parts) { f.clear(); if (f.saved) f.saved(); }
-        if (!opt.afterSave || !await opt.afterSave(before, doc, pane, chosen)) VG.toast('Saved', 'ok');
+        if (!opt.afterSave || !await opt.afterSave(before, doc, pane, chosen)) VG.toast(T('Saved'), 'ok');
       }, () => VG.route(), opt.action);
       if (opt.inline) bar.classList.remove('sticky');
       pane.appendChild(bar);
@@ -248,15 +253,15 @@
   function kv(pairs) {
     return h('div.panel', pairs.filter((p) => p).map(([k, v]) => h('div.row.ro', h('label', k), h('div.ctl', v == null || v === '' ? '—' : v))));
   }
-  const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : 'never');
+  const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString(T.loc) : T('never'));
   const gb = (b) => (b ? (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB' : '—');
 
   // ---- Recording -------------------------------------------------------------------
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-  const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const DAY_NAMES = [T('Mon'), T('Tue'), T('Wed'), T('Thu'), T('Fri'), T('Sat'), T('Sun')];
   // A day's rows, a kind of event each: its letter, the schedule's event, its name.
-  const EVS = [['C', 'continuous', 'Continuous'], ['M', 'motion', 'Motion'], ['A', 'alarm', 'Alarm'], ['I', 'ai', 'AI'], ['P', 'pos', 'POS']];
-  const KINDS = [['record', 'Record'], ['snapshot', 'Snapshot']];
+  const EVS = [['C', 'continuous', T('Continuous')], ['M', 'motion', T('Motion')], ['A', 'alarm', T('Alarm')], ['I', 'ai', 'AI'], ['P', 'pos', 'POS']];
+  const KINDS = [['record', T('Record')], ['snapshot', T('Snapshot')]];
   const OFF = '-'.repeat(48);
 
   // Every channel the recorder has (a setting can be made before its camera), and which have a camera.
@@ -273,8 +278,8 @@
     const draw = () => {
       row.textContent = '';
       for (let i = 0; i <= ch.n; ++i) {
-        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? 'No camera yet' : '', on: { click: () => { cur = i; draw(); pick(i); } } },
-          i < ch.n ? String(i + 1) : 'All');
+        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? T('No camera yet') : '', on: { click: () => { cur = i; draw(); pick(i); } } },
+          i < ch.n ? String(i + 1) : T('All'));
         if (i < ch.n && !ch.has(i)) b.classList.add('nocam');
         if (i === cur) b.classList.add('on');
         row.appendChild(b);
@@ -292,12 +297,12 @@
       row.textContent = '';
       const every = ch.n > 0 && on.size === ch.n;
       for (let i = 0; i <= ch.n; ++i) {
-        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? 'No camera yet' : '', on: { click: () => {
+        const b = h('button', { type: 'button', title: i < ch.n && !ch.has(i) ? T('No camera yet') : '', on: { click: () => {
           if (i === ch.n) { if (every) on.clear(); else for (let k = 0; k < ch.n; ++k) on.add(k); }
           else if (on.has(i)) on.delete(i); else on.add(i);
           draw();
           if (changed) changed();
-        } } }, i < ch.n ? String(i + 1) : 'All');
+        } } }, i < ch.n ? String(i + 1) : T('All'));
         if (i < ch.n && !ch.has(i)) b.classList.add('nocam');
         if (i < ch.n ? on.has(i) : every) b.classList.add('on');
         row.appendChild(b);
@@ -314,10 +319,10 @@
   function serviceAction(path, label) {
     return h('button', { type: 'button', on: { click: async (e) => {
       const pane = e.target.closest('.pane');
-      if (pane && pane.vgDirty && pane.vgDirty()) { VG.toast('Save the settings first: ' + label + ' uses the saved ones', 'bad'); return; }
+      if (pane && pane.vgDirty && pane.vgDirty()) { VG.toast(T('Save the settings first: {0} uses the saved ones', label), 'bad'); return; }
       const r = await VG.api('POST', path);
       if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
-      VG.toast(label + ': started (it uses the saved settings)', 'ok');
+      VG.toast(T('{0}: started (it uses the saved settings)', label), 'ok');
       if (r.data && r.data.job) { const j = await VG.job(r.data.job); VG.toast(label + ': ' + (j.message || j.state), j.state === 'done' ? 'ok' : 'bad'); }
     } } }, label);
   }
@@ -333,7 +338,7 @@
   // ---- Display (ui_set_display.c) --------------------------------------------------
   // Its rows, helps and option names as the screen's, not the schema's.
   // A mode as the screen writes it: "1920 x 1080, 60 Hz".
-  const modeText = (v) => { const m = /^(\d+)x(\d+)@(\d+)$/.exec(v || ''); return m ? m[1] + ' x ' + m[2] + ', ' + m[3] + ' Hz' : v === 'auto' ? 'Auto' : v; };
+  const modeText = (v) => { const m = /^(\d+)x(\d+)@(\d+)$/.exec(v || ''); return m ? m[1] + ' x ' + m[2] + ', ' + m[3] + ' Hz' : v === 'auto' ? T('Auto') : v; };
   const KEEP_SECS = 15;
   // The UI's size, one of the screen's (ui_scales); a size saved between
   // them shows as the nearest and is kept while the choice is not changed.
@@ -354,10 +359,10 @@
   function keepAsk(now) {
     return new Promise((done) => {
       const left = h('p.lead');
-      const undo = h('button', { type: 'button' }, icon('refresh'), 'Undo');
-      const keep = h('button.primary', { type: 'button' }, icon('check'), 'Keep');
+      const undo = h('button', { type: 'button' }, icon('refresh'), T('Undo'));
+      const keep = h('button.primary', { type: 'button' }, icon('check'), T('Keep'));
       const box = h('div.ask.win', { role: 'dialog', 'aria-modal': 'true' },
-        h('h3', 'Keep this resolution (' + modeText(now) + ')?'), left, h('div.acts', undo, keep));
+        h('h3', T('Keep this resolution ({0})?', modeText(now))), left, h('div.acts', undo, keep));
       const veil = h('div.veil', box);
       const t0 = Date.now();
       let timer = null;
@@ -372,16 +377,16 @@
         document.removeEventListener('keydown', key);
         window.removeEventListener('pagehide', gone);
         const r = await VG.api('POST', '/system/display/' + (k ? 'keep' : 'undo'));
-        if (k && r.ok) VG.toast('Resolution ' + modeText(now) + ' kept', 'ok');
-        else if (k) VG.toast('Not kept: ' + VG.why(r), 'bad');
-        else if (r.ok || r.status === 409) VG.toast('Back to ' + (r.ok && r.data.in_use ? modeText(r.data.in_use) : 'the old resolution'));
-        else VG.toast('Could not go back: ' + VG.why(r), 'bad');
+        if (k && r.ok) VG.toast(T('Resolution {0} kept', modeText(now)), 'ok');
+        else if (k) VG.toast(T('Not kept: {0}', VG.why(r)), 'bad');
+        else if (r.ok || r.status === 409) VG.toast(T('Back to {0}', r.ok && r.data.in_use ? modeText(r.data.in_use) : T('the old resolution')));
+        else VG.toast(T('Could not go back: {0}', VG.why(r)), 'bad');
         done(k && r.ok);
       };
       const tick = () => {
         const s = KEEP_SECS - Math.floor((Date.now() - t0) / 1000);
         if (s <= 0) end(false);
-        else left.textContent = 'Going back to the old resolution in ' + s + ' s.';
+        else left.textContent = T('Going back to the old resolution in {0} s.', s);
       };
       const key = (e) => { if (e.key === 'Escape') end(false); };
       undo.onclick = () => end(false);
@@ -399,12 +404,10 @@
 
   const MARGIN_KEYS = ['margin_top', 'margin_bottom', 'margin_left', 'margin_right'];
   // the screen's three (out_open): no Auto, Auto the monitor's, Auto the board's default
-  const RES_TAIL = 'After Save the new one has to be kept within 15 s, or the old one comes back by itself.';
-  const resHelp = (autos, mon) => 'HDMI and VGA. ' + (!autos ? '' : mon ? 'Auto: the monitor\'s own. '
-    : 'Auto: the monitor did not say its own, so the board\'s default. ') + RES_TAIL;
-  const FMT_HELP = 'ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for ' +
-    'the UI (about 200 MB/s at 1080p60) and 4 MB of video memory, for a picture that tears or drops out under load; the UI is ' +
-    'opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.';
+  const RES_TAIL = T('After Save the new one has to be kept within 15 s, or the old one comes back by itself.');
+  const resHelp = (autos, mon) => T('HDMI and VGA. {0}{1}', !autos ? '' : mon ? T('Auto: the monitor\'s own. ')
+    : T('Auto: the monitor did not say its own, so the board\'s default. '), RES_TAIL);
+  const FMT_HELP = T('ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for the UI (about 200 MB/s at 1080p60) and 4 MB of video memory, for a picture that tears or drops out under load; the UI is opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.');
   // The screen's sections (out_open, size_open, adj_open): Output (In use
   // where the API says it, Resolution, Volume), the note, Menus (UI size;
   // UI colours where the board has the choice), Picture, Margins (overscan)
@@ -415,7 +418,7 @@
   // the screen's caps) and the output now (GET /system/display: the mode
   // in use, what Auto stands for) decide the rows, as on the screen; a
   // user who may not read them gets every row.
-  S('display', 'output', 'Output', 'system', async function (pane) {
+  S('display', 'output', T('Output'), 'system', async function (pane) {
     let st = VG.status;
     if (!st || !st.platform) { const r = await VG.api('GET', '/status'); st = r.ok ? r.data : {}; }
     const feat = (st.platform && st.platform.display_features) || { picture: true, margins: true, tv_out: true, volume: true };
@@ -423,27 +426,27 @@
     const di = await VG.api('GET', '/system/display');
     const info = di.ok ? di.data : null;
     const autos = !modes || modes.length > 1;
-    const parts = [['Output', ['output'].concat(feat.volume ? ['hdmi_volume'] : [])], ['Menus', ['ui_scale', 'ui_format']]];
-    if (feat.picture) parts.push(['Picture', ['picture']]);
-    if (feat.margins) parts.push(['Margins (overscan)', MARGIN_KEYS]);
-    if (feat.tv_out) parts.push(['TV out (CVBS)', ['tv_standard', 'tv_margin']]);
+    const parts = [[T('Output'), ['output'].concat(feat.volume ? ['hdmi_volume'] : [])], [T('Menus'), ['ui_scale', 'ui_format']]];
+    if (feat.picture) parts.push([T('Picture'), ['picture']]);
+    if (feat.margins) parts.push([T('Margins (overscan)'), MARGIN_KEYS]);
+    if (feat.tv_out) parts.push([T('TV out (CVBS)'), ['tv_standard', 'tv_margin']]);
     return outputPage(parts, info, autos, modes)(pane);
   }, 10, 'display');
 
   function outputPage(parts, info, autos, modes) {
     return sectionPage('display', {
-    title: 'Output', lead: null, parts, held: ['output'],
+    title: T('Output'), lead: null, parts, held: ['output'],
     over: {
-      output: { label: 'Resolution', help: resHelp(autos, !info || info.monitor) },
-      hdmi_volume: { label: 'Volume', help: null },
-      ui_scale: { label: 'UI size', widget: scaleWidget,
-        help: 'The menus, panels, buttons and text on this screen; smaller leaves more of it to the video. In force at once. The web interface keeps its own size.' },
-      ui_format: { label: 'UI colours', help: FMT_HELP, names: { argb8888: 'ARGB8888 (32 bits)', argb1555: 'ARGB1555 (16 bits)' } },
-      picture: { label: 'Preset', help: 'HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, more contrast. Soft: less contrast, colour and sharpening. Vivid: stronger colour and contrast.' },
-      margin_top: { label: 'Top', help: null }, margin_bottom: { label: 'Bottom', help: null },
-      margin_left: { label: 'Left', help: null }, margin_right: { label: 'Right', help: null },
-      tv_standard: { label: 'Standard', help: 'The composite output: the same picture as HDMI and VGA, menus and all, scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz.' },
-      tv_margin: { label: 'Margin', help: 'For a TV that cuts off the edges: the picture shrinks by this much from every edge, black around it. HDMI and VGA keep theirs. Saved as you let go.' },
+      output: { label: T('Resolution'), help: resHelp(autos, !info || info.monitor) },
+      hdmi_volume: { label: T('Volume'), help: null },
+      ui_scale: { label: T('UI size'), widget: scaleWidget,
+        help: T('The menus, panels, buttons and text on this screen; smaller leaves more of it to the video. In force at once. The web interface keeps its own size.') },
+      ui_format: { label: T('UI colours'), help: FMT_HELP, names: { argb8888: T('ARGB8888 (32 bits)'), argb1555: T('ARGB1555 (16 bits)') } },
+      picture: { label: T('Picture mode'), help: T('HDMI and VGA, at once. Standard: as the display starts. Bright: brighter, more contrast. Soft: less contrast, colour and sharpening. Vivid: stronger colour and contrast.') },
+      margin_top: { label: T('Top'), help: null }, margin_bottom: { label: T('Bottom'), help: null },
+      margin_left: { label: T('Left'), help: null }, margin_right: { label: T('Right'), help: null },
+      tv_standard: { label: T('Standard'), help: T('The composite output: the same picture as HDMI and VGA, menus and all, scaled to the TV. PAL: 720x576, 50 Hz; NTSC: 720x480, 60 Hz.') },
+      tv_margin: { label: T('Margin'), help: T('For a TV that cuts off the edges: the picture shrinks by this much from every edge, black around it. HDMI and VGA keep theirs. Saved as you let go.') },
     },
     tweak: (f) => {
       // The resolution: the screen's list, Auto and the board's modes
@@ -454,12 +457,11 @@
       const out = f.ws.output;
       if (out) {
         // In use, above Resolution, as the screen's; Auto with what it stands for
-        f.rowOf.output.before(row('In use', h('span.inuse', info && info.in_use ? modeText(info.in_use) : '-')));
+        f.rowOf.output.before(row(T('In use'), h('span.inuse', info && info.in_use ? modeText(info.in_use) : '-')));
         for (const o of Array.from(out.el.options))
-          o.textContent = o.value === 'auto' && info && info.auto ? 'Auto (' + modeText(info.auto) + ')' : modeText(o.value);
+          o.textContent = o.value === 'auto' && info && info.auto ? T('Auto ({0})', modeText(info.auto)) : modeText(o.value);
         if (!autos) for (const o of Array.from(out.el.options)) if (o.value === 'auto' && out.get() !== 'auto') o.remove();
-        const note = f.after = h('p.lead.note', 'The menus keep their layout and are scaled to the output, stretched on a 4:3 or ' +
-          '5:4 monitor; the video is shown at the output\'s own resolution.');
+        const note = f.after = h('p.lead.note', T('The menus keep their layout and are scaled to the output, stretched on a 4:3 or 5:4 monitor; the video is shown at the output\'s own resolution.'));
         const cut = (st) => {
           const pm = (st && st.platform) || {};
           if (!Array.isArray(pm.display_modes)) return false;
@@ -472,7 +474,7 @@
           out.set(cur);
           const one = pm.display_modes.length <= 1;
           f.rowOf.output.classList.toggle('hidden', one);
-          if (one) note.textContent = pm.display_modes.length ? 'This board\'s output has one resolution.' : 'This board has no display output.';
+          if (one) note.textContent = pm.display_modes.length ? T('This board\'s output has one resolution.') : T('This board has no display output.');
           return true;
         };
         if (modes) cut({ platform: { display_modes: modes } });
@@ -500,7 +502,7 @@
       // elsewhere it is ignored.
       const ufRow = f.rowOf.ui_format;
       if (ufRow) {
-        const note = h('div.help.warn.hidden', 'In force after a reboot.');
+        const note = h('div.help.warn.hidden', T('In force after a reboot.'));
         ufRow.querySelector('.ctl').appendChild(note);
         let inForce = 0;
         const shown = () => note.classList.toggle('hidden', !inForce || (f.doc.ui_format === 'argb1555' ? 16 : 32) === inForce);
@@ -521,9 +523,7 @@
       if (!f.ws.margin_top) return;
       f.el.appendChild(row('', h('button', { type: 'button', on: { click: () => {
         for (const k of MARGIN_KEYS) f.ws[k].set(0);
-      } } }, icon('refresh'), 'No margins'), 'For a TV that cuts off the edges of the picture: move each edge in until it shows whole. ' +
-        'The video, the menus and the pointer all shrink into what is left, black around it; % of the output, so it holds at every ' +
-        'resolution. Saved as you let go.'));
+      } } }, icon('refresh'), T('No margins')), T('For a TV that cuts off the edges of the picture: move each edge in until it shows whole. The video, the menus and the pointer all shrink into what is left, black around it; % of the output, so it holds at every resolution. Saved as you let go.')));
     },
     // A new resolution: tried (POST /system/display/try), then "Keep this
     // resolution?" (keepAsk); only a kept one is saved. One with nothing
@@ -536,14 +536,14 @@
       const shown = (d) => { if (inUse && d && d.in_use) inUse.textContent = modeText(d.in_use); };
       const r = await VG.api('POST', '/system/display/try', { output: chosen.output });
       if (!r.ok) {
-        VG.toast('The output did not take ' + modeText(chosen.output) + ': ' + VG.why(r), 'bad');
+        VG.toast(T('The output did not take {0}: {1}', modeText(chosen.output), VG.why(r)), 'bad');
         if (sel && sel.isConnected) sel.value = doc.output;
         return true;
       }
       shown(r.data);
       if (r.data.state === 'saved') {
         doc.output = chosen.output;
-        VG.toast('Resolution ' + modeText(chosen.output), 'ok');
+        VG.toast(T('Resolution {0}', modeText(chosen.output)), 'ok');
         return true;
       }
       const kept = await keepAsk(chosen.output);
@@ -560,43 +560,37 @@
   // OSD (k_osd): a section each, its rows from display and ui (the clock's
   // format, which System > General also sets); one Save, one write per
   // section changed (display, then ui).
-  const OSD_POS = { off: 'Off', 'top-left': 'Top left', 'top-center': 'Top centre', 'top-right': 'Top right',
-    'bottom-left': 'Bottom left', 'bottom-center': 'Bottom centre', 'bottom-right': 'Bottom right' };
-  const OSD_SIZES = { small: 'Small', medium: 'Medium', large: 'Large', xlarge: 'Extra large' };
-  const OSD_BGS = { outline: 'Outline', none: 'None', box: 'Box' };
-  const BG_HELP = 'Outline: a thin dark edge around the text, readable on any picture. None: the text alone. Box: on a dark box.';
-  const SIZE_HELP = 'In the UI\'s font, Montserrat (the only one built in).';
+  const OSD_POS = { off: T('Off'), 'top-left': T('Top left'), 'top-center': T('Top centre'), 'top-right': T('Top right'),
+    'bottom-left': T('Bottom left'), 'bottom-center': T('Bottom centre'), 'bottom-right': T('Bottom right') };
+  const OSD_SIZES = { small: T('Small'), medium: T('Medium'), large: T('Large'), xlarge: T('Extra large') };
+  const OSD_BGS = { outline: T('Outline'), none: T('None'), box: T('Box') };
+  const BG_HELP = T('Outline: a thin dark edge around the text, readable on any picture. None: the text alone. Box: on a dark box.');
+  const SIZE_HELP = T('In the UI\'s font, Montserrat (the only one built in).');
   const CORNERS = ['off', 'top-left', 'top-right', 'bottom-left', 'bottom-right'];
   const SIZES = ['small', 'medium', 'large', 'xlarge'], BGS = ['outline', 'none', 'box'];
   // [section, key, label, help, values (shown in this order), names]; no values: a switch
   const OSD = [
-    ['Clock', [
-      ['display', 'clock_position', 'Position', 'Off hides it. The navigation bar has its own.', Object.keys(OSD_POS), OSD_POS],
-      ['display', 'clock_size', 'Size', SIZE_HELP, SIZES, OSD_SIZES],
-      ['display', 'clock_background', 'Background', BG_HELP, BGS, OSD_BGS],
-      ['ui', 'date_format', 'Date', 'Also in System, General: the UI\'s dates everywhere.', ['YYYY-MM-DD', 'DD.MM.YYYY', 'MM/DD/YYYY'], {}],
-      ['ui', 'time_format', 'Time', null, ['24h', '12h'], { '24h': '24-hour', '12h': '12-hour (AM/PM)' }]]],
-    ['Camera names', [
-      ['display', 'name_position', 'Position', 'The corner of each tile; Off: no names.', CORNERS, OSD_POS],
-      ['display', 'name_size', 'Size', SIZE_HELP + ' A size smaller in small tiles.', SIZES, OSD_SIZES],
-      ['display', 'name_background', 'Background', BG_HELP, BGS, OSD_BGS]]],
-    ['Status icons', [
-      ['display', 'rec_icon', 'REC', 'While the channel records.'],
-      ['display', 'alarm_icons', 'Alarms', 'The events the camera reports (motion, people, vehicles, line crossing, video loss, ' +
-        'tamper, alarm input, ...), while they last.'],
-      ['display', 'icons_position', 'Position', 'The corner of each tile with REC and the camera\'s events; in the names\' corner ' +
-        'they go just above the name (below it at the top).', CORNERS.slice(1), OSD_POS],
-      ['display', 'icons_background', 'Background', BG_HELP, BGS, OSD_BGS]]],
-    ['Video', [
-      ['display', 'video_aspect', 'Video aspect', 'Stretch (the default, as recorders show it): the whole picture fills its tile, ' +
-        'whatever its shape. Fit: each camera\'s picture keeps its shape in its tile and full screen, with black bars where the ' +
-        'shapes differ; a sub-stream is shown at its main stream\'s shape. Fill: the picture keeps its shape and covers the whole ' +
-        'tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).',
-        ['fit', 'stretch', 'fill'], { fit: 'Fit (keep its shape)', stretch: 'Stretch to the tile', fill: 'Fill (crop to the tile)' }]]],
-    ['Tiles', [
-      ['display', 'tile_dividers', 'Lines between tiles', 'A thin line around each tile. Off: the pictures touch.'],
-      ['display', 'alert_frame', 'Alarm frame', 'A red frame, blinking, inside the edge of a tile while its camera reports an event; ' +
-        'none otherwise.']]],
+    [T('Clock'), [
+      ['display', 'clock_position', T('Position'), T('Off hides it. The navigation bar has its own.'), Object.keys(OSD_POS), OSD_POS],
+      ['display', 'clock_size', T('Size'), SIZE_HELP, SIZES, OSD_SIZES],
+      ['display', 'clock_background', T('Background'), BG_HELP, BGS, OSD_BGS],
+      ['ui', 'date_format', T('Date'), T('Also in System, General: the UI\'s dates everywhere.'), ['YYYY-MM-DD', 'DD.MM.YYYY', 'MM/DD/YYYY'], {}],
+      ['ui', 'time_format', T('Time'), null, ['24h', '12h'], { '24h': T('24-hour'), '12h': T('12-hour (AM/PM)') }]]],
+    [T('Camera names'), [
+      ['display', 'name_position', T('Position'), T('The corner of each tile; Off: no names.'), CORNERS, OSD_POS],
+      ['display', 'name_size', T('Size'), T('{0} A size smaller in small tiles.', SIZE_HELP), SIZES, OSD_SIZES],
+      ['display', 'name_background', T('Background'), BG_HELP, BGS, OSD_BGS]]],
+    [T('Status icons'), [
+      ['display', 'rec_icon', 'REC', T('While the channel records.')],
+      ['display', 'alarm_icons', T('Alarms'), T('The events the camera reports (motion, people, vehicles, line crossing, video loss, tamper, alarm input, ...), while they last.')],
+      ['display', 'icons_position', T('Position'), T('The corner of each tile with REC and the camera\'s events; in the names\' corner they go just above the name (below it at the top).'), CORNERS.slice(1), OSD_POS],
+      ['display', 'icons_background', T('Background'), BG_HELP, BGS, OSD_BGS]]],
+    [T('Video'), [
+      ['display', 'video_aspect', T('Video aspect'), T('Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its shape. Fit: each camera\'s picture keeps its shape in its tile and full screen, with black bars where the shapes differ; a sub-stream is shown at its main stream\'s shape. Fill: the picture keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).'),
+        ['fit', 'stretch', 'fill'], { fit: T('Fit (keep its shape)'), stretch: T('Stretch to the tile'), fill: T('Fill (crop to the tile)') }]]],
+    [T('Tiles'), [
+      ['display', 'tile_dividers', T('Lines between tiles'), T('A thin line around each tile. Off: the pictures touch.')],
+      ['display', 'alert_frame', T('Alarm frame'), T('A red frame, blinking, inside the edge of a tile while its camera reports an event; none otherwise.')]]],
   ];
   S('display', 'osd', 'OSD', 'system', async function (pane) {
     const secs = await sections();
@@ -635,7 +629,7 @@
       }
       if (failed) return;
       for (const r of pane.querySelectorAll('.row')) if (r.err) r.err('');
-      VG.toast('Saved', 'ok');
+      VG.toast(T('Saved'), 'ok');
     }, () => VG.route()));
   }, 20, 'clock');
 
@@ -643,15 +637,15 @@
   // #/settings/<screen>/<sub-page>/...: the screen's frame (VG.frame) with
   // its sub-pages this user may open on the left.
   VG.page({
-    id: 'settings', title: 'Settings', icon: 'settings', order: 80, nav: false, navAs: 'menu',
+    id: 'settings', title: T('Settings'), icon: 'settings', order: 80, nav: false, navAs: 'menu',
     render(el, args) {
       const g = GROUPS.find((x) => x.id === args[0]);
-      if (!g) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'), h('p', h('a', { href: '#/menu' }, 'Menu')))); return null; }
+      if (!g) { el.appendChild(h('div.na-page', h('h2', T('Nothing here')), h('p', h('a', { href: '#/menu' }, T('Menu'))))); return null; }
       const mine = SUB.filter((p) => p.group === g.id && (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x)))
         .sort((a, b) => a.order - b.order);
       if (!mine.length) {
         const f = VG.frame(el, { crumbs: [g.title], back: '#/menu' });
-        f.pane.appendChild(h('p.lead', 'Your group may change none of these settings.'));
+        f.pane.appendChild(h('p.lead', T('Your group may change none of these settings.')));
         return null;
       }
       const cur = mine.find((p) => p.id === args[1]) || mine[0];
@@ -664,7 +658,7 @@
       let stop = null, gone = false;
       // pane.dataset.rendered: done or failed, for a look and the tests
       Promise.resolve(cur.render(pane, args.slice(2))).then((r) => { pane.dataset.rendered = 'ok'; if (gone && typeof r === 'function') r(); else stop = r; })
-        .catch((e) => { pane.dataset.rendered = 'err'; pane.appendChild(h('p.err', 'Cannot show this page: ' + e.message)); });
+        .catch((e) => { pane.dataset.rendered = 'err'; pane.appendChild(h('p.err', T('Cannot show this page: {0}', e.message))); });
       return () => { gone = true; if (typeof stop === 'function') stop(); };
     },
   });

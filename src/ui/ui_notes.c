@@ -13,6 +13,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -67,7 +68,7 @@ void ui_note(ui_note_sev_t sev, const char *who, const char *key, const char *te
     n->time = ui_model() && ui_model()->now ? (long long)ui_model()->now() : 0;
     n->tick = now;
     n->sev = sev;
-    snprintf(n->who, sizeof n->who, "%s", who && who[0] ? who : "Recorder");
+    snprintf(n->who, sizeof n->who, "%s", who && who[0] ? who : _("Recorder"));
     snprintf(n->key, sizeof n->key, "%s", key ? key : "");
     snprintf(n->text, sizeof n->text, "%s", text);
     ++g_gen;

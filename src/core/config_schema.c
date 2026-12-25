@@ -524,7 +524,7 @@ static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "freedns", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
-static const char *const languages[] = { "en", NULL };
+static const char *const languages[] = { "en", "es", "ru", "zh", NULL };
 static const char *const date_formats[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY", NULL };
 static const char *const time_formats[] = { "24h", "12h", NULL };
 
@@ -1116,9 +1116,9 @@ static const schema_field_t smtp_fields[] = {
       .live = 1, .check = check_word, .label = "Password",
       .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
     { .key = "from", STR(config_smtp_t, from), .def_str = "", .live = 1, .check = check_mail,
-      .label = "From", .help = "The sender's address." },
+      .label = "Sender", .help = "The sender's address." },
     { .key = "to", STR(config_smtp_t, to), .def_str = "", .live = 1, .check = check_mails,
-      .label = "To", .help = "Addresses, separated by commas." },
+      .label = "Recipients", .help = "Addresses, separated by commas." },
 };
 
 /* A bot's token: digits, a colon, letters, digits, _ and -. */
@@ -1511,7 +1511,8 @@ static const schema_field_t watchdog_fields[] = {
 
 static const schema_field_t ui_fields[] = {
     { .key = "language", ENUM(config_ui_t, language, languages), .def_str = "en", .live = 1,
-      .label = "Language", .help = "Of the on-screen UI." },
+      .label = "Language", .help = "Of the menus on the screen, and of the web interface where a browser has not "
+                                   "chosen its own." },
     { .key = "date_format", ENUM(config_ui_t, date_format, date_formats), .def_str = "YYYY-MM-DD",
       .live = 1, .label = "Date format", .help = "" },
     { .key = "time_format", ENUM(config_ui_t, time_format, time_formats), .def_str = "24h", .live = 1,
@@ -1657,7 +1658,7 @@ static const schema_field_t api_fields[] = {
 };
 
 static const schema_field_t web_fields[] = {
-    { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "The web interface at http://<this recorder>/ (docs/web.md): the live view and the "
               "settings, each user with what the group's permissions allow, and the zero channel, "
               "this screen with its mouse and keyboard in a browser (docs/api.md, Zero channel), for "
@@ -1716,7 +1717,7 @@ static const schema_field_t zero_fields[] = {
 };
 
 static const schema_field_t rtsp_server_fields[] = {
-    { .key = "enabled", BOOL(config_rtsp_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_rtsp_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "The cameras' streams to other clients (a VMS, VLC, another recorder) at "
               "rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras send them, and their "
               "recordings at /ch1/main?start=<time> (docs/rtsp.md)." },
@@ -1941,7 +1942,7 @@ static const schema_field_t rtmp_push_fields[] = {
 };
 
 static const schema_field_t netip_server_fields[] = {
-    { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
               "they find it by its search, play live and recorded video, talk, move PTZ cameras, take "
               "snapshots, get the alarms and read the log; and, as the logged-in vigil user's "
@@ -2045,7 +2046,7 @@ static const schema_field_t discovery_fields[] = {
 };
 
 static const schema_field_t onvif_server_fields[] = {
-    { .key = "enabled", BOOL(config_onvif_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_onvif_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "Be an ONVIF device for video management software and other recorders: a profile "
               "for each camera's main and sub-stream with its RTSP address, and WS-Discovery "
               "so they find this recorder (docs/onvif.md). They log in as vigil's users; the "

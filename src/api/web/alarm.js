@@ -35,21 +35,23 @@
     'rec_failed', 'rec_slow', 'net_down', 'ip_conflict', 'login_lockout'];
   // what the recorder finds itself (faces and plates greyed where the board has no model), as the screen's k_rec_sources
   const REC_SOURCES = ['rec_human', 'rec_vehicle', 'rec_animal', 'rec_face', 'rec_plate', 'rec_loiter'];
-  const LOIT_WHO = [['both', 'People and vehicles'], ['people', 'People'], ['vehicles', 'Vehicles']];
+  const LOIT_WHO = [['both', T('People and vehicles')], ['people', T('People')], ['vehicles', T('Vehicles')]];
   const REC_KINDS = ['person', 'vehicle', 'animal'];      // REC_SOURCES' first three: made of the network's classes
-  const REC_RATES = [['low', 'Low (1/s)'], ['normal', 'Normal (4/s)'], ['high', 'High (8/s)']];
-  const REC_SENS = [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']];
-  const ACT_NAMES = { popup: 'full screen', toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
-    center: 'alarm center', ptz: 'PTZ', telegram: 'Telegram', hook: 'webhook', alarm_out: 'alarm output',
-    camera_out: 'camera\'s output', ftp: 'FTP', tour: 'tour' };
-  const VIA = { netip: 'NETIP', onvif: 'ONVIF', dahua: 'Dahua\'s protocol', hikvision: 'ISAPI' };
+  const REC_RATES = [['low', T('Low (1/s)')], ['normal', T('Normal (4/s)')], ['high', T('High (8/s)')]];
+  const REC_SENS = [['low', T('Low')], ['normal', T('Normal')], ['high', T('High')]];
+  const ACT_NAMES = { popup: T('full screen'), toast: 'message', buzzer: 'buzzer', record: 'record', snapshot: 'snapshot', mail: 'mail',
+    center: T('alarm center'), ptz: 'PTZ', telegram: T('Telegram'), hook: 'webhook', alarm_out: T('alarm output'),
+    camera_out: T('camera\'s output'), ftp: 'FTP', tour: 'tour' };
+  const VIA = { netip: 'NETIP', onvif: 'ONVIF', dahua: T('Dahua\'s protocol'), hikvision: 'ISAPI' };
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-  const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const DAY_NAMES = [T('Monday'), T('Tuesday'), T('Wednesday'), T('Thursday'), T('Friday'), T('Saturday'), T('Sunday')];
 
-  const hms = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false });
-  const who = (cam) => (cam > 0 ? 'CAM' + cam : 'Recorder');
+  const hms = (t) => new Date(t * 1000).toLocaleTimeString(T.loc, { hour12: false });
+  const who = (cam) => (cam > 0 ? 'CAM' + cam : T('Recorder'));
   let labels = {}, outputs = 0;
-  const label = (key) => labels[key] || key;
+  const label = (key) => T(labels[key] || key);
+  // The recorder's own, on its page: without the word that tells them apart in a list.
+  const recLabel = (key) => T((labels[key] || key).replace(' (recorder)', ''));
   async function loadLabels() {
     const r = await VG.api('GET', '/alarms?recent=0');
     if (r.ok) for (const s of r.data.sources || []) labels[s.key] = s.label;
@@ -59,27 +61,27 @@
 
   // ---- Live alarms ----------------------------------------------------------------------
   function stateOf(a) {
-    if (!a.armed) return [a.active ? 'on, not armed' : 'over', ''];
-    if (a.active) return [a.acknowledged ? 'on, acknowledged' : a.cooldown ? 'on (cooldown)' : 'on', a.acknowledged ? 'warn' : 'bad'];
-    return ['over, waiting', 'warn'];
+    if (!a.armed) return [a.active ? T('on, not armed') : T('over'), ''];
+    if (a.active) return [a.acknowledged ? T('on, acknowledged') : a.cooldown ? T('on (cooldown)') : T('on'), a.acknowledged ? 'warn' : 'bad'];
+    return [T('over, waiting'), 'warn'];
   }
   const acts = (l) => (l && l.length ? l.map((x) => ACT_NAMES[x] || x).join(', ') : '-');
 
   async function livePage(pane) {
     const top = h('div.acts'), sum = h('span'), now = h('div'), recent = h('div');
-    const ackAll = h('button.primary', { type: 'button' }, icon('alarm'), ' Acknowledge all');
+    const ackAll = h('button.primary', { type: 'button' }, icon('alarm'), T(' Acknowledge all'));
     top.appendChild(ackAll);
     top.appendChild(sum);
     pane.appendChild(top);
-    pane.appendChild(h('h4', 'Now'));
+    pane.appendChild(h('h4', T('Now')));
     pane.appendChild(now);
-    pane.appendChild(h('h4', 'Recent'));
+    pane.appendChild(h('h4', T('Recent')));
     pane.appendChild(recent);
-    pane.appendChild(h('p.muted', 'Acknowledging stops the buzzer and clears alarms that are over. What each alarm does is set on the next pages.'));
+    pane.appendChild(h('p.muted', T('Acknowledging stops the buzzer and clears alarms that are over. What each alarm does is set on the next pages.')));
     const ack = async (id) => {
       const r = await VG.api('POST', '/alarms/ack', id ? { id } : {});
       if (!r.ok) VG.toast(VG.why(r), 'bad');
-      else if (!id) VG.toast(r.data.acknowledged ? r.data.acknowledged + ' alarm' + (r.data.acknowledged === 1 ? '' : 's') + ' acknowledged' : 'Nothing to acknowledge', 'ok');
+      else if (!id) VG.toast(r.data.acknowledged ? T.n(r.data.acknowledged, '{0} alarm acknowledged', '{0} alarms acknowledged', r.data.acknowledged) : T('Nothing to acknowledge'), 'ok');
       draw();
     };
     ackAll.onclick = () => ack(0);
@@ -92,24 +94,24 @@
       sig = s;
       for (const x of d.sources || []) labels[x.key] = x.label;
       const unacked = d.active.filter((a) => a.armed && !a.acknowledged).length;
-      sum.textContent = d.active.length ? ' ' + d.active.length + ' listed, ' + unacked + ' to acknowledge' + (d.buzzer ? '; the buzzer sounds' : '') : ' No alarm now.';
+      sum.textContent = d.active.length ? T(' {0} listed, {1} to acknowledge{2}', d.active.length, unacked, d.buzzer ? T('; the buzzer sounds') : '') : T(' No alarm now.');
       sum.className = unacked ? 'st-bad' : 'muted';
       now.textContent = '';
-      if (!d.active.length) now.appendChild(h('p.muted', 'Nothing is going off.'));
-      else now.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Since', 'Camera', 'Alarm', 'State', 'Done', ''].map((x) => h('th', x)))),
+      if (!d.active.length) now.appendChild(h('p.muted', T('Nothing is going off.')));
+      else now.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', [T('Since'), T('Camera'), T('Alarm'), T('State'), T('Done'), ''].map((x) => h('th', x)))),
         h('tbody', d.active.slice().reverse().map((a) => {
           const [st, lv] = stateOf(a);
-          return h('tr', h('td', hms(a.start)), h('td', who(a.camera)), h('td', a.label + (a.detail ? ': ' + a.detail : '')),
+          return h('tr', h('td', hms(a.start)), h('td', who(a.camera)), h('td', T(a.label) + (a.detail ? ': ' + a.detail : '')),
             h('td' + (lv ? '.st-' + lv : '.muted'), st), h('td.muted', acts(a.actions)),
             h('td', a.acknowledged ? null : h('button', { type: 'button', on: { click: () => ack(a.id) } }, 'OK')));
         })))));
       recent.textContent = '';
-      if (!d.recent.length) recent.appendChild(h('p.muted', 'No alarm since vigild started.'));
-      else recent.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['Time', 'Camera', 'Alarm', ''].map((x) => h('th', x)))),
+      if (!d.recent.length) recent.appendChild(h('p.muted', T('No alarm since vigild started.')));
+      else recent.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', [T('Time'), T('Camera'), T('Alarm'), ''].map((x) => h('th', x)))),
         h('tbody', d.recent.map((x) => {
-          const what = x.state === 'ack' ? 'acknowledged' + (x.by ? ' by ' + x.by : '') : x.state === 'stop' ? 'ended'
-            : !x.armed ? 'began, not armed' : x.cooldown ? 'began (cooldown)' : 'began: ' + acts(x.actions);
-          return h('tr', h('td.muted', hms(x.time)), h('td', who(x.camera)), h('td', x.label),
+          const what = x.state === 'ack' ? T('acknowledged') + (x.by ? T(' by {0}', x.by) : '') : x.state === 'stop' ? T('ended')
+            : !x.armed ? T('began, not armed') : x.cooldown ? T('began (cooldown)') : T('began: {0}', acts(x.actions));
+          return h('tr', h('td.muted', hms(x.time)), h('td', who(x.camera)), h('td', T(x.label)),
             h('td' + (x.state === 'start' && x.armed ? '.st-warn' : '.muted'), what));
         })))));
     }
@@ -128,28 +130,28 @@
 
   function actionsText(r, withPopup) {
     const o = [];
-    if (r.popup && withPopup) o.push('Full screen');
-    if (r.toast) o.push('Message');
-    if (r.buzzer) o.push('Buzzer');
-    if (r.record || r.record_cameras) o.push('Record' + (r.record_cameras ? ' (+' + r.record_cameras + ')' : ''));
-    if (r.snapshot) o.push('Snapshot');
-    if (r.mail) o.push('Mail');
-    if (r.telegram) o.push('Telegram');
-    if (r.hook) o.push('Webhook ' + (r.hook === 'all' ? '(all)' : r.hook));
-    if (r.center) o.push('Alarm center');
-    if (r.ptz_camera > 0 && r.ptz_preset) o.push('PTZ CAM' + r.ptz_camera + ' › ' + r.ptz_preset);
-    if (r.alarm_out) o.push('Alarm out ' + r.alarm_out);
-    if (r.camera_out && withPopup) o.push('Camera\'s out ' + r.camera_out);
+    if (r.popup && withPopup) o.push(T('Full screen'));
+    if (r.toast) o.push(T('Message'));
+    if (r.buzzer) o.push(T('Buzzer'));
+    if (r.record || r.record_cameras) o.push(T('Record{0}', r.record_cameras ? ' (+' + r.record_cameras + ')' : ''));
+    if (r.snapshot) o.push(T('Snapshot'));
+    if (r.mail) o.push(T('Mail'));
+    if (r.telegram) o.push(T('Telegram'));
+    if (r.hook) o.push(T('Webhook {0}', r.hook === 'all' ? T('(all)') : r.hook));
+    if (r.center) o.push(T('Alarm center'));
+    if (r.ptz_camera > 0 && r.ptz_preset) o.push(T('PTZ CAM{0} › {1}', r.ptz_camera, r.ptz_preset));
+    if (r.alarm_out) o.push(T('Alarm out {0}', r.alarm_out));
+    if (r.camera_out && withPopup) o.push(T('Camera\'s out {0}', r.camera_out));
     if (r.ftp && withPopup) o.push('FTP');
-    if (r.tour) o.push('Tour ' + r.tour);
-    return o.length ? o.join(', ') : 'listed only';
+    if (r.tour) o.push(T('Tour {0}', r.tour));
+    return o.length ? o.join(', ') : T('listed only');
   }
 
   // "Always", "Never", "22:00–06:00" (every day the same, one stretch), "Custom".
   function schedText(r) {
-    if (allOf(r, 'A')) return 'Always';
-    if (allOf(r, '-')) return 'Never';
-    if (DAYS.some((d) => r[d] !== r.mon)) return 'Custom';
+    if (allOf(r, 'A')) return T('Always');
+    if (allOf(r, '-')) return T('Never');
+    if (DAYS.some((d) => r[d] !== r.mon)) return T('Custom');
     const w = r.mon;
     let starts = 0, from = 0, to = 0;
     for (let s = 0; s < SLOTS; ++s) {
@@ -157,12 +159,12 @@
       if (on && !prev) { ++starts; from = s; }
       if (!on && prev) to = s;
     }
-    if (starts !== 1) return 'Custom';
+    if (starts !== 1) return T('Custom');
     const hm = (s) => String(Math.floor(s / 2)).padStart(2, '0') + ':' + (s % 2 ? '30' : '00');
     return hm(from) + EN_DASH + hm(to);
   }
   // The schedule's presets, their half hours from-to (over midnight when from > to); Custom draws.
-  const PRESETS = [['Always', 0, SLOTS], ['Night 22' + EN_DASH + '06', 44, 12], ['Day 06' + EN_DASH + '22', 12, 44]];
+  const PRESETS = [[T('Always'), 0, SLOTS], [T('Night 22{0}06', EN_DASH), 44, 12], [T('Day 06{0}22', EN_DASH), 12, 44]];
   const presetWeek = (k) => {
     const [, f, t] = PRESETS[k];
     let d = '';
@@ -190,7 +192,7 @@
     const draw = () => {
       tb.textContent = '';
       DAYS.forEach((day, d) => {
-        const tr = h('tr', h('th' + (d === state.day ? '.on' : ''), { on: { click: () => { state.day = d; draw(); } }, title: 'Copy picks this day' }, DAY_NAMES[d].slice(0, 3)));
+        const tr = h('tr', h('th' + (d === state.day ? '.on' : ''), { on: { click: () => { state.day = d; draw(); } }, title: T('Copy picks this day') }, DAY_NAMES[d].slice(0, 3)));
         for (let s = 0; s < SLOTS; ++s) {
           const td = h('td' + (rule[day][s] === 'A' ? '.arm' : ''), { title: DAY_NAMES[d] + ' ' + String(Math.floor(s / 2)).padStart(2, '0') + ':' + (s % 2 ? '30' : '00') });
           td.onmousedown = (e) => { e.preventDefault(); if (ro) return; down = true; paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; };
@@ -226,15 +228,14 @@
     return async function (pane) {
       const secs = await F.sections();
       const sec = secs.alarm_rules;
-      if (!sec) { pane.appendChild(h('p.muted', 'This vigild has no alarm rules.')); return; }
+      if (!sec) { pane.appendChild(h('p.muted', T('This vigild has no alarm rules.'))); return; }
       let recSt = null;
       {
         const r = await VG.api('GET', '/ai/recorder');
-        if (rec && r.status === 403) { pane.appendChild(h('p.st-warn', '⚠ Seeing the recorder\'s detection needs the live permission.')); return; }
+        if (rec && r.status === 403) { pane.appendChild(h('p.st-warn', T('⚠ Seeing the recorder\'s detection needs the live permission.'))); return; }
         recSt = r.ok ? r.data : null;
         if (rec && (!recSt || !(recSt.kinds || []).length)) {
-          pane.appendChild(h('p.muted', 'This recorder has no neural-network engine (or no detection model): it cannot look at the ' +
-            'cameras itself. What the cameras detect on their own is in Camera events.'));
+          pane.appendChild(h('p.muted', T('This recorder has no neural-network engine (or no detection model): it cannot look at the cameras itself. What the cameras detect on their own is in Camera events.')));
           return;
         }
       }
@@ -296,24 +297,24 @@
       function avail(src, k) {
         if (rec) {
           const un = (recSt && recSt.unavailable) || {};
-          if (src === 'rec_face' && !kinds.includes('face')) return un.face || 'No face model on this recorder';
-          if (src === 'rec_plate' && !kinds.includes('plate')) return un.plate || 'No plate model: see Plate models below';
-          if (src === 'rec_loiter' && !kinds.includes('person') && !kinds.includes('vehicle')) return 'No person or vehicle model on this recorder';
+          if (src === 'rec_face' && !kinds.includes('face')) return un.face || T('No face model on this recorder');
+          if (src === 'rec_plate' && !kinds.includes('plate')) return un.plate || T('No plate model: see Plate models below');
+          if (src === 'rec_loiter' && !kinds.includes('person') && !kinds.includes('vehicle')) return T('No person or vehicle model on this recorder');
           return '';
         }
         if (system || k < 0 || src === 'video_loss') return '';
-        if (src === 'plate_read' && analog(k)) return 'An analog input reads no plates';
-        if (src === 'plate') return !analog(k) || kinds.includes('plate') ? '' : 'An analog input reads no plates; the recorder\'s plates are off';
-        if (analog(k)) return 'An analog input reports its video loss only';
-        if (k < ev.length && ev[k] === 'off') return 'Its events are off (Channels, the camera\'s Events from)';
+        if (src === 'plate_read' && analog(k)) return T('An analog input reads no plates');
+        if (src === 'plate') return !analog(k) || kinds.includes('plate') ? '' : T('An analog input reads no plates; the recorder\'s plates are off');
+        if (analog(k)) return T('An analog input reports its video loss only');
+        if (k < ev.length && ev[k] === 'off') return T('Its events are off (Channels, the camera\'s Events from)');
         // what the camera says it reports, where it was asked and said so
         const c = caps[k];
         if (c && c.state === 'known' && CAM_SOURCES.indexOf(src) < CAM_KINDS && (c.said || []).includes(src)) {
-          if (!(c.events || []).includes(src)) return 'Not supported by this camera (it says so' + (c.via ? ' over ' + (VIA[c.via] || c.via) : '') + ')';
+          if (!(c.events || []).includes(src)) return T('Not supported by this camera (it says so{0})', c.via ? T(' over {0}', VIA[c.via] || c.via) : '');
           return '';
         }
         const p = (cams[k] || {}).protocol;
-        if (src === 'animal' && (p === 'dahua' || p === 'hikvision')) return (p === 'dahua' ? 'Dahua' : 'Hikvision') + ' cameras do not report animals';
+        if (src === 'animal' && (p === 'dahua' || p === 'hikvision')) return T('{0} cameras do not report animals', p === 'dahua' ? T('Dahua') : T('Hikvision'));
         return '';
       }
       const chanName = (k) => 'CAM' + (k + 1) + ((cams[k] && cams[k].name) ? ' · ' + cams[k].name : '');
@@ -324,7 +325,7 @@
         if (r.ok) for (const c of r.data.channels || []) caps[c.channel - 1] = c;
       }
 
-      if (!VG.can('system')) pane.appendChild(h('p.st-warn', '⚠ Changing what alarms do needs the system permission.'));
+      if (!VG.can('system')) pane.appendChild(h('p.st-warn', T('⚠ Changing what alarms do needs the system permission.')));
       const head = h('div.acts.evtop'), list = h('div.panel.evrows'), editor = h('div'), foot = h('div');
       const notes = h('div.evnotes'), capsLine = h('div.acts.evcaps');
       pane.appendChild(head);
@@ -351,22 +352,12 @@
       }
       pane.appendChild(notes);
       if (rec) {
-        notes.appendChild(h('p.muted', 'The switch turns the recorder\'s own detection of that kind on for this camera: it looks at the camera on its ' +
-          'own engine and reports what it finds as the camera\'s events, recorded, searched and shown like the camera\'s own. Off, it does not ' +
-          'look for it. Switching a kind on makes the camera looked at (Normal); the last one off stops it. The engine is shared: when the ' +
-          'cameras ask for more than it has, each gets its share.'));
+        notes.appendChild(h('p.muted', T('The switch turns the recorder\'s own detection of that kind on for this camera: it looks at the camera on its own engine and reports what it finds as the camera\'s events, recorded, searched and shown like the camera\'s own. Off, it does not look for it. Switching a kind on makes the camera looked at (Normal); the last one off stops it. The engine is shared: when the cameras ask for more than it has, each gets its share.')));
         if (kinds.includes('face'))
-          notes.appendChild(h('p.muted', 'Face: the top of each person found is looked at again for a face, so a camera with Face on is ' +
-            'looked at for people even with Person off (people are then not reported). Each face event keeps the frame and the face\'s ' +
-            'crop in the event images (AI). Faces cost engine time only while there are people in view.'));
+          notes.appendChild(h('p.muted', T('Face: the top of each person found is looked at again for a face, so a camera with Face on is looked at for people even with Person off (people are then not reported). Each face event keeps the frame and the face\'s crop in the event images (AI). Faces cost engine time only while there are people in view.')));
       } else notes.appendChild(h('p.muted', system
-        ? 'The recorder\'s own alarms. The switch arms an alarm\'s actions; off, it is only listed. Video loss is a camera\'s (Camera events): ' +
-          'the camera\'s report, or a stream with no picture for 3 s. Disk health warning: SMART\'s early signs of a failing disk (Storage > ' +
-          'Disk Maintenance), one alarm per disk. Network storage lost: a share that recordings or pictures go to, not mounted or not ' +
-          'answering, one per share.'
-        : 'The switch arms the event\'s actions: on, it does what Actions says in its Schedule\'s hours; off, it is only shown on its tile ' +
-          'and listed in Live alarms. What the camera itself detects, and where, is set in its camera settings\' Detection (Area); Listed plate is a plate of Actions\' list, ' +
-          'read by the camera or the recorder.'));
+        ? T('The recorder\'s own alarms. The switch arms an alarm\'s actions; off, it is only listed. Video loss is a camera\'s (Camera events): the camera\'s report, or a stream with no picture for 3 s. Disk health warning: SMART\'s early signs of a failing disk (Storage > Disk Maintenance), one alarm per disk. Network storage lost: a share that recordings or pictures go to, not mounted or not answering, one per share.')
+        : T('The switch arms the event\'s actions: on, it does what Actions says in its Schedule\'s hours; off, it is only shown on its tile and listed in Live alarms. What the camera itself detects, and where, is set in its camera settings\' Detection (Area); Listed plate is a plate of Actions\' list, read by the camera or the recorder.')));
 
       // ---- Camera events: what the camera picked says it reports ----
       let capsTimer = 0, closed = false;
@@ -377,17 +368,17 @@
         const hm = c.when ? hms(c.when).slice(0, 5) : '';
         let t;
         if (c.state === 'known') {
-          t = 'Rows as the camera says over ' + (VIA[c.via] || c.via) + ' (asked ' + hm + '); kinds it did not mention as its protocol can send them.';
-          if (c.outputs >= 0) t += ' It has ' + c.outputs + ' alarm output' + (c.outputs === 1 ? '' : 's') + '.';
-        } else if (c.state === 'error') t = 'The camera could not be asked what it reports (' + c.error + '): rows as its protocol can send them.';
-        else if (c.state === 'none') t = 'Rows as the camera\'s events can come.';
-        else t = 'Asking the camera what it reports...';
+          t = T('Rows as the camera says over {0} (asked {1}); kinds it did not mention as its protocol can send them.', VIA[c.via] || c.via, hm);
+          if (c.outputs >= 0) t += T.n(c.outputs, ' It has {0} alarm output.', ' It has {0} alarm outputs.', c.outputs);
+        } else if (c.state === 'error') t = T('The camera could not be asked what it reports ({0}): rows as its protocol can send them.', c.error);
+        else if (c.state === 'none') t = T('Rows as the camera\'s events can come.');
+        else t = T('Asking the camera what it reports...');
         const again = h('button', { type: 'button', on: { click: async () => {
           await VG.api('POST', '/alarms/caps', { channel: cam + 1 });
           caps[cam] = { state: 'busy' };
           capsText();
           capsPoll();
-        } } }, 'Ask again');
+        } } }, T('Ask again'));
         again.disabled = !['known', 'error'].includes(c.state);
         capsLine.appendChild(h('span.muted', { style: { flex: '1' } }, t));
         capsLine.appendChild(again);
@@ -414,20 +405,20 @@
         const ipK = [], anK = [];
         for (let k = 0; k < ch.n; ++k) (analog(k) ? anK : ipK).push(k);
         const opt = (k) => {
-          const o = h('option', { value: String(k), title: ch.has(k) ? '' : 'No camera yet' }, chanName(k));
+          const o = h('option', { value: String(k), title: ch.has(k) ? '' : T('No camera yet') }, chanName(k));
           if (!ch.has(k)) o.className = 'nocam';
           return o;
         };
         if (ipK.length && anK.length) {
-          pick.appendChild(h('optgroup', { label: 'IP cameras' }, ipK.map(opt)));
-          pick.appendChild(h('optgroup', { label: 'Analog inputs' }, anK.map(opt)));
+          pick.appendChild(h('optgroup', { label: T('IP cameras') }, ipK.map(opt)));
+          pick.appendChild(h('optgroup', { label: T('Analog inputs') }, anK.map(opt)));
         } else for (let k = 0; k < ch.n; ++k) pick.appendChild(opt(k));
         pick.value = String(cam);
         pick.onchange = () => { closeEditor(); cam = Number(pick.value); drawList(); drawFoot(); tick(); capsPoll(); };
-        head.appendChild(h('label', 'Camera '));
+        head.appendChild(h('label', T('Camera ')));
         head.appendChild(pick);
         head.appendChild(h('span', { style: { flex: '1' } }));
-        head.appendChild(h('button', { type: 'button', on: { click: copyTo } }, 'Copy to...'));
+        head.appendChild(h('button', { type: 'button', on: { click: copyTo } }, T('Copy to...')));
       }
       // The page's events of channel `fromK` to the channels in `to`, or to
       // every camera (`all`): its switch, schedule and actions. Every
@@ -456,8 +447,8 @@
         }
       }
       function copyTo() {
-        if (!VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
-        const w = win('Copy CAM' + (cam + 1) + '\'s ' + (rec ? 'recorder events' : 'events') + ' to...');
+        if (!VG.can('system')) { VG.toast(T('Changing what alarms do needs the system permission'), 'bad'); return; }
+        const w = win(T('Copy CAM{0}\'s {1} to...', cam + 1, rec ? T('recorder events') : T('events')));
         // All, then a box per channel (the one copied from left out), one without a camera dimmed
         const others = Array.from({ length: ch.n }, (_, k) => k).filter((k) => k !== cam);
         const boxes = {}, every = () => others.length > 0 && others.every((k) => boxes[k].checked);
@@ -467,13 +458,12 @@
         for (const k of others) {
           boxes[k] = h('input', { type: 'checkbox' });
           boxes[k].onchange = () => { allBox.checked = every(); };
-          grid.appendChild(h('label' + (ch.has(k) ? '' : '.muted'), { title: ch.has(k) ? '' : 'No camera yet' }, boxes[k], ' ' + chanName(k)));
+          grid.appendChild(h('label' + (ch.has(k) ? '' : '.muted'), { title: ch.has(k) ? '' : T('No camera yet') }, boxes[k], ' ' + chanName(k)));
         }
-        w.body.appendChild(h('label.evall', allBox, ' All'));
+        w.body.appendChild(h('label.evall', allBox, T(' All')));
         w.body.appendChild(grid);
-        w.body.appendChild(h('p.muted', 'Copies the switches, schedules and actions. A kind the target camera cannot have is left as it is there. ' +
-          'With every camera ticked they become every camera\'s.'));
-        w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, 'Cancel'),
+        w.body.appendChild(h('p.muted', T('Copies the switches, schedules and actions. A kind the target camera cannot have is left as it is there. With every camera ticked they become every camera\'s.')));
+        w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, T('Cancel')),
           h('button.primary', { type: 'button', on: { click: () => {
             const on = others.filter((k) => boxes[k].checked), all = every();
             w.close();
@@ -481,9 +471,9 @@
             copyEvents(cam, on, all);
             drawList();
             drawFoot();
-            VG.toast(all ? 'CAM' + (cam + 1) + '\'s events are every camera\'s now; Save writes them'
-              : 'CAM' + (cam + 1) + '\'s events copied to ' + on.length + ' camera' + (on.length === 1 ? '' : 's') + '; Save writes them', 'ok');
-          } } }, 'Copy')));
+            VG.toast(all ? T('CAM{0}\'s events are every camera\'s now; Save writes them', cam + 1)
+              : T.n(on.length, 'CAM{0}\'s events copied to {1} camera; Save writes them', 'CAM{0}\'s events copied to {1} cameras; Save writes them', cam + 1, on.length), 'ok');
+          } } }, T('Copy'))));
       }
 
       // ---- Recorder events: the camera's looking, as the screen's ----
@@ -524,15 +514,15 @@
         if (system) return;
         if (!rec) {
           // where its events come from is the camera's own setting (Channels, its Events from)
-          if (cam >= 0 && analog(cam)) foot.appendChild(h('p.muted.card', 'An analog input: vigil reports its video loss. The recorder\'s own detection of it is in Recorder events.'));
-          else if (cam < 0 || !ch.has(cam)) foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its rules apply once one is added.'));
+          if (cam >= 0 && analog(cam)) foot.appendChild(h('p.muted.card', T('An analog input: vigil reports its video loss. The recorder\'s own detection of it is in Recorder events.')));
+          else if (cam < 0 || !ch.has(cam)) foot.appendChild(h('p.muted.card', T('No camera on this channel yet: its rules apply once one is added.')));
           return;
         }
-        if (cams[cam] && cams[cam].noread) { foot.appendChild(h('p.muted.card', 'How often the recorder looks at this camera is seen with the cameras permission.')); return; }
+        if (cams[cam] && cams[cam].noread) { foot.appendChild(h('p.muted.card', T('How often the recorder looks at this camera is seen with the cameras permission.'))); return; }
         rateFollow();
-        if (cam < 0 || cam >= rd.length) { foot.appendChild(h('p.muted.card', 'No camera on this channel yet: its switches apply once one is added.')); return; }
+        if (cam < 0 || cam >= rd.length) { foot.appendChild(h('p.muted.card', T('No camera on this channel yet: its switches apply once one is added.'))); return; }
         let looks;
-        if (rd[cam][0] === 'off') looks = h('span.muted', 'Off: no kind switched on');
+        if (rd[cam][0] === 'off') looks = h('span.muted', T('Off: no kind switched on'));
         else {
           looks = h('select', REC_RATES.map(([v, t]) => h('option', { value: v }, t)));
           looks.value = rd[cam][0];
@@ -543,9 +533,9 @@
         sens.onchange = () => { rd[cam][1] = sens.value; };
         nowCell = h('span.muted');
         foot.appendChild(h('div.panel',
-          F.row('Looks', looks, 'How often the recorder looks at this camera while a kind is on; each look waits for something to move.', 'cameras.rec_detect'),
-          F.row('Sensitivity', sens, 'How sure it must be: Low, fewer false reports; High, finds more.', 'cameras.rec_sensitivity'),
-          F.row('Now', nowCell)));
+          F.row(T('Looks'), looks, T('How often the recorder looks at this camera while a kind is on; each look waits for something to move.'), 'cameras.rec_detect'),
+          F.row(T('Sensitivity'), sens, T('How sure it must be: Low, fewer false reports; High, finds more.'), 'cameras.rec_sensitivity'),
+          F.row(T('Now'), nowCell)));
         tick();
       }
       // the engine's figures, as the screen's (once a second)
@@ -563,24 +553,22 @@
         barFill.style.background = st.planned_pct > 100 ? 'var(--vg-color-bad)' : used >= 80 ? 'var(--vg-color-warn)' : 'var(--vg-color-ok)';
         barMark.style.left = 'calc(' + plan + '% - 1px)';
         barText.textContent = st.planned_pct > 100
-          ? 'Engine: ' + st.actual_pct + ' % used now. The settings ask for up to ' + st.planned_pct + ' %: each camera gets its share, fewer looks than set.'
-          : 'Engine: ' + st.actual_pct + ' % used now; the settings ask for up to ' + st.planned_pct + ' % (less while nothing moves). Room left: ' +
-            st.room_normal + ' more camera' + (st.room_normal === 1 ? '' : 's') + ' at Normal.';
+          ? T('Engine: {0} % used now. The settings ask for up to {1} %: each camera gets its share, fewer looks than set.', st.actual_pct, st.planned_pct)
+          : T.n(st.room_normal, 'Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more camera at Normal.', 'Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more cameras at Normal.', st.actual_pct, st.planned_pct, st.room_normal);
         const mm = st.memory;
         memBox.classList.toggle('hidden', !mm);
         if (mm) {
           let sum = 0;
           MEM_PARTS.forEach(([k], i) => { const u = Math.min(mm[k] || 0, Math.max(0, mm.total_mb - sum)); sum += u; memSegs[i].style.width = (100 * u / mm.total_mb) + '%'; });
-          memText.textContent = 'Video memory for the analytics: ' + sum + ' MB of ' + mm.total_mb + ' MB held now (detection ' + mm.detection +
-            ', plates ' + mm.plates + ', faces ' + mm.faces + ', face search ' + mm.face_search + ' MB). Operation > Mode trades channels and picture size for more.';
+          memText.textContent = T('Video memory for the analytics: {0} MB of {1} MB held now (detection {2}, plates {3}, faces {4}, face search {5} MB). Operation > Mode trades channels and picture size for more.', sum, mm.total_mb, mm.detection, mm.plates, mm.faces, mm.face_search);
         }
         // what the camera picked gets now, by the settings saved (what runs)
         if (!nowCell) return;
         const was = JSON.parse(rdStored);
         const c = (st.channels || []).find((x) => x.channel === cam + 1);
-        if (!was[cam] || was[cam][0] === 'off') nowCell.textContent = 'Not looked at';
-        else if (!c || !c.looking) nowCell.textContent = 'Not looking: ' + ((c && c.why) || 'starting');
-        else nowCell.textContent = c.got_per_s.toFixed(1) + ' looks a second (at most ' + c.want_per_s + '; none while nothing moves)';
+        if (!was[cam] || was[cam][0] === 'off') nowCell.textContent = T('Not looked at');
+        else if (!c || !c.looking) nowCell.textContent = T('Not looking: {0}', (c && c.why) || T('starting'));
+        else nowCell.textContent = T('{0} looks a second (at most {1}; none while nothing moves)', c.got_per_s.toFixed(1), c.want_per_s);
       }
       if (rec) {
         let polling = false;
@@ -602,27 +590,27 @@
           sw.checked = on;
           sw.disabled = !!why && !on;           // one that cannot happen here can still be switched off
           sw.onchange = () => {
-            if (!VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); drawList(); return; }
+            if (!VG.can('system')) { VG.toast(T('Changing what alarms do needs the system permission'), 'bad'); drawList(); return; }
             rules[make(src, rcam())].enabled = sw.checked;
             fold(src, rcam());
             drawList();
             if (rec) drawFoot();
           };
-          let name = rec ? label(src).replace(' (recorder)', '') : label(src);
+          let name = rec ? recLabel(src) : label(src);
           if (rec && REC_SOURCES.indexOf(src) < 3) name = classesLabel(src, name);
           // where the camera looks for it: its Detection page, in its camera form
           // as the screen's: on a row that is available, for a camera with its analytics and settings
           const area = !rec && !system && !why && cam >= 0 && ch.has(cam) && !analog(cam) && ['motion', 'line_crossing', 'intrusion'].includes(src) &&
             !VG.lacks(cam + 1, 'analytics') && !VG.lacks(cam + 1, 'camset')
-            ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', title: 'Where CAM' + (cam + 1) + ' looks for it (its Detection)' }, 'Area ›') : null;
+            ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', title: T('Where CAM{0} looks for it (its Detection)', cam + 1) }, T('Area ›')) : null;
           const row = h('div.evrow' + (why ? '.na' : ''), { dataset: { src } }, sw, h('span.evname', name, area));
           if (why) row.appendChild(h('span.muted', why));
-          else if (!on) row.appendChild(h('span.muted', rec ? 'Off: not looked for' : 'Off: shown and listed only'));
+          else if (!on) row.appendChild(h('span.muted', rec ? T('Off: not looked for') : T('Off: shown and listed only')));
           else {
             const field = (k, v, fn) => h('button.evfield', { type: 'button', on: { click: fn } }, h('span.k', k), h('span.v', v), h('span.go', '›'));
-            if (src === 'rec_loiter' && cam >= 0 && cam < rd.length) row.appendChild(field('Stay', loitText(cam), () => openEditor(src, 'loiter')));
-            row.appendChild(field('Schedule', schedText(r), () => openEditor(src, 'sched')));
-            row.appendChild(field('Actions', actionsText(r, !system), () => openEditor(src, 'acts')));
+            if (src === 'rec_loiter' && cam >= 0 && cam < rd.length) row.appendChild(field(T('Stay'), loitText(cam), () => openEditor(src, 'loiter')));
+            row.appendChild(field(T('Schedule'), schedText(r), () => openEditor(src, 'sched')));
+            row.appendChild(field(T('Actions'), actionsText(r, !system), () => openEditor(src, 'acts')));
           }
           list.appendChild(row);
         }
@@ -631,8 +619,8 @@
       // Loitering's for camera k: "30 s, people, an area"
       function loitText(k) {
         const s = Number(rd[k][3]) || 30;
-        return (s % 60 ? s + ' s' : s / 60 + ' min') + ', ' + (rd[k][4] === 'people' ? 'people' : rd[k][4] === 'vehicles' ? 'vehicles' : 'anyone') +
-          (rd[k][5] ? ', an area' : '');
+        return (s % 60 ? T('{0} s', s) : T('{0} min', s / 60)) + ', ' + (rd[k][4] === 'people' ? T('people') : rd[k][4] === 'vehicles' ? T('vehicles') : T('anyone')) +
+          (rd[k][5] ? T(', an area') : '');
       }
       let grid = null;
       const shown = (v) => { for (const e of [list, head, foot, capsLine]) e.style.display = v ? '' : 'none'; };
@@ -680,16 +668,16 @@
         shown(false);
         // without the permission to change it, it is shown, not edited (as the screen's)
         const ro = !VG.can('system');
-        editor.appendChild(h('h4', (rec ? label(src).replace(' (recorder)', '') : label(src)) + ' · ' +
-          (cam >= 0 ? 'CAM' + (cam + 1) : 'the recorder') + ' — ' + (kind === 'sched' ? 'schedule' : kind === 'loiter' ? 'how long, who, where' : 'actions')));
-        if (ro) editor.appendChild(h('p.st-warn', '⚠ Read only: changing what events do needs the system permission.'));
+        editor.appendChild(h('h4', (rec ? recLabel(src) : label(src)) + ' · ' +
+          (cam >= 0 ? 'CAM' + (cam + 1) : T('the recorder')) + ' — ' + (kind === 'sched' ? T('schedule') : kind === 'loiter' ? T('how long, who, where') : T('actions'))));
+        if (ro) editor.appendChild(h('p.st-warn', T('⚠ Read only: changing what events do needs the system permission.')));
         if (kind === 'sched') schedEditor(r, ro); else if (kind === 'loiter') loitEditor(); else actsEditor(r, src);
         if (ro) for (const e of editor.querySelectorAll('input, select, button, textarea')) e.disabled = true;
-        if (ro) editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Close')));
+        if (ro) editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, T('Close'))));
         else {
-          editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, 'Cancel'),
+          editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: cancelEditor } }, T('Cancel')),
             h('button.primary', { type: 'button', on: { click: closeEditor } }, 'OK')));
-          editor.appendChild(h('p.muted', 'OK keeps the changes on this page; Save writes them.'));
+          editor.appendChild(h('p.muted', T('OK keeps the changes on this page; Save writes them.')));
         }
       }
       function schedEditor(r, ro) {
@@ -699,16 +687,16 @@
           grid.draw();
           lit(false);
         } } }, t));
-        const custom = h('button', { type: 'button', on: { click: () => lit(true) } }, 'Custom');
-        const bA = h('button.on', { type: 'button' }, 'Armed'), bO = h('button', { type: 'button' }, 'Off');
+        const custom = h('button', { type: 'button', on: { click: () => lit(true) } }, T('Custom'));
+        const bA = h('button.on', { type: 'button' }, T('Armed')), bO = h('button', { type: 'button' }, T('Off'));
         const brush = (b) => { state.brush = b; bA.classList.toggle('on', b === 'A'); bO.classList.toggle('on', b === '-'); };
         bA.onclick = () => brush('A');
         bO.onclick = () => brush('-');
         const brushes = h('div.acts', bA, bO, h('button', { type: 'button', on: { click: () => {
           for (const d of DAYS) r[d] = r[DAYS[state.day]];
           grid.draw();
-          VG.toast(DAY_NAMES[state.day] + ' copied to every day', 'ok');
-        } } }, 'Copy the day to all days'));
+          VG.toast(T('{0} copied to every day', DAY_NAMES[state.day]), 'ok');
+        } } }, T('Copy the day to all days')));
         // the preset lit: the one the week is, else Custom (with its brushes)
         function lit(cust) {
           const k = cust ? PRESETS.length : presetOf(r);
@@ -721,8 +709,8 @@
         editor.appendChild(brushes);
         editor.appendChild(grid.el);
         editor.appendChild(h('p.muted', rec
-          ? 'Blue half hours are armed: the actions run. Outside them it is still looked for, recorded by the Record schedule and listed; the actions stay quiet.'
-          : 'Blue half hours are armed: the actions run. Outside them it is still shown, recorded by the Record schedule and listed; the actions stay quiet.'));
+          ? T('Blue half hours are armed: the actions run. Outside them it is still looked for, recorded by the Record schedule and listed; the actions stay quiet.')
+          : T('Blue half hours are armed: the actions run. Outside them it is still shown, recorded by the Record schedule and listed; the actions stay quiet.')));
         lit(false);
       }
       // Loitering: how long, who, where (the screen's loit_editor)
@@ -736,27 +724,25 @@
         who.onchange = () => { x[4] = who.value; };
         const what = h('span');
         const show = () => {
-          if (!x[5]) { what.textContent = 'The whole picture'; return; }
+          if (!x[5]) { what.textContent = T('The whole picture'); return; }
           const b = x[5].split(',').map(Number);
-          what.textContent = 'A box: ' + Math.round(b[2] * 100) + ' % across from ' + Math.round(b[0] * 100) + ' %, ' + Math.round(b[3] * 100) + ' % down from ' + Math.round(b[1] * 100) + ' %';
+          what.textContent = T('A box: {0} % across from {1} %, {2} % down from {3} %', Math.round(b[2] * 100), Math.round(b[0] * 100), Math.round(b[3] * 100), Math.round(b[1] * 100));
         };
         const q3 = (v) => Math.round(v * 1000) / 1000;
         const drawB = h('button', { type: 'button', on: { click: async () => {
           if (!VG.aiDrawArea) return;
           const cur = x[5] ? x[5].split(',').map(Number) : null;
-          const v = await VG.aiDrawArea(cam + 1, cur, 'Where loitering counts on CAM' + (cam + 1),
-            'Drag across the picture: a person counts by where their feet are, a vehicle by its middle.');
+          const v = await VG.aiDrawArea(cam + 1, cur, T('Where loitering counts on CAM{0}', cam + 1),
+            T('Drag across the picture: a person counts by where their feet are, a vehicle by its middle.'));
           if (v !== undefined) { x[5] = v.map(q3).join(','); show(); }
-        } } }, icon('adjust'), ' Draw on the picture');
-        const whole = h('button', { type: 'button', on: { click: () => { x[5] = ''; show(); } } }, 'Whole picture');
+        } } }, icon('adjust'), T(' Draw on the picture'));
+        const whole = h('button', { type: 'button', on: { click: () => { x[5] = ''; show(); } } }, T('Whole picture'));
         show();
         editor.appendChild(h('div.panel',
-          F.row('Staying at least (s)', secs, 'How long a person or vehicle stays in the area before it is loitering: 5 s to an hour.', 'cameras.loiter_s'),
-          F.row('Who', who, 'What is watched: people, vehicles, or both.', 'cameras.loiter_kinds'),
-          F.row('Area', h('div.acts', what, drawB, whole), 'Where in the picture it counts.', 'cameras.loiter_area')));
-        editor.appendChild(h('p.muted', 'The recorder follows each person and vehicle it finds from one look to the next; one that stays in the area this ' +
-          'long is loitering: the camera\'s Loitering event, for as long as it stays, with this row\'s actions in its schedule. It is recorded, ' +
-          'found in Event search and counted in Activity.'));
+          F.row(T('Staying at least (s)'), secs, T('How long a person or vehicle stays in the area before it is loitering: 5 s to an hour.'), 'cameras.loiter_s'),
+          F.row(T('Who'), who, T('What is watched: people, vehicles, or both.'), 'cameras.loiter_kinds'),
+          F.row(T('Area'), h('div.acts', what, drawB, whole), T('Where in the picture it counts.'), 'cameras.loiter_area')));
+        editor.appendChild(h('p.muted', T('The recorder follows each person and vehicle it finds from one look to the next; one that stays in the area this long is loitering: the camera\'s Loitering event, for as long as it stays, with this row\'s actions in its schedule. It is recorded, found in Event search and counted in Activity.')));
       }
       function actsEditor(r, src) {
         const sw = (key, lab, help) => {
@@ -772,8 +758,8 @@
         };
         const cool = h('input', { type: 'number', min: 0, max: 86400, value: r.cooldown || 0 });
         cool.oninput = () => { r.cooldown = Math.max(0, Math.min(86400, Number(cool.value) || 0)); };
-        editor.appendChild(h('div.panel', sw('latch', 'Until acknowledged', 'Listed (and the buzzer on) after it ends, until somebody acknowledges it.'),
-          F.row('Cooldown (s)', cool, 'A new start this soon after the actions ran runs none.', 'alarm_rules.cooldown')));
+        editor.appendChild(h('div.panel', sw('latch', T('Until acknowledged'), T('Listed (and the buzzer on) after it ends, until somebody acknowledges it.')),
+          F.row(T('Cooldown (s)'), cool, T('A new start this soon after the actions ran runs none.'), 'alarm_rules.cooldown')));
         // Recorder events: the classes a kind is made of, each ticked when reported (the camera picked)
         const kind = rec ? REC_KINDS[REC_SOURCES.indexOf(src)] : null, cls = kind ? classesOf(kind) : [];
         if (cls.length > 1 && cam >= 0 && cam < rd.length) {
@@ -783,7 +769,7 @@
             cb.checked = !ignOf(cam).includes(name);
             cb.onchange = () => {
               if (!cb.checked && cls.every((x) => x === name || ignOf(cam).includes(x))) {
-                VG.toast('One class at least: to report none, switch the kind off', 'bad');
+                VG.toast(T('One class at least: to report none, switch the kind off'), 'bad');
                 cb.checked = true;
                 return;
               }
@@ -794,40 +780,39 @@
             };
             box.appendChild(h('label', cb, ' ' + name));
           }
-          editor.appendChild(h('h4', 'Classes'));
-          editor.appendChild(h('div.panel', F.row('Reported', box, 'What this camera reports; a class not ticked it leaves out (its finds are no event).', 'cameras.rec_ignore')));
+          editor.appendChild(h('h4', T('Classes')));
+          editor.appendChild(h('div.panel', F.row(T('Reported'), box, T('What this camera reports; a class not ticked it leaves out (its finds are no event).'), 'cameras.rec_ignore')));
         }
-        editor.appendChild(h('h4', 'What it does'));
+        editor.appendChild(h('h4', T('What it does')));
         const p2 = h('div.panel');
-        if (!system) p2.appendChild(sw('popup', 'Show full screen', 'The camera full screen for a while (Actions), then the view before; not while a menu is open.'));
-        p2.appendChild(sw('toast', 'Message on screen'));
-        p2.appendChild(sw('buzzer', 'Buzzer', 'While the alarm lasts, at most the time set in Actions.'));
-        if (!system || src === 'camera_offline') p2.appendChild(sw('record', 'Record', 'The camera records while the alarm lasts and a while after (Actions), whatever its Record schedule says; not when its Record Mode is Stop.'));
-        p2.appendChild(text('record_cameras', 'Also record cameras', 'Channels, separated by commas: 1,3.'));
-        if (!system) p2.appendChild(sw('snapshot', 'Snapshot', secs.snapshot ? undefined : 'Kept for when this vigild has snapshots: none are taken now.'));
-        p2.appendChild(sw('mail', 'Mail', 'Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.'));
-        p2.appendChild(sw('telegram', 'Telegram', 'Through Network > Telegram\'s bot: the alarm, a picture of the camera and a clip, as set there.'));
-        p2.appendChild(sw('center', 'Alarm center', 'Its start and stop, to Network > Alarm center.'));
-        p2.appendChild(text('alarm_out', 'Alarm output', outputs
-          ? 'The recorder\'s alarm outputs (relays) switched on, separated by commas: 1,2 (this one has ' + outputs + '). For the time set in Actions; acknowledging switches them off.'
-          : 'The recorder\'s alarm outputs, separated by commas: 1,2. This one has none vigil knows: set their GPIOs in Actions.', 15));
+        if (!system) p2.appendChild(sw('popup', T('Show full screen'), T('The camera full screen for a while (Actions), then the view before; not while a menu is open.')));
+        p2.appendChild(sw('toast', T('Message on screen')));
+        p2.appendChild(sw('buzzer', T('Buzzer'), T('While the alarm lasts, at most the time set in Actions.')));
+        if (!system || src === 'camera_offline') p2.appendChild(sw('record', T('Record'), T('The camera records while the alarm lasts and a while after (Actions), whatever its Record schedule says; not when its Record Mode is Stop.')));
+        p2.appendChild(text('record_cameras', T('Also record cameras'), T('Channels, separated by commas: 1,3.')));
+        if (!system) p2.appendChild(sw('snapshot', T('Snapshot'), secs.snapshot ? undefined : T('Kept for when this vigild has snapshots: none are taken now.')));
+        p2.appendChild(sw('mail', T('Mail'), T('Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.')));
+        p2.appendChild(sw('telegram', T('Telegram'), T('Through Network > Telegram\'s bot: the alarm, a picture of the camera and a clip, as set there.')));
+        p2.appendChild(sw('center', T('Alarm center'), T('Its start and stop, to Network > Alarm center.')));
+        p2.appendChild(text('alarm_out', T('Alarm output'), outputs
+          ? T('The recorder\'s alarm outputs (relays) switched on, separated by commas: 1,2 (this one has {0}). For the time set in Actions; acknowledging switches them off.', outputs)
+          : T('The recorder\'s alarm outputs, separated by commas: 1,2. This one has none vigil knows: set their GPIOs in Actions.'), 15));
         if (!system) {
           const c = caps[cam];
-          p2.appendChild(text('camera_out', 'Camera\'s alarm output', 'The camera\'s own alarm outputs (relays), switched over its protocol the same way: 1.' +
-            (c && c.state === 'known' && c.outputs >= 0 ? ' This camera says it has ' + c.outputs + '.' : ''), 15));
-          p2.appendChild(sw('ftp', 'FTP upload', ftpShare
-            ? 'The alarm\'s snapshot and clip to the FTP share ' + ftpShare + ' (Actions); the clip of what the camera recorded.'
-            : 'No FTP share is chosen in Actions: nothing is sent until one is.'));
+          p2.appendChild(text('camera_out', T('Camera\'s alarm output'), T('The camera\'s own alarm outputs (relays), switched over its protocol the same way: 1.{0}', c && c.state === 'known' && c.outputs >= 0 ? T(' This camera says it has {0}.', c.outputs) : ''), 15));
+          p2.appendChild(sw('ftp', T('FTP upload'), ftpShare
+            ? T('The alarm\'s snapshot and clip to the FTP share {0} (Actions); the clip of what the camera recorded.', ftpShare)
+            : T('No FTP share is chosen in Actions: nothing is sent until one is.')));
         }
-        p2.appendChild(text('tour', 'Tour cameras', 'Shown full screen in turn on the recorder\'s screen, each for the time set in Actions, then the view before: 1,2,5. One camera: that one.'));
+        p2.appendChild(text('tour', T('Tour cameras'), T('Shown full screen in turn on the recorder\'s screen, each for the time set in Actions, then the view before: 1,2,5. One camera: that one.')));
         // None, All, then each webhook; a name no hook has any more is kept, listed last.
         const names = hooks.slice();
         if (r.hook && r.hook !== 'all' && !names.includes(r.hook)) names.push(r.hook);
-        const hk = h('select', h('option', { value: '' }, 'None'), h('option', { value: 'all' }, 'All'), names.map((n) => h('option', { value: n }, n)));
+        const hk = h('select', h('option', { value: '' }, T('None')), h('option', { value: 'all' }, T('All')), names.map((n) => h('option', { value: n }, n)));
         hk.value = r.hook || '';
         hk.onchange = () => { r.hook = hk.value; };
-        p2.appendChild(F.row('Webhook', hk, 'Its start, and its end where the hook says so, to a webhook of Network > Webhooks, or to all.', 'alarm_rules.hook'));
-        const ptz = h('select', h('option', { value: '0' }, 'None'), VG.chanOptions(ch.n, 'ptz', r.ptz_camera).filter((o) => ch.has(Number(o.value) - 1)));
+        p2.appendChild(F.row(T('Webhook'), hk, T('Its start, and its end where the hook says so, to a webhook of Network > Webhooks, or to all.'), 'alarm_rules.hook'));
+        const ptz = h('select', h('option', { value: '0' }, T('None')), VG.chanOptions(ch.n, 'ptz', r.ptz_camera).filter((o) => ch.has(Number(o.value) - 1)));
         ptz.value = String(r.ptz_camera || 0);
         const preset = h('input', { value: r.ptz_preset || '', maxlength: 31, spellcheck: 'false', style: { width: '8em' } });
         const hint = h('div.help');
@@ -836,11 +821,11 @@
           if (!r.ptz_camera) return;
           const pr = await VG.api('GET', '/channels/' + r.ptz_camera + '/ptz');
           const l = pr.ok ? (pr.data.presets || []).slice(0, 8) : [];
-          if (l.length) hint.textContent = 'Its presets: ' + l.map((x) => x.id + (x.name ? ' (' + x.name + ')' : '')).join(' ');
+          if (l.length) hint.textContent = T('Its presets: {0}', l.map((x) => x.id + (x.name ? ' (' + x.name + ')' : '')).join(' '));
         };
         ptz.onchange = () => { r.ptz_camera = Number(ptz.value); presets(); };
         preset.oninput = () => { r.ptz_preset = preset.value; };
-        p2.appendChild(F.row('PTZ camera', h('div', h('div.acts', ptz, h('span.muted', 'preset'), preset), hint), 'Goes to the preset when the alarm starts.', 'alarm_rules.ptz_camera'));
+        p2.appendChild(F.row(T('PTZ camera'), h('div', h('div.acts', ptz, h('span.muted', T('preset')), preset), hint), T('Goes to the preset when the alarm starts.'), 'alarm_rules.ptz_camera'));
         presets();
         editor.appendChild(p2);
       }
@@ -864,11 +849,11 @@
           const follow = (w[0] === 'off' && x[0] === 'normal' && on) || (x[0] === 'off' && !on);
           return x[1] !== w[1] || x[2] !== w[2] || x[3] !== w[3] || x[4] !== w[4] || x[5] !== w[5] || (x[0] !== w[0] && !follow);
         });
-        if (rulesChanged && !VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
-        if (rdChanged && !VG.can('cameras')) { VG.toast('Changing how the recorder looks at a camera needs the cameras permission', 'bad'); return; }
+        if (rulesChanged && !VG.can('system')) { VG.toast(T('Changing what alarms do needs the system permission'), 'bad'); return; }
+        if (rdChanged && !VG.can('cameras')) { VG.toast(T('Changing how the recorder looks at a camera needs the cameras permission'), 'bad'); return; }
         if (rulesChanged) {
           const r = await VG.api('PUT', '/config/alarm_rules', rules.map(sparse));
-          if (!r.ok) { F.showErrors(pane, r); VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
+          if (!r.ok) { F.showErrors(pane, r); VG.toast(T('Not saved: {0}', VG.why(r)), 'bad'); return; }
         }
         if (rdChanged) {
           // cameras[] again with the recorder's looking at each: every
@@ -884,9 +869,9 @@
             }
           });
           const r = await VG.api('PUT', '/config/cameras', now);
-          if (!r.ok) { VG.toast('Not saved: ' + VG.why(r), 'bad'); return; }
+          if (!r.ok) { VG.toast(T('Not saved: {0}', VG.why(r)), 'bad'); return; }
         }
-        VG.toast('Saved', 'ok');
+        VG.toast(T('Saved'), 'ok');
         const gotRules = await VG.get('/config/alarm_rules'), gotCams = await VG.get('/config/cameras');
         // Changed since it was sent, or an editor open on it: the page's
         // stays, for the next Save to compare with what is stored now.
@@ -915,52 +900,52 @@
   // ---- Actions --------------------------------------------------------------------------------
   async function actionsPage(pane) {
     const secs = await F.sections();
-    if (!secs.alarm_actions) { pane.appendChild(h('p.muted', 'This vigild has no alarm rules.')); return; }
+    if (!secs.alarm_actions) { pane.appendChild(h('p.muted', T('This vigild has no alarm rules.'))); return; }
     const state = h('span.muted');
     pane.appendChild(h('div.acts', h('button', { type: 'button', on: { click: async () => {
-      if (dirty()) { VG.toast('Save the settings first: the test uses the saved ones', 'bad'); return; }
-      state.textContent = ' Sounding for a second';
+      if (dirty()) { VG.toast(T('Save the settings first: the test uses the saved ones'), 'bad'); return; }
+      state.textContent = T(' Sounding for a second');
       state.className = 'st-ok';
       const r = await VG.api('POST', '/alarms/buzzer_test');
       // as the screen's: the line stays the second it sounds
       if (r.ok) { setTimeout(() => { state.textContent = ''; state.className = 'muted'; }, 1000); return; }
-      state.textContent = ' ' + (r.status === 409 && /GPIO|buzzer/.test(VG.why(r)) ? 'No buzzer: set the GPIO it is on' : VG.why(r));
+      state.textContent = ' ' + (r.status === 409 && /GPIO|buzzer/.test(VG.whyEn(r)) ? T('No buzzer: set the GPIO it is on') : VG.why(r));
       state.className = 'st-warn';
-    } } }, icon('volume'), ' Test the buzzer'), state));
+    } } }, icon('volume'), T(' Test the buzzer')), state));
     let adoc = await VG.get('/config/alarm_actions');
     const af = F.objForm(secs.alarm_actions, adoc);
     pane.appendChild(af.el);
     let sdoc = null, sf = null;
     if (secs.snapshot) {
       sdoc = await VG.get('/config/snapshot');
-      pane.appendChild(h('h4', 'Snapshots'));
+      pane.appendChild(h('h4', T('Snapshots')));
       sf = F.objForm(secs.snapshot, sdoc);
       pane.appendChild(sf.el);
-    } else pane.appendChild(h('p.muted', 'Snapshots on an alarm come with vigild\'s snapshots; this one has none.'));
-    pane.appendChild(h('p.muted', 'Mails go through Network > SMTP and posts to Network > Alarm center; each rule says whether it sends them.'));
+    } else pane.appendChild(h('p.muted', T('Snapshots on an alarm come with vigild\'s snapshots; this one has none.')));
+    pane.appendChild(h('p.muted', T('Mails go through Network > SMTP and posts to Network > Alarm center; each rule says whether it sends them.')));
     // the shares FTP upload can name, as the screen's note
     let ftps = [];
     try { ftps = ((await VG.get('/config/nas')) || []).filter((x) => x.type === 'ftp').map((x) => x.name); } catch (e) { /* not this user's to read */ }
-    pane.appendChild(h('p.muted', ftps.length ? 'FTP upload to: one of the FTP shares of Storage > Network shares: ' + ftps.join(', ') + '.'
-      : 'FTP upload to: no FTP share in Storage > Network shares yet.'));
+    pane.appendChild(h('p.muted', ftps.length ? T('FTP upload to: one of the FTP shares of Storage > Network shares: {0}.', ftps.join(', '))
+      : T('FTP upload to: no FTP share in Storage > Network shares yet.')));
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     function dirty() { return !same(af.collect(), adoc) || (sf && !same(sf.collect(), sdoc)); }
     pane.appendChild(F.saveBar(async () => {
-      if (!VG.can('system')) { VG.toast('Changing what alarms do needs the system permission', 'bad'); return; }
+      if (!VG.can('system')) { VG.toast(T('Changing what alarms do needs the system permission'), 'bad'); return; }
       if (!same(af.collect(), adoc)) {
         const r = await VG.api('PUT', '/config/alarm_actions', af.collect());
         if (!r.ok) { F.showErrors(pane, r); return; }
         adoc = Object.assign(adoc, r.data);
       }
       if (sf && !same(sf.collect(), sdoc)) {
-        if (!VG.can('storage')) { VG.toast('Changing the snapshots needs the storage permission', 'bad'); return; }
+        if (!VG.can('storage')) { VG.toast(T('Changing the snapshots needs the storage permission'), 'bad'); return; }
         const r = await VG.api('PUT', '/config/snapshot', sf.collect());
         if (!r.ok) { F.showErrors(pane, r); return; }
         sdoc = Object.assign(sdoc, r.data);
       }
       af.clear();
       if (sf) sf.clear();
-      VG.toast('Saved', 'ok');
+      VG.toast(T('Saved'), 'ok');
     }, () => VG.route()));
   }
 
@@ -970,9 +955,9 @@
   // (alarm_actions: its addresses, its plates) is read and written with
   // system, so only a user with it is shown that page.
   const P = (id, t, perm, render, order, ic) => VG.subpage({ group: 'alarm', id, title: t, perm, render, order, icon: ic });
-  P('live', 'Live alarms', 'live', livePage, 10, 'alarm');
-  P('camera', 'Camera events', 'live', rulesPage('camera'), 20, 'cctv');
-  P('recorder', 'Recorder events', 'live', rulesPage('recorder'), 25, 'cctv');
-  P('system', 'System alarms', 'live', rulesPage('system'), 30, 'server');
-  P('actions', 'Actions', 'system', actionsPage, 40, 'bellbolt');
+  P('live', T('Live alarms'), 'live', livePage, 10, 'alarm');
+  P('camera', T('Camera events'), 'live', rulesPage('camera'), 20, 'cctv');
+  P('recorder', T('Recorder events'), 'live', rulesPage('recorder'), 25, 'cctv');
+  P('system', T('System alarms'), 'live', rulesPage('system'), 30, 'server');
+  P('actions', T('Actions'), 'system', actionsPage, 40, 'bellbolt');
 }());

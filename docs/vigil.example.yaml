@@ -694,9 +694,9 @@ smtp:
   # Password: Shown as ***; sent back as *** it is kept. Sealed in this file
   # (docs/security.md).
   password: ""
-  # From: The sender's address.
+  # Sender: The sender's address.
   from: ""
-  # To: Addresses, separated by commas.
+  # Recipients: Addresses, separated by commas.
   to: ""
 
 # Telegram
@@ -992,7 +992,8 @@ watchdog:
 
 # On-screen UI
 ui:
-  # Language: Of the on-screen UI. One of: en. Default en.
+  # Language: Of the menus on the screen, and of the web interface where a
+  # browser has not chosen its own. One of: en, es, ru, zh. Default en.
   language: en
   # Date format. One of: YYYY-MM-DD, DD.MM.YYYY, MM/DD/YYYY. Default
   # YYYY-MM-DD.
@@ -1160,10 +1161,10 @@ api:
 
 # Web interface
 web:
-  # On: The web interface at http://<this recorder>/ (docs/web.md): the live
-  # view and the settings, each user with what the group's permissions allow,
-  # and the zero channel, this screen with its mouse and keyboard in a browser
-  # (docs/api.md, Zero channel), for groups with the remote permission
+  # Enabled: The web interface at http://<this recorder>/ (docs/web.md): the
+  # live view and the settings, each user with what the group's permissions
+  # allow, and the zero channel, this screen with its mouse and keyboard in a
+  # browser (docs/api.md, Zero channel), for groups with the remote permission
   # (admin). Nobody gets in until an account has a password. Default true.
   enabled: true
   # Listen on: IPv4 address and port of its web server, or just the port.
@@ -1210,15 +1211,15 @@ zero_channel:
 # NETIP server: The cameras over Xiongmai's NETIP (DVRIP), for XM's clients
 # (docs/api.md, NETIP server).
 netip_server:
-  # On: Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder
-  # as an XM one: they find it by its search, play live and recorded video,
-  # talk, move PTZ cameras, take snapshots, get the alarms and read the log;
-  # and, as the logged-in vigil user's permissions allow, change the channels'
-  # cameras and titles and the cameras' own settings (cameras), set the clock
-  # and reboot (system), and change groups and users (users; passwords only
-  # here or on the web page), unless Changes is off. Its login is XM's
-  # 8-character hash over plain TCP: keep it to the LAN, or turn it off.
-  # Default true.
+  # Enabled: Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this
+  # recorder as an XM one: they find it by its search, play live and recorded
+  # video, talk, move PTZ cameras, take snapshots, get the alarms and read the
+  # log; and, as the logged-in vigil user's permissions allow, change the
+  # channels' cameras and titles and the cameras' own settings (cameras), set
+  # the clock and reboot (system), and change groups and users (users;
+  # passwords only here or on the web page), unless Changes is off. Its login
+  # is XM's 8-character hash over plain TCP: keep it to the LAN, or turn it
+  # off. Default true.
   enabled: true
   # TCP port: NETIP's port, 34567 on XM devices. 1..65535, default 34567.
   port: 34567
@@ -1254,10 +1255,11 @@ discovery:
 
 # ONVIF server
 onvif_server:
-  # On: Be an ONVIF device for video management software and other recorders:
-  # a profile for each camera's main and sub-stream with its RTSP address, and
-  # WS-Discovery so they find this recorder (docs/onvif.md). They log in as
-  # vigil's users; the video needs the live permission. Default true.
+  # Enabled: Be an ONVIF device for video management software and other
+  # recorders: a profile for each camera's main and sub-stream with its RTSP
+  # address, and WS-Discovery so they find this recorder (docs/onvif.md). They
+  # log in as vigil's users; the video needs the live permission. Default
+  # true.
   enabled: true
   # Port: TCP port of its web service, whose device service is
   # /onvif/device_service (port 80 is the zero channel's). Discovery tells
@@ -1327,10 +1329,10 @@ lldp:
 
 # RTSP server
 rtsp_server:
-  # On: The cameras' streams to other clients (a VMS, VLC, another recorder)
-  # at rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras send them,
-  # and their recordings at /ch1/main?start=<time> (docs/rtsp.md). Default
-  # true.
+  # Enabled: The cameras' streams to other clients (a VMS, VLC, another
+  # recorder) at rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras
+  # send them, and their recordings at /ch1/main?start=<time> (docs/rtsp.md).
+  # Default true.
   enabled: true
   # Port: Its TCP port; RTP over UDP goes from a pair of ports from 6970 up.
   # 1..65535, default 554.

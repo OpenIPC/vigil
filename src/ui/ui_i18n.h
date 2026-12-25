@@ -1,17 +1,26 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_i18n.h — the on-screen UI's words, by id, in the language chosen
+/* ui_i18n.h — the on-screen UI's words in the language chosen
  * (ui.language).
  *
- * Every string is a row of UI_STRINGS below: an id and its English text.
- * A translation is a file ui_i18n_<code>.c with a table of the same ids
- * (a missing one falls back to English) and a line in ui_i18n.c's list of
- * languages; the Language selector offers exactly the languages listed.
- * Code says TR(S_NETWORK), never the English text, for every string that
- * is in the table. The pages written before the table still have some
- * English in place; moving one is: add its row, use TR().
+ * The code says the English text, marked: _("Save"), and a format the
+ * same way, snprintf(t, sizeof t, _("%d of %d"), a, b). The translations
+ * are rows of i18n/strings.tsv, one table for the screen and the web
+ * interface, looked up by the English text; one that is not there stays
+ * English. After adding or changing a text: scripts/i18n.py update, then
+ * fill in its row (docs/i18n.md; the test `i18n` says what is missing).
+ *
+ *   _("text")            now, in the language in force
+ *   N_("text")           in a static table: marked only; its reader says
+ *                        _(table[i])
+ *   ui_tn(n, "%d event", "%d events")    by number: one, else many
+ *
+ * The strings many pages share are also rows of UI_STRINGS below, by id:
+ * TR(S_SAVE).
  */
 #ifndef UI_I18N_H
 #define UI_I18N_H
+
+#include <stddef.h>
 
 #define UI_STRINGS(X) \
     X(S_CAMERA, "Camera") \
@@ -166,12 +175,49 @@ typedef enum {
 const char *ui_tr(ui_str_t id);
 #define TR(id) ui_tr(id)
 
+/* English text `en` in the language in force: a string that stays (the
+ * built-in table's), or `en` itself where there is no translation. Any
+ * thread. The table's formats take the same arguments in the same order
+ * as the English ones (checked by scripts/i18n.py), hence format_arg. */
+const char *ui_t(const char *en) __attribute__((format_arg(1)));
+#define _(s)  ui_t(s)
+#define N_(s) s
+/* ... of two forms, by `n`: `one` for 1, `many` else. */
+const char *ui_tn(long n, const char *one, const char *many) __attribute__((format_arg(2), format_arg(3)));
+
+/* A message made elsewhere in the recorder (a camera's answer, a disk's
+ * state, an event), where it is shown: ui_t's, or, for one put together as
+ * "what: why" and not known whole, each half's. The main thread's only;
+ * good for the next few calls. */
+const char *ui_tm(const char *msg);
+/* A setting's stored choice ("overwrite") as shown: its name's translation
+ * ("Overwrite"), or the choice itself. */
+const char *ui_t_choice(const char *value);
+/* `s` in capitals, Latin accents and Cyrillic too, into `out`. */
+void ui_upper(char *out, size_t cap, const char *s);
+/* The words of that kind, compared as they are and translated where shown
+ * (not used: here for scripts/i18n.py, which reads the core's messages from
+ * its code). */
+#define UI_CODE_WORDS \
+    N_("recording") N_("ready") N_("read-only") N_("offline") N_("online") N_("error") N_("off") N_("on") \
+    N_("mounted") N_("not mounted") N_("waiting for disk") N_("system") N_("raid member") N_("scanning") N_("down") \
+    N_("no decoder") N_("bad address") N_("no video") N_("video loss") N_("connecting") N_("connected") \
+    N_("disabled") N_("REC on") N_("REC failed") N_("REC dropped") N_("REC disk full") N_("restarted") \
+    N_("removed") N_("no signal") N_("config applied") N_("clock set") N_("clean") N_("active") N_("degraded") \
+    N_("inactive") N_("missing") N_("not running") N_("half") N_("full") N_("changed") N_("start") N_("stop") \
+    N_("main") N_("sub") N_("Plate read") N_("sent") N_("updated")
+
 /* The languages there are: codes ("en") and names in their own language
  * ("English"); NULL past the last. */
 const char *ui_i18n_code(int i);
 const char *ui_i18n_name(int i);
 
-/* Use language `code` (an unknown one: English). */
-void ui_i18n_set(const char *code);
+/* Use language `code` (an unknown one: English). 1 when that changed it. */
+int ui_i18n_set(const char *code);
+/* 1 when `code` is another language than the one in force. */
+int ui_i18n_other(const char *code);
+
+/* For the tests: every marked text through `fn` instead (NULL: as usual). */
+void ui_i18n_hook(const char *(*fn)(const char *en));
 
 #endif /* UI_I18N_H */

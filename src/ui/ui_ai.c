@@ -73,10 +73,10 @@ static int rows_per_page(void)
 }
 
 /* The store's event types (1 motion .. 10 other). */
-static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        "Motion",       "Person",     "Face",
-                                                        "Vehicle", "Line crossed", "Intrusion",  "Video loss",
-                                                        "Tamper",  "Alarm input",  "Other",      "Disk",
-                                                        "Plate",   "Animal",       "Loitering" };
+static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        N_("Motion"),       N_("Person"),     N_("Face"),
+                                                        N_("Vehicle"), N_("Line crossed"), N_("Intrusion"),  N_("Video loss"),
+                                                        N_("Tamper"),  N_("Alarm input"),  N_("Other"),      N_("Disk"),
+                                                        N_("Plate"),   N_("Animal"),       N_("Loitering") };
 static const lv_image_dsc_t *type_icon(int t)
 {
     static const lv_image_dsc_t *const I[] = { NULL, &ui_icon_ev_motion, &ui_icon_ev_human, &ui_icon_ev_face,
@@ -209,8 +209,8 @@ static void wait_finish(wait_t *w, int rc)
 
 static void wait_text(wait_t *w, int pct)
 {
-    if (pct >= 0 && pct <= 100) lv_label_set_text_fmt(w->lbl, "Loading... %d %%", pct);
-    else lv_label_set_text(w->lbl, "Loading...");
+    if (pct >= 0 && pct <= 100) lv_label_set_text_fmt(w->lbl, _("Loading... %d %%"), pct);
+    else lv_label_set_text(w->lbl, _("Loading..."));
 }
 
 static void wait_poll_cb(lv_timer_t *t)
@@ -254,7 +254,7 @@ static void wait_init(wait_t *w, ui_set_t *s, lv_obj_t *parent)
     lv_obj_add_event_cb(w->mark, wait_mark_draw_cb, LV_EVENT_DRAW_POST, w);
     w->lbl = ui_label(w->row, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(w->lbl, UI_PX(220));
-    lv_obj_t *b = ui_set_button(s, w->row, LV_SYMBOL_CLOSE, "Cancel");
+    lv_obj_t *b = ui_set_button(s, w->row, LV_SYMBOL_CLOSE, _("Cancel"));
     lv_obj_add_event_cb(b, wait_cancel_cb, LV_EVENT_CLICKED, w);
     lv_obj_add_flag(w->row, LV_OBJ_FLAG_HIDDEN);
 }
@@ -348,7 +348,7 @@ static int post_s(void) { return setting_int("record", "post_s", 10); }
 /* ======================================================================================= */
 /* ---- Event search ---------------------------------------------------------------------- */
 
-static const char *const RANGES = "Last hour\nToday\nYesterday\nLast 24 hours\nLast 7 days\nLast 30 days\nChosen days";
+static const char *const RANGES = N_("Last hour\nToday\nYesterday\nLast 24 hours\nLast 7 days\nLast 30 days\nChosen days");
 #define RANGE_DAYS 6                    /* "Chosen days": g_q.from_day .. to_day (the Heatmap's) */
 
 
@@ -432,8 +432,8 @@ static const struct {
     const char *name;
     unsigned    types;
 } KIND_CHIPS[] = {
-    { "Motion", 1u << 1 }, { "People", 1u << 2 | 1u << 3 }, { "Vehicles", 1u << 4 | 1u << 12 }, { "Lines", 1u << 5 },
-    { "Intrusion", 1u << 6 }, { "Loitering", 1u << 14 }, { "Other", 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 13 },
+    { N_("Motion"), 1u << 1 }, { N_("People"), 1u << 2 | 1u << 3 }, { N_("Vehicles"), 1u << 4 | 1u << 12 }, { N_("Lines"), 1u << 5 },
+    { N_("Intrusion"), 1u << 6 }, { N_("Loitering"), 1u << 14 }, { N_("Other"), 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 13 },
 };
 #define N_KIND_CHIPS (int)(sizeof KIND_CHIPS / sizeof KIND_CHIPS[0])
 
@@ -654,7 +654,7 @@ static void view_poll(lv_timer_t *tm)
             lv_image_set_src(V.full, &V.fdsc);
             lv_obj_center(V.full);
         } else if (rc < 0) {
-            lv_obj_center(ui_label(V.fbox, "The frame cannot be shown", VG_FONT_SM_LV, UI_C(TEXT2)));
+            lv_obj_center(ui_label(V.fbox, _("The frame cannot be shown"), VG_FONT_SM_LV, UI_C(TEXT2)));
         }
     }
     if (!V.tdone && V.tkey[0]) {
@@ -710,11 +710,13 @@ static void view_play_cb(lv_event_t *e)
     long long t = V.t;
     ui_popup_close();
     if (!AI()->play) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     AI()->play(cam - 1, t - pre_s());
 }
+
+static const char *const k_view_names[] = { N_("Plate"), N_("Colour"), N_("Confidence"), N_("Time"), N_("Camera"), N_("Object"), N_("Detection"), N_("Frame") };
 
 static void view_line(lv_obj_t *col, const char *k, const char *v)
 {
@@ -722,7 +724,7 @@ static void view_line(lv_obj_t *col, const char *k, const char *v)
     lv_obj_t *r = hbox(col);
     lv_obj_set_width(r, LV_PCT(100));
     lv_obj_t *l = ui_label(r, k, VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(l, UI_PX(96));
+    lv_obj_set_width(l, ui_names_width(96, k_view_names, sizeof k_view_names / sizeof k_view_names[0]));
     l = ui_label(r, v, VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_flex_grow(l, 1);
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
@@ -734,7 +736,7 @@ static void view_open(unsigned long long id, int cam, long long t)
     if (!AI()->image || !AI()->picture) return;
     ui_ai_image_t im;
     if (AI()->image(id, &im) < 0) {
-        ui_toast(UI_TOAST_WARN, "The pictures of that detection are gone");
+        ui_toast(UI_TOAST_WARN, _("The pictures of that detection are gone"));
         return;
     }
     lv_obj_t *panel = ui_popup_open(NULL, VIEW_W100);
@@ -751,7 +753,7 @@ static void view_open(unsigned long long id, int cam, long long t)
     char when[48], cam_s[48], title[160];
     when_text(im.time_ms / 1000, when, sizeof when);
     ui_chan_ref(im.cam - 1, cam_s, sizeof cam_s);
-    const char *tn = im.type > 0 && im.type < UI_BAK_EV_TYPES ? TYPE_NAME[im.type] : "Detection";
+    const char *tn = im.type > 0 && im.type < UI_BAK_EV_TYPES ? _(TYPE_NAME[im.type]) : _("Detection");
     snprintf(title, sizeof title, "%s   %s   %s%s%s", cam_s, when, tn, im.plate[0] ? " " : "", im.plate);
     lv_obj_t *head = hbox(panel);
     lv_obj_set_width(head, LV_PCT(100));
@@ -770,7 +772,7 @@ static void view_open(unsigned long long id, int cam, long long t)
         ui_inert(V.full);
         lv_obj_add_event_cb(V.full, view_box_cb, LV_EVENT_DRAW_POST, NULL);
     } else {
-        lv_obj_center(ui_label(V.fbox, "The camera sent no frame", VG_FONT_SM_LV, UI_C(TEXT2)));
+        lv_obj_center(ui_label(V.fbox, _("The camera sent no frame"), VG_FONT_SM_LV, UI_C(TEXT2)));
     }
     lv_obj_t *col = vbox(body);
     lv_obj_set_flex_grow(col, 1);
@@ -784,26 +786,26 @@ static void view_open(unsigned long long id, int cam, long long t)
         V.target = lv_image_create(V.tbox);
         ui_inert(V.target);
     } else {
-        lv_obj_center(ui_label(V.tbox, "No target picture", VG_FONT_SM_LV, UI_C(TEXT2)));
+        lv_obj_center(ui_label(V.tbox, _("No target picture"), VG_FONT_SM_LV, UI_C(TEXT2)));
     }
     char conf[16] = "", size[48] = "";
     if (im.conf >= 0) snprintf(conf, sizeof conf, "%d %%", im.conf);
-    view_line(col, "Plate", im.plate);
-    view_line(col, "Colour", im.color);
-    view_line(col, "Confidence", conf);
-    view_line(col, "Time", when);
-    view_line(col, "Camera", cam_s);
-    view_line(col, "Object", im.object);
-    view_line(col, "Detection", im.detect);
+    view_line(col, _("Plate"), im.plate);
+    view_line(col, _("Colour"), im.color);
+    view_line(col, _("Confidence"), conf);
+    view_line(col, _("Time"), when);
+    view_line(col, _("Camera"), cam_s);
+    view_line(col, _("Object"), im.object);
+    view_line(col, _("Detection"), im.detect);
     if (im.full_w) snprintf(size, sizeof size, "%d x %d", im.full_w, im.full_h);
-    view_line(col, "Frame", size);
+    view_line(col, _("Frame"), size);
     lv_obj_t *btns = hbox(panel);
     lv_obj_set_width(btns, LV_PCT(100));
     lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *pb = ui_btn(btns, LV_SYMBOL_PLAY, "Play");
+    lv_obj_t *pb = ui_btn(btns, LV_SYMBOL_PLAY, _("Play"));
     lv_obj_add_event_cb(pb, view_play_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus_add(pb);
-    lv_obj_t *cb = ui_btn(btns, LV_SYMBOL_CLOSE, "Close");
+    lv_obj_t *cb = ui_btn(btns, LV_SYMBOL_CLOSE, _("Close"));
     lv_obj_add_event_cb(cb, view_close_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus_add(cb);
     ui_popup_focus_obj(cb);
@@ -847,7 +849,7 @@ static void area_sync(srch_t *k)
     if (g_q.has_area && ch != g_q.area_ch) g_q.has_area = 0;    /* drawn on another camera's picture */
     if (ch < 0) lv_obj_add_state(k->area_btn, LV_STATE_DISABLED);
     else lv_obj_remove_state(k->area_btn, LV_STATE_DISABLED);
-    lv_label_set_text(k->area_lbl, g_q.has_area ? "Area set" : ch < 0 ? "Anywhere (one camera to draw)" : "Anywhere");
+    lv_label_set_text(k->area_lbl, g_q.has_area ? _("Area set") : ch < 0 ? _("Anywhere (one camera to draw)") : _("Anywhere"));
     if (g_q.has_area) lv_obj_remove_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(k->area_clr, LV_OBJ_FLAG_HIDDEN);
 }
@@ -890,7 +892,7 @@ static void area_poll(lv_timer_t *t)
     if (rc == 0) return;
     AR.have_pic = 1;
     if (rc < 0) {
-        lv_label_set_text(AR.nopic, "No picture from this camera: draw on the whole frame.");
+        lv_label_set_text(AR.nopic, _("No picture from this camera: draw on the whole frame."));
         return;
     }
     lv_obj_add_flag(AR.nopic, LV_OBJ_FLAG_HIDDEN);
@@ -961,7 +963,7 @@ static void area_ok_cb(lv_event_t *e)
 {
     (void)e;
     if (!AR.set) {
-        ui_toast(UI_TOAST_WARN, "Drag across the picture to draw the area");
+        ui_toast(UI_TOAST_WARN, _("Drag across the picture to draw the area"));
         return;
     }
     ui_ai_area_t a = { AR.x0 < AR.x1 ? AR.x0 : AR.x1, AR.y0 < AR.y1 ? AR.y0 : AR.y1,
@@ -1028,7 +1030,7 @@ static void area_window(int ch, const ui_ai_area_t *init, const char *title, con
     AR.img = lv_image_create(AR.pic);
     ui_inert(AR.img);
     lv_obj_add_flag(AR.img, LV_OBJ_FLAG_HIDDEN);
-    AR.nopic = ui_label(AR.pic, "Getting the camera's picture...", VG_FONT_SM_LV, UI_C(TEXT2));
+    AR.nopic = ui_label(AR.pic, _("Getting the camera's picture..."), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_center(AR.nopic);
     AR.prect = (lv_area_t){ 0, 0, AREA_PW - 1, AREA_PH - 1 };
     ui_label(panel, hint, VG_FONT_SM_LV, UI_C(TEXT2));
@@ -1038,7 +1040,7 @@ static void area_window(int ch, const ui_ai_area_t *init, const char *title, con
     lv_obj_t *cb = ui_btn(btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(cb, area_cancel_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus_add(cb);
-    lv_obj_t *ok = ui_btn(btns, LV_SYMBOL_OK, "OK");
+    lv_obj_t *ok = ui_btn(btns, LV_SYMBOL_OK, _("OK"));
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, area_ok_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus_add(ok);
@@ -1055,9 +1057,9 @@ static void area_open_cb(lv_event_t *e)
     int ch = one_cam();
     char cam[48], title[96];
     ui_chan_ref(ch, cam, sizeof cam);
-    snprintf(title, sizeof title, "The area to search on %s", cam);
+    snprintf(title, sizeof title, _("The area to search on %s"), cam);
     area_window(ch, g_q.has_area && g_q.area_ch == ch ? &g_q.area : NULL, title,
-                "Drag across the picture: only the events whose detections were in the box are listed.", k, NULL, NULL);
+                _("Drag across the picture: only the events whose detections were in the box are listed."), k, NULL, NULL);
 }
 
 void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const char *hint,
@@ -1077,7 +1079,7 @@ int ui_ai_area_open(void) { return AR.panel != NULL; }
 static void play_ev(const ui_ai_event_t *ev)
 {
     if (!AI()->play) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     AI()->play(ev->cam - 1, ev->time - pre_s());
@@ -1099,7 +1101,7 @@ static void backup_cb(lv_event_t *e)
     long long dur = ev->dur_ms ? (ev->dur_ms + 999) / 1000 : 1;
     unsigned long long from = (unsigned long long)(ev->time - pre_s()) * 1000000ull;
     unsigned long long to = (unsigned long long)(ev->time + dur + post_s()) * 1000000ull;
-    ui_vbackup_range(ev->cam - 1, 0, from, to, "around the event");
+    ui_vbackup_range(ev->cam - 1, 0, from, to, _("around the event"));
 }
 
 static void page_cb(lv_event_t *e)
@@ -1138,7 +1140,7 @@ static void srch_done(void *page, void *arg, int n)
     if (!j) {
         g_q.searched = 0;
         results_build(k);
-        if (n == -2) lv_label_set_text(k->count, "Stopped. Search to look again.");
+        if (n == -2) lv_label_set_text(k->count, _("Stopped. Search to look again."));
         return;
     }
     g_q.searched = 1;
@@ -1184,17 +1186,17 @@ static void results_build(srch_t *k)
     lv_obj_clean(k->list);
     memset(g_ev_thumb, 0, sizeof g_ev_thumb);
     if (!g_q.searched) {
-        lv_label_set_text(k->count, "Choose cameras, kinds and a time, then Search.");
+        lv_label_set_text(k->count, _("Choose cameras, kinds and a time, then Search."));
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     if (g_q.total < 0) {
-        lv_label_set_text(k->count, "The events cannot be read here.");
+        lv_label_set_text(k->count, _("The events cannot be read here."));
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         return;
     }
-    if (g_q.total > g_q.n) lv_label_set_text_fmt(k->count, "%d events, the newest %d shown", g_q.total, g_q.n);
-    else lv_label_set_text_fmt(k->count, "%d event%s", g_q.total, g_q.total == 1 ? "" : "s");
+    if (g_q.total > g_q.n) lv_label_set_text_fmt(k->count, _("%d events, the newest %d shown"), g_q.total, g_q.n);
+    else lv_label_set_text_fmt(k->count, ui_tn(g_q.total, "%d event", "%d events"), g_q.total);
     int pages = (g_q.n + ROWS - 1) / ROWS;
     if (g_q.page >= pages) g_q.page = pages ? pages - 1 : 0;      /* a page at another UI size */
     if (pages > 1) {
@@ -1205,7 +1207,7 @@ static void results_build(srch_t *k)
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
     }
     if (!g_q.n) {
-        ui_label(k->list, "Nothing in that time.", VG_FONT_MD_LV, UI_C(TEXT2));
+        ui_label(k->list, _("Nothing in that time."), VG_FONT_MD_LV, UI_C(TEXT2));
         return;
     }
     for (int r = 0; r < ROWS; ++r) {
@@ -1249,18 +1251,18 @@ static void results_build(srch_t *k)
         lv_obj_t *l2 = hbox(col);
         ui_inert(l2);
         ui_icon(l2, type_icon(ev->type), type_color(ev->type));
-        const char *tn = ev->type > 0 && ev->type < UI_BAK_EV_TYPES ? TYPE_NAME[ev->type] : "Event";
+        const char *tn = ev->type > 0 && ev->type < UI_BAK_EV_TYPES ? _(TYPE_NAME[ev->type]) : _("Event");
         char dur[24] = "";
-        if (ev->dur_ms) snprintf(dur, sizeof dur, "   %u s", (ev->dur_ms + 999) / 1000);
+        if (ev->dur_ms) snprintf(dur, sizeof dur, _("   %u s"), (ev->dur_ms + 999) / 1000);
         if (ev->plate[0]) snprintf(dur, sizeof dur, " %.20s", ev->plate);
         snprintf(line, sizeof line, "%s%s   %s", tn, dur,
-                 ev->from_log ? "alarm log only" : ev->recorded ? "recorded" : "not recorded");
+                 ev->from_log ? _("alarm log only") : ev->recorded ? _("recorded") : _("not recorded"));
         ui_label(l2, line, VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_t *pb = ui_btn(row, LV_SYMBOL_PLAY, "Play");
+        lv_obj_t *pb = ui_btn(row, LV_SYMBOL_PLAY, _("Play"));
         lv_obj_set_user_data(pb, (void *)(intptr_t)i);
         lv_obj_add_event_cb(pb, row_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), pb);
-        lv_obj_t *bb = ui_btn(row, LV_SYMBOL_DOWNLOAD, "Back up");
+        lv_obj_t *bb = ui_btn(row, LV_SYMBOL_DOWNLOAD, _("Back up"));
         lv_obj_set_user_data(bb, (void *)(intptr_t)i);
         lv_obj_add_event_cb(bb, backup_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), bb);
@@ -1286,7 +1288,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->search) {
-        ui_set_note(pane, "This vigild cannot search events.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild cannot search events."), UI_C(TEXT2));
         return NULL;
     }
     srch_t *k = calloc(1, sizeof *k);
@@ -1300,31 +1302,31 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     k->n_chans = cameras(k->chans, UI_REC_CAMS);
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = wrap_row(f);
-    lv_obj_t *l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(r1, _("Cameras"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
-    k->cam_chip[0] = chip(k, r1, "All", cam_chip_cb);
+    k->cam_chip[0] = chip(k, r1, _("All"), cam_chip_cb);
     for (int i = 0; i < k->n_chans; ++i) k->cam_chip[i + 1] = cam_chip(s, r1, k->chans[i], cam_chip_cb, k);
     lv_obj_t *r2 = wrap_row(f);
-    l = ui_label(r2, "Kinds", VG_FONT_MD_LV, UI_C(TEXT));
+    l = ui_label(r2, _("Kinds"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
-    k->kind_chip[0] = chip(k, r2, "All", kind_chip_cb);
-    for (int i = 0; i < N_KIND_CHIPS; ++i) k->kind_chip[i + 1] = chip(k, r2, KIND_CHIPS[i].name, kind_chip_cb);
+    k->kind_chip[0] = chip(k, r2, _("All"), kind_chip_cb);
+    for (int i = 0; i < N_KIND_CHIPS; ++i) k->kind_chip[i + 1] = chip(k, r2, _(KIND_CHIPS[i].name), kind_chip_cb);
     lv_obj_t *r3 = hbox(f);
-    l = ui_label(r3, "When", VG_FONT_MD_LV, UI_C(TEXT));
+    l = ui_label(r3, _("When"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
-    k->range_dd = ui_set_dropdown(s, r3, RANGES, g_q.range, 200);
+    k->range_dd = ui_set_dropdown(s, r3, _(RANGES), g_q.range, 200);
     if (g_q.range == RANGE_DAYS) {
         char d[32];
         days_text(&g_q.days, d, sizeof d);
         ui_label(r3, d, VG_FONT_SM_LV, UI_C(TEXT2));
     }
-    l = ui_label(r3, "  Area", VG_FONT_MD_LV, UI_C(TEXT));
-    k->area_btn = ui_set_button(s, r3, LV_SYMBOL_EDIT, "Draw on the picture");
+    l = ui_label(r3, _("  Area"), VG_FONT_MD_LV, UI_C(TEXT));
+    k->area_btn = ui_set_button(s, r3, LV_SYMBOL_EDIT, _("Draw on the picture"));
     lv_obj_add_event_cb(k->area_btn, area_open_cb, LV_EVENT_CLICKED, k);
     k->area_lbl = ui_label(r3, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    k->area_clr = ui_set_button(s, r3, LV_SYMBOL_CLOSE, "Clear");
+    k->area_clr = ui_set_button(s, r3, LV_SYMBOL_CLOSE, _("Clear"));
     lv_obj_add_event_cb(k->area_clr, area_clear_cb, LV_EVENT_CLICKED, k);
-    lv_obj_t *go = ui_set_button(s, r3, LV_SYMBOL_EYE_OPEN, "Search");
+    lv_obj_t *go = ui_set_button(s, r3, LV_SYMBOL_EYE_OPEN, _("Search"));
     ui_btn_accent(go);
     lv_obj_add_event_cb(go, search_cb, LV_EVENT_CLICKED, k);
     chips_sync(k);
@@ -1443,7 +1445,7 @@ static void pl_done(void *page, void *arg, int n)
     if (!j) {
         g_p.searched = 0;
         pl_build(k);
-        if (n == -2) lv_label_set_text(k->count, "Stopped. Search to look again.");
+        if (n == -2) lv_label_set_text(k->count, _("Stopped. Search to look again."));
         return;
     }
     g_p.searched = 1;
@@ -1478,7 +1480,7 @@ static void pl_play_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     if (i < 0 || i >= g_p.n) return;
     if (!AI()->play) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     AI()->play(g_p.pl[i].cam - 1, g_p.pl[i].time - pre_s());
@@ -1491,7 +1493,7 @@ static void pl_backup_cb(lv_event_t *e)
     const ui_ai_plate_t *p = &g_p.pl[i];
     unsigned long long from = (unsigned long long)(p->time - pre_s()) * 1000000ull;
     unsigned long long to = (unsigned long long)(p->time + 1 + post_s()) * 1000000ull;
-    ui_vbackup_range(p->cam - 1, 0, from, to, "around the plate");
+    ui_vbackup_range(p->cam - 1, 0, from, to, _("around the plate"));
 }
 
 static void pl_page_cb(lv_event_t *e)
@@ -1520,15 +1522,15 @@ static void pl_build(plates_t *k)
     for (int r = 0; r < ROWS_MAX; ++r) k->row_pl[r] = -1;
     lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
     if (!g_p.searched) {
-        lv_label_set_text(k->count, "Type a plate or part of it (or nothing for all), then Search.");
+        lv_label_set_text(k->count, _("Type a plate or part of it (or nothing for all), then Search."));
         return;
     }
     if (g_p.total < 0) {
-        lv_label_set_text(k->count, "The plates cannot be read here.");
+        lv_label_set_text(k->count, _("The plates cannot be read here."));
         return;
     }
-    if (g_p.total > g_p.n) lv_label_set_text_fmt(k->count, "%d plates, the newest %d shown", g_p.total, g_p.n);
-    else lv_label_set_text_fmt(k->count, "%d plate%s", g_p.total, g_p.total == 1 ? "" : "s");
+    if (g_p.total > g_p.n) lv_label_set_text_fmt(k->count, _("%d plates, the newest %d shown"), g_p.total, g_p.n);
+    else lv_label_set_text_fmt(k->count, ui_tn(g_p.total, "%d plate", "%d plates"), g_p.total);
     int pages = (g_p.n + ROWS - 1) / ROWS;
     if (g_p.page >= pages) g_p.page = pages ? pages - 1 : 0;
     if (pages > 1) {
@@ -1536,7 +1538,7 @@ static void pl_build(plates_t *k)
         lv_label_set_text_fmt(lv_obj_get_child(k->pager, 1), "%d / %d", g_p.page + 1, pages);
     }
     if (!g_p.n) {
-        ui_label(k->list, g_p.text[0] ? "No such plate in that time." : "No plates in that time.", VG_FONT_MD_LV,
+        ui_label(k->list, g_p.text[0] ? _("No such plate in that time.") : _("No plates in that time."), VG_FONT_MD_LV,
                  UI_C(TEXT2));
         return;
     }
@@ -1586,13 +1588,13 @@ static void pl_build(plates_t *k)
         if (p->country[0]) snprintf(extra, sizeof extra, "   %s", p->country);
         if (p->conf >= 0)
             snprintf(extra + strlen(extra), sizeof extra - strlen(extra), "   %d %%", p->conf);
-        snprintf(line, sizeof line, "%s   %s%s   %s", when, cam, extra, p->recorded ? "recorded" : "not recorded");
+        snprintf(line, sizeof line, "%s   %s%s   %s", when, cam, extra, p->recorded ? _("recorded") : _("not recorded"));
         ui_label(col, line, VG_FONT_SM_LV, UI_C(TEXT2));
-        lv_obj_t *pb = ui_btn(row, LV_SYMBOL_PLAY, "Play");
+        lv_obj_t *pb = ui_btn(row, LV_SYMBOL_PLAY, _("Play"));
         lv_obj_set_user_data(pb, (void *)(intptr_t)i);
         lv_obj_add_event_cb(pb, pl_play_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), pb);
-        lv_obj_t *bb = ui_btn(row, LV_SYMBOL_DOWNLOAD, "Back up");
+        lv_obj_t *bb = ui_btn(row, LV_SYMBOL_DOWNLOAD, _("Back up"));
         lv_obj_set_user_data(bb, (void *)(intptr_t)i);
         lv_obj_add_event_cb(bb, pl_backup_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), bb);
@@ -1611,7 +1613,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->plates) {
-        ui_set_note(pane, "This vigild cannot search licence plates.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild cannot search licence plates."), UI_C(TEXT2));
         return NULL;
     }
     plates_t *k = calloc(1, sizeof *k);
@@ -1625,24 +1627,24 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *f = filters(pane);
     lv_obj_t *r0 = hbox(f);
     lv_obj_set_width(r0, LV_PCT(100));
-    lv_obj_t *l = ui_label(r0, "Plate", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(r0, _("Plate"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->ta = ui_set_text(s, r0, g_p.text, 20, 220);
-    lv_textarea_set_placeholder_text(k->ta, "A123BC");
+    lv_textarea_set_placeholder_text(k->ta, _("A123BC"));
     lv_obj_add_event_cb(k->ta, pl_search_cb, LV_EVENT_READY, k);
-    ui_label(r0, "any part; Latin or Cyrillic letters; ? any one character", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(r0, _("any part; Latin or Cyrillic letters; ? any one character"), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *r1 = wrap_row(f);
-    l = ui_label(r1, "Cameras", VG_FONT_MD_LV, UI_C(TEXT));
+    l = ui_label(r1, _("Cameras"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
-    k->cam_chip[0] = ui_set_button(s, r1, NULL, "All");
+    k->cam_chip[0] = ui_set_button(s, r1, NULL, _("All"));
     chip_style(k->cam_chip[0]);
     lv_obj_add_event_cb(k->cam_chip[0], pl_cam_cb, LV_EVENT_CLICKED, k);
     for (int i = 0; i < k->n_chans; ++i) k->cam_chip[i + 1] = cam_chip(s, r1, k->chans[i], pl_cam_cb, k);
     lv_obj_t *r2 = hbox(f);
-    l = ui_label(r2, "When", VG_FONT_MD_LV, UI_C(TEXT));
+    l = ui_label(r2, _("When"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
-    k->range_dd = ui_set_dropdown(s, r2, RANGES, g_p.range, 200);
-    lv_obj_t *go = ui_set_button(s, r2, LV_SYMBOL_EYE_OPEN, "Search");
+    k->range_dd = ui_set_dropdown(s, r2, _(RANGES), g_p.range, 200);
+    lv_obj_t *go = ui_set_button(s, r2, LV_SYMBOL_EYE_OPEN, _("Search"));
     ui_btn_accent(go);
     lv_obj_add_event_cb(go, pl_search_cb, LV_EVENT_CLICKED, k);
     pl_chips_sync(k);
@@ -1701,8 +1703,8 @@ static void plates_close(void *st)
 #define SUM_TOP     UI_PX(250)          /* what the page takes above the tiles */
 #define SUM_PAGE_MAX 32                 /* the pictures a page keeps (the bridge's 32) */
 
-static const char *const SUM_DAYS = "Today\nYesterday\nChosen day";
-static const char *const SUM_GAPS = "1 minute\n5 minutes\n15 minutes\nEvery event";
+static const char *const SUM_DAYS = N_("Today\nYesterday\nChosen day");
+static const char *const SUM_GAPS = N_("1 minute\n5 minutes\n15 minutes\nEvery event");
 static const int SUM_GAP_S[] = { 60, 300, 900, 0 };
 
 static struct {
@@ -1764,7 +1766,7 @@ static void sum_tile_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e));
     if (i < 0 || i >= g_s.n) return;
     if (!AI()->play) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     AI()->play(g_s.t[i].cam - 1, g_s.t[i].time - pre_s());
@@ -1779,18 +1781,18 @@ static void sum_build(sum_t *k)
     if (g_s.day == 2 && g_s.ymd) snprintf(d, sizeof d, "%ld.%02ld.%ld", g_s.ymd % 100, g_s.ymd / 100 % 100, g_s.ymd / 10000);
     lv_label_set_text(k->day_lbl, d);
     if (!g_s.made) {
-        lv_label_set_text(k->count, "Choose a camera and a day.");
+        lv_label_set_text(k->count, _("Choose a camera and a day."));
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     if (g_s.n < 0) {
-        lv_label_set_text(k->count, "The events cannot be read here.");
+        lv_label_set_text(k->count, _("The events cannot be read here."));
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     int per = sum_per_page(k), pages = (g_s.n + per - 1) / per;
     if (g_s.page >= pages) g_s.page = pages ? pages - 1 : 0;
-    lv_label_set_text_fmt(k->count, "%d seen, from %d event%s", g_s.n, g_s.events, g_s.events == 1 ? "" : "s");
+    lv_label_set_text_fmt(k->count, ui_tn(g_s.events, "%d seen, from %d event", "%d seen, from %d events"), g_s.n, g_s.events);
     if (pages > 1) {
         lv_obj_remove_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_fmt(lv_obj_get_child(k->pager, 1), "%d / %d", g_s.page + 1, pages);
@@ -1798,7 +1800,7 @@ static void sum_build(sum_t *k)
         lv_obj_add_flag(k->pager, LV_OBJ_FLAG_HIDDEN);
     }
     if (!g_s.n) {
-        ui_label(k->grid, "Nobody and nothing seen that day.", VG_FONT_MD_LV, UI_C(TEXT2));
+        ui_label(k->grid, _("Nobody and nothing seen that day."), VG_FONT_MD_LV, UI_C(TEXT2));
         return;
     }
     for (int r = 0; r < per; ++r) {
@@ -1863,7 +1865,7 @@ static void sum_done(void *page, void *arg, int n)
     if (!j) {
         g_s.made = 0;
         sum_build(k);
-        if (n == -2) lv_label_set_text(k->count, "Stopped.");
+        if (n == -2) lv_label_set_text(k->count, _("Stopped."));
         return;
     }
     g_s.n = n;
@@ -1931,7 +1933,7 @@ static void sum_day_cb(lv_event_t *e)
     if (!panel) return;
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
-    ui_label(panel, "The day", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(panel, _("The day"), VG_FONT_MD_LV, UI_C(TEXT));
     ui_cal_cb_t cb = { .on_day = sum_cal_day, .user = k };
     k->cal = ui_cal_create(panel, ui_popup_group(), 52, 40, &cb);
     long today = ymd_of(now_s()), a = g_s.ymd ? g_s.ymd : today;
@@ -1963,7 +1965,7 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->summary) {
-        ui_set_note(pane, "This vigild makes no day summaries.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild makes no day summaries."), UI_C(TEXT2));
         return NULL;
     }
     sum_t *k = calloc(1, sizeof *k);
@@ -1972,7 +1974,7 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
     g_sum = k;
     k->n_chans = cameras(k->chans, UI_REC_CAMS);
     if (!k->n_chans) {
-        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
+        ui_set_note(pane, _("No camera yet: add one under Camera."), UI_C(TEXT2));
         return k;
     }
     if (!g_s.init) {
@@ -1992,26 +1994,26 @@ static void *sum_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = hbox(f);
-    ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(r1, _("Camera"), VG_FONT_MD_LV, UI_C(TEXT));
     k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, sum_cam_cb, LV_EVENT_VALUE_CHANGED, k);
     k->rows = (sh - SUM_TOP - ui_chan_pick_fit(k->cam_dd)) / tht;
     if (k->rows < 1) k->rows = 1;
     while (k->cols * k->rows > SUM_PAGE_MAX) --k->rows;
     lv_obj_t *r2 = hbox(f);
-    ui_label(r2, "Day", VG_FONT_MD_LV, UI_C(TEXT));
-    k->day_dd = ui_set_dropdown(s, r2, SUM_DAYS, g_s.day, 180);
+    ui_label(r2, _("Day"), VG_FONT_MD_LV, UI_C(TEXT));
+    k->day_dd = ui_set_dropdown(s, r2, _(SUM_DAYS), g_s.day, 180);
     lv_obj_add_event_cb(k->day_dd, sum_day_cb, LV_EVENT_VALUE_CHANGED, k);
     k->day_lbl = ui_label(r2, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    ui_label(r2, "  Repeats within", VG_FONT_MD_LV, UI_C(TEXT));
-    k->gap_dd = ui_set_dropdown(s, r2, SUM_GAPS, g_s.gap, 180);
+    ui_label(r2, _("  Repeats within"), VG_FONT_MD_LV, UI_C(TEXT));
+    k->gap_dd = ui_set_dropdown(s, r2, _(SUM_GAPS), g_s.gap, 180);
     lv_obj_add_event_cb(k->gap_dd, sum_gap_cb, LV_EVENT_VALUE_CHANGED, k);
 
     lv_obj_t *head = hbox(pane);
     lv_obj_set_width(head, LV_PCT(100));
     k->head = head;
     k->count = ui_label(head, "", VG_FONT_MD_LV, UI_C(TEXT));
-    ui_label(head, "   A tile plays from a few seconds before it.", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(head, _("   A tile plays from a few seconds before it."), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *fill = lv_obj_create(head);
     ui_plain(fill);
     lv_obj_set_size(fill, 1, 1);
@@ -2134,7 +2136,7 @@ static void face_done(void *page, void *arg, int n)
     face_t *k = page;
     face_job_t *j = arg;
     if (!j) {
-        if (n == -2) lv_label_set_text(k->head, "Stopped.");
+        if (n == -2) lv_label_set_text(k->head, _("Stopped."));
         return;
     }
     if (j->like) {
@@ -2158,7 +2160,7 @@ static void face_pick_cb(lv_event_t *e)
     ui_ai_image_t im;
     /* the likeness is kept by camera and the picture's time */
     if (!AI()->image || AI()->image(g_f.ev[i].img, &im) < 0) {
-        ui_toast(UI_TOAST_WARN, "This face's picture is gone");
+        ui_toast(UI_TOAST_WARN, _("This face's picture is gone"));
         return;
     }
     g_f.pick_img = g_f.ev[i].img;
@@ -2188,8 +2190,8 @@ static void face_build(face_t *k)
     char key[96], line[64];
     if (!g_f.picked) {
         lv_obj_add_flag(k->back, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text_fmt(k->head, "Pick a face (the last %d days' faces):", FACE_DAYS);
-        if (!g_f.n) ui_label(k->grid, "No face kept in that time.", VG_FONT_MD_LV, UI_C(TEXT2));
+        lv_label_set_text_fmt(k->head, _("Pick a face (the last %d days' faces):"), FACE_DAYS);
+        if (!g_f.n) ui_label(k->grid, _("No face kept in that time."), VG_FONT_MD_LV, UI_C(TEXT2));
         for (int i = 0; i < g_f.n; ++i) {
             const ui_ai_event_t *ev = &g_f.ev[i];
             img_key(ev->img, ev->img_pics, UI_AI_PIC_TARGET, key, sizeof key);
@@ -2201,10 +2203,9 @@ static void face_build(face_t *k)
         return;
     }
     lv_obj_remove_flag(k->back, LV_OBJ_FLAG_HIDDEN);
-    if (g_f.total == -2) lv_label_set_text(k->head, "No likeness kept of that face: it was found before the model was here.");
-    else if (g_f.total < 0) lv_label_set_text(k->head, "No recording disk: no faces kept.");
-    else lv_label_set_text_fmt(k->head, "%d face%s like it in the last 30 days, newest first%s:", g_f.total,
-                               g_f.total == 1 ? "" : "s", g_f.total > g_f.found ? " (the newest shown)" : "");
+    if (g_f.total == -2) lv_label_set_text(k->head, _("No likeness kept of that face: it was found before the model was here."));
+    else if (g_f.total < 0) lv_label_set_text(k->head, _("No recording disk: no faces kept."));
+    else lv_label_set_text_fmt(k->head, ui_tn(g_f.total, "%d face like it in the last 30 days, newest first%s:", "%d faces like it in the last 30 days, newest first%s:"), g_f.total, g_f.total > g_f.found ? _(" (the newest shown)") : "");
     for (int i = 0; i < g_f.found; ++i) {
         const ui_ai_face_t *h = &g_f.hit[i];
         img_key(h->img, h->img_pics, UI_AI_PIC_TARGET, key, sizeof key);
@@ -2229,10 +2230,10 @@ static void *face_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_hide_actions(s);
     char why[128] = "";
     if (!AI() || !AI()->face_search || !AI()->face_ready || !AI()->face_ready(why, sizeof why)) {
-        ui_set_note(pane, why[0] ? why : "This vigild finds no faces by likeness.", UI_C(TEXT));
-        ui_set_note(pane, "Face search finds a person again by their face: where the recorder has a face-recognition "
+        ui_set_note(pane, why[0] ? ui_tm(why) : _("This vigild finds no faces by likeness."), UI_C(TEXT));
+        ui_set_note(pane, _("Face search finds a person again by their face: where the recorder has a face-recognition "
                           "model, each face its own detection keeps (Events > Recorder events, Face) is kept with its "
-                          "likeness, and a face picked here lists the faces like it, newest first.",
+                          "likeness, and a face picked here lists the faces like it, newest first."),
                     UI_C(TEXT2));
         return NULL;
     }
@@ -2245,7 +2246,7 @@ static void *face_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *top = hbox(pane);
     lv_obj_set_width(top, LV_PCT(100));
     k->top = top;
-    k->back = ui_set_button(s, top, LV_SYMBOL_LEFT, "Another face");
+    k->back = ui_set_button(s, top, LV_SYMBOL_LEFT, _("Another face"));
     lv_obj_add_event_cb(k->back, face_back_cb, LV_EVENT_CLICKED, k);
     k->head = ui_label(top, "", VG_FONT_MD_LV, UI_C(TEXT));
     wait_init(&k->wait, s, pane);
@@ -2295,8 +2296,8 @@ static void face_close(void *st)
 #define HEAT_LEG_W UI_PX(240)           /* the legend's column */
 #define HEAT_REST  UI_PX(720 - 360)     /* what the page takes of the height beside the picture */
 
-static const char *const HEAT_PERIODS = "Today\nYesterday\nLast 7 days\nCustom";
-static const char *const HEAT_KINDS = "Motion\nPeople\nVehicles\nAll";
+static const char *const HEAT_PERIODS = N_("Today\nYesterday\nLast 7 days\nCustom");
+static const char *const HEAT_KINDS = N_("Motion\nPeople\nVehicles\nAll");
 
 static struct {
     int    init, ch, period, kind;      /* ch: the channel (0-based); kind: UI_AI_HEAT_* */
@@ -2514,7 +2515,7 @@ static void heat_done(void *page, void *arg, int rc)
     heat_t *k = page;
     heat_job_t *j = arg;
     if (!j) {
-        lv_label_set_text(k->note, rc == -2 ? "Stopped." : "The activity cannot be read here.");
+        lv_label_set_text(k->note, rc == -2 ? _("Stopped.") : _("The activity cannot be read here."));
         return;
     }
     memcpy(k->cells, j->cells, sizeof k->cells);
@@ -2549,14 +2550,14 @@ static void heat_show(heat_t *k, int rc)
     } else {
         lv_label_set_text(k->days_lbl, "");
     }
-    if (k->kept) lv_label_set_text_fmt(k->max_lbl, "Most: %u s", k->max);
+    if (k->kept) lv_label_set_text_fmt(k->max_lbl, _("Most: %u s"), k->max);
     else lv_label_set_text(k->max_lbl, "");
-    if (!k->ok) lv_label_set_text(k->note, "The activity cannot be read here.");
+    if (!k->ok) lv_label_set_text(k->note, _("The activity cannot be read here."));
     else if (!k->kept)
-        lv_label_set_text(k->note, "The heatmap is kept with the recordings: it needs a recording disk, and there is "
-                                   "none now.");
-    else if (!k->max) lv_label_set_text(k->note, "Nothing seen in that time.");
-    else lv_label_set_text(k->note, "Click a hot spot to search its events.");
+        lv_label_set_text(k->note, _("The heatmap is kept with the recordings: it needs a recording disk, and there is "
+                                   "none now."));
+    else if (!k->max) lv_label_set_text(k->note, _("Nothing seen in that time."));
+    else lv_label_set_text(k->note, _("Click a hot spot to search its events."));
     if (k->have_pic) heat_render(k);
 }
 
@@ -2566,7 +2567,7 @@ static void heat_switch(heat_t *k)
     k->src = NULL;
     lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(k->nopic, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(k->nopic, "Getting the camera's picture...");
+    lv_label_set_text(k->nopic, _("Getting the camera's picture..."));
     k->prect = (lv_area_t){ 0, 0, k->box_w - 1, k->box_h - 1 };
     if (AI()->pictures_drop) AI()->pictures_drop();
     heat_build(k);
@@ -2618,7 +2619,7 @@ static void heat_days_open(heat_t *k)
     if (!panel) return;
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
-    ui_label(panel, "The first day, then the last", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(panel, _("The first day, then the last"), VG_FONT_MD_LV, UI_C(TEXT));
     ui_cal_cb_t cb = { .on_day = heat_cal_day, .user = k };
     k->cal = ui_cal_create(panel, ui_popup_group(), 52, 40, &cb);
     k->pick_from = 0;
@@ -2654,7 +2655,7 @@ static void heat_click_cb(lv_event_t *e)
     int y = (p.y - a.y1 - k->prect.y1) * UI_AI_HEAT_H / (h > 0 ? h : 1);
     if (x < 0 || y < 0 || x >= UI_AI_HEAT_W || y >= UI_AI_HEAT_H) return;
     if (!k->cells[y * UI_AI_HEAT_W + x]) {
-        ui_toast(UI_TOAST_WARN, "Nothing was seen there in that time");
+        ui_toast(UI_TOAST_WARN, _("Nothing was seen there in that time"));
         return;
     }
     int x0 = x > 0 ? x - 1 : 0, x1 = x < UI_AI_HEAT_W - 1 ? x + 1 : x;
@@ -2684,7 +2685,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->heatmap) {
-        ui_set_note(pane, "This vigild keeps no activity grids.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild keeps no activity grids."), UI_C(TEXT2));
         return NULL;
     }
     heat_t *k = calloc(1, sizeof *k);
@@ -2693,7 +2694,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     g_heat = k;
     k->n_chans = cameras(k->chans, UI_REC_CAMS);
     if (!k->n_chans) {
-        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
+        ui_set_note(pane, _("No camera yet: add one under Camera."), UI_C(TEXT2));
         return k;
     }
     if (!g_h.init) {
@@ -2706,18 +2707,18 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
         if (k->chans[i] == g_h.ch) sel = i;
     g_h.ch = k->chans[sel];
     lv_obj_t *top = hbox(pane);
-    lv_obj_t *l = ui_label(top, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *l = ui_label(top, _("Camera"), VG_FONT_MD_LV, UI_C(TEXT));
     (void)l;
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, heat_cam_cb, LV_EVENT_VALUE_CHANGED, k);
     int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     lv_obj_t *r2 = hbox(pane);
-    ui_label(r2, "Period", VG_FONT_MD_LV, UI_C(TEXT));
-    k->period_dd = ui_set_dropdown(s, r2, HEAT_PERIODS, g_h.period, 180);
+    ui_label(r2, _("Period"), VG_FONT_MD_LV, UI_C(TEXT));
+    k->period_dd = ui_set_dropdown(s, r2, _(HEAT_PERIODS), g_h.period, 180);
     lv_obj_add_event_cb(k->period_dd, heat_period_cb, LV_EVENT_VALUE_CHANGED, k);
     k->days_lbl = ui_label(r2, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    ui_label(r2, "  Kind", VG_FONT_MD_LV, UI_C(TEXT));
-    k->kind_dd = ui_set_dropdown(s, r2, HEAT_KINDS, g_h.kind, 160);
+    ui_label(r2, _("  Kind"), VG_FONT_MD_LV, UI_C(TEXT));
+    k->kind_dd = ui_set_dropdown(s, r2, _(HEAT_KINDS), g_h.kind, 160);
     lv_obj_add_event_cb(k->kind_dd, heat_kind_cb, LV_EVENT_VALUE_CHANGED, k);
     k->wait_at = pane;
 
@@ -2748,7 +2749,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
 
     lv_obj_t *col = vbox(main);
     lv_obj_set_width(col, HEAT_LEG_W);
-    ui_label(col, "Legend", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(col, _("Legend"), VG_FONT_MD_LV, UI_C(TEXT));
     k->legend = lv_obj_create(col);
     ui_plain(k->legend);
     lv_obj_set_size(k->legend, HEAT_LEG_W, UI_PX(16));
@@ -2756,11 +2757,11 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *scale = hbox(col);
     lv_obj_set_width(scale, HEAT_LEG_W);
     lv_obj_set_flex_align(scale, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ui_label(scale, "Least", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(scale, _("Least"), VG_FONT_SM_LV, UI_C(TEXT2));
     k->max_lbl = ui_label(scale, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    l = ui_label(col, "Seconds something was there in each part of the picture, as a thermal camera shows heat: "
+    l = ui_label(col, _("Seconds something was there in each part of the picture, as a thermal camera shows heat: "
                       "deep blue none, orange the most. A person or vehicle standing still counts only its first "
-                      "10 s there.", VG_FONT_SM_LV, UI_C(TEXT2));
+                      "10 s there."), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(l, HEAT_LEG_W);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     k->note = ui_label(col, "", VG_FONT_SM_LV, UI_C(TEXT));
@@ -2842,15 +2843,15 @@ static const struct {
     uint32_t    color;
     unsigned    types;
 } SERIES[] = {
-    { "Motion", VG_COLOR_EV_MOTION, 1u << 1 },
-    { "People", VG_COLOR_EV_HUMAN, 1u << 2 | 1u << 3 },
-    { "Vehicles", VG_COLOR_EV_VEHICLE, 1u << 4 | 1u << 12 },
-    { "Lines and fields", VG_COLOR_EV_LINE, 1u << 5 | 1u << 6 },
-    { "Other", VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 13 | 1u << 14 },
+    { N_("Motion"), VG_COLOR_EV_MOTION, 1u << 1 },
+    { N_("People"), VG_COLOR_EV_HUMAN, 1u << 2 | 1u << 3 },
+    { N_("Vehicles"), VG_COLOR_EV_VEHICLE, 1u << 4 | 1u << 12 },
+    { N_("Lines and fields"), VG_COLOR_EV_LINE, 1u << 5 | 1u << 6 },
+    { N_("Other"), VG_COLOR_EV_OTHER, 1u << 7 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11 | 1u << 13 | 1u << 14 },
 };
 #define N_SERIES (int)(sizeof SERIES / sizeof SERIES[0])
 
-static const char *const STAT_RANGES = "Today, by hour\nLast 24 hours, by hour\nLast 7 days\nLast 30 days";
+static const char *const STAT_RANGES = N_("Today, by hour\nLast 24 hours, by hour\nLast 7 days\nLast 30 days");
 
 typedef struct {
     ui_set_t      *s;
@@ -2883,7 +2884,7 @@ static void stats_done(void *page, void *arg, int rc)
     stats_t *k = page;
     stats_job_t *j = arg;
     if (!j) {
-        lv_label_set_text(k->note, rc == -2 ? "Stopped. Refresh to count again." : "The events cannot be counted here.");
+        lv_label_set_text(k->note, rc == -2 ? _("Stopped. Refresh to count again.") : _("The events cannot be counted here."));
         return;
     }
     k->ok = rc == 0;
@@ -3020,16 +3021,16 @@ static void stats_show(stats_t *k)
     lv_obj_clean(k->axis);
     lv_obj_clean(k->table);
     if (!k->ok) {
-        lv_label_set_text(k->note, "The events cannot be counted here.");
+        lv_label_set_text(k->note, _("The events cannot be counted here."));
         lv_obj_invalidate(k->chart);
         return;
     }
     const ui_ai_stats_t *st = k->st;
     lv_label_set_text(k->note, "");
-    tile(k->tiles, "Events", st->events, VG_COLOR_TEXT);
-    tile(k->tiles, "People", st->total[2] + st->total[3], VG_COLOR_EV_HUMAN);
-    tile(k->tiles, "Vehicles", st->total[4], VG_COLOR_EV_VEHICLE);
-    tile(k->tiles, "Motion", st->total[1], VG_COLOR_EV_MOTION);
+    tile(k->tiles, _("Events"), st->events, VG_COLOR_TEXT);
+    tile(k->tiles, _("People"), st->total[2] + st->total[3], VG_COLOR_EV_HUMAN);
+    tile(k->tiles, _("Vehicles"), st->total[4], VG_COLOR_EV_VEHICLE);
+    tile(k->tiles, _("Motion"), st->total[1], VG_COLOR_EV_MOTION);
     /* Under the bars: hours every third, days every one (every fifth past 10). */
     int n = st->n_buckets, every = st->bucket_s == 3600 ? 3 : n > 10 ? 5 : 1;
     int slot = n ? k->chart_w / n : k->chart_w;
@@ -3046,13 +3047,13 @@ static void stats_show(stats_t *k)
     lv_obj_invalidate(k->chart);
     /* Per camera. */
     lv_obj_t *hr = hbox(k->table);
-    static const char *const COLS[] = { "Camera", "Motion", "People", "Vehicles", "Lines and fields", "Other", "All" };
+    static const char *const COLS[] = { N_("Camera"), N_("Motion"), N_("People"), N_("Vehicles"), N_("Lines and fields"), N_("Other"), N_("All") };
     /* At 100 %; as wide as the chart is, in the same proportion. */
     static const int W100[] = { 220, 90, 90, 90, 140, 80, 80 };
     int W[7];
     for (int c = 0; c < 7; ++c) {
         W[c] = W100[c] * k->chart_w / CHART_W100;
-        lv_obj_t *l = ui_label(hr, COLS[c], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(hr, _(COLS[c]), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, W[c]);
     }
     int rows = 0;
@@ -3074,12 +3075,11 @@ static void stats_show(stats_t *k)
         lv_label_set_text_fmt(l, "%u", all);
         ++rows;
     }
-    if (!rows) ui_label(k->table, "No events in that time.", VG_FONT_MD_LV, UI_C(TEXT2));
+    if (!rows) ui_label(k->table, _("No events in that time."), VG_FONT_MD_LV, UI_C(TEXT2));
     /* Line crossings by the hour of the day. */
     lv_obj_clean(k->lines_axis);
     if (st->total[5]) {
-        lv_label_set_text_fmt(k->lines_note, "%u line crossing%s in that time, by the hour of the day", st->total[5],
-                              st->total[5] == 1 ? "" : "s");
+        lv_label_set_text_fmt(k->lines_note, ui_tn(st->total[5], "%u line crossing in that time, by the hour of the day", "%u line crossings in that time, by the hour of the day"), st->total[5]);
         lv_obj_remove_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
         int ls = k->chart_w / 24;
@@ -3089,7 +3089,7 @@ static void stats_show(stats_t *k)
             lv_obj_set_pos(ui_label(k->lines_axis, t, VG_FONT_SM_LV, UI_C(TEXT2)), h * ls, 0);
         }
     } else {
-        lv_label_set_text(k->lines_note, "No line crossings in this time.");
+        lv_label_set_text(k->lines_note, _("No line crossings in this time."));
         lv_obj_add_flag(k->lines, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
     }
@@ -3102,7 +3102,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->stats) {
-        ui_set_note(pane, "This vigild cannot count events.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild cannot count events."), UI_C(TEXT2));
         return NULL;
     }
     stats_t *k = calloc(1, sizeof *k);
@@ -3113,14 +3113,14 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     k->s = s;
     k->n_chans = cameras(k->chans, UI_REC_CAMS);
     lv_obj_t *top = hbox(pane);
-    k->range_dd = ui_set_dropdown(s, top, STAT_RANGES, g_stat_range, 240);
-    ui_label(top, "  Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    k->range_dd = ui_set_dropdown(s, top, _(STAT_RANGES), g_stat_range, 240);
+    ui_label(top, _("  Camera"), VG_FONT_MD_LV, UI_C(TEXT));
     if (g_stat_cam > k->n_chans) g_stat_cam = 0;
     /* every camera, an analog input too (its video loss, the recorder's own detections) */
-    k->cam_dd = ui_chan_pick(top, ui_set_group(s), "All", k->chans, k->n_chans, g_stat_cam);
+    k->cam_dd = ui_chan_pick(top, ui_set_group(s), _("All"), k->chans, k->n_chans, g_stat_cam);
     lv_obj_add_event_cb(k->range_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
     lv_obj_add_event_cb(k->cam_dd, stats_cb, LV_EVENT_VALUE_CHANGED, k);
-    lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, "Refresh");
+    lv_obj_t *rf = ui_set_button(s, top, LV_SYMBOL_REFRESH, _("Refresh"));
     lv_obj_add_event_cb(rf, stats_cb, LV_EVENT_CLICKED, k);
     int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
     k->wait_at = pane;
@@ -3134,7 +3134,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_set_size(sq, UI_PX(12), UI_PX(12));
         lv_obj_set_style_bg_color(sq, lv_color_hex(SERIES[i].color), 0);
         lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0);
-        lv_obj_t *l = ui_label(legend, SERIES[i].name, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(legend, _(SERIES[i].name), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_style_pad_right(l, VG_SPACE_MD, 0);
     }
     int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
@@ -3151,7 +3151,7 @@ static void *stats_open(ui_set_t *s, lv_obj_t *pane)
     k->note = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
     k->table = vbox(pane);
     lv_obj_set_style_pad_row(k->table, UI_PX(4), 0);
-    ui_label(pane, "Line crossings by the hour of the day", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(pane, _("Line crossings by the hour of the day"), VG_FONT_MD_LV, UI_C(TEXT));
     k->lines_note = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
     k->lines = lv_obj_create(pane);
     ui_plain(k->lines);
@@ -3205,8 +3205,8 @@ static struct {
 /* What to search: which way from the picture drawn on, and how long (each
  * way, for Around). */
 enum { LO_AFTER, LO_BEFORE, LO_AROUND };
-static const char *const LO_WAY = "After\nBefore\nAround";
-static const char *const LO_LEN = "1 hour\n3 hours\n6 hours\n12 hours\n24 hours\n3 days\n7 days\n30 days";
+static const char *const LO_WAY = N_("After\nBefore\nAround");
+static const char *const LO_LEN = N_("1 hour\n3 hours\n6 hours\n12 hours\n24 hours\n3 days\n7 days\n30 days");
 static const int LO_LEN_H[] = { 1, 3, 6, 12, 24, 72, 168, 720 };
 #define LO_LEN_DEF 2
 
@@ -3425,7 +3425,7 @@ static void lo_pic_press_cb(lv_event_t *e)
             k->dragging = 0;
             float bw = k->x1 > k->x0 ? k->x1 - k->x0 : k->x0 - k->x1, bh = k->y1 > k->y0 ? k->y1 - k->y0 : k->y0 - k->y1;
             k->has_box = bw >= LO_MIN && bh >= LO_MIN;
-            if (!k->has_box) ui_toast(UI_TOAST_WARN, "Drag a box round the thing on the picture");
+            if (!k->has_box) ui_toast(UI_TOAST_WARN, _("Drag a box round the thing on the picture"));
             lo_go_sync(k);
         }
     }
@@ -3439,7 +3439,7 @@ static void lo_frame_poll(lo_t *k)
         k->ask_at = 0;
         k->frame_id = AI()->frame_ask(g_lq.ch + 1, g_lq.t, k->pw, k->ph);
         k->frame_wait = 1;
-        lv_label_set_text(k->note, "Getting the picture...");
+        lv_label_set_text(k->note, _("Getting the picture..."));
         lv_obj_remove_flag(k->note, LV_OBJ_FLAG_HIDDEN);
     }
     if (!k->frame_wait) return;
@@ -3450,7 +3450,7 @@ static void lo_frame_poll(lo_t *k)
     k->frame_wait = 0;
     if (rc < 0) {
         char b[160];
-        snprintf(b, sizeof b, "No picture at this moment: %s", why[0] ? why : "nothing recorded");
+        snprintf(b, sizeof b, _("No picture at this moment: %s"), why[0] ? ui_tm(why) : _("nothing recorded"));
         lv_label_set_text(k->note, b);
         lv_obj_remove_flag(k->note, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
@@ -3600,14 +3600,14 @@ static void lo_go_cb(lv_event_t *e)
     long long at = g_lq.t, from, to;
     lo_range(&from, &to);
     if (to <= from + 60) {
-        ui_toast(UI_TOAST_WARN, "Nothing to search after this moment yet");
+        ui_toast(UI_TOAST_WARN, _("Nothing to search after this moment yet"));
         return;
     }
     ui_ai_area_t b = { k->x0 < k->x1 ? k->x0 : k->x1, k->y0 < k->y1 ? k->y0 : k->y1,
                        k->x0 < k->x1 ? k->x1 - k->x0 : k->x0 - k->x1, k->y0 < k->y1 ? k->y1 - k->y0 : k->y0 - k->y1 };
     char err[160] = "";
     if (AI()->lost_start(g_lq.ch + 1, &b, at, from, to, err, sizeof err) < 0) {
-        ui_toast(UI_TOAST_BAD, "Lost things: %s", err);
+        ui_toast(UI_TOAST_BAD, _("Lost things: %s"), ui_tm(err));
         return;
     }
     k->built_n = k->built_state = -1;
@@ -3637,7 +3637,7 @@ static void lo_play_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (!k || i < 0 || i >= k->l.n) return;
     if (!AI()->play) {
-        ui_not_yet("Playback");
+        ui_not_yet(_("Playback"));
         return;
     }
     AI()->play(k->l.ch, k->l.c[i].before_ms / 1000 - LO_LEAD_S);
@@ -3659,7 +3659,7 @@ static void lo_show_cb(lv_event_t *e)
 
 static const char *lo_kind(int kind)
 {
-    return kind == UI_LOST_GONE ? "Gone" : kind == UI_LOST_BACK ? "Back" : "Day/night";
+    return kind == UI_LOST_GONE ? _("Gone") : kind == UI_LOST_BACK ? _("Back") : "Day/night";
 }
 
 static void lo_rows(lo_t *k)
@@ -3681,7 +3681,7 @@ static void lo_rows(lo_t *k)
         snprintf(cap, sizeof cap, "%s  %s", lo_kind(k->l.c[i].kind), when);
         ui_label(r, cap, VG_FONT_SM_LV, UI_C(TEXT));
         if (k->l.c[i].gap || k->l.c[i].night)
-            ui_label(r, k->l.c[i].gap ? "In a gap of the recording" : "At night", VG_FONT_SM_LV, UI_C(TEXT2));
+            ui_label(r, k->l.c[i].gap ? _("In a gap of the recording") : _("At night"), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_t *pics = hbox(r);
         lv_obj_set_style_pad_column(pics, VG_SPACE_XS, 0);
         char key[64];
@@ -3690,9 +3690,9 @@ static void lo_rows(lo_t *k)
         snprintf(key, sizeof key, "rec:%d:%lld:%s", k->l.ch + 1, k->l.c[i].after_ms / 1000, k->l.box);
         thumb_make(&k->th[i][1], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
         lv_obj_t *br = hbox(r);
-        lv_obj_t *pl = ui_set_button(k->s, br, LV_SYMBOL_PLAY, "Play");
+        lv_obj_t *pl = ui_set_button(k->s, br, LV_SYMBOL_PLAY, _("Play"));
         lv_obj_add_event_cb(pl, lo_play_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        lv_obj_t *sh = ui_set_button(k->s, br, NULL, "Show");
+        lv_obj_t *sh = ui_set_button(k->s, br, NULL, _("Show"));
         lv_obj_add_event_cb(sh, lo_show_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
 }
@@ -3709,16 +3709,16 @@ static void lo_status_poll(lo_t *k)
     switch (l->state) {
     case UI_LOST_RUNNING:
         if (!strcmp(l->phase, "refine"))
-            snprintf(b, sizeof b, "%s: looking closer at %d change%s...", cam, l->n, l->n == 1 ? "" : "s");
-        else if (!strcmp(l->phase, "scan")) snprintf(b, sizeof b, "%s: searching... %d%%", cam, pct);
-        else snprintf(b, sizeof b, "%s: reading the picture drawn on...", cam);
+            snprintf(b, sizeof b, ui_tn(l->n, "%s: looking closer at %d change...", "%s: looking closer at %d changes..."), cam, l->n);
+        else if (!strcmp(l->phase, "scan")) snprintf(b, sizeof b, _("%s: searching... %d%%"), cam, pct);
+        else snprintf(b, sizeof b, _("%s: reading the picture drawn on..."), cam);
         break;
     case UI_LOST_DONE:
-        if (l->n) snprintf(b, sizeof b, "%s: %d change%s found, surest first.", cam, l->n, l->n == 1 ? "" : "s");
-        else snprintf(b, sizeof b, "%s: no change found, it looks the same throughout.", cam);
+        if (l->n) snprintf(b, sizeof b, ui_tn(l->n, "%s: %d change found, surest first.", "%s: %d changes found, surest first."), cam, l->n);
+        else snprintf(b, sizeof b, _("%s: no change found, it looks the same throughout."), cam);
         break;
-    case UI_LOST_FAILED: snprintf(b, sizeof b, "%s: the search failed: %s", cam, l->err); break;
-    default: snprintf(b, sizeof b, "%s: stopped at %d%%; %d change%s found.", cam, pct, l->n, l->n == 1 ? "" : "s");
+    case UI_LOST_FAILED: snprintf(b, sizeof b, _("%s: the search failed: %s"), cam, ui_tm(l->err)); break;
+    default: snprintf(b, sizeof b, ui_tn(l->n, "%s: stopped at %d%%; %d change found.", "%s: stopped at %d%%; %d changes found."), cam, pct, l->n);
     }
     lv_label_set_text(k->status, b);
     if (l->state != k->built_state) lo_go_sync(k);
@@ -3769,7 +3769,7 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!AI() || !AI()->lost_start || !AI()->frame_ask) {
-        ui_set_note(pane, "This vigild searches no recordings for lost things.", UI_C(TEXT2));
+        ui_set_note(pane, _("This vigild searches no recordings for lost things."), UI_C(TEXT2));
         return NULL;
     }
     lo_t *k = calloc(1, sizeof *k);
@@ -3782,7 +3782,7 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     k->built_n = k->built_state = -1;
     k->n_chans = cameras(k->chans, UI_REC_CAMS);
     if (!k->n_chans) {
-        ui_set_note(pane, "No camera yet: add one under Camera.", UI_C(TEXT2));
+        ui_set_note(pane, _("No camera yet: add one under Camera."), UI_C(TEXT2));
         return k;
     }
     if (!g_lq.init) {
@@ -3799,7 +3799,7 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *f = filters(pane);
     lv_obj_t *r1 = hbox(f);
     lv_obj_set_width(r1, LV_PCT(100));
-    ui_label(r1, "Camera", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(r1, _("Camera"), VG_FONT_MD_LV, UI_C(TEXT));
     k->cam_dd = ui_chan_pick(r1, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     ui_chan_pick_fit(k->cam_dd);
     lv_obj_add_event_cb(k->cam_dd, lo_cam_cb, LV_EVENT_VALUE_CHANGED, k);
@@ -3874,8 +3874,8 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *go = hbox(right);
     lv_obj_set_width(go, LV_PCT(100));
     lv_obj_set_style_pad_column(go, VG_SPACE_XS, 0);
-    k->way = ui_set_dropdown(s, go, LO_WAY, g_lq.way, 90);
-    k->len = ui_set_dropdown(s, go, LO_LEN, g_lq.len, 100);
+    k->way = ui_set_dropdown(s, go, _(LO_WAY), g_lq.way, 90);
+    k->len = ui_set_dropdown(s, go, _(LO_LEN), g_lq.len, 100);
     lv_obj_set_flex_grow(k->way, 1);
     lv_obj_set_flex_grow(k->len, 1);
     lv_obj_add_event_cb(k->way, lo_what_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -3883,9 +3883,9 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     k->go = ui_set_button(s, go, NULL, TR(S_SEARCH));
     ui_btn_accent(k->go);
     lv_obj_add_event_cb(k->go, lo_go_cb, LV_EVENT_CLICKED, NULL);
-    k->stop = ui_set_button(s, go, NULL, "Stop");
+    k->stop = ui_set_button(s, go, NULL, _("Stop"));
     lv_obj_add_event_cb(k->stop, lo_stop_cb, LV_EVENT_CLICKED, NULL);
-    k->status = ui_label(right, "Find a moment the thing is there, drag a box round it on the picture, then Search.",
+    k->status = ui_label(right, _("Find a moment the thing is there, drag a box round it on the picture, then Search."),
                          VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(k->status, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(k->status, LV_PCT(100));
@@ -3939,18 +3939,18 @@ static ui_set_item_t g_items[7];
 void ui_ai_open(int first)
 {
     if (!AI()) {
-        ui_not_yet("AI");
+        ui_not_yet(_("AI"));
         return;
     }
     const ui_set_item_t items[] = {
-        { "Event search", &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
-        { "Day summary", &ui_icon_nav_summary, sum_open, NULL, NULL, NULL, sum_close },
-        { "Licence plates", &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
-        { "Heatmap", &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
-        { "Activity", &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
-        { "Face search", &ui_icon_nav_faces, face_open, NULL, NULL, NULL, face_close },
-        { "Lost things", &ui_icon_nav_lost, lo_open, NULL, NULL, NULL, lo_close },
+        { N_("Event search"), &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
+        { N_("Day summary"), &ui_icon_nav_summary, sum_open, NULL, NULL, NULL, sum_close },
+        { N_("Licence plates"), &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
+        { N_("Heatmap"), &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
+        { N_("Activity"), &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
+        { N_("Face search"), &ui_icon_nav_faces, face_open, NULL, NULL, NULL, face_close },
+        { N_("Lost things"), &ui_icon_nav_lost, lo_open, NULL, NULL, NULL, lo_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open("AI", g_items, (int)(sizeof items / sizeof items[0]), first);
+    ui_settings_open(_("AI"), g_items, (int)(sizeof items / sizeof items[0]), first);
 }

@@ -8,6 +8,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_logs.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
@@ -37,12 +38,12 @@ typedef struct {
 } cols_t;
 
 static const cols_t k_cols[UI_LOG_KINDS] = {
-    [UI_LOG_SYSTEM] = { { "Time", "Level", "From", "Message", NULL }, { 178, 76, 120, -1, 0 } },
-    [UI_LOG_ALARMS] = { { "Time", "Channel", "Type", "State", "Detail" }, { 178, 120, 150, 64, -1 } },
-    [UI_LOG_OPS] = { { "Time", "User", "From", "Action", "Detail" }, { 178, 110, 76, 150, -1 } },
+    [UI_LOG_SYSTEM] = { { N_("Time"), N_("Level"), N_("Source"), N_("Message"), NULL }, { 178, 76, 120, -1, 0 } },
+    [UI_LOG_ALARMS] = { { N_("Time"), N_("Channel"), N_("Type"), N_("State"), N_("Detail") }, { 178, 120, 150, 64, -1 } },
+    [UI_LOG_OPS] = { { N_("Time"), N_("User"), N_("Source"), N_("Action"), N_("Detail") }, { 178, 110, 76, 150, -1 } },
 };
 
-static const char *const k_ranges = "Today\nLast 24 hours\nLast 7 days\nAll\nFrom ... to ...";
+static const char *const k_ranges = N_("Today\nLast 24 hours\nLast 7 days\nAll\nFrom ... to ...");
 enum { R_TODAY, R_24H, R_7D, R_ALL, R_CUSTOM };
 static const char *const k_sources[] = { "screen", "web", "api", "onvif", "netip", "rtsp", "system" };
 static const int k_levels[] = { -1, 3, 4, 5, 6 };
@@ -169,9 +170,9 @@ static void fill_row(logs_t *l, int i)
         snprintf(v[3], sizeof v[3], "%s", r->detail);
     } else if (l->kind == UI_LOG_ALARMS) {
         if (r->ch > 0) ui_chan_ref(r->ch - 1, v[1], sizeof v[1]);
-        else snprintf(v[1], sizeof v[1], "System");
+        else snprintf(v[1], sizeof v[1], _("System"));
         snprintf(v[2], sizeof v[2], "%s", r->type);
-        snprintf(v[3], sizeof v[3], "%s", r->active == 1 ? "start" : r->active == 0 ? "stop" : "-");
+        snprintf(v[3], sizeof v[3], "%s", r->active == 1 ? _("start") : r->active == 0 ? _("stop") : "-");
         col[3] = r->active == 1 ? UI_C(BAD) : r->active == 0 ? UI_C(OK) : UI_C(TEXT2);
         col[2] = r->active == 0 ? UI_C(TEXT2) : UI_C(TEXT);
         snprintf(v[4], sizeof v[4], "%s", r->detail);
@@ -195,11 +196,11 @@ static void fill(logs_t *l)
     int n = -1;
     l->more = 0;
     if (filter_of(l, &f) < 0) {
-        snprintf(why, sizeof why, "From and to are dates: YYYY-MM-DD, with a time if you like (YYYY-MM-DD HH:MM).");
+        snprintf(why, sizeof why, _("From and to are dates: YYYY-MM-DD, with a time if you like (YYYY-MM-DD HH:MM)."));
     } else if (src && src->query) {
         n = src->query(l->kind, &f, l->offset, PAGE, l->rows, &l->more, why, sizeof why);
     } else {
-        snprintf(why, sizeof why, "No logs in this build.");
+        snprintf(why, sizeof why, _("No logs in this build."));
     }
     if (n < 0) n = 0;
     else if (src && src->count && l->offset == 0) l->seen = src->count(l->kind);
@@ -212,12 +213,12 @@ static void fill(logs_t *l)
             lv_obj_add_flag(l->row[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
-    if (why[0]) lv_label_set_text(l->err, why);
-    else if (!n) lv_label_set_text(l->err, l->offset ? "No older entries." : "No entries match.");
+    if (why[0]) lv_label_set_text(l->err, ui_tm(why));
+    else if (!n) lv_label_set_text(l->err, l->offset ? _("No older entries.") : _("No entries match."));
     if (why[0] || !n) lv_obj_remove_flag(l->err, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(l->err, LV_OBJ_FLAG_HIDDEN);
     char pos[64];
-    if (n) snprintf(pos, sizeof pos, "%d - %d%s", l->offset + 1, l->offset + n, l->more ? "" : " (the oldest)");
+    if (n) snprintf(pos, sizeof pos, "%d - %d%s", l->offset + 1, l->offset + n, l->more ? "" : _(" (the oldest)"));
     else snprintf(pos, sizeof pos, "-");
     lv_label_set_text(l->pos, pos);
     if (l->offset > 0) lv_obj_remove_state(l->newer, LV_STATE_DISABLED);
@@ -291,8 +292,8 @@ static void tick_cb(lv_timer_t *t)
         char msg[200] = "";
         if (!g_src->export_poll(&done, &count, msg, sizeof msg) && done) {
             l->exporting = 0;
-            if (count >= 0) ui_toast(UI_TOAST_OK, "%ld entr%s exported to %s", count, count == 1 ? "y" : "ies", msg);
-            else ui_toast(UI_TOAST_BAD, "Export failed: %s", msg);
+            if (count >= 0) ui_toast(UI_TOAST_OK, ui_tn(count, "%ld entry exported to %s", "%ld entries exported to %s"), count, ui_tm(msg));
+            else ui_toast(UI_TOAST_BAD, _("Export failed: %s"), ui_tm(msg));
         }
     }
     if (l->offset != 0) return;
@@ -341,25 +342,25 @@ static void row_cb(lv_event_t *e)
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
     char t[64], v[300];
     when_text(r->time, t, sizeof t);
-    ui_label(panel, l->kind == UI_LOG_SYSTEM ? "System log" : l->kind == UI_LOG_ALARMS ? "Alarm" : "Operation",
+    ui_label(panel, l->kind == UI_LOG_SYSTEM ? _("System log") : l->kind == UI_LOG_ALARMS ? _("Alarm") : _("Operation"),
              VG_FONT_LG_LV, UI_C(TEXT));
-    info_line(panel, "Time", t);
+    info_line(panel, _("Time"), t);
     if (l->kind == UI_LOG_SYSTEM) {
-        info_line(panel, "Level", level_word(r->level));
-        info_line(panel, "From", r->who[0] ? r->who : "-");
-        info_line(panel, "Message", r->detail);
+        info_line(panel, _("Level"), level_word(r->level));
+        info_line(panel, _("Source"), r->who[0] ? r->who : "-");
+        info_line(panel, _("Message"), r->detail);
     } else if (l->kind == UI_LOG_ALARMS) {
         if (r->ch > 0) ui_chan_ref(r->ch - 1, v, sizeof v);
-        else snprintf(v, sizeof v, "System");
-        info_line(panel, "Channel", v);
-        snprintf(v, sizeof v, "%s%s", r->type, r->active == 1 ? ", start" : r->active == 0 ? ", stop" : "");
-        info_line(panel, "Type", v);
-        info_line(panel, "Detail", r->detail[0] ? r->detail : "-");
+        else snprintf(v, sizeof v, _("System"));
+        info_line(panel, _("Channel"), v);
+        snprintf(v, sizeof v, "%s%s", r->type, r->active == 1 ? _(", start") : r->active == 0 ? _(", stop") : "");
+        info_line(panel, _("Type"), v);
+        info_line(panel, _("Detail"), r->detail[0] ? r->detail : "-");
     } else {
         snprintf(v, sizeof v, "%s (%s)", r->who[0] ? r->who : "-", r->source);
-        info_line(panel, "User", v);
-        info_line(panel, "Action", r->type);
-        info_line(panel, "Detail", r->detail[0] ? r->detail : "-");
+        info_line(panel, _("User"), v);
+        info_line(panel, _("Action"), r->type);
+        info_line(panel, _("Detail"), r->detail[0] ? r->detail : "-");
     }
     lv_obj_t *btns = lv_obj_create(panel);
     ui_plain(btns);
@@ -368,7 +369,7 @@ static void row_cb(lv_event_t *e)
     lv_obj_set_layout(btns, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *ok = ui_btn(btns, LV_SYMBOL_CLOSE, "Close");
+    lv_obj_t *ok = ui_btn(btns, LV_SYMBOL_CLOSE, _("Close"));
     lv_obj_add_event_cb(ok, close_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(btns, ok, LV_GRIDNAV_CTRL_NONE);
     ui_popup_place(NULL);
@@ -386,37 +387,37 @@ static void export_go_cb(lv_event_t *e)
     if (t < 0 || t >= l->ntargets) return;
     ui_log_filter_t f;
     if (filter_of(l, &f) < 0) {
-        ui_toast(UI_TOAST_BAD, "From and to are not dates (YYYY-MM-DD)");
+        ui_toast(UI_TOAST_BAD, _("From and to are not dates (YYYY-MM-DD)"));
         return;
     }
     char err[200] = "";
     if (g_src->export_start(l->kind, &f, csv, l->targets[t], err, sizeof err) < 0) {
-        ui_toast(UI_TOAST_BAD, "Export: %s", err);
+        ui_toast(UI_TOAST_BAD, _("Export: %s"), ui_tm(err));
         return;
     }
     l->exporting = 1;
-    ui_toast(UI_TOAST_OK, "Exporting to %s ...", l->targets[t]);
+    ui_toast(UI_TOAST_OK, _("Exporting to %s ..."), l->targets[t]);
 }
 
 static void export_cb(lv_event_t *e)
 {
     logs_t *l = lv_event_get_user_data(e);
     if (l->exporting) {
-        ui_toast(UI_TOAST_WARN, "An export is under way");
+        ui_toast(UI_TOAST_WARN, _("An export is under way"));
         return;
     }
     l->ntargets = g_src && g_src->export_targets ? g_src->export_targets(l->targets, TARGETS) : 0;
     if (!l->ntargets) {
-        ui_toast(UI_TOAST_WARN, "No disk or USB stick to export to: plug one in");
+        ui_toast(UI_TOAST_WARN, _("No disk or USB stick to export to: plug one in"));
         return;
     }
     lv_obj_t *panel = ui_popup_open(NULL, 640);
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
-    ui_label(panel, "Export", VG_FONT_LG_LV, UI_C(TEXT));
-    lv_obj_t *note = ui_label(panel, "The entries the filters show (every page), oldest last, into a new file "
-                                     "on the disk chosen: CSV for a spreadsheet, or text.",
+    ui_label(panel, _("Export"), VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_t *note = ui_label(panel, _("The entries the filters show (every page), oldest last, into a new file "
+                                     "on the disk chosen: CSV for a spreadsheet, or text."),
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(note, LV_PCT(100));
     lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
@@ -432,7 +433,7 @@ static void export_cb(lv_event_t *e)
     for (int t = 0; t < l->ntargets; ++t)
         for (int csv = 1; csv >= 0; --csv) {
             char text[140];
-            snprintf(text, sizeof text, "%s  %s", csv ? "CSV" : "Text", l->targets[t]);
+            snprintf(text, sizeof text, "%s  %s", csv ? _("CSV") : _("Text"), l->targets[t]);
             lv_obj_t *b = ui_btn(items, LV_SYMBOL_SAVE, text);
             lv_obj_set_width(b, LV_PCT(48));
             lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -441,7 +442,7 @@ static void export_cb(lv_event_t *e)
             lv_obj_add_event_cb(b, export_go_cb, LV_EVENT_CLICKED, (void *)(intptr_t)(t * 2 + !csv));
             if (!first) first = b;
         }
-    lv_obj_t *cancel = ui_btn(items, LV_SYMBOL_CLOSE, "Cancel");
+    lv_obj_t *cancel = ui_btn(items, LV_SYMBOL_CLOSE, _("Cancel"));
     lv_obj_add_event_cb(cancel, close_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(items, first, LV_GRIDNAV_CTRL_ROLLOVER);
     ui_popup_place(NULL);
@@ -517,42 +518,42 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(bar, VG_SPACE_LG, 0);
     lv_obj_set_style_pad_row(bar, VG_SPACE_SM, 0);
-    l->range = ui_set_dropdown(s, labelled(bar, "Time"), k_ranges, kind == UI_LOG_SYSTEM ? R_ALL : R_7D, 170);
+    l->range = ui_set_dropdown(s, labelled(bar, _("Time")), _(k_ranges), kind == UI_LOG_SYSTEM ? R_ALL : R_7D, 170);
     char opts[TYPES_MAX * 33] = "";
     if (kind == UI_LOG_SYSTEM) {
-        snprintf(opts, sizeof opts, "System (syslog)\nKernel (dmesg)");
+        snprintf(opts, sizeof opts, _("System (syslog)\nKernel (dmesg)"));
     } else {
         l->ntypes = g_src && g_src->types ? g_src->types(kind, l->types, TYPES_MAX) : 0;
-        snprintf(opts, sizeof opts, "%s", kind == UI_LOG_ALARMS ? "All types" : "All actions");
+        snprintf(opts, sizeof opts, "%s", kind == UI_LOG_ALARMS ? _("All types") : _("All actions"));
         for (int i = 0; i < l->ntypes; ++i) {
             size_t n = strlen(opts);
             snprintf(opts + n, sizeof opts - n, "\n%s", l->types[i]);
         }
     }
-    l->type = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_SYSTEM ? "Log" : kind == UI_LOG_ALARMS ? "Type" : "Action"),
+    l->type = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_SYSTEM ? _("Log") : kind == UI_LOG_ALARMS ? _("Type") : _("Action")),
                               opts, 0, kind == UI_LOG_SYSTEM ? 170 : 190);
     if (kind == UI_LOG_ALARMS) {
         /* Every channel, a camera there now or not: the log keeps those gone. */
         int nch = ui_model()->channels < 64 ? ui_model()->channels : 64, chans[64];
         for (int c = 0; c < nch; ++c) chans[c] = c;
-        l->third = ui_chan_pick(labelled(bar, "Channel"), ui_set_group(s), "All", chans, nch, 0);
+        l->third = ui_chan_pick(labelled(bar, _("Channel")), ui_set_group(s), _("All"), chans, nch, 0);
         /* More than 16: rows of 17, not one row wider than the page. */
         if (nch > 16) lv_obj_set_width(l->third, 17 * (VG_SIZE_BUTTON + VG_SPACE_XS));
     } else {
         if (kind == UI_LOG_OPS) {
-            snprintf(opts, sizeof opts, "All");
+            snprintf(opts, sizeof opts, _("All"));
             for (size_t i = 0; i < sizeof k_sources / sizeof k_sources[0]; ++i) {
                 size_t n = strlen(opts);
                 snprintf(opts + n, sizeof opts - n, "\n%s", k_sources[i]);
             }
         } else {
-            snprintf(opts, sizeof opts, "All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse");
+            snprintf(opts, sizeof opts, _("All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse"));
         }
-        l->third = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_OPS ? "From" : "Level"), opts, 0,
+        l->third = ui_set_dropdown(s, labelled(bar, kind == UI_LOG_OPS ? _("Source") : _("Level")), opts, 0,
                                    kind == UI_LOG_SYSTEM ? 190 : 150);
     }
-    l->search = ui_set_text(s, labelled(bar, "Search"), "", 60, 180);
-    lv_textarea_set_placeholder_text(l->search, kind == UI_LOG_SYSTEM ? "text or from" : "text, user, address");
+    l->search = ui_set_text(s, labelled(bar, _("Search")), "", 60, 180);
+    lv_textarea_set_placeholder_text(l->search, kind == UI_LOG_SYSTEM ? _("text or from") : _("text, user, address"));
     lv_obj_add_event_cb(l->range, filter_cb, LV_EVENT_VALUE_CHANGED, l);
     lv_obj_add_event_cb(l->type, filter_cb, LV_EVENT_VALUE_CHANGED, l);
     lv_obj_add_event_cb(l->third, filter_cb, LV_EVENT_VALUE_CHANGED, l);
@@ -563,13 +564,13 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
 
     /* From ... to ..., shown with that range. */
     l->custom = ui_set_hbox(pane);
-    ui_label(l->custom, "From", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(l->custom, _("From"), VG_FONT_SM_LV, UI_C(TEXT2));
     l->from = ui_set_text(s, l->custom, "", 16, 190);
     lv_textarea_set_placeholder_text(l->from, "YYYY-MM-DD HH:MM");
-    ui_label(l->custom, "to", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(l->custom, _("to"), VG_FONT_SM_LV, UI_C(TEXT2));
     l->to = ui_set_text(s, l->custom, "", 16, 190);
     lv_textarea_set_placeholder_text(l->to, "YYYY-MM-DD HH:MM");
-    lv_obj_t *apply = ui_set_button(s, l->custom, LV_SYMBOL_OK, "Show");
+    lv_obj_t *apply = ui_set_button(s, l->custom, LV_SYMBOL_OK, _("Show"));
     lv_obj_add_event_cb(apply, refresh_cb, LV_EVENT_CLICKED, l);
     lv_obj_add_flag(l->custom, LV_OBJ_FLAG_HIDDEN);
 
@@ -582,13 +583,13 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     lv_obj_set_flex_flow(nav, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(nav, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(nav, VG_SPACE_SM, 0);
-    l->newer = ui_set_button(s, nav, LV_SYMBOL_LEFT, "Newer");
+    l->newer = ui_set_button(s, nav, LV_SYMBOL_LEFT, _("Newer"));
     lv_obj_add_event_cb(l->newer, page_cb, LV_EVENT_CLICKED, l);
     l->pos = ui_label(nav, "", VG_FONT_SM_LV, UI_C(TEXT2));
     ui_tnum(l->pos);
     lv_obj_set_style_min_width(l->pos, UI_PX(150), 0);
     lv_obj_set_style_text_align(l->pos, LV_TEXT_ALIGN_CENTER, 0);
-    l->older = ui_set_button(s, nav, NULL, "Older " LV_SYMBOL_RIGHT);
+    l->older = ui_set_button(s, nav, NULL, _("Older " LV_SYMBOL_RIGHT));
     lv_obj_add_event_cb(l->older, page_cb, LV_EVENT_CLICKED, l);
     lv_obj_t *gap = lv_obj_create(nav);
     ui_plain(gap);
@@ -597,12 +598,12 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     lv_obj_set_flex_grow(gap, 1);
     if (kind == UI_LOG_SYSTEM) {
         lv_obj_t *fb = ui_set_hbox(nav);
-        ui_label(fb, "Follow", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(fb, _("Follow"), VG_FONT_SM_LV, UI_C(TEXT2));
         l->follow = ui_set_switch(s, fb, 0);
     }
-    lv_obj_t *refresh = ui_set_button(s, nav, LV_SYMBOL_REFRESH, "Refresh");
+    lv_obj_t *refresh = ui_set_button(s, nav, LV_SYMBOL_REFRESH, _("Refresh"));
     lv_obj_add_event_cb(refresh, refresh_cb, LV_EVENT_CLICKED, l);
-    lv_obj_t *exp = ui_set_button(s, nav, LV_SYMBOL_SAVE, "Export");
+    lv_obj_t *exp = ui_set_button(s, nav, LV_SYMBOL_SAVE, _("Export"));
     lv_obj_add_event_cb(exp, export_cb, LV_EVENT_CLICKED, l);
 
     /* The table: a header, PAGE rows made once. */
@@ -611,7 +612,7 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     lv_obj_set_style_pad_row(panel, 0, 0);
     const cols_t *cols = &k_cols[kind];
     lv_obj_t *head = table_row(panel, kind, 1);
-    for (int c = 0; c < COLS && cols->head[c]; ++c) cell(head, cols->head[c], cols->w[c], 1);
+    for (int c = 0; c < COLS && cols->head[c]; ++c) cell(head, _(cols->head[c]), cols->w[c], 1);
     l->table = lv_obj_create(panel);
     ui_plain(l->table);
     ui_ring_room(l->table);
@@ -693,10 +694,10 @@ void *ui_logs_pane_open(ui_set_t *s, lv_obj_t *pane, int first)
     if (!p) return NULL;
     p->s = s;
     p->kind = -1;
-    static const char *const names[UI_LOG_KINDS] = { "System log", "Alarm log", "Operation log" };
+    static const char *const names[UI_LOG_KINDS] = { N_("System log"), N_("Alarm log"), N_("Operation log") };
     lv_obj_t *row = ui_set_hbox(pane);
     for (int k = 0; k < UI_LOG_KINDS; ++k) {
-        p->tab[k] = ui_set_button(s, row, NULL, names[k]);
+        p->tab[k] = ui_set_button(s, row, NULL, _(names[k]));
         lv_obj_set_style_bg_color(p->tab[k], UI_C(ACCENT), LV_STATE_CHECKED);
         lv_obj_set_style_bg_opa(p->tab[k], LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_add_event_cb(p->tab[k], tab_cb, LV_EVENT_CLICKED, p);
@@ -721,12 +722,12 @@ void ui_logs_pane_close(void *st)
 }
 
 static const ui_set_item_t k_items[UI_LOG_KINDS] = {
-    [UI_LOG_SYSTEM] = { "System log", &ui_icon_nav_disks, sys_open, NULL, NULL, NULL, logs_close },
-    [UI_LOG_ALARMS] = { "Alarm log", &ui_icon_nav_alarm, alarms_open, NULL, NULL, NULL, logs_close },
-    [UI_LOG_OPS] = { "Operation log", &ui_icon_nav_users, ops_open, NULL, NULL, NULL, logs_close },
+    [UI_LOG_SYSTEM] = { N_("System log"), &ui_icon_nav_disks, sys_open, NULL, NULL, NULL, logs_close },
+    [UI_LOG_ALARMS] = { N_("Alarm log"), &ui_icon_nav_alarm, alarms_open, NULL, NULL, NULL, logs_close },
+    [UI_LOG_OPS] = { N_("Operation log"), &ui_icon_nav_users, ops_open, NULL, NULL, NULL, logs_close },
 };
 
 void ui_logs_open(int first)
 {
-    ui_settings_open("Logs", k_items, UI_LOG_KINDS, first);
+    ui_settings_open(_("Logs"), k_items, UI_LOG_KINDS, first);
 }

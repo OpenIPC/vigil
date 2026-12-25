@@ -16,6 +16,7 @@ const char *const alarm_src_keys[ALARM_SRC_N + 1] = {
     "rec_plate", "rec_face", "rec_loiter", "plate_read", "rec_slow", NULL,
 };
 
+/* i18n: the web and the screen translate them (docs/i18n.md) */
 const char *const alarm_src_labels[ALARM_SRC_N] = {
     "Motion", "Human", "Face", "Vehicle", "Line crossing", "Intrusion", "Video loss", "Tamper", "Alarm input",
     "Other alarm", "Animal", "Loitering", "Camera offline", "Disk full", "Disk error", "No disk", "Recording failed",

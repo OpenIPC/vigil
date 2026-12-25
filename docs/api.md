@@ -218,7 +218,7 @@ defaults, commented.
 | `alarm_actions.tour_secs` | seconds 2..600 | 10 | Each camera of a rule's tour full screen this long. |
 | `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` alone every plate; [Licence plates](#licence-plates)). |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
-| `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. |
+| `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. The language (`en`, `es`, `ru`, `zh`) is also the web interface's where a browser has not chosen its own (docs/i18n.md). |
 | `api.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:8080"` | Where the API listens (IPv4). Empty: no API. A change moves it at once ([Ports](#ports)). |
 | `api.auth` | boolean | `true` | Require a login. See [Authentication](#authentication). |
 | `api.user` | string | `"root"` | The system account: it logs in with every permission (and as `admin` while no user of that name exists). |

@@ -23,15 +23,11 @@
   async function page(pane) {
     const [targets, groups, cams] = await Promise.all([VG.get('/config/record_targets'), VG.get('/config/record_groups'),
       VG.get('/config/cameras')]);
-    pane.appendChild(h('p.lead', 'Each channel\'s main stream, sub-stream and snapshots go to a group\'s disks: the video to the disk ' +
-      'with the most room, the oldest of the group making room when all are full; snapshots beside the group\'s recordings. ' +
-      'A group whose disks are all redundant keeps a second copy of the channels set to it (Copy).'));
+    pane.appendChild(h('p.lead', T('Each channel\'s main stream, sub-stream and snapshots go to a group\'s disks: the video to the disk with the most room, the oldest of the group making room when all are full; snapshots beside the group\'s recordings. A group whose disks are all redundant keeps a second copy of the channels set to it (Copy).')));
     if (!targets.length) {
       // as the screen's: a file of before record_targets records onto its record.path, the one disk
       const rec = await VG.api('GET', '/config/record');
-      pane.appendChild(h('p.muted', rec.ok && rec.data.path ? 'Every camera records onto the one disk recorded onto. Set more disks or a share to Record in ' +
-        'Disk Manager to put the cameras in groups.' : 'No disk or share is set to Record yet: set one to Record in Disk Manager. ' +
-        'With two or more, the cameras can be put in groups, each recording onto its own disks.'));
+      pane.appendChild(h('p.muted', rec.ok && rec.data.path ? T('Every camera records onto the one disk recorded onto. Set more disks or a share to Record in Disk Manager to put the cameras in groups.') : T('No disk or share is set to Record yet: set one to Record in Disk Manager. With two or more, the cameras can be put in groups, each recording onto its own disks.')));
       return null;
     }
     // every channel the platform has, as the screen's (a setting can be made before its camera)
@@ -87,7 +83,7 @@
         inp.onchange = () => {
           const v = inp.value.trim();
           if (!NAME.test(v) || names.some((x, k) => k !== gi && x === v)) {
-            VG.toast('A group\'s name: letters, digits, - and _, not another group\'s', 'bad');
+            VG.toast(T('A group\'s name: letters, digits, - and _, not another group\'s'), 'bad');
             inp.value = names[gi];
             return;
           }
@@ -95,36 +91,36 @@
           draw();
         };
         const del = h('button.danger', { type: 'button', on: { click: async () => {
-          if (names.length < 2) { VG.toast('The last group stays: every disk recorded onto is in one', 'bad'); return; }
-          const ok = await VG.ask({ title: 'Delete the group ' + names[gi] + '?', yes: 'Delete',
-            body: h('p', 'Its disks go into ' + names[gi === 0 ? 1 : 0] + ', and the channels set to it record into the first group (once saved). The video already recorded stays.') });
+          if (names.length < 2) { VG.toast(T('The last group stays: every disk recorded onto is in one'), 'bad'); return; }
+          const ok = await VG.ask({ title: T('Delete the group {0}?', names[gi]), yes: T('Delete'),
+            body: h('p', T('Its disks go into {0}, and the channels set to it record into the first group (once saved). The video already recorded stays.', names[gi === 0 ? 1 : 0])) });
           if (!ok) return;
           tgroup.forEach((g, k) => { tgroup[k] = g === gi ? 0 : g > gi ? g - 1 : g; });
           for (const k of Object.keys(sel)) sel[k] = sel[k].map((v) => (v === gi ? (k === 'copy' ? null : 0) : v != null && v > gi ? v - 1 : v));
           names.splice(gi, 1);
           fix();
           draw();
-        } } }, VG.icon('trash'), 'Delete');
-        return h('tr', h('td', inp), h('td.muted', disks.length ? disks.join(', ') + (redundant(gi) ? ' (a copy)' : '') : 'No disk: what is set to it is not recorded'), h('td', del));
+        } } }, VG.icon('trash'), T('Delete'));
+        return h('tr', h('td', inp), h('td.muted', disks.length ? disks.join(', ') + (redundant(gi) ? T(' (a copy)') : '') : T('No disk: what is set to it is not recorded')), h('td', del));
       }));
       const add = h('button', { type: 'button', on: { click: () => {
-        if (names.length >= 8) { VG.toast('At most 8 groups', 'bad'); return; }
+        if (names.length >= 8) { VG.toast(T('At most 8 groups'), 'bad'); return; }
         let k = names.length + 1;
         while (names.includes('group' + k)) ++k;
         names.push('group' + k);
         draw();
-      } } }, icon('plus'), ' Add group');
-      body.appendChild(h('h4', 'Groups'));
-      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Name'), h('th', 'Disks'), h('th'))), gt)));
+      } } }, icon('plus'), T(' Add group'));
+      body.appendChild(h('h4', T('Groups')));
+      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', T('Name')), h('th', T('Disks')), h('th'))), gt)));
       body.appendChild(h('div.acts', add));
 
       // Disks and shares: each record target's group (its size limit is
       // Disk Manager's, as on the screen).
       const opts = (list, none) => (none ? [h('option', { value: '' }, none)] : []).concat(list.map((i) => h('option', { value: String(i) }, names[i])));
-      body.appendChild(h('h4', 'Disks and shares'));
-      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Disk or share'), h('th', 'Group'))),
+      body.appendChild(h('h4', T('Disks and shares')));
+      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', T('Disk or share')), h('th', T('Group')))),
         h('tbody', targets.map((t, k) => {
-          if (t.role === 'read-only') return h('tr', h('td', t.id + ' (read-only)'), h('td.muted', 'playback only: in no group'));
+          if (t.role === 'read-only') return h('tr', h('td', t.id + T(' (read-only)')), h('td.muted', T('playback only: in no group')));
           const s = h('select', opts(names.map((_, i) => i)));
           s.value = String(tgroup[k]);
           s.onchange = () => { tgroup[k] = Number(s.value); fix(); draw(); };
@@ -134,15 +130,15 @@
       // Channels: a group per stream and the snapshots, the copy when there is a copy group.
       const rec = kind(false), copies = kind(true);
       const cols = copies.length ? ['main', 'sub', 'snap', 'copy'] : ['main', 'sub', 'snap'];
-      const heads = { main: 'Main stream', sub: 'Sub-stream', snap: 'Snapshots', copy: 'Copy' };
+      const heads = { main: T('Main stream'), sub: T('Sub-stream'), snap: T('Snapshots'), copy: T('Copy') };
       const selects = {};
-      body.appendChild(h('h4', 'Channels'));
-      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', 'Channel'), cols.map((k) => h('th', heads[k])))),
+      body.appendChild(h('h4', T('Channels')));
+      body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', h('th', T('Channel')), cols.map((k) => h('th', heads[k])))),
         h('tbody', Array.from({ length: n }, (_, c) => h('tr', { class: hasCam(c + 1) ? '' : 'muted' },
           h('td', { class: hasCam(c + 1) ? '' : 'muted' }, 'CAM' + (c + 1)),
           cols.map((k) => {
             const s = h('select', { dataset: { ch: String(c + 1), col: k } },
-              opts(k === 'copy' ? copies : rec, k === 'copy' ? 'None' : k === 'snap' ? 'Default' : null));
+              opts(k === 'copy' ? copies : rec, k === 'copy' ? T('None') : k === 'snap' ? T('Default') : null));
             s.value = sel[k][c] == null ? '' : String(sel[k][c]);
             s.onchange = () => {
               const v = s.value === '' ? null : Number(s.value), old = sel[k][c];
@@ -176,12 +172,12 @@
         // the groups refused: the disks' groups back as they were, not half of the change
         if (!r.ok) await VG.api('PUT', '/config/record_targets', targets);
       }
-      if (!r.ok) { VG.toast('Not saved: ' + ((r.data && r.data.errors && r.data.errors[0] && r.data.errors[0].message) || VG.why(r)), 'bad'); return; }
-      VG.toast('Saved', 'ok');
+      if (!r.ok) { VG.toast(T('Not saved: {0}', (r.data && r.data.errors && r.data.errors[0] && r.data.errors[0].message) || VG.why(r)), 'bad'); return; }
+      VG.toast(T('Saved'), 'ok');
       VG.route();
     }, () => VG.route()));
     return null;
   }
 
-  VG.subpage({ group: 'storage', id: 'groups', title: 'Disk Groups', perm: 'storage', render: page, order: 60, icon: 'storage' });
+  VG.subpage({ group: 'storage', id: 'groups', title: T('Disk Groups'), perm: 'storage', render: page, order: 60, icon: 'storage' });
 })();

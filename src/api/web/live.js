@@ -11,13 +11,13 @@
 (function () {
   const { h, icon } = VG;
   const EVENTS = {
-    motion: 'Motion', human: 'Person', face: 'Face', vehicle: 'Vehicle', line_crossing: 'Line crossed',
-    intrusion: 'Intrusion', video_loss: 'Video loss', tamper: 'Tampering', alarm_input: 'Alarm input', other: 'Event',
-    animal: 'Animal', loitering: 'Loitering',
+    motion: T('Motion'), human: T('Person'), face: T('Face'), vehicle: T('Vehicle'), line_crossing: T('Line crossed'),
+    intrusion: T('Intrusion'), video_loss: T('Video loss'), tamper: T('Tampering'), alarm_input: T('Alarm input'), other: T('Event'),
+    animal: T('Animal'), loitering: T('Loitering'),
   };
   const STATES = {
-    empty: 'No camera', disabled: 'Disabled', connecting: 'Connecting…', offline: 'Offline', no_video: 'No video',
-    auth: 'The camera refused the user or the password', codec: 'Neither H.264 nor H.265', live: '',
+    empty: T('No camera'), disabled: T('Disabled'), connecting: T('Connecting…'), offline: T('Offline'), no_video: T('No video'),
+    auth: T('The camera refused the user or the password'), codec: T('Neither H.264 nor H.265'), live: '',
   };
   const LAYOUTS = [1, 4, 9, 10, 16];
   // An analog input's format, a moment in the middle of its tile when its
@@ -76,7 +76,7 @@
           for (const [msg, tr] of this.pending) this.w.postMessage(msg, tr);
           this.pending = [];
         } else if (m.type === 'state' && m.state === 'playing') onPlaying();
-        else if (m.type === 'state' && m.state === 'mjpeg') fail('The software H.265 decoder stopped (' + (m.detail || 'unknown') + ').');
+        else if (m.type === 'state' && m.state === 'mjpeg') fail(T('The software H.265 decoder stopped ({0}).', m.detail || T('unknown')));
         else if (m.type === 'stats' && m.stats) {
           // on the canvas, for a look in the browser's tools (and the tests)
           canvas.dataset.frames = m.stats.frames;
@@ -85,7 +85,7 @@
         }
       };
       this.timer = setInterval(() => { if (this.ready) this.w.postMessage({ type: 'stats' }); }, 2000);
-      this.w.onerror = () => fail('The software H.265 decoder did not start.');
+      this.w.onerror = () => fail(T('The software H.265 decoder did not start.'));
       const off = canvas.transferControlToOffscreen();
       this.w.postMessage({ type: 'start', feed: true, url: '', canvas: off }, [off]);
     }
@@ -137,7 +137,7 @@
         return;
       }
       if (!MS || !MS.isTypeSupported(this.mime)) {
-        this.onState('This browser cannot play ' + (m.codec === 'h265' ? 'H.265' : m.codecs) + '.');
+        this.onState(T('This browser cannot play {0}.', m.codec === 'h265' ? 'H.265' : m.codecs));
         return;
       }
       this.ms = new MS();
@@ -150,7 +150,7 @@
           this.sb = this.ms.addSourceBuffer(this.mime);
           this.sb.mode = 'segments';
           this.sb.addEventListener('updateend', () => { this.edge(); this.pump(); });
-        } catch (e) { this.onState('The player refused this stream: ' + e.message); return; }
+        } catch (e) { this.onState(T('The player refused this stream: {0}', e.message)); return; }
         this.pump();
       }, { once: true });
     }
@@ -178,7 +178,7 @@
       if (this.initBuf) { b = this.initBuf; this.initBuf = null; } else if (this.q.length) { b = this.q.shift(); this.bytes -= b.byteLength; }
       if (!b) return;
       try { sb.appendBuffer(b); } catch (e) {
-        if (e.name === 'QuotaExceededError') { this.q = []; this.bytes = 0; this.wantKey = true; this.trim(0); } else this.onState('The player stopped: ' + e.message);
+        if (e.name === 'QuotaExceededError') { this.q = []; this.bytes = 0; this.wantKey = true; this.trim(0); } else this.onState(T('The player stopped: {0}', e.message));
       }
     }
     // Live: close to the newest picture, a little faster when behind, a
@@ -220,15 +220,14 @@
   const TALK_RATE = 16000;
   function micWhy(e) {
     if (!window.isSecureContext) {
-      return 'The browser gives the microphone only to a secure page: this one is ' + location.origin +
-        '. Open the recorder over https, or as http://localhost (an SSH tunnel), to talk.';
+      return T('The browser gives the microphone only to a secure page: this one is {0}. Open the recorder over https, or as http://localhost (an SSH tunnel), to talk.', location.origin);
     }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'This browser has no microphone access.';
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return T('This browser has no microphone access.');
     if (!e) return '';
-    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') return 'The microphone was refused: allow it in the browser\'s settings for this site.';
-    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No microphone found.';
-    if (e.name === 'NotReadableError') return 'The microphone is in use or not working.';
-    return 'The microphone: ' + (e.message || e.name);
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') return T('The microphone was refused: allow it in the browser\'s settings for this site.');
+    if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return T('No microphone found.');
+    if (e.name === 'NotReadableError') return T('The microphone is in use or not working.');
+    return T('The microphone: {0}', e.message || e.name);
   }
   VG.micWhy = micWhy;
 
@@ -241,9 +240,9 @@
       this.ws.binaryType = 'arraybuffer';
       this.ws.onmessage = (e) => {
         let m;
-        try { m = JSON.parse(e.data); } catch (err) { return; }
+        try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
         if (m.state === 'refused' || m.state === 'ended') {
-          const busy = m.owner ? 'CAM' + this.cam + ': ' + m.owner + ' is talking to this camera.' : '';
+          const busy = m.owner ? T('CAM{0}: {1} is talking to this camera.', this.cam, m.owner) : '';
           this.fail(busy || ('CAM' + this.cam + ': ' + (m.error || m.state)), m.state === 'ended' && !m.error);
         } else {
           this.state = m.state;
@@ -255,7 +254,7 @@
       this.ws.onclose = (e) => {
         if (this.state === 'done' || this.state === 'failed') return;
         this.fail(e.code === 1006 && this.state === 'starting'
-          ? 'CAM' + this.cam + ': the recorder refused the talk (no talk permission?)' : 'CAM' + this.cam + ': the talk connection closed');
+          ? T('CAM{0}: the recorder refused the talk (no talk permission?)', this.cam) : T('CAM{0}: the talk connection closed', this.cam));
       };
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -287,7 +286,7 @@
         };
         this.src.connect(this.node);
         if (this.ctx.state === 'suspended') await this.ctx.resume();
-      } catch (e) { return this.fail('The microphone could not start: ' + (e.message || e.name)); }
+      } catch (e) { return this.fail(T('The microphone could not start: {0}', e.message || e.name)); }
       return true;
     }
     fail(why, quiet) {
@@ -343,7 +342,7 @@
       this.ws.binaryType = 'arraybuffer';
       this.ws.onmessage = (e) => {
         this.heard = true;
-        if (typeof e.data === 'string') this.said(JSON.parse(e.data));
+        if (typeof e.data === 'string') this.said(T.data(JSON.parse(e.data)));
         else this.frame(new Uint8Array(e.data));
       };
       // closed before a word: refused (no permission, busy); after: ended
@@ -462,31 +461,31 @@
     let soft = false;          // H.265 decoded in software here (hevcAvailable)
     const ev = {};             // camera -> Set of events held now
     const tiles = [];          // shown: {el, video, player, cam, ...}
-    let ws = null, retry = 0, closed = false, liveMsg = 'Connecting…', builtCount = 0, ptzStop = null;
+    let ws = null, retry = 0, closed = false, liveMsg = T('Connecting…'), builtCount = 0, ptzStop = null;
     let talk = null;           // the one talk going on from this page
     let listen = null;         // the one tile heard from this page ({t, l})
     const talkCaps = {};       // camera -> GET .../talk's answer
 
     const grid = h('div.grid');
     // the screen's bar (ui_live.c): the layouts, each drawn as its grid, the pages
-    const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? 'One camera' : n + ' cameras', on: { click: () => setLayout(n) } },
+    const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? T('One camera') : T('{0} cameras', n), on: { click: () => setLayout(n) } },
       splitIcon(n)));
-    const prev = h('button', { title: 'Previous cameras', on: { click: () => setPage(page - 1) } }, icon('back'));
-    const next = h('button', { title: 'Next cameras', on: { click: () => setPage(page + 1) } }, icon('next'));
+    const prev = h('button', { title: T('Previous cameras'), on: { click: () => setPage(page - 1) } }, icon('back'));
+    const next = h('button', { title: T('Next cameras'), on: { click: () => setPage(page + 1) } }, icon('next'));
     const which = h('span.which');
-    const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), ' All cameras');
+    const backBtn = h('button.hidden', { on: { click: () => enlarge(null) } }, icon('back'), T(' All cameras'));
     // H.265 here: the browser's own decoder (HW), the software one (SW), or none
     // HW only where the browser says its decoding is power-efficient (its
     // hardware); its own software decoder is SW too
-    const note = h('span.muted', { title: 'How this browser decodes H.265' }, codecs.indexOf('h265') < 0 ? 'H.265 off' : 'H.265');
+    const note = h('span.muted', { title: T('How this browser decodes H.265') }, codecs.indexOf('h265') < 0 ? T('H.265 off') : 'H.265');
     if (codecs.indexOf('h265') >= 0) {
       const mc = navigator.mediaCapabilities;
       const ask = mc && mc.decodingInfo ? mc.decodingInfo({ type: 'media-source', video: { contentType: 'video/mp4; codecs="hvc1.1.6.L120.B0"',
         width: 1920, height: 1080, bitrate: 4000000, framerate: 25 } }) : Promise.resolve(null);
       ask.then((r) => {
-        note.textContent = r && r.powerEfficient ? 'H.265 HW' : 'H.265 SW';
-        note.title = r && r.powerEfficient ? 'H.265 decoded by this computer\'s hardware' : 'H.265 decoded by the browser in software (uses its CPU)';
-      }).catch(() => { note.textContent = 'H.265 SW'; });
+        note.textContent = r && r.powerEfficient ? T('H.265 HW') : T('H.265 SW');
+        note.title = r && r.powerEfficient ? T('H.265 decoded by this computer\'s hardware') : T('H.265 decoded by the browser in software (uses its CPU)');
+      }).catch(() => { note.textContent = T('H.265 SW'); });
     }
     const tools = h('div.tools', backBtn, lbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
     const root = h('div.live', tools, grid);
@@ -525,24 +524,24 @@
         cam, video, name: h('div.name'), icons: h('div.icons'), msg: h('div.msg'), fmt: h('div.fmt.hidden'), info: h('div.info'),
         stream: big ? 'main' : 'sub', playing: false, why: '',
       };
-      const fs = h('button', { title: 'Full screen', on: { click: (e) => { e.stopPropagation(); fullscreen(cam); } } }, icon('full'));
-      const en = h('button', { title: big ? 'All cameras' : 'Enlarge (main stream)', on: { click: (e) => { e.stopPropagation(); enlarge(big ? null : cam); } } }, icon(big ? 'back' : 'expand'));
-      const sn = h('button', { title: 'Snapshot (a JPEG from the camera, or the recorder\'s picture)', on: { click: (e) => { e.stopPropagation(); snapshot(cam); } } }, icon('camera'));
+      const fs = h('button', { title: T('Full screen'), on: { click: (e) => { e.stopPropagation(); fullscreen(cam); } } }, icon('full'));
+      const en = h('button', { title: big ? T('All cameras') : T('Enlarge (main stream)'), on: { click: (e) => { e.stopPropagation(); enlarge(big ? null : cam); } } }, icon(big ? 'back' : 'expand'));
+      const sn = h('button', { title: T('Snapshot (a JPEG from the camera, or the recorder\'s picture)'), on: { click: (e) => { e.stopPropagation(); snapshot(cam); } } }, icon('camera'));
       t.mic = VG.can('talk') ? micButton(t) : null;
       // PTZ on the enlarged (or full-screen) tile, its pad only when asked.
       // its sound, one tile at a time, as on the recorder's screen
-      const au = h('button.au', { title: 'Sound', on: { click: (e) => { e.stopPropagation(); listenToggle(t); } } }, icon('volume'));
+      const au = h('button.au', { title: T('Sound'), on: { click: (e) => { e.stopPropagation(); listenToggle(t); } } }, icon('volume'));
       const pz = big && VG.can('ptz') && !VG.lacks(cam, 'ptz')
-        ? h('button', { title: 'PTZ: pan, tilt, zoom', on: { click: (e) => { e.stopPropagation(); ptzToggle(t); } } }, icon('ptz'))
+        ? h('button', { title: T('PTZ: pan, tilt, zoom'), on: { click: (e) => { e.stopPropagation(); ptzToggle(t); } } }, icon('ptz'))
         : null;
       // Quick playback, as the tile toolbar's: the camera's last five
       // minutes, here in Playback (the browser's player is the page's).
-      const qp = VG.can('playback') ? h('button', { title: 'Quick playback: the last five minutes', on: { click: (e) => {
+      const qp = VG.can('playback') ? h('button', { title: T('Quick playback: the last five minutes'), on: { click: (e) => {
         e.stopPropagation(); VG.go('#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300)); } } }, icon('play')) : null;
       t.talkBar = h('div.talkbar.hidden', h('span.lbl'), h('span.meter', h('i')));
-      t.sig = h('select.sig.hidden', { title: 'The kind of signal this input takes' });
-      t.add = VG.can('cameras') ? h('button.add.hidden', { type: 'button', title: 'Add camera', on: { click: (e) => {
-        e.stopPropagation(); VG.go('#/settings/camera/channels/add/' + cam); } } }, icon('plus'), ' Add camera') : null;
+      t.sig = h('select.sig.hidden', { title: T('The kind of signal this input takes') });
+      t.add = VG.can('cameras') ? h('button.add.hidden', { type: 'button', title: T('Add camera'), on: { click: (e) => {
+        e.stopPropagation(); VG.go('#/settings/camera/channels/add/' + cam); } } }, icon('plus'), T(' Add camera')) : null;
       t.el = h('div.tile', { tabindex: '0', dataset: { cam: String(cam) } }, video, t.msg, t.fmt, h('div.nameline', t.name, t.sig), t.icons, t.info, t.talkBar, t.add,
         h('div.btns', au, t.mic, pz, qp, sn, en, fs));
       t.el.addEventListener('contextmenu', (e) => { e.preventDefault(); ctxMenu(e, t); });
@@ -588,7 +587,7 @@
       VG.aspectFix(t.el, how(c), Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
-      if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', 'Recording')));
+      if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', T('Recording'))));
       const held = ev[t.cam] || new Set(c.events || []);
       for (const e of held) t.icons.appendChild(h('span.ev', icon(e in EVENTS ? e : 'other', EVENTS[e] || e)));
       t.el.classList.toggle('alarm', held.size > 0);
@@ -634,7 +633,7 @@
     // The tile's microphone: held, it talks while held; a short click
     // talks until the next click (or Esc, or leaving the view).
     function micButton(t) {
-      const b = h('button.mic.hidden', { type: 'button', title: 'Talk to the camera: hold, or click to start and click again to stop' }, icon('mic'));
+      const b = h('button.mic.hidden', { type: 'button', title: T('Talk to the camera: hold, or click to start and click again to stop') }, icon('mic'));
       let downAt = 0, latched = false;
       b.addEventListener('pointerdown', (e) => {
         if (e.button) return;
@@ -662,8 +661,8 @@
     function talkStart(t) {
       if (talk) talk.stop();
       const c = talkCaps[t.cam];
-      if (c && c.supported === false) { VG.toast('CAM' + t.cam + ': ' + (c.error || 'this camera has no talk'), 'bad'); return; }
-      if (c && c.busy) { VG.toast('CAM' + t.cam + ': ' + c.owner + ' is talking to this camera.', 'bad'); return; }
+      if (c && c.supported === false) { VG.toast('CAM' + t.cam + ': ' + (c.error || T('this camera has no talk')), 'bad'); return; }
+      if (c && c.busy) { VG.toast(T('CAM{0}: {1} is talking to this camera.', t.cam, c.owner), 'bad'); return; }
       talk = new Talk(t.cam, (x) => talkPaint(x));
       talk.start();
     }
@@ -677,8 +676,8 @@
       t.el.classList.toggle('talking', on);
       if (t.mic) t.mic.classList.toggle('on', on);
       t.talkBar.classList.toggle('hidden', !on);
-      t.talkBar.firstChild.textContent = x.state === 'talking' ? 'Talking to CAM' + x.cam + (x.codec ? ' (' + x.codec + ')' : '')
-        : 'Connecting to CAM' + x.cam + '…';
+      t.talkBar.firstChild.textContent = x.state === 'talking' ? T('Talking to CAM{0}{1}', x.cam, x.codec ? ' (' + x.codec + ')' : '')
+        : T('Connecting to CAM{0}…', x.cam);
       t.talkBar.lastChild.firstChild.style.width = Math.min(100, Math.round(Math.sqrt(x.level || 0) * 140)) + '%';
     }
     // Which cameras take talk: the button shows where they may.
@@ -692,8 +691,7 @@
         const s = r.data.state;
         t.mic.classList.toggle('hidden', s === 'off' || s === 'none');
         if (s === 'ready' || s === 'error' || s === 'unknown' || s === 'probing')
-          t.mic.title = 'Talk to CAM' + t.cam + (r.data.codec ? ' (' + r.data.backend.toUpperCase() + ', ' + r.data.codec + ')' : '') +
-            ': hold, or click to start and click again to stop' + (micWhy() ? ' \u2014 ' + micWhy() : '');
+          t.mic.title = T('Talk to CAM{0}{1}: hold, or click to start and click again to stop{2}', t.cam, r.data.codec ? ' (' + r.data.backend.toUpperCase() + ', ' + r.data.codec + ')' : '', micWhy() ? ' \u2014 ' + micWhy() : '');
       });
     }
 
@@ -716,16 +714,16 @@
         if (cam > count()) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
         tiles.push(t);
         const [cx, cy, cw, chh] = lay.cells[i];
-        t.el.style.gridColumn = (cx + 1) + ' / span ' + cw;
-        t.el.style.gridRow = (cy + 1) + ' / span ' + chh;
+        t.el.style.gridColumn = `${cx + 1} / span ${cw}`;
+        t.el.style.gridRow = `${cy + 1} / span ${chh}`;
         grid.appendChild(t.el);
         if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
       }
       lbtn.forEach((b, i) => b.classList.toggle('on', !big && LAYOUTS[i] === layout));
       backBtn.classList.toggle('hidden', !big);
       const last = Math.min(count(), first + n - 1);
-      which.textContent = big ? 'CAM' + big + ', main stream' : (page + 1) + ' / ' + pages();
-      which.title = big ? '' : 'Cameras ' + first + (last > first ? '–' + last : '');
+      which.textContent = big ? T('CAM{0}, main stream', big) : (page + 1) + ' / ' + pages();
+      which.title = big ? '' : T('Cameras {0}{1}', first, last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
       // the sound goes on in its camera's new tile, if it is still shown
       if (listen) {
@@ -740,13 +738,13 @@
     async function snapshot(cam) {
       const r = await VG.raw('GET', '/channels/' + cam + '/snapshot.jpg');
       if (!r || !r.ok) {
-        let why = r ? 'HTTP ' + r.status : 'no answer';
+        let why = r ? T('HTTP {0}', r.status) : T('no answer');
         try { why = (await r.json()).error || why; } catch (e) { /* not JSON */ }
-        VG.toast('CAM' + cam + ': no snapshot: ' + why, 'bad');
+        VG.toast(T('CAM{0}: no snapshot: {1}', cam, why), 'bad');
         return;
       }
-      VG.save(await r.blob(), 'CAM' + cam + '_' + VG.stamp() + '.jpg');
-      VG.toast('CAM' + cam + ' snapshot (' + (r.headers.get('X-Vigil-Source') || 'saved') + ')', 'ok');
+      VG.save(await r.blob(), `CAM${cam}_${VG.stamp()}.jpg`);
+      VG.toast(T('CAM{0} snapshot ({1})', cam, r.headers.get('X-Vigil-Source') || T('saved')), 'ok');
     }
 
     // PTZ on the enlarged tile, for a camera that has it: hold a button to
@@ -766,13 +764,13 @@
         if (!listen || listen.l !== l) return;
         const who = 'CAM' + t.cam + ': ';
         // no sound now: said once, still listening (it may come)
-        if (s === 'none') { if (!l.toldNone) VG.toast(who + 'no sound from the camera now', 'warn'); l.toldNone = true; }
+        if (s === 'none') { if (!l.toldNone) VG.toast(T('{0}no sound from the camera now', who), 'warn'); l.toldNone = true; }
         else if (s === 'playing') l.toldNone = false;
-        else if (s === 'codec') { VG.toast(who + 'this browser cannot play its sound (' + (l.fmt ? l.fmt.codec : '?') + ')', 'bad'); listenStop(); }
-        else if (s === 'insecure') { VG.toast(who + 'its sound (' + l.fmt.codec.toUpperCase() + ') plays only over HTTPS in this browser', 'bad'); listenStop(); }
-        else if (s === 'refused') { VG.toast(who + 'no sound: not allowed, or too many listening', 'bad'); listenStop(); }
-        else if (s === 'busy') { VG.toast(who + 'no sound: too many listening', 'bad'); listenStop(); }
-        else if (s === 'ended') { VG.toast(who + 'sound ended', 'warn'); listenStop(); }
+        else if (s === 'codec') { VG.toast(T('{0}this browser cannot play its sound ({1})', who, l.fmt ? l.fmt.codec : '?'), 'bad'); listenStop(); }
+        else if (s === 'insecure') { VG.toast(T('{0}its sound ({1}) plays only over HTTPS in this browser', who, l.fmt.codec.toUpperCase()), 'bad'); listenStop(); }
+        else if (s === 'refused') { VG.toast(T('{0}no sound: not allowed, or too many listening', who), 'bad'); listenStop(); }
+        else if (s === 'busy') { VG.toast(T('{0}no sound: too many listening', who), 'bad'); listenStop(); }
+        else if (s === 'ended') { VG.toast(T('{0}sound ended', who), 'warn'); listenStop(); }
       });
       listen = { t, l };
       t.au.classList.add('on');
@@ -787,18 +785,18 @@
       menuClose();
       const cam = t.cam, c = cam ? chan(cam) : {};
       const item = (ic, label, fn, off) => h('button' + (off ? '.dim' : ''), { type: 'button', disabled: !!off, title: off || '', on: { click: () => { menuClose(); fn(); } } }, icon(ic), ' ' + label);
-      const need = (p) => (VG.can(p) ? '' : 'Your group has no ' + p + ' permission');
-      const items = [item('menu', 'Main menu', () => VG.go('#/menu')),
-        item('cctv', 'Channels', () => VG.go('#/settings/camera/channels'), need('cameras')),
-        item('play', 'Playback', () => VG.go(cam && c.status !== 'empty' ? '#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300) : '#/playback'), need('playback')),
-        item('floppy', 'Record', () => VG.go('#/settings/storage/basic'), need('storage'))];
+      const need = (p) => (VG.can(p) ? '' : T('Your group has no {0} permission', p));
+      const items = [item('menu', T('Main menu'), () => VG.go('#/menu')),
+        item('cctv', T('Channels'), () => VG.go('#/settings/camera/channels'), need('cameras')),
+        item('play', T('Playback'), () => VG.go(cam && c.status !== 'empty' ? '#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300) : '#/playback'), need('playback')),
+        item('floppy', T('Record'), () => VG.go('#/settings/storage/basic'), need('storage'))];
       if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz')) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
-      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', 'UTC Control', () => utcPanel(t), need('ptz')));
-      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', 'Color', () => colorPanel(t), need('cameras')));
-      items.push(item('display', 'Display', () => VG.go('#/settings/display/output'), need('system')));
-      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? 'One camera' : n === 10 ? '10 cameras (2+8)' : n + ' cameras'))));
-      items.push(h('div.split', h('button', { type: 'button' }, splitIcon(4), ' Split ▸'), split));
-      items.push(item('x', 'Exit', () => VG.exit()));
+      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
+      if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
+      items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));
+      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))));
+      items.push(h('div.split', h('button', { type: 'button' }, splitIcon(4), T(' Split ▸')), split));
+      items.push(item('x', T('Exit'), () => VG.exit()));
       menuEl = h('div.ctxmenu', items);
       menuEl.style.left = Math.min(e.clientX, window.innerWidth - 240) + 'px';
       menuEl.style.top = Math.min(e.clientY, window.innerHeight - 380) + 'px';
@@ -824,9 +822,9 @@
         t.sig.onclick = (e) => e.stopPropagation();
         t.sig.onchange = async () => {
           const q = await VG.api('PUT', '/channels/' + t.cam + '/signal', { signal: t.sig.value });
-          if (!q.ok) { VG.toast('Signal not saved: ' + VG.why(q), 'bad'); t.sig.value = d.signal || 'auto'; return; }
+          if (!q.ok) { VG.toast(T('Signal not saved: {0}', VG.why(q)), 'bad'); t.sig.value = d.signal || 'auto'; return; }
           d.signal = t.sig.value;
-          if (t.sig.value !== 'auto' && !(d.offered || []).includes(t.sig.value)) VG.toast(t.sig.value === 'cvbs' ? 'CVBS needs D1 or 960H' : 'HD needs 720P or 1080', 'bad');
+          if (t.sig.value !== 'auto' && !(d.offered || []).includes(t.sig.value)) VG.toast(t.sig.value === 'cvbs' ? T('CVBS needs D1 or 960H') : T('HD needs 720P or 1080'), 'bad');
         };
       });
     }
@@ -838,7 +836,7 @@
       const close = () => { if (t.panel === p) { t.panel = null; t.panelClose = null; } p.remove(); document.removeEventListener('keydown', key); };
       const key = (e) => { if (e.key === 'Escape') close(); };
       const p = h('div.tpanel', { on: { dblclick: (e) => e.stopPropagation(), click: (e) => e.stopPropagation(), contextmenu: (e) => e.stopPropagation() } },
-        h('div.acts', h('b', title + ': CAM' + t.cam), h('span.sp'), h('button', { type: 'button', on: { click: close } }, 'Close')), body);
+        h('div.acts', h('b', title + ': CAM' + t.cam), h('span.sp'), h('button', { type: 'button', on: { click: close } }, T('Close'))), body);
       document.addEventListener('keydown', key);
       t.panel = p;
       t.panelClose = close;
@@ -849,36 +847,36 @@
     async function utcPanel(t) {
       const cam = t.cam;
       const { body } = tilePanel(t, 'UTC');
-      body.appendChild(h('p.muted', 'Up the coax to the camera: its own menu, lens and presets'));
+      body.appendChild(h('p.muted', T('Up the coax to the camera: its own menu, lens and presets')));
       const st = h('p.muted');
       const r = await VG.api('GET', '/channels/' + cam + '/coax');
       if (!r.ok) { body.appendChild(h('p.st-warn', VG.why(r))); return; }
       const have = new Set(r.data.commands || []);
-      if (!have.size) { body.appendChild(h('p.st-warn', 'No UTC control now: no camera signal, or its format has none')); return; }
+      if (!have.size) { body.appendChild(h('p.st-warn', T('No UTC control now: no camera signal, or its format has none'))); return; }
       const send = async (cmd) => {
         const q = await VG.api('POST', '/channels/' + cam + '/coax', { cmd });
-        st.textContent = q.ok ? cmd + ': sent' : 'UTC: ' + (q.status === 503 ? 'busy, try again' : VG.why(q));
+        st.textContent = q.ok ? cmd + T(': sent') : 'UTC: ' + (q.status === 503 ? T('busy, try again') : VG.why(q));
       };
       const b = (cmd, label) => (have.has(cmd) ? h('button', { type: 'button', on: { click: () => send(cmd) } }, label) : null);
-      body.append(h('div.utc', h('span'), b('up', 'Up'), h('span'), b('left', 'Left'), b('enter', 'Set'), b('right', 'Right'), h('span'), b('down', 'Down'), h('span')),
-        h('div.acts', b('menu', 'Menu'), b('menu_close', 'Close'), b('stop', 'Stop')),
-        h('div.acts', b('zoom_tele', 'Zoom in'), b('zoom_wide', 'Zoom out'), b('focus_near', 'Focus near'), b('focus_far', 'Focus far'), b('iris_open', 'Iris open'), b('iris_close', 'Iris close')),
-        h('div.acts', b('preset1', 'Preset 1'), b('preset2', 'Preset 2'), b('preset3', 'Preset 3')), st);
+      body.append(h('div.utc', h('span'), b('up', T('Up')), h('span'), b('left', T('Left')), b('enter', T('Set')), b('right', T('Right')), h('span'), b('down', T('Down')), h('span')),
+        h('div.acts', b('menu', T('Menu')), b('menu_close', T('Close')), b('stop', T('Stop'))),
+        h('div.acts', b('zoom_tele', T('Zoom in')), b('zoom_wide', T('Zoom out')), b('focus_near', T('Focus near')), b('focus_far', T('Focus far')), b('iris_open', T('Iris open')), b('iris_close', T('Iris close'))),
+        h('div.acts', b('preset1', T('Preset 1')), b('preset2', T('Preset 2')), b('preset3', T('Preset 3'))), st);
     }
     // Color: the picture in the recorder's decoder chip, for this input.
     async function colorPanel(t) {
       const cam = t.cam;
-      const { body } = tilePanel(t, 'Color');
-      body.appendChild(h('p.muted', 'The picture in the recorder\'s decoder, for this input'));
+      const { body } = tilePanel(t, T('Color'));
+      body.appendChild(h('p.muted', T('The picture in the recorder\'s decoder, for this input')));
       const r = await VG.api('GET', '/channels/' + cam + '/picture');
-      if (!r.ok) { body.appendChild(h('p.st-warn', r.status === 404 ? 'Color: no adjustments for this channel' : VG.why(r))); return; }
-      const d = r.data, F = [['brightness', 'Brightness'], ['contrast', 'Contrast'], ['saturation', 'Saturation'], ['hue', 'Hue'], ['sharpness', 'Sharpness'], ['u_gain', 'U gain'], ['v_gain', 'V gain']];
+      if (!r.ok) { body.appendChild(h('p.st-warn', r.status === 404 ? T('Color: no adjustments for this channel') : VG.why(r))); return; }
+      const d = r.data, F = [['brightness', T('Brightness')], ['contrast', T('Contrast')], ['saturation', T('Saturation')], ['hue', T('Hue')], ['sharpness', T('Sharpness')], ['u_gain', T('U gain')], ['v_gain', T('V gain')]];
       let timer = null, pending = {};
       const flush = async () => {
         const body2 = pending;
         pending = {};
         const q = await VG.api('PUT', '/channels/' + cam + '/picture', body2);
-        if (!q.ok) VG.toast('Color: not saved: ' + VG.why(q), 'bad');
+        if (!q.ok) VG.toast(T('Color: not saved: {0}', VG.why(q)), 'bad');
       };
       const sliders = {};
       for (const [k, label] of F) {
@@ -892,7 +890,7 @@
       body.appendChild(h('div.acts', h('button', { type: 'button', disabled: !VG.can('cameras'), on: { click: () => {
         for (const k of Object.keys(sliders)) { sliders[k][0].value = d.default || 50; sliders[k][1].textContent = String(d.default || 50); pending[k] = d.default || 50; }
         clearTimeout(timer); flush();
-      } } }, 'Default')));
+      } } }, T('Default'))));
     }
 
     function ptzToggle(t) {
@@ -913,7 +911,7 @@
       const r = await VG.api('GET', '/channels/' + cam + '/ptz?wait=3000');
       if (big !== cam || !t.el.isConnected) return;
       if (!r.ok || r.data.state !== 'ready') {
-        VG.toast('CAM' + cam + ': PTZ ' + (r.ok ? 'not ready (' + (r.data.state || '?') + (r.data.error ? ': ' + r.data.error : '') + ')'
+        VG.toast('CAM' + cam + ': PTZ ' + (r.ok ? T('not ready ({0}{1})', r.data.state || '?', r.data.error ? ': ' + r.data.error : '')
                                                 : VG.why(r)), 'warn');
         return;
       }
@@ -940,17 +938,17 @@
         gridTemplateColumns: 'repeat(3, 34px)', gap: '3px', background: 'rgba(0,0,0,.5)', padding: '6px', borderRadius: '6px' } });
       if (caps.indexOf('pan_tilt') >= 0) {
         const dirs = [['\u2196', -S, S], ['\u2191', 0, S], ['\u2197', S, S], ['\u2190', -S, 0], null, ['\u2192', S, 0], ['\u2199', -S, -S], ['\u2193', 0, -S], ['\u2198', S, -S]];
-        for (const d of dirs) pad.appendChild(d ? hold(d[0], 'Pan and tilt', { move: { pan: d[1], tilt: d[2] } })
-          : (caps.indexOf('home') >= 0 ? h('button', { type: 'button', title: 'Home position', on: { click: () => send({ home: true }) } }, '\u2302') : h('span')));
+        for (const d of dirs) pad.appendChild(d ? hold(d[0], T('Pan and tilt'), { move: { pan: d[1], tilt: d[2] } })
+          : (caps.indexOf('home') >= 0 ? h('button', { type: 'button', title: T('Home position'), on: { click: () => send({ home: true }) } }, '\u2302') : h('span')));
       }
       const row = (label, a, b) => [h('span', { style: { alignSelf: 'center', fontSize: '11px' } }, label), a, b];
-      if (caps.indexOf('zoom') >= 0) row('Zoom', hold('\u2212', 'Zoom out', { move: { zoom: -S } }), hold('+', 'Zoom in', { move: { zoom: S } })).forEach((x) => pad.appendChild(x));
-      if (caps.indexOf('focus') >= 0) row('Focus', hold('\u2212', 'Focus near', { focus: -S }), hold('+', 'Focus far', { focus: S })).forEach((x) => pad.appendChild(x));
-      if (caps.indexOf('iris') >= 0) row('Iris', hold('\u2212', 'Close the iris', { iris: -S }), hold('+', 'Open the iris', { iris: S })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('zoom') >= 0) row(T('Zoom'), hold('\u2212', T('Zoom out'), { move: { zoom: -S } }), hold('+', T('Zoom in'), { move: { zoom: S } })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('focus') >= 0) row(T('Focus'), hold('\u2212', T('Focus near'), { focus: -S }), hold('+', T('Focus far'), { focus: S })).forEach((x) => pad.appendChild(x));
+      if (caps.indexOf('iris') >= 0) row(T('Iris'), hold('\u2212', T('Close the iris'), { iris: -S }), hold('+', T('Open the iris'), { iris: S })).forEach((x) => pad.appendChild(x));
       if (caps.indexOf('presets') >= 0 && (r.data.presets || []).length) {
-        const sel = h('select', { style: { gridColumn: 'span 2', minWidth: '0' } }, r.data.presets.map((p) => h('option', { value: p.id }, p.name || 'Preset ' + p.id)));
+        const sel = h('select', { style: { gridColumn: 'span 2', minWidth: '0' } }, r.data.presets.map((p) => h('option', { value: p.id }, p.name || T('Preset {0}', p.id))));
         pad.appendChild(sel);
-        pad.appendChild(h('button', { type: 'button', title: 'Go to the preset', on: { click: () => send({ preset: { goto: sel.value } }) } }, 'Go'));
+        pad.appendChild(h('button', { type: 'button', title: T('Go to the preset'), on: { click: () => send({ preset: { goto: sel.value } }) } }, T('Go')));
       }
       pad.addEventListener('dblclick', (e) => e.stopPropagation());
       t.el.appendChild(pad);
@@ -986,12 +984,12 @@
           return;
         }
         let m;
-        try { m = JSON.parse(e.data); } catch (err) { return; }
+        try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
         const t = m.id != null ? tiles[m.id] : null;
-        if (m.type === 'hello') { hello = true; retry = 0; liveMsg = 'Starting…'; play(); tiles.forEach((x) => x.cam && paint(x)); }
+        if (m.type === 'hello') { hello = true; retry = 0; liveMsg = T('Starting…'); play(); tiles.forEach((x) => x.cam && paint(x)); }
         else if (m.type === 'track' && t) {
           t.why = ''; t.playing = false;
-          t.info.textContent = m.width + '×' + m.height + ' ' + (m.codec === 'h265' ? 'H.265' : 'H.264') + (m.stream === 'sub' ? ', sub-stream' : '') + (t.note ? ' \u2014 ' + t.note : '');
+          t.info.textContent = m.width + '×' + m.height + ' ' + (m.codec === 'h265' ? 'H.265' : 'H.264') + (m.stream === 'sub' ? T(', sub-stream') : '') + (t.note ? ' \u2014 ' + t.note : '');
           t.player.track(m);
           paint(t);
         } else if (m.type === 'error' && t) { t.why = m.message; t.playing = false; t.player.reset(); paint(t); }
@@ -1000,7 +998,7 @@
           for (const s of m.tiles) {
             const x = tiles[s.id];
             if (x) x.el.classList.toggle('slow', s.keys_only), x.el.dataset.fps = s.fps, x.el.dataset.kbps = s.kbps;
-            if (x && s.keys_only && !/keyframes/.test(x.info.textContent)) x.info.textContent += ' — keyframes only (slow link)';
+            if (x && s.keys_only && !/keyframes/.test(x.info.textContent)) x.info.textContent += T(' — keyframes only (slow link)');
           }
         } else if (m.type === 'error') { liveMsg = m.message; tiles.forEach((x) => x.cam && paint(x)); }
       };
@@ -1008,8 +1006,8 @@
         ws = null;
         if (closed) return;
         for (const t of tiles) { t.player.reset(); t.playing = false; }
-        if (!hello) liveMsg = e.code === 1006 ? 'The recorder refused the video (too many browsers, or no live permission)' : 'No video connection';
-        else liveMsg = 'Reconnecting…';
+        if (!hello) liveMsg = e.code === 1006 ? T('The recorder refused the video (too many browsers, or no live permission)') : T('No video connection');
+        else liveMsg = T('Reconnecting…');
         tiles.forEach((x) => x.cam && paint(x));
         const s = Math.min(15, 1 << Math.min(retry++, 4));
         setTimeout(() => { if (!closed) connect(); }, s * 1000);
@@ -1067,8 +1065,8 @@
         t.player.softOk = false;
         if (t.player.soft) t.player.reset();
       }
-      note.textContent = 'H.265 off';
-      note.title = 'The software H.265 decoder failed in this browser: H.264 sub-streams where there are';
+      note.textContent = T('H.265 off');
+      note.title = T('The software H.265 decoder failed in this browser: H.264 sub-streams where there are');
       play();
     }
     // No H.265 in the browser: the software decoder, if this browser can
@@ -1079,8 +1077,8 @@
         soft = true;
         codecs.push('h265');
         for (const t of tiles) t.player.softOk = true;
-        note.textContent = 'H.265 SW';
-        note.title = 'H.265 decoded in software in this browser (uses its CPU)';
+        note.textContent = T('H.265 SW');
+        note.title = T('H.265 decoded in software in this browser (uses its CPU)');
         play();
       });
     }
@@ -1099,5 +1097,5 @@
     };
   }
 
-  VG.page({ id: 'live', title: 'Live', icon: 'cctv', order: 10, perm: 'live', render });
+  VG.page({ id: 'live', title: T('Live'), icon: 'cctv', order: 10, perm: 'live', render });
 })();

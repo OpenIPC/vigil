@@ -369,15 +369,15 @@ int ui_chan_lacks(int ch, unsigned need, char *why, size_t cap)
     if (!need || !m->chan_caps) return 0;
     unsigned lack = need & ~m->chan_caps(ch);
     if (!lack) return 0;
-    const char *what = lack & UI_CAP_ANALYTICS  ? "no camera analytics"
-                       : lack & UI_CAP_CAMSET   ? "no camera settings"
-                       : lack & UI_CAP_PTZ      ? "no PTZ"
-                       : lack & UI_CAP_TALK     ? "no talk"
-                       : lack & UI_CAP_COAX     ? "no UTC control"
-                       : lack & UI_CAP_PICTURE  ? "no color adjustments"
-                                                : "no camera events";
+    const char *what = lack & UI_CAP_ANALYTICS  ? _("no camera analytics")
+                       : lack & UI_CAP_CAMSET   ? _("no camera settings")
+                       : lack & UI_CAP_PTZ      ? _("no PTZ")
+                       : lack & UI_CAP_TALK     ? _("no talk")
+                       : lack & UI_CAP_COAX     ? _("no UTC control")
+                       : lack & UI_CAP_PICTURE  ? _("no color adjustments")
+                                                : _("no camera events");
     int analog = m->chan_analog && m->chan_analog(ch);
-    if (why && cap) snprintf(why, cap, "CAM%d: %s, %s", ch + 1, analog ? "analog input" : "this channel", what);
+    if (why && cap) snprintf(why, cap, "CAM%d: %s, %s", ch + 1, analog ? _("analog input") : _("this channel"), what);
     return 1;
 }
 
@@ -587,7 +587,6 @@ static void formats_sync(void)
             g_model->get_value(i, -1, f, v, sizeof v);
             if (!strcmp(sec->fields[f].key, "date_format")) snprintf(g_datefmt, sizeof g_datefmt, "%.15s", v);
             else if (!strcmp(sec->fields[f].key, "time_format")) snprintf(g_timefmt, sizeof g_timefmt, "%.7s", v);
-            else if (!strcmp(sec->fields[f].key, "language")) ui_i18n_set(v);
             else if (!strcmp(sec->fields[f].key, "login")) login = !strcmp(v, "1");
             else if (!strcmp(sec->fields[f].key, "idle_logout")) idle = atoi(v);
         }
@@ -604,8 +603,8 @@ void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap)
     else snprintf(d, sizeof d, "%04d-%02d-%02d", y, m, dd);
     if (!strcmp(g_timefmt, "12h")) {
         int h = tm->tm_hour % 12 ? tm->tm_hour % 12 : 12;
-        if (seconds) snprintf(t, sizeof t, "%d:%02d:%02d %s", h, tm->tm_min, tm->tm_sec, tm->tm_hour < 12 ? "AM" : "PM");
-        else snprintf(t, sizeof t, "%d:%02d %s", h, tm->tm_min, tm->tm_hour < 12 ? "AM" : "PM");
+        if (seconds) snprintf(t, sizeof t, "%d:%02d:%02d %s", h, tm->tm_min, tm->tm_sec, tm->tm_hour < 12 ? _("AM") : _("PM"));
+        else snprintf(t, sizeof t, "%d:%02d %s", h, tm->tm_min, tm->tm_hour < 12 ? _("AM") : _("PM"));
     } else if (seconds) {
         snprintf(t, sizeof t, "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
     } else {
@@ -1035,7 +1034,7 @@ static void confirm_open(const char *text, const char *yes, void (*on_yes)(void 
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
-    lv_obj_t *no = ui_btn(row, NULL, "Cancel");
+    lv_obj_t *no = ui_btn(row, NULL, _("Cancel"));
     lv_obj_add_event_cb(no, confirm_cb, LV_EVENT_CLICKED, c);
     lv_obj_t *ok = ui_btn(row, NULL, yes);
     ui_btn_accent(ok);
@@ -1064,15 +1063,15 @@ void ui_not_yet(const char *what)
     lv_obj_set_style_pad_row(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
     lv_obj_t *l = ui_label(panel, "", VG_FONT_LG_LV, UI_C(TEXT));
-    lv_label_set_text_fmt(l, LV_SYMBOL_WARNING "  %s is not available yet.", what);
+    lv_label_set_text_fmt(l, _(LV_SYMBOL_WARNING "  %s is not available yet."), what);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(l, LV_PCT(100));
-    ui_label(panel, "It is planned; this version of vigil does not have it.", VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(panel, _("It is planned; this version of vigil does not have it."), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *row = lv_obj_create(panel);
     ui_plain(row);
     ui_ring_room(row);
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_t *ok = ui_btn(row, NULL, "Close");
+    lv_obj_t *ok = ui_btn(row, NULL, _("Close"));
     lv_obj_align(ok, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(ok, close_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(row, ok, LV_GRIDNAV_CTRL_ROLLOVER);
@@ -1082,38 +1081,38 @@ void ui_not_yet(const char *what)
 /* ---- help ------------------------------------------------------------------------------- */
 
 static const char *const k_help[][2] = {
-    { NULL, "Live view" },
-    { "Arrows", "Select a camera" },
-    { "Enter", "Selected camera full screen, and back" },
-    { "1  4  8  9  0", "Split: 1, 4, 8, 9, 16 windows" },
-    { "PgUp PgDn   [ ]", "Previous, next page" },
-    { "M   F2", "Main menu" },
-    { "A", "Sound from the selected camera, and off" },
-    { "S   F12", "Snapshot of the selected camera" },
-    { "Q", "Quick playback of the selected camera" },
-    { "Menu   Shift+F10", "Context menu (Right: Split)" },
-    { "P", "PTZ of the selected camera" },
-    { "+ -   Esc", "Zoom the selected camera in, out; 1x" },
-    { NULL, "Playback" },
-    { "Left Right   Shift", "Back, on 10 s; with Shift 1 min" },
-    { "Space   + -   , .", "Pause; slower, faster; a picture back, on" },
-    { "Home End   PgUp PgDn", "The day's start, end; the day before, after" },
-    { "R   X   [ ]", "Backwards; stop; previous, next fragment" },
-    { "I O   A   S   Z", "Scissors' start, end; sound; snapshot; zoom" },
+    { NULL, N_("Live view") },
+    { N_("Arrows"), N_("Select a camera") },
+    { N_("Enter"), N_("Selected camera full screen, and back") },
+    { "1  4  8  9  0", N_("Split: 1, 4, 8, 9, 16 windows") },
+    { N_("PgUp PgDn   [ ]"), N_("Previous, next page") },
+    { "M   F2", N_("Main menu") },
+    { "A", N_("Sound from the selected camera, and off") },
+    { "S   F12", N_("Snapshot of the selected camera") },
+    { "Q", N_("Quick playback of the selected camera") },
+    { N_("Menu   Shift+F10"), N_("Context menu (Right: Split)") },
+    { "P", N_("PTZ of the selected camera") },
+    { N_("+ -   Esc"), N_("Zoom the selected camera in, out; 1x") },
+    { NULL, N_("Playback") },
+    { N_("Left Right   Shift"), N_("Back, on 10 s; with Shift 1 min") },
+    { N_("Space   + -   , ."), N_("Pause; slower, faster; a picture back, on") },
+    { N_("Home End   PgUp PgDn"), N_("The day's start, end; the day before, after") },
+    { "R   X   [ ]", N_("Backwards; stop; previous, next fragment") },
+    { "I O   A   S   Z", N_("Scissors' start, end; sound; snapshot; zoom") },
     { NULL, "PTZ" },
-    { "Arrows   + -", "Move, zoom (while held)" },
-    { "PgUp PgDn", "Focus far, near" },
-    { "1 .. 9   0   Home", "Preset 1 to 9, 10; home position" },
-    { "Esc", "Close (the camera stops)" },
-    { NULL, "Everywhere" },
-    { "Tab   Shift+Tab", "Next, previous item" },
-    { "Arrows", "Move; change a list or a number" },
-    { "Enter   Space", "Activate; turn a switch on or off" },
-    { "Enter in a text field", "Next field" },
-    { "Ctrl+S", "Save the page" },
-    { "F9", "Acknowledge the alarms" },
-    { "Esc", "Back, close (asks before losing changes)" },
-    { "F1   ?", "This help" },
+    { N_("Arrows   + -"), N_("Move, zoom (while held)") },
+    { N_("PgUp PgDn"), N_("Focus far, near") },
+    { N_("1 .. 9   0   Home"), N_("Preset 1 to 9, 10; home position") },
+    { N_("Esc"), N_("Close (the camera stops)") },
+    { NULL, N_("Everywhere") },
+    { N_("Tab   Shift+Tab"), N_("Next, previous item") },
+    { N_("Arrows"), N_("Move; change a list or a number") },
+    { N_("Enter   Space"), N_("Activate; turn a switch on or off") },
+    { N_("Enter in a text field"), N_("Next field") },
+    { N_("Ctrl+S"), N_("Save the page") },
+    { "F9", N_("Acknowledge the alarms") },
+    { N_("Esc"), N_("Back, close (asks before losing changes)") },
+    { "F1   ?", N_("This help") },
 };
 
 void ui_help_toggle(void)
@@ -1122,14 +1121,23 @@ void ui_help_toggle(void)
         ui_popup_close();
         return;
     }
+    /* As wide as the longest line of the language. */
+    int32_t wide = 0;
+    for (size_t i = 0; i < sizeof k_help / sizeof k_help[0]; ++i) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, _(k_help[i][1]), VG_FONT_MD_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (k_help[i][0]) wide = LV_MAX(wide, sz.x);
+    }
     lv_obj_t *panel = ui_popup_open(NULL, 620);
+    int32_t need = wide + UI_PX(230) + 2 * VG_SPACE_XL + 4;
+    if (need > UI_PX(620)) lv_obj_set_width(panel, LV_MIN(need, lv_display_get_horizontal_resolution(NULL)));
     g_help = 1;
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
-    ui_label(panel, LV_SYMBOL_KEYBOARD "  Keyboard shortcuts", VG_FONT_LG_LV, UI_C(TEXT));
+    ui_label(panel, _(LV_SYMBOL_KEYBOARD "  Keyboard shortcuts"), VG_FONT_LG_LV, UI_C(TEXT));
     for (size_t i = 0; i < sizeof k_help / sizeof k_help[0]; ++i) {
         if (!k_help[i][0]) {
-            lv_obj_t *h = ui_label(panel, k_help[i][1], VG_FONT_SM_LV, UI_C(ACCENT));
+            lv_obj_t *h = ui_label(panel, _(k_help[i][1]), VG_FONT_SM_LV, UI_C(ACCENT));
             lv_obj_set_style_pad_top(h, VG_SPACE_SM, 0);
             continue;
         }
@@ -1138,9 +1146,9 @@ void ui_help_toggle(void)
         ui_plain(r);
         ui_inert(r);
         lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_t *k = ui_label(r, k_help[i][0], VG_FONT_MD_LV, UI_C(TEXT));
+        lv_obj_t *k = ui_label(r, _(k_help[i][0]), VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_set_width(k, UI_PX(220));
-        lv_obj_t *v = ui_label(r, k_help[i][1], VG_FONT_MD_LV, UI_C(TEXT2));
+        lv_obj_t *v = ui_label(r, _(k_help[i][1]), VG_FONT_MD_LV, UI_C(TEXT2));
         lv_obj_set_pos(v, UI_PX(230), 0);
     }
     lv_obj_t *row = lv_obj_create(panel);
@@ -1148,7 +1156,7 @@ void ui_help_toggle(void)
     ui_ring_room(row);
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_top(row, VG_SPACE_MD, 0);
-    lv_obj_t *close = ui_btn(row, NULL, "Close");
+    lv_obj_t *close = ui_btn(row, NULL, _("Close"));
     lv_obj_align(close, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_add_event_cb(close, close_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus(row, close, LV_GRIDNAV_CTRL_ROLLOVER);
@@ -1202,7 +1210,7 @@ ui_page_t *ui_page_push(const char *title)
     lv_obj_set_flex_align(p->header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(p->header, VG_SPACE_LG, 0);
 
-    lv_obj_t *back = ui_btn(p->header, LV_SYMBOL_LEFT, "Back");
+    lv_obj_t *back = ui_btn(p->header, LV_SYMBOL_LEFT, _("Back"));
     lv_obj_add_event_cb(back, back_btn_cb, LV_EVENT_CLICKED, NULL);
     /* First in the order: what a mouse user's page has focused (shown as
      * nothing), and Shift+Tab from the first field. */
@@ -1415,9 +1423,10 @@ void ui_app_keyboards(int n)
     ui_theme_focus_visible(0);
 }
 
-/* ---- the UI's size (display.ui_scale) ---------------------------------------------------- */
+/* ---- the UI's size and language (display.ui_scale, ui.language) --------------------------- */
 
 static int      g_scale_want = UI_SCALE_DEFAULT;    /* as stored, the nearest of ui_scales */
+static char     g_lang_want[8];                     /* ... the language's code */
 static unsigned g_scale_gen;
 static int      g_rebuilding;                       /* a rebuild waits for lv_async_call */
 static void   (*g_rebuild_then)(void);
@@ -1429,9 +1438,14 @@ static void scale_read(void)
     g_scale_gen = gen;
     for (int i = 0; i < g_model->n_sections; ++i) {
         const ui_section_t *sec = &g_model->sections[i];
-        if (strcmp(sec->key, "display") != 0) continue;
+        int lang = !strcmp(sec->key, "ui");
+        if (!lang && strcmp(sec->key, "display") != 0) continue;
         for (int f = 0; f < sec->n_fields; ++f) {
-            if (strcmp(sec->fields[f].key, "ui_scale") != 0) continue;
+            if (strcmp(sec->fields[f].key, lang ? "language" : "ui_scale") != 0) continue;
+            if (lang) {
+                g_model->get_value(i, -1, f, g_lang_want, sizeof g_lang_want);
+                continue;
+            }
             char v[16];
             g_model->get_value(i, -1, f, v, sizeof v);
             g_scale_want = ui_scale_nearest(*v ? atoi(v) : UI_SCALE_DEFAULT);
@@ -1439,11 +1453,11 @@ static void scale_read(void)
     }
 }
 
-/* Everything made again at the stored size: every page and popup closed
+/* Everything made again at the stored size and in the stored language: every page and popup closed
  * (as Back would, without its questions), the live view too, the styles
  * set again, the live view back; the main menu again when it was open,
- * then g_rebuild_then. The objects hold sizes in pixels, so nothing short
- * of this changes them all. */
+ * then g_rebuild_then. The objects hold sizes in pixels and their texts,
+ * so nothing short of this changes them all. */
 static void rebuild_now(void *u)
 {
     (void)u;
@@ -1466,6 +1480,7 @@ static void rebuild_now(void *u)
     ui_live_destroy();
     g_live = NULL;
 
+    ui_i18n_set(g_lang_want);
     ui_scale_set(g_scale_want);
     ui_theme_drop_images();
     ui_theme_init(lv_display_get_default());
@@ -1485,13 +1500,14 @@ void ui_app_rescale(void (*then)(void))
     lv_async_call(rebuild_now, NULL);
 }
 
-/* display.ui_scale changed elsewhere (the API, the web interface): the
+/* display.ui_scale or ui.language changed elsewhere (the API, the web
+ * interface): the
  * live view is made again as soon as nothing else is open, so no page's
  * unsaved changes are lost to it. */
 static void scale_sync(void)
 {
     scale_read();
-    if (g_scale_want != ui_scale_pct && !g_rebuilding && !g_depth && !g_popup && !ui_ptz_is_open() &&
+    if ((g_scale_want != ui_scale_pct || ui_i18n_other(g_lang_want)) && !g_rebuilding && !g_depth && !g_popup && !ui_ptz_is_open() &&
         !ui_fwup_blocking())
         ui_app_rescale(NULL);
 }
@@ -1501,12 +1517,13 @@ void ui_app_create(const ui_model_t *m)
     g_model = m;
     for (int i = 0; i < UI_MAX_CHANNELS; ++i) lv_subject_init_pointer(&g_subj_ch[i], &g_status[i]);
     lv_subject_init_int(&ui_subj_config, m->config_generation ? (int)m->config_generation() : 0);
+    scale_read();
+    ui_i18n_set(g_lang_want);
     clock_text(g_clock, sizeof g_clock);
     lv_subject_init_string(&ui_subj_clock, g_clock, g_clock_prev, sizeof g_clock, g_clock);
     lv_subject_init_int(&ui_subj_nav_pinned, 0);
     ui_notes_init();
 
-    scale_read();
     ui_scale_set(g_scale_want);
     ui_theme_init(lv_display_get_default());
     g_live = ui_live_create();

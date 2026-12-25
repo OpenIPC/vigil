@@ -248,11 +248,13 @@ with its accents (Latin-1 and Extended-A: the European languages),
 Cyrillic (Russian, Ukrainian, Belarusian, Serbian, Bulgarian...) and
 LVGL's symbols; about 240 KB more in the binary than LVGL's ASCII-only
 fonts. Chinese (the 3755 common characters of GB2312 level 1, from Noto
-Sans SC, SIL OFL 1.1) is their fallback at one size, 16 px, 2 bits a
-pixel, whatever the text's size (next to small Latin it looks larger):
-260 KB in the binary, about 150 KB of flash after the squashfs' xz. A
-build for a small flash leaves it out (`-DVIGIL_UI_CJK=OFF`, Chinese then
-drawn as boxes). A character in none of them is a box too (Vietnamese,
+Sans SC, SIL OFL 1.1) is their fallback at 16 px, 2 bits a pixel: 260 KB
+in the binary, about 150 KB of flash after the squashfs' xz. The
+characters of the menus' own Chinese (docs/i18n.md) are there at 12, 14
+and 20 px too, so the menus' text is as large as its Latin; a rarer one in
+a name is 16 px beside any size. Those three: 180 KB, 110 KB of flash. A
+build for a small flash leaves them all out (`-DVIGIL_UI_CJK=OFF`: Chinese
+is drawn as boxes, and is not among the screen's languages). A character in none of them is a box too (Vietnamese,
 Japanese kana, Korean, rarer Chinese). The lines are LVGL's Montserrat's
 own height, which the pages are laid out for: an accent over a capital
 may reach a pixel above it. A name from a camera or a search is kept as
@@ -2586,13 +2588,12 @@ own.
 
 ### Words
 
-The settings screens' words are a string table (`ui_i18n.h`): each a row
-`X(S_ID, "English")`, used as `TR(S_ID)`. A translation is a table of the
-same ids in `ui_i18n_<code>.c` and a line in `ui_i18n.c`'s list; the
-Language selector (System › General, `ui.language`) offers exactly the
-languages listed, English only for now. The older pages and the schema's
-labels are still English in place; moving one is adding its row and using
-`TR()`.
+Every text is written in English where it is used, marked `_("...")`, and
+translated through `i18n/strings.tsv` (docs/i18n.md: Spanish, Russian,
+Chinese). The settings screens' common words are also a table of their own
+(`ui_i18n.h`), each a row `X(S_ID, "English")` used as `TR(S_ID)`, looked up
+in the same catalogue. The Language selector (System › General,
+`ui.language`) offers the languages of `ui_i18n.c`'s list.
 
 ## Design tokens
 

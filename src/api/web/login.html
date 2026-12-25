@@ -8,7 +8,8 @@
 	<!-- The look and the OpenIPC mark are majestic's sign-in page's, from
 	     OpenIPC/majestic-webui www/login.html (MIT License, Copyright (c) 2024
 	     OpenIPC), so the recorder and the cameras sign in alike. Self-contained
-	     on purpose: this page is served before there is a session. -->
+	     but for login.js (its languages): this page is served before there
+	     is a session. -->
 	<style>
 		:root { color-scheme: dark; }
 		* { box-sizing: border-box; }
@@ -58,6 +59,8 @@
 			background: #2c0b0e; color: #ea868f;
 			border: 1px solid #842029; border-radius: .5rem; font-size: .875rem;
 		}
+		.langs { margin: 1.25rem 0 0; display: flex; justify-content: center; gap: .9rem; font-size: .8125rem; color: rgba(222,226,230,.75); }
+		.langs a { color: #8c9bf0; text-decoration: none; }
 	</style>
 </head>
 <body>
@@ -88,6 +91,8 @@
 		<!-- Kept across a restart of the recorder for 30 days (web.c). -->
 		<label class="check"><input id="remember" name="remember" type="checkbox" value="1"> Stay signed in on this device</label>
 		<button type="submit">Sign in</button>
+		<p class="langs"></p>
 	</form>
+	<script src="/login.js"></script>
 </body>
 </html>

@@ -36,6 +36,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_osk.h"
 #include "ui_theme.h"
 
@@ -104,10 +105,11 @@ static int has(unsigned cap) { return (P.info.caps & cap) != 0; }
 
 static const char *dir_word(double pan, double tilt)
 {
-    static const char *const w[8] = { "right", "up right", "up", "up left", "left", "down left", "down", "down right" };
+    static const char *const w[8] = { N_("Moving right"), N_("Moving up right"), N_("Moving up"), N_("Moving up left"),
+                                        N_("Moving left"), N_("Moving down left"), N_("Moving down"), N_("Moving down right") };
     if (fabs(pan) < 0.15 && fabs(tilt) < 0.15) return "";
     int k = (int)lround(atan2(tilt, pan) * 4.0 / M_PI);
-    return w[(k % 8 + 8) % 8];
+    return _(w[(k % 8 + 8) % 8]);
 }
 
 /* ---- moving ------------------------------------------------------------------------------ */
@@ -129,21 +131,21 @@ static void chip_update(void)
     double *v = P.v;
     int pct = (int)lround(100 * fmax(fmax(fabs(v[0]), fabs(v[1])), fmax(fabs(v[2]), fmax(fabs(v[3]), fabs(v[4])))));
     if (fabs(v[0]) >= 0.15 || fabs(v[1]) >= 0.15)
-        snprintf(t, sizeof t, "Moving %s  %d %%", dir_word(v[0], v[1]), pct);
+        snprintf(t, sizeof t, "%s  %d %%", dir_word(v[0], v[1]), pct);
     else if (fabs(v[2]) >= 0.01)
-        snprintf(t, sizeof t, "Zoom %s", v[2] > 0 ? "in" : "out");
+        snprintf(t, sizeof t, "%s", v[2] > 0 ? _("Zoom in") : _("Zoom out"));
     else if (fabs(v[3]) >= 0.01)
-        snprintf(t, sizeof t, "Focus %s", v[3] > 0 ? "far" : "near");
+        snprintf(t, sizeof t, "%s", v[3] > 0 ? _("Focus far") : _("Focus near"));
     else if (fabs(v[4]) >= 0.01)
-        snprintf(t, sizeof t, "Iris %s", v[4] > 0 ? "open" : "close");
+        snprintf(t, sizeof t, "%s", v[4] > 0 ? _("Iris open") : _("Iris close"));
     chip_show(t);
 }
 
 static void refused(int rc)
 {
     if (rc == 0) return;
-    ui_toast(UI_TOAST_WARN, "PTZ: %s", rc == -2 ? "the camera cannot do that" : rc == -4 ? "no PTZ on this camera"
-                                       : rc == -3 ? "busy, try again" : "refused");
+    ui_toast(UI_TOAST_WARN, "PTZ: %s", rc == -2 ? _("the camera cannot do that") : rc == -4 ? _("no PTZ on this camera")
+                                       : rc == -3 ? _("busy, try again") : _("refused"));
 }
 
 /* P.v to the camera, good for VG_DURATION_PTZ_HOLD: a lens move or a
@@ -335,7 +337,7 @@ static void goto_token(const char *token)
         const ui_ptz_preset_t *p = preset_of(token);
         char l[80];
         if (p) preset_label(p, l, sizeof l);
-        ui_toast(UI_TOAST_OK, "Going to preset %s", p ? l : token);
+        ui_toast(UI_TOAST_OK, _("Going to preset %s"), p ? l : token);
     }
 }
 
@@ -355,12 +357,12 @@ static void preset_save_cb(lv_event_t *e)
 {
     const char *token = lv_event_get_user_data(e);
     const ui_ptz_preset_t *p = preset_of(token);
-    char q[128], l[80];
+    char q[160], l[80];
     if (!p) return;
     preset_label(p, l, sizeof l);
     stop_all();
-    snprintf(q, sizeof q, "Store the camera's position now as preset %s?", l);
-    ui_confirm(q, "Store", store_now, (void *)p->token);
+    snprintf(q, sizeof q, _("Store the camera's position now as preset %s?"), l);
+    ui_confirm(q, _("Store"), store_now, (void *)p->token);
 }
 
 static void remove_now(void *u)
@@ -375,8 +377,8 @@ static void preset_delete_cb(lv_event_t *e)
     char q[128], l[80];
     if (!p) return;
     preset_label(p, l, sizeof l);
-    snprintf(q, sizeof q, "Delete preset %s?", l);
-    ui_confirm(q, "Delete", remove_now, (void *)p->token);
+    snprintf(q, sizeof q, _("Delete preset %s?"), l);
+    ui_confirm(q, _("Delete"), remove_now, (void *)p->token);
 }
 
 /* The name dialog: a new preset at the position now, or a new name. */
@@ -392,7 +394,7 @@ static void name_done(int ok)
     if (!ok) return;
     int rc = is_new ? ui_model()->ptz_preset(P.ch, UI_PTZ_PRESET_SET, NULL, name)
                     : ui_model()->ptz_preset(P.ch, UI_PTZ_PRESET_RENAME, token, name);
-    if (rc == -1) ui_toast(UI_TOAST_BAD, "PTZ: a name of up to 31 characters, no control characters");
+    if (rc == -1) ui_toast(UI_TOAST_BAD, _("PTZ: a name of up to 31 characters, no control characters"));
     else refused(rc);
 }
 
@@ -429,9 +431,9 @@ static void name_dialog(const char *token)
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
     lv_obj_set_style_border_color(panel, UI_C(ACCENT), 0);
     lv_obj_t *t = ui_label(panel, "", VG_FONT_LG_LV, UI_C(TEXT));
-    if (P.name_new) lv_label_set_text(t, "New preset");
-    else lv_label_set_text_fmt(t, "Rename preset %s", token);
-    ui_label(panel, P.name_new ? "The camera's position now, named:" : "Name", VG_FONT_SM_LV, UI_C(TEXT2));
+    if (P.name_new) lv_label_set_text(t, _("New preset"));
+    else lv_label_set_text_fmt(t, _("Rename preset %s"), token);
+    ui_label(panel, P.name_new ? _("The camera's position now, named:") : _("Name"), VG_FONT_SM_LV, UI_C(TEXT2));
     P.name_ta = lv_textarea_create(panel);
     lv_textarea_set_one_line(P.name_ta, 1);
     lv_textarea_set_max_length(P.name_ta, 31);
@@ -448,9 +450,9 @@ static void name_dialog(const char *token)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
-    lv_obj_t *no = ui_btn(row, NULL, "Cancel");
+    lv_obj_t *no = ui_btn(row, NULL, _("Cancel"));
     lv_obj_add_event_cb(no, name_cancel_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ok = ui_btn(row, NULL, P.name_new ? "Store" : "Rename");
+    lv_obj_t *ok = ui_btn(row, NULL, P.name_new ? _("Store") : _("Rename"));
     ui_btn_accent(ok);
     lv_obj_add_event_cb(ok, name_ok_cb, LV_EVENT_CLICKED, NULL);
     ui_popup_focus_add(P.name_ta);
@@ -476,7 +478,7 @@ static void presets_build(void)
 {
     lv_obj_clean(P.list);
     if (!P.info.n_presets) {
-        lv_obj_t *l = ui_label(P.list, has(UI_PTZ_CAP_PRESETS) ? "None yet: move the camera, then +." : "",
+        lv_obj_t *l = ui_label(P.list, has(UI_PTZ_CAP_PRESETS) ? _("None yet: move the camera, then +.") : "",
                                VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_style_pad_top(l, VG_SPACE_SM, 0);
         return;
@@ -597,26 +599,31 @@ static void body_build(void)
     lv_obj_set_style_pad_row(lens, with_pad ? (3 * VG_SIZE_PTZ_PAD + 2 * PAD_GAP - 3 * LENS_BTN) / 2 : PAD_GAP, 0);
     if (!with_pad) lv_obj_set_height(top, LV_SIZE_CONTENT);
     lv_obj_remove_flag(lens, LV_OBJ_FLAG_CLICKABLE);
-    if (has(UI_PTZ_CAP_ZOOM)) lens_row(lens, 2, &ui_icon_ptz_zoom, "Zoom");
-    if (has(UI_PTZ_CAP_FOCUS)) lens_row(lens, 3, &ui_icon_ptz_focus, "Focus");
-    if (has(UI_PTZ_CAP_IRIS)) lens_row(lens, 4, &ui_icon_ptz_iris, "Iris");
+    if (has(UI_PTZ_CAP_ZOOM)) lens_row(lens, 2, &ui_icon_ptz_zoom, _("Zoom"));
+    if (has(UI_PTZ_CAP_FOCUS)) lens_row(lens, 3, &ui_icon_ptz_focus, _("Focus"));
+    if (has(UI_PTZ_CAP_IRIS)) lens_row(lens, 4, &ui_icon_ptz_iris, _("Iris"));
 
     /* the speed, and the camera's own focus */
     lv_obj_t *r = hbox(P.body, VG_SIZE_BUTTON);
-    ui_label(r, "Speed", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *sl = ui_label(r, _("Speed"), VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_style_pad_right(sl, VG_SPACE_MD, 0);
     P.speed = lv_slider_create(r);
     lv_slider_set_range(P.speed, 1, 8);
     lv_slider_set_value(P.speed, speed_now(), LV_ANIM_OFF);
+    /* As wide as the word before it leaves; the room at its ends is its
+     * neighbours', as LVGL does not take a growing one's margins off. */
     lv_obj_set_width(P.speed, UI_PX(has(UI_PTZ_CAP_FOCUS_AUTO) ? 136 : 192));
-    lv_obj_set_style_margin_hor(P.speed, VG_SPACE_MD, 0);
+    lv_obj_set_style_max_width(P.speed, UI_PX(has(UI_PTZ_CAP_FOCUS_AUTO) ? 136 : 192), 0);
+    lv_obj_set_flex_grow(P.speed, 1);
     ui_focus_style(P.speed);
     lv_obj_add_event_cb(P.speed, speed_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_group_add_obj(P.group, P.speed);
     P.speed_val = ui_label(r, "", VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_style_min_width(P.speed_val, UI_PX(12), 0);
+    lv_obj_set_style_min_width(P.speed_val, UI_PX(12) + VG_SPACE_MD, 0);
+    lv_obj_set_style_pad_left(P.speed_val, VG_SPACE_MD, 0);
     speed_cb(NULL);
     if (has(UI_PTZ_CAP_FOCUS_AUTO)) {
-        lv_obj_t *af = ui_btn(r, NULL, "AF");
+        lv_obj_t *af = ui_btn(r, NULL, _("AF"));
         lv_obj_add_event_cb(af, af_cb, LV_EVENT_CLICKED, NULL);
         lv_group_add_obj(P.group, af);
     }
@@ -624,7 +631,7 @@ static void body_build(void)
     if (has(UI_PTZ_CAP_PRESETS)) {
         lv_obj_t *h = hbox(P.body, VG_SIZE_BUTTON);
         lv_obj_set_flex_align(h, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        ui_label(h, "Presets", VG_FONT_MD_LV, UI_C(TEXT));
+        ui_label(h, _("Presets"), VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_t *add = icon_btn(h, &ui_icon_ptz_plus, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
         lv_obj_add_event_cb(add, preset_new_cb, LV_EVENT_CLICKED, NULL);
         P.list = lv_obj_create(P.body);
@@ -643,7 +650,7 @@ static void body_build(void)
 
     if (has(UI_PTZ_CAP_TOURS) && P.info.tours > 0) {
         lv_obj_t *t = hbox(P.body, VG_SIZE_BUTTON);
-        ui_label(t, "Tour", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(t, _("Tour"), VG_FONT_SM_LV, UI_C(TEXT2));
         P.tour_dd = lv_dropdown_create(t);
         char opts[64] = "";
         for (int i = 1; i <= P.info.tours && i <= 8; ++i)
@@ -658,8 +665,8 @@ static void body_build(void)
         b = icon_btn(t, &ui_icon_ptz_stop, VG_SIZE_BUTTON, VG_SIZE_BUTTON - UI_PX(4));
         lv_obj_add_event_cb(b, tour_cb, LV_EVENT_CLICKED, (void *)(intptr_t)0);
     }
-    lv_obj_t *hint = ui_label(P.body, has(UI_PTZ_CAP_PAN_TILT) ? "On the picture: hold to move, wheel to zoom."
-                                                               : "On the picture: the wheel zooms.",
+    lv_obj_t *hint = ui_label(P.body, has(UI_PTZ_CAP_PAN_TILT) ? _("On the picture: hold to move, wheel to zoom.")
+                                                               : _("On the picture: the wheel zooms."),
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(hint, LV_PCT(100));
@@ -679,18 +686,18 @@ static void status_update(void)
     char t[160];
     lv_color_t c = UI_C(TEXT2);
     switch (P.info.state) {
-    case UI_PTZ_OFF:     snprintf(t, sizeof t, "No PTZ for this camera"); break;
-    case UI_PTZ_PROBING: snprintf(t, sizeof t, "Asking the camera what it can do..."); c = UI_C(WARN); break;
+    case UI_PTZ_OFF:     snprintf(t, sizeof t, _("No PTZ for this camera")); break;
+    case UI_PTZ_PROBING: snprintf(t, sizeof t, _("Asking the camera what it can do...")); c = UI_C(WARN); break;
     case UI_PTZ_READY:
         snprintf(t, sizeof t, "%s%s",
                  !P.info.backend[0] ? "" : !strcmp(P.info.backend, "netip") ? "NETIP"
-                 : !strcmp(P.info.backend, "dahua") ? "Dahua"
-                 : !strcmp(P.info.backend, "hikvision") ? "Hikvision" : "ONVIF",
-                 P.info.moving ? ", moving" : "");
+                 : !strcmp(P.info.backend, "dahua") ? _("Dahua")
+                 : !strcmp(P.info.backend, "hikvision") ? _("Hikvision") : "ONVIF",
+                 P.info.moving ? _(", moving") : "");
         break;
-    case UI_PTZ_NONE:    snprintf(t, sizeof t, "This camera has no PTZ%s%s", P.info.error[0] ? ": " : "", P.info.error);
+    case UI_PTZ_NONE:    snprintf(t, sizeof t, _("This camera has no PTZ%s%s"), P.info.error[0] ? ": " : "", ui_tm(P.info.error));
                          c = UI_C(WARN); break;
-    default:             snprintf(t, sizeof t, "Cannot reach its PTZ: %s", P.info.error); c = UI_C(BAD); break;
+    default:             snprintf(t, sizeof t, _("Cannot reach its PTZ: %s"), ui_tm(P.info.error)); c = UI_C(BAD); break;
     }
     lv_label_set_text(P.status, t);
     lv_obj_set_style_text_color(P.status, c, 0);
@@ -724,7 +731,7 @@ static void tick_cb(lv_timer_t *t)
     }
     ui_model()->ptz_info(P.ch, &P.info);
     if (P.info.error_seq != P.err_seen) {
-        if (P.info.state == UI_PTZ_READY && P.info.error[0]) ui_toast(UI_TOAST_BAD, "PTZ: %s", P.info.error);
+        if (P.info.state == UI_PTZ_READY && P.info.error[0]) ui_toast(UI_TOAST_BAD, "PTZ: %s", ui_tm(P.info.error));
         P.err_seen = P.info.error_seq;
     }
     status_update();
@@ -753,8 +760,8 @@ static void tick_cb(lv_timer_t *t)
 /* ---- UTC control (an analog camera's controls up the coax) ------------------------------- */
 
 static const char *const k_coax_word[UI_COAX_CMDS] = {
-    "Stop", "Menu", "Close", "Up", "Down", "Left", "Right", "Set", "Zoom in", "Zoom out", "Focus near",
-    "Focus far", "Iris open", "Iris close", "Preset 1", "Preset 2", "Preset 3",
+    N_("Stop"), N_("Menu"), N_("Close"), N_("Up"), N_("Down"), N_("Left"), N_("Right"), N_("Set"), N_("Zoom in"), N_("Zoom out"), N_("Focus near"),
+    N_("Focus far"), N_("Iris open"), N_("Iris close"), N_("Preset 1"), N_("Preset 2"), N_("Preset 3"),
 };
 
 static void coax_send(int cmd)
@@ -762,13 +769,13 @@ static void coax_send(int cmd)
     const ui_model_t *m = ui_model();
     if (!m->coax_send || !m->coax_cmds) return;
     if (!(m->coax_cmds(P.ch) & (1u << cmd))) {
-        ui_toast(UI_TOAST_WARN, "UTC: this camera's protocol has no %s", k_coax_word[cmd]);
+        ui_toast(UI_TOAST_WARN, _("UTC: this camera's protocol has no %s"), _(k_coax_word[cmd]));
         return;
     }
     int rc = m->coax_send(P.ch, cmd);
-    if (rc) ui_toast(UI_TOAST_WARN, "UTC: %s", rc == -3 ? "busy, try again" : "refused");
+    if (rc) ui_toast(UI_TOAST_WARN, "UTC: %s", rc == -3 ? _("busy, try again") : _("refused"));
     char t[48];
-    snprintf(t, sizeof t, "%s", k_coax_word[cmd]);
+    snprintf(t, sizeof t, "%s", _(k_coax_word[cmd]));
     chip_show(rc ? NULL : t);
 }
 
@@ -828,7 +835,7 @@ static void utc_build(void)
                { 4, UI_COAX_ENTER, NULL },               { 5, UI_COAX_RIGHT, &ui_icon_ptz_right },
                { 7, UI_COAX_DOWN, &ui_icon_ptz_down } };
     for (int i = 0; i < 5; ++i) {
-        lv_obj_t *b = coax_btn(pad, k[i].img, "Set", k[i].cmd, VG_SIZE_PTZ_PAD, VG_SIZE_PTZ_PAD);
+        lv_obj_t *b = coax_btn(pad, k[i].img, _("Set"), k[i].cmd, VG_SIZE_PTZ_PAD, VG_SIZE_PTZ_PAD);
         lv_obj_set_pos(b, (k[i].at % 3) * (VG_SIZE_PTZ_PAD + PAD_GAP), (k[i].at / 3) * (VG_SIZE_PTZ_PAD + PAD_GAP));
         if (k[i].cmd == UI_COAX_ENTER) P.home_btn = b;
     }
@@ -842,16 +849,16 @@ static void utc_build(void)
     lv_obj_set_style_pad_row(col, (3 * VG_SIZE_PTZ_PAD + 2 * PAD_GAP - 3 * LENS_BTN) / 2, 0);
     lv_obj_remove_flag(col, LV_OBJ_FLAG_CLICKABLE);
     int bw = VG_SIZE_PTZ_PANEL - 2 * VG_SPACE_LG - 3 * VG_SIZE_PTZ_PAD - 2 * PAD_GAP - 2 * VG_SPACE_SM;
-    coax_btn(col, NULL, "Menu", UI_COAX_MENU, bw, LENS_BTN);
-    coax_btn(col, NULL, "Close", UI_COAX_MENU_CLOSE, bw, LENS_BTN);
-    coax_btn(col, NULL, "Stop", UI_COAX_STOP, bw, LENS_BTN);
+    coax_btn(col, NULL, _("Menu"), UI_COAX_MENU, bw, LENS_BTN);
+    coax_btn(col, NULL, _("Close"), UI_COAX_MENU_CLOSE, bw, LENS_BTN);
+    coax_btn(col, NULL, _("Stop"), UI_COAX_STOP, bw, LENS_BTN);
 
     coax_lens_row(P.body, &ui_icon_ptz_zoom, UI_COAX_ZOOM_WIDE, UI_COAX_ZOOM_TELE);
     coax_lens_row(P.body, &ui_icon_ptz_focus, UI_COAX_FOCUS_NEAR, UI_COAX_FOCUS_FAR);
     coax_lens_row(P.body, &ui_icon_ptz_iris, UI_COAX_IRIS_CLOSE, UI_COAX_IRIS_OPEN);
     if (P.coax_built & (1u << UI_COAX_PRESET1)) {
         lv_obj_t *r = hbox(P.body, VG_SIZE_BUTTON);
-        ui_label(r, "Presets", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(r, _("Presets"), VG_FONT_SM_LV, UI_C(TEXT2));
         for (int i = 0; i < 3; ++i) {
             char t[4];
             snprintf(t, sizeof t, "%d", i + 1);
@@ -860,8 +867,8 @@ static void utc_build(void)
             lv_label_set_text(ui_btn_label(b), t);
         }
     }
-    lv_obj_t *hint = ui_label(P.body, "Keys: arrows move in the camera's menu, Enter sets, M opens it, "
-                                      "Backspace closes it, + and - zoom, Esc closes this panel.",
+    lv_obj_t *hint = ui_label(P.body, _("Keys: arrows move in the camera's menu, Enter sets, M opens it, "
+                                      "Backspace closes it, + and - zoom, Esc closes this panel."),
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(hint, LV_PCT(100));
@@ -873,20 +880,20 @@ static void utc_status(void)
     const ui_model_t *m = ui_model();
     ui_coax_last_t l = { .cmd = -1 };
     if (m->coax_last) m->coax_last(P.ch, &l);
-    char t[160];
+    char t[192];
     lv_color_t c = UI_C(TEXT2);
     if (!P.coax_built) {
-        snprintf(t, sizeof t, "No UTC control now: no camera signal, or its format has none");
+        snprintf(t, sizeof t, _("No UTC control now: no camera signal, or its format has none"));
         c = UI_C(WARN);
     } else if (l.seq && l.cmd >= 0 && l.cmd < UI_COAX_CMDS &&
                (!strcmp(l.state, "refused") || !strcmp(l.state, "failed"))) {
         /* Only what went wrong: a command sent shows on the camera's
          * picture, and a line for each one was noise. */
         snprintf(t, sizeof t, "%s%s%s %s", l.protocol[0] ? l.protocol : "", l.protocol[0] ? ": " : "",
-                 k_coax_word[l.cmd], l.state);
+                 _(k_coax_word[l.cmd]), l.state);
         c = UI_C(BAD);
     } else {
-        snprintf(t, sizeof t, "Up the coax to the camera: its own menu, lens and presets");
+        snprintf(t, sizeof t, _("Up the coax to the camera: its own menu, lens and presets"));
     }
     lv_label_set_text(P.status, t);
     lv_obj_set_style_text_color(P.status, c, 0);
@@ -923,8 +930,8 @@ static int utc_key(uint32_t key)
 
 /* ---- Color (an analog camera's picture in the decoder chip) ------------------------------ */
 
-static const char *const k_pic_word[UI_PICS] = { "Brightness", "Contrast", "Saturation", "Hue", "Sharpness",
-                                                 "U gain", "V gain" };
+static const char *const k_pic_word[UI_PICS] = { N_("Brightness"), N_("Contrast"), N_("Saturation"), N_("Hue"), N_("Sharpness"),
+                                                 N_("U gain"), N_("V gain") };
 
 static void pic_show(int w)
 {
@@ -969,7 +976,7 @@ static void color_build(void)
     memset(P.pic_val, 0, sizeof P.pic_val);
     for (int w = 0; w < UI_PICS; ++w) {
         lv_obj_t *r = hbox(P.body, VG_SIZE_BUTTON);
-        lv_obj_t *l = ui_label(r, k_pic_word[w], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_t *l = ui_label(r, _(k_pic_word[w]), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_width(l, UI_PX(84));
         lv_obj_t *sl = lv_slider_create(r);
         lv_slider_set_range(sl, 0, 100);
@@ -986,11 +993,11 @@ static void color_build(void)
         pic_show(w);
     }
     lv_obj_t *r = hbox(P.body, VG_SIZE_BUTTON);
-    lv_obj_t *def = ui_btn(r, NULL, "Default");
+    lv_obj_t *def = ui_btn(r, NULL, _("Default"));
     lv_obj_add_event_cb(def, pic_default_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(P.group, def);
-    lv_obj_t *hint = ui_label(P.body, "Tried on the picture as you move them; saved when this panel closes. "
-                                      "50: the camera format's own.",
+    lv_obj_t *hint = ui_label(P.body, _("Tried on the picture as you move them; saved when this panel closes. "
+                                      "50: the camera format's own."),
                               VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(hint, LV_PCT(100));
@@ -1002,7 +1009,7 @@ static void color_save(void)
 {
     pic_flush();
     if (!memcmp(P.pic, P.pic_saved, sizeof P.pic) || !ui_model()->pic_save) return;
-    if (ui_model()->pic_save(P.ch, P.pic) < 0) ui_toast(UI_TOAST_BAD, "Color: not saved");
+    if (ui_model()->pic_save(P.ch, P.pic) < 0) ui_toast(UI_TOAST_BAD, _("Color: not saved"));
 }
 
 int ui_ptz_is_open(void) { return P.open; }
@@ -1021,7 +1028,7 @@ void ui_ptz_open_kind(lv_obj_t *scr, int ch, int kind, void (*on_close)(void))
     const ui_model_t *m = ui_model();
     if ((kind == UI_PANEL_PTZ && !m->ptz_info) || (kind == UI_PANEL_UTC && !m->coax_cmds) ||
         (kind == UI_PANEL_COLOR && !m->pic_get)) {
-        ui_not_yet(kind == UI_PANEL_PTZ ? "PTZ" : kind == UI_PANEL_UTC ? "UTC Control" : "Color");
+        ui_not_yet(kind == UI_PANEL_PTZ ? "PTZ" : kind == UI_PANEL_UTC ? _("UTC Control") : _("Color"));
         return;
     }
     memset(&P, 0, sizeof P);
@@ -1029,7 +1036,7 @@ void ui_ptz_open_kind(lv_obj_t *scr, int ch, int kind, void (*on_close)(void))
     if (kind == UI_PANEL_COLOR) {
         for (int w = 0; w < UI_PICS; ++w) P.pic[w] = UI_PIC_DEFAULT;
         if (m->pic_get(ch, P.pic) < 0) {
-            ui_toast(UI_TOAST_WARN, "Color: no adjustments for this channel");
+            ui_toast(UI_TOAST_WARN, _("Color: no adjustments for this channel"));
             return;
         }
         memcpy(P.pic_saved, P.pic, sizeof P.pic);
@@ -1090,7 +1097,7 @@ void ui_ptz_open_kind(lv_obj_t *scr, int ch, int kind, void (*on_close)(void))
 
     lv_obj_t *h = hbox(P.panel, VG_SIZE_BUTTON);
     lv_obj_set_flex_align(h, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ui_label(h, kind == UI_PANEL_UTC ? "UTC" : kind == UI_PANEL_COLOR ? "Color" : "PTZ", VG_FONT_LG_LV, UI_C(ACCENT));
+    ui_label(h, kind == UI_PANEL_UTC ? "UTC" : kind == UI_PANEL_COLOR ? _("Color") : "PTZ", VG_FONT_LG_LV, UI_C(ACCENT));
     char name[64];
     ui_chan_ref(ch, name, sizeof name);
     P.title = ui_label(h, name, VG_FONT_MD_LV, UI_C(TEXT));
@@ -1117,7 +1124,7 @@ void ui_ptz_open_kind(lv_obj_t *scr, int ch, int kind, void (*on_close)(void))
         utc_build();
         utc_status();
     } else if (kind == UI_PANEL_COLOR) {
-        lv_label_set_text(P.status, "The picture in the recorder's decoder, for this input");
+        lv_label_set_text(P.status, _("The picture in the recorder's decoder, for this input"));
         color_build();
     } else {
         ui_model()->ptz_info(ch, &P.info);
@@ -1225,7 +1232,7 @@ int ui_ptz_key(uint32_t key, unsigned mods)
         snprintf(t, sizeof t, "%d", n);
         if (preset_of(t)) goto_token(t);
         else if (n <= P.info.n_presets) goto_token(P.info.presets[n - 1].token);
-        else ui_toast(UI_TOAST_WARN, "PTZ: no preset %d", n);
+        else ui_toast(UI_TOAST_WARN, _("PTZ: no preset %d"), n);
         return 1;
     }
     return 0;

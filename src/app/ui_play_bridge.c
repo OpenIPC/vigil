@@ -40,6 +40,7 @@
 #include "snapshot.h"
 #include "sps.h"
 #include "ui_ai_bridge.h"
+#include "ui_i18n.h"
 #include "ui_play_bridge.h"
 #include "vg_thread.h"
 
@@ -291,15 +292,15 @@ static void give_back(void)
 static int available(char *why, size_t cap)
 {
     if (g_pool != rec_store_pool) {
-        if (!pool_now()) snprintf(why, cap, "no recordings");
+        if (!pool_now()) snprintf(why, cap, _("no recordings"));
         return pool_now() != NULL;
     }
     rec_store_status_t st;
     rec_store_status(&st);
     /* Offline: what it held still shows on the timeline ("disk offline"). */
     if (st.state == RP_READY || st.state == RP_READONLY || st.state == RP_OFFLINE) return 1;
-    if (st.state == RP_OFF) snprintf(why, cap, "nothing is recorded (no disk set to Record in Disk Manager)");
-    else snprintf(why, cap, "the recordings are not there: %s", st.why[0] ? st.why : "the disk is not ready");
+    if (st.state == RP_OFF) snprintf(why, cap, _("nothing is recorded (no disk set to Record in Disk Manager)"));
+    else snprintf(why, cap, _("the recordings are not there: %s"), st.why[0] ? st.why : _("the disk is not ready"));
     return 0;
 }
 

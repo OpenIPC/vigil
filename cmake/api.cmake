@@ -43,7 +43,7 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/backup.js
                ${CMAKE_SOURCE_DIR}/src/api/web/ai.js
                ${CMAKE_SOURCE_DIR}/src/api/web/playback.js
-               ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
+               ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/login.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
                ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/src/api/web/talk-worklet.js
                ${CMAKE_SOURCE_DIR}/web/theme.css)
 # H.265 in software for browsers without it (live.js): OpenIPC's
@@ -73,6 +73,18 @@ else()
   message(STATUS "web interface: no gzip on the build host; its pages are built in uncompressed")
 endif()
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/web_gz)
+# The pages' languages (docs/i18n.md): /i18n.js is one of these.
+set(_web_i18n "")
+foreach(l keys en es ru zh)
+  list(APPEND _web_i18n ${CMAKE_BINARY_DIR}/web_i18n/i18n_${l}.js)
+endforeach()
+add_custom_command(OUTPUT ${_web_i18n}
+                   COMMAND ${CMAKE_COMMAND} -DAWK=${VIGIL_AWK} -DTSV=${CMAKE_SOURCE_DIR}/i18n/strings.tsv
+                           -DJS=${CMAKE_SOURCE_DIR}/src/api/web/i18n.js -DWEB=${CMAKE_BINARY_DIR}/web_i18n
+                           -P ${CMAKE_SOURCE_DIR}/cmake/i18n.cmake
+                   DEPENDS ${CMAKE_SOURCE_DIR}/i18n/strings.tsv ${CMAKE_SOURCE_DIR}/src/api/web/i18n.js
+                           ${CMAKE_SOURCE_DIR}/cmake/i18n.cmake VERBATIM)
+list(APPEND _web_serve ${_web_i18n})
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/web_assets.c
                    COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/web_assets.c "-DIN=${_web_raw}"
                            "-DSERVE=${_web_serve}" ${_web_gz} -DTMP=${CMAKE_BINARY_DIR}/web_gz

@@ -14,6 +14,7 @@
 
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -185,7 +186,7 @@ static void kbit_text(int32_t kbps, char *out, size_t cap)
 static void kib_text(int32_t kib, char *out, size_t cap)
 {
     if (kib >= 1024) snprintf(out, cap, "%d.%d MB/s", kib / 1024, kib % 1024 * 10 / 1024);
-    else snprintf(out, cap, "%d KB/s", kib);
+    else snprintf(out, cap, _("%d KB/s"), kib);
 }
 
 static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, "%llu MiB", b >> 20); }
@@ -203,15 +204,15 @@ static void bytes_text(unsigned long long b, char *out, size_t cap)
 static void age_text(long long s, char *out, size_t cap)
 {
     if (s < 0) s = 0;
-    if (s >= 86400) snprintf(out, cap, "%lld d %02lld h", s / 86400, s / 3600 % 24);
-    else if (s >= 3600) snprintf(out, cap, "%lld h %02lld min", s / 3600, s / 60 % 60);
-    else snprintf(out, cap, "%lld min", s / 60);
+    if (s >= 86400) snprintf(out, cap, _("%lld d %02lld h"), s / 86400, s / 3600 % 24);
+    else if (s >= 3600) snprintf(out, cap, _("%lld h %02lld min"), s / 3600, s / 60 % 60);
+    else snprintf(out, cap, _("%lld min"), s / 60);
 }
 
 static void uptime_text(long long s, char *out, size_t cap)
 {
     if (s < 0) snprintf(out, cap, "-");
-    else snprintf(out, cap, "%lld d %02lld:%02lld", s / 86400, s / 3600 % 24, s / 60 % 60);
+    else snprintf(out, cap, _("%lld d %02lld:%02lld"), s / 86400, s / 3600 % 24, s / 60 % 60);
 }
 
 static void set_text(lv_obj_t *l, const char *t)
@@ -391,15 +392,15 @@ static void fill_cpu(stat_t *s)
     char a[48], b[48];
     if (!s->ok) return;
     if (st->temp == UI_STAT_NONE) {
-        set_text(t->fig, "No sensor");
+        set_text(t->fig, _("No sensor"));
         set_color(t->fig, L_DIM);
     } else {
         snprintf(a, sizeof a, "%d C", st->temp);
         set_text(t->fig, a);
         set_color(t->fig, level(st->temp, TEMP_WARN, TEMP_BAD));
     }
-    if (st->load >= 0) snprintf(b, sizeof b, "Load %d %%", (st->load + 5) / 10);
-    else snprintf(b, sizeof b, "Load -");
+    if (st->load >= 0) snprintf(b, sizeof b, _("Load %d %%"), (st->load + 5) / 10);
+    else snprintf(b, sizeof b, _("Load -"));
     set_text(t->fig2, b);
     set_color(t->fig2, st->load >= 0 ? level(st->load, LOAD_WARN, LOAD_BAD) : L_DIM);
     t->g = (graph_t){ .h = { &st->load_h, &st->temp_h }, .color = { C_A, C_B }, .max = { 1000, 100 }, .n = 2 };
@@ -410,7 +411,7 @@ static void fill_mem(stat_t *s)
 {
     tile_t *t = &s->t[T_MEM];
     const ui_status_t *st = s->st;
-    char a[80], u[24], tot[24];
+    char a[96], u[24], tot[24];
     if (!s->ok || !st->mem_total) return;
     int pm = (int)(st->mem_used * 1000 / st->mem_total);
     snprintf(a, sizeof a, "%d %%", (pm + 5) / 10);
@@ -424,11 +425,11 @@ static void fill_mem(stat_t *s)
         int fpm = (int)(st->heap_free * 1000 / st->heap_total);
         mib_text((unsigned long long)st->heap_free, u, sizeof u);
         mib_text((unsigned long long)st->heap_total, tot, sizeof tot);
-        snprintf(a, sizeof a, "Heap free %llu / %s", (unsigned long long)st->heap_free >> 20, tot);
+        snprintf(a, sizeof a, _("Heap free %llu / %s"), (unsigned long long)st->heap_free >> 20, tot);
         set_text(t->line1, a);
         set_color(t->line1, fpm <= HEAP_BAD ? L_BAD : fpm <= HEAP_WARN ? L_WARN : L_OK);
     } else {
-        set_text(t->line1, "No media heap");
+        set_text(t->line1, _("No media heap"));
         set_color(t->line1, L_DIM);
     }
     t->g = (graph_t){ .h = { &st->mem_h, &st->heap_h }, .color = { C_A, C_B }, .max = { 1000, 1000 }, .n = 2 };
@@ -440,7 +441,7 @@ static void fill_cam(stat_t *s)
     const ui_status_t *st = s->st;
     int added = 0, online = 0, n = ui_model()->channels;
     unsigned kbps = 0;
-    char off[96] = "", a[64], r[24], m[24];
+    char off[96] = "", a[96], r[24], m[24];
     for (int ch = 0; ch < n; ++ch) {
         const ui_chan_t *c = ui_channel(ch);
         if (!c->configured || c->status == UI_CH_DISABLED || c->status == UI_CH_EMPTY) continue;
@@ -452,21 +453,21 @@ static void fill_cam(stat_t *s)
             size_t l = strlen(off);
             char ref[16];
             ui_chan_ref(ch, ref, sizeof ref);
-            snprintf(off + l, sizeof off - l, "%s%s", l ? ", " : "Offline: ", ref);
+            snprintf(off + l, sizeof off - l, "%s%s", l ? ", " : _("Offline: "), ref);
         }
     }
     snprintf(a, sizeof a, "%d / %d", online, added);
     set_text(t->fig, a);
     set_color(t->fig, added && online < added ? L_WARN : L_OK);
-    set_text(t->fig2, added ? "online" : "no camera added");
+    set_text(t->fig2, added ? _("online") : _("no camera added"));
     unsigned max = ui_model()->max_in_kbps;
     kbit_text((int32_t)kbps, r, sizeof r);
     if (max) {
         kbit_text((int32_t)max, m, sizeof m);
-        snprintf(a, sizeof a, "In %s of %s", r, m);
+        snprintf(a, sizeof a, _("In %s of %s"), r, m);
         set_color(t->line1, level((long long)kbps * 1000 / max, IN_WARN, IN_BAD + 1));
     } else {
-        snprintf(a, sizeof a, "In %s", r);
+        snprintf(a, sizeof a, _("In %s"), r);
         set_color(t->line1, L_OK);
     }
     set_text(t->line1, a);
@@ -483,7 +484,7 @@ static void fill_net(stat_t *s)
     const char *keys[UI_STAT_IFS];
     int n = s->ok ? st->n_ifs : 0;
     for (int i = 0; i < n; ++i) keys[i] = st->ifs[i].name;
-    n = rows_sync(t, s->net, &s->n_net, &s->none_net, n, keys, s->ok ? "No interface" : "Collecting...");
+    n = rows_sync(t, s->net, &s->n_net, &s->none_net, n, keys, s->ok ? _("No interface") : _("Collecting..."));
     for (int i = 0; i < n; ++i) {
         row_t *r = &s->net[i];
         const ui_stat_if_t *f = &st->ifs[i];
@@ -502,13 +503,13 @@ static void fill_net(stat_t *s)
     }
     if (n < (s->ok ? st->n_ifs : 0)) {
         char h[32];
-        snprintf(h, sizeof h, "%d of %d", n, st->n_ifs);
+        snprintf(h, sizeof h, _("%d of %d"), n, st->n_ifs);
         set_text(t->head, h);
     }
     /* The P2P networks (Network > P2P): connected of set, when any is. */
     if (s->ok && st->p2p_set) {
-        char p[48];
-        snprintf(p, sizeof p, "P2P: %d / %d connected", st->p2p_up, st->p2p_set);
+        char p[64];
+        snprintf(p, sizeof p, _("P2P: %d / %d connected"), st->p2p_up, st->p2p_set);
         set_text(t->line1, p);
         set_color(t->line1, st->p2p_up < st->p2p_set ? L_WARN : L_OK);
         lv_obj_remove_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
@@ -524,11 +525,11 @@ static void fill_disk(stat_t *s)
     const char *keys[UI_STAT_DISKS];
     int n = s->ok ? st->n_disks : 0;
     for (int i = 0; i < n; ++i) keys[i] = st->disk[i].name;
-    n = rows_sync(t, s->disk, &s->n_disk, &s->none_disk, n, keys, s->ok ? "No disk" : "Collecting...");
+    n = rows_sync(t, s->disk, &s->n_disk, &s->none_disk, n, keys, s->ok ? _("No disk") : _("Collecting..."));
     for (int i = 0; i < n; ++i) {
         row_t *r = &s->disk[i];
         const ui_stat_disk_t *d = &st->disk[i];
-        char a[64], u[24], z[24];
+        char a[96], u[24], z[24];
         snprintf(a, sizeof a, "%s%s%s", d->name, d->what[0] ? "  " : "", d->what);
         set_text(r->name, a);
         /* A pool is full by design (its chunks are made up front): its
@@ -537,32 +538,32 @@ static void fill_disk(stat_t *s)
         ui_set_size_text(d->used, u, sizeof u);
         ui_set_size_text(d->size, z, sizeof z);
         if (d->pool && d->size) {
-            snprintf(a, sizeof a, "Pool %s of %s", u, z);
+            snprintf(a, sizeof a, _("Pool %s of %s"), u, z);
         } else if (d->size) {
             int pm = (int)(d->used * 1000 / d->size);
-            snprintf(a, sizeof a, "%s of %s used", u, z);
+            snprintf(a, sizeof a, _("%s of %s used"), u, z);
             lvl = level(pm, FULL_WARN, FULL_BAD);
         } else {
-            snprintf(a, sizeof a, "%s", d->state[0] ? d->state : "-");
+            snprintf(a, sizeof a, "%s", d->state[0] ? ui_tm(d->state) : "-");
             lvl = L_DIM;
         }
         set_text(r->l1, a);
         set_color(r->l1, lvl);
         /* Health: SMART's verdict and the temperature it read, a fault. */
-        static const char *const verdict[] = { "SMART good", "SMART warning", "SMART failing", "SMART unknown" };
+        static const char *const verdict[] = { N_("SMART good"), N_("SMART warning"), N_("SMART failing"), N_("SMART unknown") };
         lvl = L_DIM;
         if (d->fault && d->size) {
-            snprintf(a, sizeof a, "%s", d->state);
+            snprintf(a, sizeof a, "%s", ui_tm(d->state));
             lvl = L_BAD;
         } else if (d->health >= 0 && d->health <= 3) {
-            if (d->temp >= 0) snprintf(a, sizeof a, "%s, %d C", verdict[d->health], d->temp);
-            else snprintf(a, sizeof a, "%s", verdict[d->health]);
+            if (d->temp >= 0) snprintf(a, sizeof a, "%s, %d C", _(verdict[d->health]), d->temp);
+            else snprintf(a, sizeof a, "%s", _(verdict[d->health]));
             int v = d->health == 2 ? L_BAD : d->health == 1 ? L_WARN : L_OK;
             int tl = d->temp >= 0 ? level(d->temp, DISK_TEMP_WARN, DISK_TEMP_BAD) : L_OK;
             lvl = v > tl ? v : tl;
             if (lvl == L_OK) lvl = L_DIM;
         } else {
-            snprintf(a, sizeof a, "%s", d->state[0] && strcmp(d->state, "not mounted") ? d->state : "SMART not read");
+            snprintf(a, sizeof a, "%s", d->state[0] && strcmp(d->state, "not mounted") ? ui_tm(d->state) : _("SMART not read"));
             lvl = !strcmp(d->state, "read-only") ? L_WARN : L_DIM;
         }
         set_text(r->l2, a);
@@ -572,7 +573,7 @@ static void fill_disk(stat_t *s)
     }
     if (s->ok && n < st->n_disks) {
         char h[32];
-        snprintf(h, sizeof h, "%d of %d", n, st->n_disks);
+        snprintf(h, sizeof h, _("%d of %d"), n, st->n_disks);
         set_text(t->head, h);
     }
 }
@@ -584,17 +585,17 @@ static void fill_rec(stat_t *s)
     const char *keys[UI_STAT_TARGETS];
     int n = s->ok ? st->n_targets : 0;
     for (int i = 0; i < n; ++i) keys[i] = st->target[i].id;
-    n = rows_sync(t, s->rec, &s->n_rec, &s->none_rec, n, keys, s->ok ? "No recording target" : "Collecting...");
+    n = rows_sync(t, s->rec, &s->n_rec, &s->none_rec, n, keys, s->ok ? _("No recording target") : _("Collecting..."));
     if (!s->ok) return;
     char a[96], v[24];
     kbit_text((int32_t)(st->rec_rate * 8 / 1000), v, sizeof v);
-    snprintf(a, sizeof a, "Writing %s", v);
+    snprintf(a, sizeof a, _("Writing %s"), v);
     /* The cameras' AI pictures: what their share of the disk holds. */
     if (st->img_ready) {
         char u[16], l[16];
         bytes_text(st->img_used, u, sizeof u);
         bytes_text(st->img_limit, l, sizeof l);
-        snprintf(a + strlen(a), sizeof a - strlen(a), "   Images %s of %s", u, l);
+        snprintf(a + strlen(a), sizeof a - strlen(a), _("   Images %s of %s"), u, l);
     }
     set_text(t->head, a);
     for (int i = 0; i < n; ++i) {
@@ -604,13 +605,13 @@ static void fill_rec(stat_t *s)
         /* The record depth: how far back its recordings go. */
         if (g->oldest > 0) {
             age_text(st->now - g->oldest, v, sizeof v);
-            snprintf(a, sizeof a, "%s back", v);
+            snprintf(a, sizeof a, _("%s back"), v);
         } else {
-            snprintf(a, sizeof a, "Nothing recorded");
+            snprintf(a, sizeof a, _("Nothing recorded"));
         }
         set_text(r->l1, a);
         kbit_text((int32_t)(g->rate * 8 / 1000), v, sizeof v);
-        snprintf(a, sizeof a, "%s, %s", g->state, v);
+        snprintf(a, sizeof a, "%s, %s", ui_tm(g->state), v);
         set_text(r->l2, a);
         int lvl = g->fault ? L_BAD : !strcmp(g->state, "recording") || !strcmp(g->state, "ready") ? L_DIM : L_WARN;
         set_color(r->l2, lvl);
@@ -625,7 +626,7 @@ static void fill_dec(stat_t *s)
     char a[32];
     if (!s->ok) return;
     if (!st->dec_max && !st->dec_open) {
-        set_text(t->fig, "None");
+        set_text(t->fig, _("None"));
         set_color(t->fig, L_DIM);
         set_text(t->fig2, "");
         t->g.n = 0;
@@ -635,11 +636,11 @@ static void fill_dec(stat_t *s)
     else snprintf(a, sizeof a, "%d", st->dec_open);
     set_text(t->fig, a);
     set_color(t->fig, st->dec_max && st->dec_open >= st->dec_max ? L_WARN : L_OK);
-    set_text(t->fig2, "in use");
+    set_text(t->fig2, _("in use"));
     t->g = (graph_t){ .h = { &st->dec_h }, .color = { C_A }, .max = { st->dec_max }, .floor = 4, .n = 1 };
     if (st->npu) {
-        char e[48];
-        snprintf(e, sizeof e, "Detection engine: %d %% used", st->npu_pct);
+        char e[96];
+        snprintf(e, sizeof e, _("Detection engine: %d %% used"), st->npu_pct);
         set_text(t->line1, e);
         lv_obj_remove_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     } else {
@@ -671,7 +672,7 @@ static void fill_alarm(stat_t *s)
     snprintf(a, sizeof a, "%d", st->alarms);
     set_text(t->fig, a);
     set_color(t->fig, st->alarms ? L_BAD : L_OK);
-    set_text(t->fig2, "active");
+    set_text(t->fig2, _("active"));
     t->g = (graph_t){ .h = { &st->alarm_h }, .color = { VG_COLOR_BAD }, .floor = 2, .n = 1 };
 }
 
@@ -679,13 +680,13 @@ static void fill_sys(stat_t *s)
 {
     tile_t *t = &s->t[T_SYS];
     const ui_status_t *st = s->st;
-    char a[48], v[24];
+    char a[96], v[24];
     if (!s->ok) return;
     uptime_text(st->uptime, v, sizeof v);
     set_text(t->fig, v);
-    set_text(t->fig2, "up");
+    set_text(t->fig2, _("uptime"));
     uptime_text(st->running, v, sizeof v);
-    snprintf(a, sizeof a, "vigild running %s", v);
+    snprintf(a, sizeof a, _("vigild running %s"), v);
     set_text(t->line1, a);
 }
 
@@ -695,13 +696,13 @@ static void fill_share(stat_t *s)
 {
     tile_t *t = &s->t[T_SHARE];
     const ui_status_t *st = s->st;
-    char a[96] = "", b[64] = "";
+    char a[96] = "", b[96] = "";
     if (!s->ok) return;
     if (!st->n_shares) {
-        set_text(t->fig, "None");
+        set_text(t->fig, _("None"));
         set_color(t->fig, L_DIM);
         set_text(t->fig2, "");
-        set_text(t->line1, "Storage > Network Storage adds them");
+        set_text(t->line1, _("Storage > Network Storage adds them"));
         set_color(t->line1, L_DIM);
         set_text(t->line2, "");
         t->g.n = 0;
@@ -713,7 +714,7 @@ static void fill_share(stat_t *s)
         if (h->mounted) ++up;
         else {
             size_t l = strlen(a);
-            snprintf(a + l, sizeof a - l, "%s%s", l ? ", " : "Not mounted: ", h->name);
+            snprintf(a + l, sizeof a - l, "%s%s", l ? ", " : _("Not mounted: "), h->name);
         }
         if (h->mounted && !h->pool && h->size) {
             int pm = (int)(h->used * 1000 / h->size);
@@ -726,11 +727,11 @@ static void fill_share(stat_t *s)
     snprintf(b, sizeof b, "%d / %d", up, st->n_shares);
     set_text(t->fig, b);
     set_color(t->fig, up < st->n_shares ? L_WARN : L_OK);
-    set_text(t->fig2, "mounted");
+    set_text(t->fig2, _("mounted"));
     set_text(t->line1, a);
     set_color(t->line1, L_WARN);
     if (full >= 0) {
-        snprintf(b, sizeof b, "%s: %d %% full", st->share[full].name, (full_pm + 5) / 10);
+        snprintf(b, sizeof b, _("%s: %d %% full"), st->share[full].name, (full_pm + 5) / 10);
         set_text(t->line2, b);
         set_color(t->line2, level(full_pm, FULL_WARN, FULL_BAD) == L_OK ? L_DIM : level(full_pm, FULL_WARN, FULL_BAD));
     } else {
@@ -789,10 +790,10 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     lv_obj_set_style_pad_column(s->grid, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_row(s->grid, VG_SPACE_MD, 0);
 
-    tile_t *t = tile(s, T_CPU, "CPU", 0, 0, 1);
+    tile_t *t = tile(s, T_CPU, _("CPU"), 0, 0, 1);
     figures(t, C_B, C_A);
     tile_graph(t);
-    t = tile(s, T_MEM, "Memory", 0, 1, 1);
+    t = tile(s, T_MEM, _("Memory"), 0, 1, 1);
     figures(t, C_A, 0);
     /* The heap's line, with its swatch. */
     lv_obj_t *hb = hbox(t->box);
@@ -802,35 +803,35 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     lv_obj_set_height(t->line1, lv_font_get_line_height(VG_FONT_SM_LV));
     lv_label_set_long_mode(t->line1, LV_LABEL_LONG_DOT);
     tile_graph(t);
-    t = tile(s, T_CAM, "Cameras", 0, 2, 1);
+    t = tile(s, T_CAM, _("Cameras"), 0, 2, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT));
     t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
     tile_graph(t);
-    t = tile(s, T_DEC, "Decoders", 0, 3, 1);
+    t = tile(s, T_DEC, _("Decoders"), 0, 3, 1);
     figures(t, 0, 0);
     /* the recorder's detection engine (Events > Recorder events), where there is one */
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     tile_graph(t);
-    t = tile(s, T_NET, "Network", 1, 0, 1);
+    t = tile(s, T_NET, _("Network"), 1, 0, 1);
     tile_rows(t);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
-    t = tile(s, T_DISK, "Disks", 1, 1, 2);
+    t = tile(s, T_DISK, _("Disks"), 1, 1, 2);
     tile_rows(t);
-    t = tile(s, T_SHARE, "Network shares", 1, 3, 1);
+    t = tile(s, T_SHARE, _("Network shares"), 1, 3, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
     t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     tile_graph(t);
-    t = tile(s, T_REC, "Recording", 2, 0, 2);
+    t = tile(s, T_REC, _("Recording"), 2, 0, 2);
     tile_rows(t);
-    t = tile(s, T_ALARM, "Alarms", 2, 2, 1);
+    t = tile(s, T_ALARM, _("Alarms"), 2, 2, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(BAD));
     tile_graph(t);
-    t = tile(s, T_SYS, "System", 2, 3, 1);
+    t = tile(s, T_SYS, _("System"), 2, 3, 1);
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
 

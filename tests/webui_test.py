@@ -351,6 +351,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
     try:
         c.go(base + "/")
         check(c.wait("location.pathname === '/login' && !!document.querySelector('#password')"), "browser: / goes to the login form")
+        # Its languages: a script of its own, as the page's policy runs none inside it.
+        ru = "[...document.querySelectorAll('.langs a')].find((a) => a.textContent === 'Русский')"
+        check(c.wait("!!" + ru), "browser: the login form offers the other languages")
+        c.js(ru + ".click()")
+        check(c.wait("document.querySelector('button').textContent === 'Вход' && /Пароль/.test(document.body.textContent)"),
+              "browser: the login form in the language chosen on it")
+        c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
+        c.go(base + "/login")
+        check(c.wait("document.querySelector('button').textContent === 'Sign in'"), "browser: ... and in the recorder's again")
         c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
              "document.querySelector('form').submit()")
         check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
@@ -1071,7 +1080,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("!!document.querySelector('table.devs tbody tr')", 10), "browser: Channels shows the devices found")
         heads = c.js("JSON.stringify([...document.querySelectorAll('table.devs th')].map(t => t.textContent.replace(/ [\u25b2\u25bc]$/, '')))")
         check(json.loads(heads or "null") == (["#", "", "IP address", "Port", "MAC", "Vendor", "Model", "Hostname", "Protocols", "Status",
-                                   "Preview", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
+                                   "View", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
         rows = c.js("JSON.stringify([...document.querySelectorAll('table.devs tbody tr')].map(r => [...r.cells].slice(5, 10).map(t => t.textContent)))")
         check(json.loads(rows or "null") == ([["Xiongmai", "-", "warehouse-nvr-8-backup-east-wing-rack-2", "NETIP, SADP", "New"],
                                   ["Dahua", "IPC-HFW1230S", "Gate", "DHIP", "CH03"]]),
@@ -1698,9 +1707,35 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
         check(n == 51 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        languages(c, base)
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
+
+
+def languages(c, base):
+    """In Spanish: the texts are, and what the recorder and the browser read is not."""
+    c.js("document.cookie = 'vigil_lang=es; Path=/'")
+    c.go(base + "/")
+    check(c.wait("window.VG && VG.me && T.lang === 'es' && T('Save') === 'Guardar'"), "browser: the pages in Spanish")
+    c.js("VG.store('layout', 4); location.hash = '#/live'")
+    cells = c.wait("(() => { const t = [...document.querySelectorAll('.tile')]; return t.length === 4 &&"
+                   " t.map((e) => [getComputedStyle(e).gridColumnStart, getComputedStyle(e).gridColumnEnd,"
+                   " getComputedStyle(e).gridRowStart, getComputedStyle(e).gridRowEnd].join('/')).join(' '); })()", 10)
+    check(cells == "1/span 1/1/span 1 2/span 1/1/span 1 1/span 1/2/span 1 2/span 1/2/span 1",
+          "browser: ... the live view's tiles in their cells (%s)" % cells)
+    all_ = c.js("[VG.set.chansText(new Set([0, 1, 2]), 3), VG.set.chansSet(VG.set.chansText(new Set([0, 1, 2]), 3), 3).size].join()")
+    check(all_ == "all,3", "browser: ... every channel is stored as `all` (%s)" % all_)
+    err = c.js("VG.api('PUT', '/config/nosuch', 1).then((r) => [r.ok, VG.why(r), VG.whyEn(r)])")
+    check(err and err[0] is False and err[1] == "no existe esa sección" and err[2] == "no such section",
+          "browser: ... a refused setting says why in Spanish (%s)" % err)
+    c.go(base + "/console")
+    out = c.wait("document.readyState === 'complete' && document.querySelector('form button').textContent", 10)
+    size = c.js("document.querySelector('#k-size').title")
+    key = c.js("[...document.querySelectorAll('[data-key]')].map((b) => b.dataset.key).join()")
+    check(out and out != "Log out" and size != "Picture size" and key == "Escape,F1,ContextMenu",
+          "browser: ... the Console page too, its keys as they are (%s, %s, %s)" % (out, size, key))
+    c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
 
 
 def sigmastar_mode(vigild, tmp, pw_hash, shots):
