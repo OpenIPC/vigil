@@ -73,20 +73,34 @@ void mgmt_stop(void);
 
 /* ---- network ----------------------------------------------------------------------- */
 
-/* A network change waits this long for a confirmation, then is undone. */
-#define MGMT_CONFIRM_SECS 60
+/* A network change that waits to be reached is undone after this long:
+ * time enough to find the new address, open it and log in. */
+#define MGMT_CONFIRM_SECS 120
 
 /* Apply `cfg` (validated now: MGMT_EINVAL with field and err) as a job,
  * after a second, so that the answer to the request that asked for it
  * still goes out over the old address. With `confirm` the change is
- * undone unless mgmt_net_confirm comes within MGMT_CONFIRM_SECS. Returns
- * the job id (> 0) or an error. */
+ * undone unless vigild is reached at the interface's new address
+ * (mgmt_net_reached), or mgmt_net_confirm comes, within
+ * MGMT_CONFIRM_SECS; without it the change just stays. A VLAN's (eth0.10)
+ * is never waited for: eth0 keeps its address. Returns the job id (> 0)
+ * or an error. */
 int mgmt_net_apply(const net_cfg_t *cfg, int confirm, char *field, size_t fcap, char *err, size_t cap);
 
 /* The change waiting for a confirmation: 1 with its interface and the
  * seconds left, 0 when none. */
 int mgmt_net_pending(char *ifname, size_t cap, int *secs_left);
 int mgmt_net_confirm(void);         /* 0, or -1 when nothing waits */
+/* A request came in on the recorder's own address `local`: from someone
+ * logged in (`token` NULL), or with the token of the change that waits
+ * (the link the page gives to the new address). Keeps that change when
+ * `local` is what its interface has now. Returns 1 when it did. */
+int mgmt_net_reached(const char *local, const char *token);
+/* The token of the change just asked for with `confirm` (32 hex). */
+void mgmt_net_token(char *out, size_t cap);
+
+/* Remove VLAN `id` of eth0: the job id, or an error. */
+int mgmt_vlan_remove(int id, char *err, size_t cap);
 /* For the tests: a shorter wait (and no pause before applying). */
 void mgmt_set_confirm_secs(int secs);
 /* For the tests: a share that is not mounted is tried again this often

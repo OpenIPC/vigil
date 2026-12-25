@@ -12,7 +12,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 | Page | Item | State | How |
 |---|---|---|---|
-| Network | Ethernet | works | DHCP or static address, netmask, gateway, two DNS servers, MTU; link, speed, MAC and the addresses in use. A change is undone unless confirmed within 60 s. |
+| Network | Ethernet | works | DHCP or static address, netmask, gateway, two DNS servers, MTU, the link's speed (Auto, or one of those the port has); link, speed, MAC and the addresses in use. A change is made at once, and asks nothing; optionally it is undone unless the web is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs of the port, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
 | | Wi-Fi | works | A USB adapter is recognised by its USB id even before its driver is loaded, with the firmware profile that loads it; joining sets `wlandev`, `wlanssid` and `wlanpass`, loads the driver the firmware's way and brings wlan0 up. Scan with `iw`. Without an adapter the page says so. |
 | | LTE | detection | USB modems by their USB id (and the profile of `/etc/wireless/modem` that names them, or by their driver), "Use this profile" sets `wlandev` for the next boot; a modem's network interface and its state once the firmware has brought it up. |
 | | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each saying why when it does not listen; the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
@@ -96,11 +96,49 @@ iface eth0 inet static
     hwaddress ether $(get_mac eth0)
 ```
 
-**Undo.** A change can cut off whoever made it. Made through the API, it is
-undone after 60 s unless `POST /api/v1/network/ethernet/confirm` comes
-first; on the screen, a question with a countdown asks to keep it. Undoing
-puts the last confirmed file back and restarts the interface. If `ifup`
-fails outright, the old file is back at once.
+**Undo.** A change is made at once; nothing is asked. Since it can cut off
+whoever made it, it may be made to be undone after 120 s unless the
+recorder is reached at its new address ("Undo if not reached": on in the
+web and the API unless turned off, off on the screen until turned on).
+Reached means a web page or an API call by someone logged in, or the link
+the web's Ethernet page gives (`http://<new address>/?net=<token>`, a
+token of that change only: it keeps the change and gives no access),
+coming in on the interface's address as it is now, not on an alias, on
+Wi-Fi or on loopback. `POST /api/v1/network/ethernet/confirm` keeps it too.
+Undoing puts the last kept file back and restarts the interface. Without
+the undo the change stays whatever happens. If `ifup` fails outright, the
+old file is back at once.
+
+**Speed.** `link-speed N` (Mbit/s) in the stanza: vigild offers the other
+end only that speed (auto-negotiation stays on, so the duplex still
+agrees), through the driver's ethtool interface; without the line, all the
+port has. Only the speeds the port has are listed: many recorder boards
+have a 10/100 PHY and no gigabit. ifup does not know the word and passes
+over it, so at boot the link comes up as the driver likes and vigild sets
+the speed as it starts. A change of the speed alone leaves the address up.
+
+### VLANs
+
+A tagged VLAN of the wired port (802.1Q) is an interface of its own,
+`eth0.<number>`, with its stanza in `/etc/network/interfaces.d/eth0.10`:
+
+```
+iface eth0.10 inet static
+    hw-mac-address 00:12:31:a5:7c:02
+    metric 100
+    address 10.0.10.2
+    netmask 255.255.255.0
+```
+
+The firmware's `if-pre-up.d/vlan` makes the interface from its name; it
+fails for one without a MAC address, so eth0's own is written there. The
+firmware's `S40network` brings eth0 up only, so vigild brings the VLANs
+up as it starts, and again whenever eth0 was restarted. A gateway is
+usually left empty; one given has a higher metric than eth0's, which stays
+the way out. A VLAN's change is never undone by itself: eth0 still answers.
+A VLAN in the subnet of eth0 or of another is refused. The kernel needs
+`CONFIG_VLAN_8021Q` (built in or as the `8021q` module); without it the
+pages say so and VLANs cannot be added.
 
 ### IP aliases and VNIC
 

@@ -28,6 +28,7 @@
 #include "events.h"
 #include "hal.h"
 #include "log.h"
+#include "mgmt.h"
 #include "logs.h"
 #include "md5.h"
 #include "net.h"
@@ -444,6 +445,7 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
     char user[128];
     unsigned perms = 0;
     if (!api_http_login(conn, user, sizeof user, &perms)) return 0;
+    mgmt_net_reached(mg_get_request_info(conn)->server_addr, NULL);
     t_perms = perms;
     snprintf(t_user, sizeof t_user, "%s", user);
     return 1;

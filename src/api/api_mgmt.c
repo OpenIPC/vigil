@@ -188,7 +188,23 @@ static cJSON *net_cfg_json(const net_cfg_t *c)
     cJSON_AddStringToObject(o, "dns1", c->dns1);
     cJSON_AddStringToObject(o, "dns2", c->dns2);
     cJSON_AddNumberToObject(o, "mtu", c->mtu);
+    if (!net_vlan_id(c->ifname, NULL, 0)) cJSON_AddNumberToObject(o, "speed", c->speed);
     return o;
+}
+
+/* A body's settings over `c`: what it leaves out stays as it is. */
+static void net_cfg_from(net_cfg_t *c, const cJSON *b)
+{
+    c->dhcp = jint(b, "dhcp", c->dhcp);
+    snprintf(c->address, sizeof c->address, "%s", jstr(b, "address", c->address));
+    snprintf(c->netmask, sizeof c->netmask, "%s", jstr(b, "netmask", c->netmask));
+    snprintf(c->gateway, sizeof c->gateway, "%s", jstr(b, "gateway", c->gateway));
+    snprintf(c->dns1, sizeof c->dns1, "%s", jstr(b, "dns1", c->dns1));
+    snprintf(c->dns2, sizeof c->dns2, "%s", jstr(b, "dns2", c->dns2));
+    c->mtu = jint(b, "mtu", c->mtu);
+    c->speed = jint(b, "speed", c->speed);
+    /* An address alone is a /24's, as people mean it. */
+    if (!c->dhcp && !c->netmask[0]) snprintf(c->netmask, sizeof c->netmask, "255.255.255.0");
 }
 
 static int ethernet(struct mg_connection *conn, const char *m)
@@ -201,6 +217,12 @@ static int ethernet(struct mg_connection *conn, const char *m)
         cJSON_AddBoolToObject(d, "managed", sys_managed());
         cJSON_AddItemToObject(d, "config", net_cfg_json(&c));
         cJSON_AddItemToObject(d, "status", net_status_json(ETH));
+        unsigned can = 0;
+        sys_ops()->link_speed(ETH, -1, &can);
+        cJSON *sp = cJSON_AddArrayToObject(d, "speeds");
+        if (can & SYS_LINK_10) cJSON_AddItemToArray(sp, cJSON_CreateNumber(10));
+        if (can & SYS_LINK_100) cJSON_AddItemToArray(sp, cJSON_CreateNumber(100));
+        if (can & SYS_LINK_1000) cJSON_AddItemToArray(sp, cJSON_CreateNumber(1000));
         char ifn[16];
         int left;
         if (mgmt_net_pending(ifn, sizeof ifn, &left)) {
@@ -218,28 +240,79 @@ static int ethernet(struct mg_connection *conn, const char *m)
     net_cfg_t c;
     char err[256], field[32];
     net_read(ETH, &c, err, sizeof err);
-    /* What the body leaves out stays as it is. */
-    c.dhcp = jint(b, "dhcp", c.dhcp);
-    snprintf(c.address, sizeof c.address, "%s", jstr(b, "address", c.address));
-    snprintf(c.netmask, sizeof c.netmask, "%s", jstr(b, "netmask", c.netmask));
-    snprintf(c.gateway, sizeof c.gateway, "%s", jstr(b, "gateway", c.gateway));
-    snprintf(c.dns1, sizeof c.dns1, "%s", jstr(b, "dns1", c.dns1));
-    snprintf(c.dns2, sizeof c.dns2, "%s", jstr(b, "dns2", c.dns2));
-    c.mtu = jint(b, "mtu", c.mtu);
-    /* Over the API the change is undone unless confirmed: the client may
-     * be cut off by it. "confirm": false only for a client that knows. */
+    net_cfg_from(&c, b);
+    /* Over the API the change is undone unless vigild is reached at the
+     * new address (or it is confirmed): the client may be cut off by it.
+     * "confirm": false: it stays whatever happens. */
     int confirm = jint(b, "confirm", 1);
     cJSON_Delete(b);
     int rc = mgmt_net_apply(&c, confirm, field, sizeof field, err, sizeof err);
     if (rc > 0) {
         cJSON *d = cJSON_CreateObject();
         cJSON_AddNumberToObject(d, "job", rc);
-        if (confirm) cJSON_AddNumberToObject(d, "confirm_within", MGMT_CONFIRM_SECS);
+        if (confirm) {
+            char tok[33];
+            mgmt_net_token(tok, sizeof tok);
+            cJSON_AddNumberToObject(d, "confirm_within", MGMT_CONFIRM_SECS);
+            cJSON_AddStringToObject(d, "token", tok);
+        }
         return send_json(conn, 202, d);
     }
     char path[48];
     snprintf(path, sizeof path, "%s", field);
     return answer(conn, rc, path, err);
+}
+
+/* /api/v1/network/vlans: GET the VLANs of the wired port; PUT and DELETE
+ * .../<id>, one of them. */
+static int vlans(struct mg_connection *conn, const char *uri, const char *m)
+{
+    const char *rest = uri + strlen("/api/v1/network/vlans");
+    char err[256] = "", field[32] = "";
+    if (!*rest) {
+        if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
+        net_cfg_t v[NET_VLANS_MAX];
+        int n = net_vlans(ETH, v, NET_VLANS_MAX);
+        cJSON *d = cJSON_CreateObject();
+        cJSON_AddBoolToObject(d, "managed", sys_managed());
+        cJSON_AddBoolToObject(d, "supported", net_vlan_supported());
+        cJSON_AddNumberToObject(d, "max", NET_VLANS_MAX);
+        cJSON *arr = cJSON_AddArrayToObject(d, "vlans");
+        for (int i = 0; i < n; ++i) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddNumberToObject(o, "id", net_vlan_id(v[i].ifname, NULL, 0));
+            cJSON_AddItemToObject(o, "config", net_cfg_json(&v[i]));
+            cJSON_AddItemToObject(o, "status", net_status_json(v[i].ifname));
+            cJSON_AddItemToArray(arr, o);
+        }
+        return send_json(conn, 200, d);
+    }
+    net_cfg_t c;
+    char name[16];
+    snprintf(name, sizeof name, ETH ".%.6s", rest + 1);
+    int id = strlen(rest + 1) <= 4 ? net_vlan_id(name, NULL, 0) : 0;
+    if (!id) return send_error(conn, 404, "no such VLAN", NULL);
+    int rc;
+    if (is(m, "DELETE")) {
+        rc = mgmt_vlan_remove(id, err, sizeof err);
+        if (rc == MGMT_EINVAL) return send_error(conn, 404, err, NULL);
+    } else if (is(m, "PUT")) {
+        cJSON *b = body_json(conn);
+        if (!b) return 400;
+        net_status_t st;
+        net_read(name, &c, err, sizeof err);
+        net_status(name, &st);
+        if (!st.stanza) c.dhcp = !*jstr(b, "address", "");      /* a new one given an address has that */
+        net_cfg_from(&c, b);
+        cJSON_Delete(b);
+        rc = mgmt_net_apply(&c, 0, field, sizeof field, err, sizeof err);
+    } else {
+        return method_not_allowed(conn, "PUT, DELETE");
+    }
+    if (rc <= 0) return answer(conn, rc, field, err);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "job", rc);
+    return send_json(conn, 202, d);
 }
 
 /* GET: the aliases set, VNIC, and the addresses in force; PUT: VNIC and
@@ -2067,6 +2140,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
         if (rc < 0) return send_error(conn, 409, "no network change is waiting for a confirmation", NULL);
         return answer(conn, MGMT_OK, NULL, NULL);
     }
+    if (!strncmp(uri, "/api/v1/network/vlans", 21) && (!uri[21] || uri[21] == '/')) return vlans(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/aliases")) return aliases(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi")) return wifi(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);

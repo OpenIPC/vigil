@@ -134,7 +134,16 @@ OPEN += [(p, "add", btn(b)) for p, b in (
     ("#/settings/storage/nas", " Add"), ("#/settings/storage/quota", " Add quota"),
     ("#/settings/account/users", " Add user"), ("#/settings/account/groups", " Add group"), ("#/settings/alarm/camera", "Copy to..."),
     ("#/settings/alarm/recorder", "Copy to..."))]
-CLOSE = "document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
+# Ethernet on a board (webui_test's answers): the VLAN form, and the way to a new address.
+ETHERNET = "#/settings/network/ethernet"
+OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
+          " const b = [...document.querySelectorAll('.pane button')].find((x) => x.textContent.trim() === T('Add VLAN'));"
+          " if (b) b.click(); r(!!b); }, 900))"),
+         (ETHERNET, "move", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
+          " const q = (k) => document.querySelector('.row[data-path=' + k + '] input'); q('dhcp').click(); q('address').value = '192.0.2.60';"
+          " document.querySelector('.acts.sticky button.primary').click();"
+          " setTimeout(() => r(!!document.querySelector('.netmove a')), 700); }, 900))")]
+CLOSE = "if (window.__api) VG.api = window.__api; document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
 
 SETTLED = """(() => { const m = document.getElementById('main'); if (!m) return ''; const n = m.querySelectorAll('*').length;
   const s = location.hash + n + ':' + m.textContent.length; const same = window.__fit === s; window.__fit = s;

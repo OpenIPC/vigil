@@ -3,8 +3,9 @@
  * SMTP, Telegram, Alarm center, QoS, LLDP, P2P, RTMP (docs/management.md).
  *
  * Ethernet and Wi-Fi change the system through the model's management
- * calls (jobs); an Ethernet change is undone unless "Keep" is pressed
- * within the time the question counts down. DDNS, UPnP, SMTP and the
+ * calls (jobs); an Ethernet change is asked nothing about: it stays, or
+ * (a switch) is undone unless the recorder's web is opened at the new
+ * address in time. DDNS, UPnP, SMTP and the
  * alarm center are settings of vigil.yaml: the schema's forms, with the
  * service's last result and its action (update now, a test mail). */
 #include <stdio.h>
@@ -255,68 +256,245 @@ static void aliases_tick(aliases_t *a)
     if (a->list && !aliases_dirty(a)) aliases_load(a);
 }
 
-/* ---- "Keep these settings?" ------------------------------------------------------------ */
+/* ---- a change that waits to be reached ---------------------------------------------------- */
 
-static lv_timer_t *g_keep_timer;
-static lv_obj_t   *g_keep_label;
 typedef struct eth eth_t;
-static eth_t      *g_eth;           /* the Ethernet sub-page while it is open */
-static void        eth_load(eth_t *e);
+static eth_t       *g_eth;          /* the Ethernet sub-page while it is open */
+static lv_timer_t  *g_wait;         /* a change waits, whatever page is open */
+static ui_net_cfg_t g_want;         /* ... these settings */
+static void         eth_load(eth_t *e);
+static void         eth_note(eth_t *e, const char *text);
 
-static void keep_end(const char *toast, ui_toast_t kind)
+static int cfg_same(const ui_net_cfg_t *a, const ui_net_cfg_t *b)
 {
-    if (g_keep_timer) lv_timer_delete(g_keep_timer);
-    g_keep_timer = NULL;
-    g_keep_label = NULL;
-    ui_popup_close();
-    if (toast) ui_toast(kind, "%s", toast);
-    if (g_eth) eth_load(g_eth);
+    if (a->dhcp != b->dhcp || a->mtu != b->mtu || a->speed != b->speed) return 0;
+    if (a->dhcp) return 1;
+    return !strcmp(a->address, b->address) && !strcmp(a->netmask, b->netmask) && !strcmp(a->gateway, b->gateway) &&
+           !strcmp(a->dns1, b->dns1) && !strcmp(a->dns2, b->dns2);
 }
 
-static void keep_tick(lv_timer_t *t)
+static void wait_tick(lv_timer_t *t)
 {
-    (void)t;
     int secs = 0;
-    if (!MG()->net_pending(&secs)) {
-        keep_end(_("No confirmation: the previous network settings are back"), UI_TOAST_WARN);
+    if (MG()->net_pending(&secs)) {
+        char line[320], at[24] = "";
+        ui_net_cfg_t c;
+        ui_net_status_t st;
+        MG()->eth_get(&c, &st);
+        snprintf(at, sizeof at, "%s", st.address[0] ? st.address : c.address);
+        snprintf(line, sizeof line, _("Undone in %d s unless the recorder's web is opened at %s."), secs, at[0] ? at : "...");
+        if (g_eth) eth_note(g_eth, line);
         return;
     }
-    if (g_keep_label) lv_label_set_text_fmt(g_keep_label, _("Undone in %d s unless you keep them."), secs);
-}
-
-static void keep_cb(lv_event_t *e)
-{
-    int keep = (int)(intptr_t)lv_event_get_user_data(e);
-    if (keep) {
-        MG()->net_confirm();
-        keep_end(_("Network settings kept"), UI_TOAST_OK);
-    } else {
-        MG()->net_revert();
-        keep_end(_("Undoing the network change"), UI_TOAST_WARN);
+    lv_timer_delete(t);
+    g_wait = NULL;
+    ui_net_cfg_t c;
+    ui_net_status_t st;
+    MG()->eth_get(&c, &st);
+    if (cfg_same(&c, &g_want)) ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+    else ui_toast(UI_TOAST_WARN, "%s", _("Not reached at the new address: the previous settings are back"));
+    if (g_eth) {
+        eth_note(g_eth, "");
+        eth_load(g_eth);
     }
 }
 
-/* The countdown question, on whatever screen is open: the change waits
- * for it even when the user has moved on. */
-static void keep_ask(void)
+/* ---- VLANs ----------------------------------------------------------------------------- */
+
+/* The wired port's tagged VLANs: a row each with Edit and Remove, and a
+ * form under them for one, saved on its own (the page's Save is eth0's). */
+typedef struct {
+    ui_set_t  *s;
+    lv_obj_t  *list, *add, *form, *head, *id, *dhcp, *addr, *mask, *gw;
+    ui_vlan_t  v[UI_VLANS_MAX];
+    int        n, supported, edit, remove;  /* edit: the VLAN in the form, 0 a new one */
+} vlans_t;
+
+static vlans_t *g_vlans;            /* the page's, while it is open: jobs end later */
+#define MASK24 "255.255.255.0"
+
+static void vlans_load(vlans_t *w);
+
+static void vlan_form(vlans_t *w, int on)
 {
-    if (g_keep_timer) return;
-    lv_obj_t *p = ui_popup_open(NULL, 520);
-    if (!p) return;
-    lv_obj_set_style_pad_all(p, VG_SPACE_LG, 0);
-    lv_obj_set_style_pad_row(p, VG_SPACE_MD, 0);
-    ui_label(p, TR(S_KEEP_Q), VG_FONT_LG_LV, UI_C(TEXT));
-    g_keep_label = ui_label(p, "", VG_FONT_MD_LV, UI_C(TEXT2));
-    lv_obj_t *row = ui_set_hbox(p);
-    lv_obj_t *undo = ui_btn(row, LV_SYMBOL_REFRESH, TR(S_UNDO));
-    lv_obj_add_event_cb(undo, keep_cb, LV_EVENT_CLICKED, (void *)0);
-    lv_obj_t *keep = ui_btn(row, LV_SYMBOL_OK, TR(S_KEEP));
-    ui_btn_accent(keep);
-    lv_obj_add_event_cb(keep, keep_cb, LV_EVENT_CLICKED, (void *)1);
-    ui_popup_place(NULL);
-    ui_popup_focus(row, keep, LV_GRIDNAV_CTRL_NONE);
-    g_keep_timer = lv_timer_create(keep_tick, 500, NULL);
-    keep_tick(NULL);
+    if (on) lv_obj_remove_flag(w->form, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(w->form, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void vlan_dhcp_cb(lv_event_t *ev)
+{
+    vlans_t *w = lv_event_get_user_data(ev);
+    lv_obj_t *f[] = { w->addr, w->mask, w->gw };
+    for (int i = 0; i < 3; ++i) lv_obj_set_state(f[i], LV_STATE_DISABLED, lv_obj_has_state(w->dhcp, LV_STATE_CHECKED));
+}
+
+static void vlan_open(vlans_t *w, const ui_vlan_t *v)
+{
+    char id[8] = "";
+    w->edit = v ? v->id : 0;
+    if (v) snprintf(id, sizeof id, "%d", v->id);
+    if (v) lv_label_set_text_fmt(w->head, "VLAN %d", v->id);
+    else lv_label_set_text(w->head, _("Add VLAN"));
+    lv_textarea_set_text(w->id, id);
+    lv_obj_set_state(w->id, LV_STATE_DISABLED, v != NULL);
+    lv_obj_set_state(w->dhcp, LV_STATE_CHECKED, v && v->cfg.dhcp);
+    lv_textarea_set_text(w->addr, v ? v->cfg.address : "");
+    lv_textarea_set_text(w->mask, v && v->cfg.netmask[0] ? v->cfg.netmask : MASK24);
+    lv_textarea_set_text(w->gw, v ? v->cfg.gateway : "");
+    lv_obj_t *f[] = { w->id, w->addr, w->mask, w->gw };
+    for (int i = 0; i < 4; ++i) lv_obj_remove_state(f[i], LV_STATE_USER_1);
+    lv_obj_send_event(w->dhcp, LV_EVENT_VALUE_CHANGED, NULL);
+    vlan_form(w, 1);
+    lv_obj_scroll_to_view_recursive(w->form, LV_ANIM_OFF);
+    lv_group_focus_obj(v ? w->addr : w->id);
+}
+
+static void vlan_done(void *user, int ok, const char *msg)
+{
+    (void)user;
+    if (ok) ui_toast(UI_TOAST_OK, "%s", _("VLANs saved"));
+    else ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
+    if (!g_vlans) return;
+    if (ok) vlan_form(g_vlans, 0);
+    vlans_load(g_vlans);
+}
+
+static void vlan_add_cb(lv_event_t *ev) { vlan_open(lv_event_get_user_data(ev), NULL); }
+static void vlan_cancel_cb(lv_event_t *ev)
+{
+    vlans_t *w = lv_event_get_user_data(ev);
+    vlan_form(w, 0);
+    lv_group_focus_obj(w->add);
+}
+
+static void vlan_edit_cb(lv_event_t *ev)
+{
+    vlans_t *w = lv_event_get_user_data(ev);
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(ev));
+    if (i >= 0 && i < w->n) vlan_open(w, &w->v[i]);
+}
+
+static void vlan_remove_yes(void *user)
+{
+    (void)user;
+    if (!g_vlans) return;
+    char err[200] = "";
+    int rc = MG()->vlan_remove(g_vlans->remove, err, sizeof err);
+    if (rc <= 0) ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(err));
+    else ui_set_follow_job(g_vlans->s, rc, NULL, vlan_done, NULL);
+}
+
+static void vlan_remove_cb(lv_event_t *ev)
+{
+    vlans_t *w = lv_event_get_user_data(ev);
+    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(ev));
+    if (i < 0 || i >= w->n) return;
+    char q[64];
+    w->remove = w->v[i].id;
+    snprintf(q, sizeof q, _("Remove VLAN %d?"), w->remove);
+    ui_confirm(q, TR(S_REMOVE), vlan_remove_yes, NULL);
+}
+
+static void vlan_save_cb(lv_event_t *ev)
+{
+    vlans_t *w = lv_event_get_user_data(ev);
+    ui_net_cfg_t c;
+    char field[32] = "", err[200] = "";
+    memset(&c, 0, sizeof c);
+    int id = atoi(lv_textarea_get_text(w->id)), rc = UI_MGMT_EINVAL;
+    c.dhcp = lv_obj_has_state(w->dhcp, LV_STATE_CHECKED);
+    if (!c.dhcp) {
+        snprintf(c.address, sizeof c.address, "%s", lv_textarea_get_text(w->addr));
+        snprintf(c.netmask, sizeof c.netmask, "%s", lv_textarea_get_text(w->mask));
+        snprintf(c.gateway, sizeof c.gateway, "%s", lv_textarea_get_text(w->gw));
+    }
+    lv_obj_t *f[] = { w->id, w->addr, w->mask, w->gw };
+    static const char *const names[] = { "id", "address", "netmask", "gateway" };
+    for (int i = 0; i < 4; ++i) lv_obj_remove_state(f[i], LV_STATE_USER_1);
+    int there = 0;
+    for (int i = 0; i < w->n; ++i) there |= w->v[i].id == id;
+    snprintf(field, sizeof field, "id");
+    if (id < 1 || id > 4094) snprintf(err, sizeof err, "%s", _("1 to 4094"));
+    else if (!w->edit && there) snprintf(err, sizeof err, "%s", _("Listed already"));
+    else {
+        field[0] = 0;
+        rc = MG()->vlan_apply(id, &c, field, sizeof field, err, sizeof err);
+    }
+    if (rc > 0) {
+        ui_set_follow_job(w->s, rc, NULL, vlan_done, NULL);
+        return;
+    }
+    for (int i = 0; i < 4; ++i)
+        if (!strcmp(names[i], field)) lv_obj_add_state(f[i], LV_STATE_USER_1);
+    ui_toast(UI_TOAST_BAD, _("Not applied: %s"), rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
+}
+
+static void vlans_load(vlans_t *w)
+{
+    w->n = MG()->vlans_get(w->v, UI_VLANS_MAX, &w->supported);
+    lv_obj_clean(w->list);
+    for (int i = 0; i < w->n; ++i) {
+        const ui_vlan_t *v = &w->v[i];
+        char name[16], line[96];
+        snprintf(name, sizeof name, "VLAN %d", v->id);
+        lv_obj_t *box = ui_set_row(w->list, name, NULL);
+        const char *ip = v->address[0] ? v->address : v->cfg.address, *m = v->address[0] ? v->netmask : v->cfg.netmask;
+        snprintf(line, sizeof line, "%s%s%s%s, %s", ip[0] ? ip : "-", ip[0] ? " / " : "", ip[0] ? m : "",
+                 v->cfg.dhcp ? " (DHCP)" : "", !v->up ? _("down") : v->link ? _("up") : _("no cable"));
+        lv_obj_t *l = ui_label(box, line, VG_FONT_MD_LV, v->up && v->link ? UI_C(OK) : UI_C(TEXT2));
+        lv_obj_set_style_pad_top(l, VG_SPACE_SM, 0);
+        lv_obj_t *ed = ui_set_button(w->s, box, NULL, _("Edit"));
+        lv_obj_set_user_data(ed, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(ed, vlan_edit_cb, LV_EVENT_CLICKED, w);
+        lv_obj_t *rm = ui_set_button(w->s, box, LV_SYMBOL_TRASH, _("Remove"));
+        lv_obj_set_user_data(rm, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(rm, vlan_remove_cb, LV_EVENT_CLICKED, w);
+    }
+    if (!w->n) {
+        lv_obj_t *n = ui_set_note(w->list, w->supported ? _("No VLANs.") : _("This firmware's kernel has no VLANs."), UI_C(TEXT2));
+        lv_obj_set_style_pad_ver(n, VG_SPACE_SM, 0);
+    }
+    lv_obj_set_state(w->add, LV_STATE_DISABLED, !w->supported || w->n >= UI_VLANS_MAX || !managed());
+}
+
+static lv_obj_t *vbox(lv_obj_t *parent)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    ui_plain(b);
+    ui_ring_room(b);
+    lv_obj_set_size(b, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(b, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    return b;
+}
+
+static void vlans_build(ui_set_t *s, lv_obj_t *pane, vlans_t *w)
+{
+    memset(w, 0, sizeof *w);
+    w->s = s;
+    if (!MG()->vlans_get) return;
+    lv_obj_t *sec = ui_set_section(pane, "VLAN");
+    w->list = vbox(sec);
+    w->add = ui_set_button(s, sec, LV_SYMBOL_PLUS, _("Add VLAN"));
+    lv_obj_add_event_cb(w->add, vlan_add_cb, LV_EVENT_CLICKED, w);
+    w->form = vbox(sec);
+    lv_obj_set_style_pad_top(w->form, VG_SPACE_MD, 0);
+    w->head = ui_label(w->form, "", VG_FONT_MD_LV, UI_C(ACCENT));
+    w->id = ui_set_text(s, ui_set_row(w->form, _("VLAN number"), _("1 to 4094: the tag the switch sends on this port.")), "", 4, 100);
+    lv_textarea_set_accepted_chars(w->id, "0123456789");
+    w->dhcp = ui_set_switch(s, ui_set_row(w->form, "DHCP", NULL), 0);
+    lv_obj_add_event_cb(w->dhcp, vlan_dhcp_cb, LV_EVENT_VALUE_CHANGED, w);
+    w->addr = ui_set_text(s, ui_set_row(w->form, _("IP address"), NULL), "", 15, 240);
+    w->mask = ui_set_text(s, ui_set_row(w->form, _("Netmask"), NULL), "", 15, 240);
+    w->gw = ui_set_text(s, ui_set_row(w->form, _("Gateway"), _("Usually empty: Ethernet's own is used first.")), "", 15, 240);
+    lv_obj_t *box = ui_set_hbox(w->form);
+    lv_obj_add_event_cb(ui_set_button(s, box, NULL, _("Cancel")), vlan_cancel_cb, LV_EVENT_CLICKED, w);
+    lv_obj_t *ok = ui_set_button(s, box, NULL, _("Save VLAN"));
+    ui_btn_accent(ok);
+    lv_obj_add_event_cb(ok, vlan_save_cb, LV_EVENT_CLICKED, w);
+    vlan_form(w, 0);
+    vlans_load(w);
+    g_vlans = w;
 }
 
 /* ---- Ethernet ------------------------------------------------------------------------ */
@@ -325,10 +503,20 @@ struct eth {
     ui_set_t     *s;
     ui_net_cfg_t  cfg;
     status_w_t    st;
-    lv_obj_t     *dhcp, *addr, *mask, *gw, *dns1, *dns2, *mtu, *job;
+    lv_obj_t     *dhcp, *addr, *mask, *gw, *dns1, *dns2, *mtu, *speed, *undo, *job;
+    int           speeds[4], n_speeds;      /* [0] 0: Auto */
     lv_timer_t   *timer;
+    vlans_t       vl;
     aliases_t     al;
 };
+
+/* The line over the page: what happens, hidden when nothing does. */
+static void eth_note(eth_t *e, const char *text)
+{
+    lv_label_set_text(e->job, text);
+    if (text[0]) lv_obj_remove_flag(e->job, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(e->job, LV_OBJ_FLAG_HIDDEN);
+}
 
 static void eth_fields_enable(eth_t *e)
 {
@@ -352,6 +540,8 @@ static void eth_values(eth_t *e, ui_net_cfg_t *c)
     snprintf(c->dns1, sizeof c->dns1, "%s", lv_textarea_get_text(e->dns1));
     snprintf(c->dns2, sizeof c->dns2, "%s", lv_textarea_get_text(e->dns2));
     c->mtu = ui_set_number_get(e->mtu);
+    uint32_t k = lv_dropdown_get_selected(e->speed);
+    c->speed = k < (uint32_t)e->n_speeds ? e->speeds[k] : e->cfg.speed;
 }
 
 static void eth_load(eth_t *e)
@@ -360,15 +550,18 @@ static void eth_load(eth_t *e)
     MG()->eth_get(&e->cfg, &st);
     if (e->cfg.dhcp) lv_obj_add_state(e->dhcp, LV_STATE_CHECKED);
     else lv_obj_remove_state(e->dhcp, LV_STATE_CHECKED);
-    /* With DHCP the fields show what the lease gave, greyed. */
+    /* With DHCP the fields show what the lease gave, greyed; it stays in
+     * them, to be changed, when DHCP is switched off. */
     lv_textarea_set_text(e->addr, e->cfg.dhcp ? st.address : e->cfg.address);
-    lv_textarea_set_text(e->mask, e->cfg.dhcp ? st.netmask : e->cfg.netmask);
+    lv_textarea_set_text(e->mask, !e->cfg.dhcp ? e->cfg.netmask : st.netmask[0] ? st.netmask : MASK24);
     lv_textarea_set_text(e->gw, e->cfg.dhcp ? st.gateway : e->cfg.gateway);
     lv_textarea_set_text(e->dns1, e->cfg.dhcp ? st.dns1 : e->cfg.dns1);
     lv_textarea_set_text(e->dns2, e->cfg.dhcp ? st.dns2 : e->cfg.dns2);
     char m[16];
     snprintf(m, sizeof m, "%d", e->cfg.mtu);
     lv_textarea_set_text(e->mtu, m);
+    for (int i = 0; i < e->n_speeds; ++i)
+        if (e->speeds[i] == e->cfg.speed) lv_dropdown_set_selected(e->speed, (uint32_t)i);
     eth_fields_enable(e);
     status_fill(&e->st, &st);
 }
@@ -390,6 +583,8 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     if (!e) return NULL;
     e->s = s;
     not_managed_note(pane);
+    e->job = ui_set_note(pane, "", UI_C(WARN));
+    eth_note(e, "");
     status_build(pane, &e->st);
     lv_obj_t *sec = ui_set_section(pane, _("Settings"));
     e->dhcp = ui_set_switch(s, ui_set_row(sec, "DHCP", _("Get the address from the network's DHCP server.")), 0);
@@ -400,9 +595,23 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     e->dns1 = ui_set_text(s, ui_set_row(sec, "DNS 1", NULL), "", 15, 240);
     e->dns2 = ui_set_text(s, ui_set_row(sec, "DNS 2", NULL), "", 15, 240);
     e->mtu = ui_set_number(s, ui_set_row(sec, _("MTU"), _("0: the interface's default.")), 0, 0, 9000);
-    e->job = ui_set_note(pane, "", UI_C(TEXT2));
-    ui_set_note(pane, _("A change is undone after 60 s unless you keep it: if the new settings cut the "
-                      "recorder off, it comes back by itself."), UI_C(TEXT2));
+    int max = 0;
+    e->n_speeds = 1 + (MG()->eth_speeds ? MG()->eth_speeds(e->speeds + 1, 3) : 0);
+    char opts[128], help[360];              /* in Cyrillic, two bytes a letter */
+    snprintf(opts, sizeof opts, "%s", _("Auto"));
+    for (int i = 1; i < e->n_speeds; ++i) {
+        size_t l = strlen(opts);
+        opts[l++] = '\n';
+        snprintf(opts + l, sizeof opts - l, _("%d Mbit/s"), e->speeds[i]);
+        if (e->speeds[i] > max) max = e->speeds[i];
+    }
+    if (max) snprintf(help, sizeof help, _("Auto: the fastest both ends have. This port: up to %d Mbit/s."), max);
+    else snprintf(help, sizeof help, "%s", _("This port's driver does not let it be set."));
+    e->speed = ui_set_dropdown(s, ui_set_row(sec, _("Link speed"), help), opts, 0, 160);
+    if (!max) lv_obj_add_state(e->speed, LV_STATE_DISABLED);
+    snprintf(help, sizeof help, _("On: the old settings come back after %d s unless the recorder's web is opened at the new address."), 120);
+    e->undo = ui_set_switch(s, ui_set_row(sec, _("Undo if not reached"), help), 0);
+    vlans_build(s, pane, &e->vl);
     aliases_build(s, pane, &e->al, "eth0", 1);
     eth_load(e);
     e->timer = lv_timer_create(eth_tick, STATUS_MS, e);
@@ -414,10 +623,7 @@ static int eth_if_dirty(eth_t *e)
 {
     ui_net_cfg_t c;
     eth_values(e, &c);
-    if (c.dhcp != e->cfg.dhcp || c.mtu != e->cfg.mtu) return 1;
-    if (c.dhcp) return 0;
-    return strcmp(c.address, e->cfg.address) || strcmp(c.netmask, e->cfg.netmask) ||
-           strcmp(c.gateway, e->cfg.gateway) || strcmp(c.dns1, e->cfg.dns1) || strcmp(c.dns2, e->cfg.dns2);
+    return !cfg_same(&c, &e->cfg);
 }
 
 static int eth_dirty(void *st)
@@ -431,10 +637,25 @@ static void eth_done(void *user, int ok, const char *msg)
     (void)user;
     if (!ok) {
         ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
-        if (g_eth) eth_load(g_eth);
+        if (g_eth) {
+            eth_note(g_eth, "");
+            eth_load(g_eth);
+        }
         return;
     }
-    keep_ask();
+    int secs = 0;
+    if (g_wait) lv_timer_delete(g_wait);
+    g_wait = NULL;
+    if (MG()->net_pending(&secs)) {
+        g_wait = lv_timer_create(wait_tick, 500, NULL);
+        wait_tick(g_wait);
+        return;
+    }
+    ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+    if (g_eth) {
+        eth_note(g_eth, "");
+        eth_load(g_eth);
+    }
 }
 
 static lv_obj_t *eth_field(eth_t *e, const char *f)
@@ -445,14 +666,13 @@ static lv_obj_t *eth_field(eth_t *e, const char *f)
     if (!strcmp(f, "dns1")) return e->dns1;
     if (!strcmp(f, "dns2")) return e->dns2;
     if (!strcmp(f, "mtu")) return e->mtu;
+    if (!strcmp(f, "speed")) return e->speed;
     return NULL;
 }
 
 static int eth_save(void *st)
 {
     eth_t *e = st;
-    /* The aliases need no confirmation: they add addresses beside the
-     * interface's own, which stays as it is unless it changed too. */
     int al = aliases_dirty(&e->al);
     if (al && aliases_save(&e->al) < 0) return -1;
     if (al && !eth_if_dirty(e)) {
@@ -463,9 +683,9 @@ static int eth_save(void *st)
     eth_values(e, &c);
     if (c.dhcp) c.address[0] = c.netmask[0] = c.gateway[0] = c.dns1[0] = c.dns2[0] = 0;
     char field[32] = "", err[200] = "";
-    lv_obj_t *w[] = { e->addr, e->mask, e->gw, e->dns1, e->dns2, e->mtu };
+    lv_obj_t *w[] = { e->addr, e->mask, e->gw, e->dns1, e->dns2, e->mtu, e->speed };
     for (size_t i = 0; i < sizeof w / sizeof w[0]; ++i) lv_obj_remove_state(w[i], LV_STATE_USER_1);
-    int rc = MG()->eth_apply(&c, field, sizeof field, err, sizeof err);
+    int rc = MG()->eth_apply(&c, lv_obj_has_state(e->undo, LV_STATE_CHECKED), field, sizeof field, err, sizeof err);
     if (rc == UI_MGMT_EUNMANAGED) {
         ui_toast(UI_TOAST_BAD, _("Not changed: vigild does not manage this system"));
         return -1;
@@ -476,9 +696,9 @@ static int eth_save(void *st)
         ui_toast(UI_TOAST_BAD, _("Not applied: %s%s%s"), field, field[0] ? ": " : "", ui_tm(err));
         return -1;
     }
-    e->cfg = c;                         /* nothing left to save while it runs */
-    lv_label_set_text(e->job, _(LV_SYMBOL_REFRESH "  Applying..."));
-    /* Followed without a label: the question must come even if this
+    g_want = e->cfg = c;                /* nothing left to save while it runs */
+    eth_note(e, _(LV_SYMBOL_REFRESH "  Applying..."));
+    /* Followed without a label: how it ended is said even if this
      * sub-page has been left meanwhile. */
     ui_set_follow_job(e->s, rc, NULL, eth_done, NULL);
     return 0;
@@ -499,6 +719,7 @@ static void eth_close(void *st)
     eth_t *e = st;
     lv_timer_delete(e->timer);
     if (g_eth == e) g_eth = NULL;
+    if (g_vlans == &e->vl) g_vlans = NULL;
     free(e);
 }
 

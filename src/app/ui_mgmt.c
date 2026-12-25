@@ -129,36 +129,91 @@ static int aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_
                                                                                           : UI_MGMT_EFAIL;
 }
 
+static void cfg_out(ui_net_cfg_t *c, const net_cfg_t *n)
+{
+    memset(c, 0, sizeof *c);
+    c->dhcp = n->dhcp;
+    CP(c->address, n->address);
+    CP(c->netmask, n->netmask);
+    CP(c->gateway, n->gateway);
+    CP(c->dns1, n->dns1);
+    CP(c->dns2, n->dns2);
+    c->mtu = n->mtu;
+    c->speed = n->speed;
+}
+
+static void cfg_in(net_cfg_t *n, const ui_net_cfg_t *c)
+{
+    n->dhcp = c->dhcp;
+    CP(n->address, c->address);
+    CP(n->netmask, c->netmask);
+    CP(n->gateway, c->gateway);
+    CP(n->dns1, c->dns1);
+    CP(n->dns2, c->dns2);
+    n->mtu = c->mtu;
+    n->speed = c->speed;
+}
+
 static void eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
 {
     net_cfg_t n;
     char err[128];
     net_read(ETH, &n, err, sizeof err);
-    memset(c, 0, sizeof *c);
-    c->dhcp = n.dhcp;
-    CP(c->address, n.address);
-    CP(c->netmask, n.netmask);
-    CP(c->gateway, n.gateway);
-    CP(c->dns1, n.dns1);
-    CP(c->dns2, n.dns2);
-    c->mtu = n.mtu;
+    cfg_out(c, &n);
     status_copy(ETH, st);
 }
 
-static int eth_apply(const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
+static int eth_speeds(int *out, int max)
 {
-    net_cfg_t n = { .ifname = ETH, .dhcp = c->dhcp, .mtu = c->mtu };
+    unsigned can = 0;
+    int n = 0;
+    sys_ops()->link_speed(ETH, -1, &can);
+    if ((can & SYS_LINK_10) && n < max) out[n++] = 10;
+    if ((can & SYS_LINK_100) && n < max) out[n++] = 100;
+    if ((can & SYS_LINK_1000) && n < max) out[n++] = 1000;
+    return n;
+}
+
+static int vlans_get(ui_vlan_t *out, int max, int *supported)
+{
+    net_cfg_t v[NET_VLANS_MAX];
+    int n = net_vlans(ETH, v, max < NET_VLANS_MAX ? max : NET_VLANS_MAX);
+    *supported = net_vlan_supported();
+    for (int i = 0; i < n; ++i) {
+        net_status_t st;
+        net_status(v[i].ifname, &st);
+        memset(&out[i], 0, sizeof out[i]);
+        out[i].id = net_vlan_id(v[i].ifname, NULL, 0);
+        cfg_out(&out[i].cfg, &v[i]);
+        out[i].up = st.present && st.up;
+        out[i].link = st.carrier;
+        CP(out[i].address, st.address);
+        CP(out[i].netmask, st.netmask);
+    }
+    return n;
+}
+
+static int vlan_apply(int id, const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
+{
+    net_cfg_t n;
+    char name[16], e[96];
+    snprintf(name, sizeof name, ETH ".%d", id);
+    net_read(name, &n, e, sizeof e);        /* what the form does not show stays */
+    n.dhcp = c->dhcp;
     CP(n.address, c->address);
     CP(n.netmask, c->netmask);
     CP(n.gateway, c->gateway);
-    CP(n.dns1, c->dns1);
-    CP(n.dns2, c->dns2);
-    return mgmt_net_apply(&n, 1, field, fcap, err, cap);
+    return mgmt_net_apply(&n, 0, field, fcap, err, cap);
+}
+
+static int eth_apply(const ui_net_cfg_t *c, int undo, char *field, size_t fcap, char *err, size_t cap)
+{
+    net_cfg_t n = { .ifname = ETH };
+    cfg_in(&n, c);
+    return mgmt_net_apply(&n, undo, field, fcap, err, cap);
 }
 
 static int net_pending(int *secs) { return mgmt_net_pending(NULL, 0, secs); }
-static int net_confirm(void) { return mgmt_net_confirm(); }
-static int net_revert(void) { return mgmt_net_revert(); }
 
 static void radios_copy(ui_radio_t *u, int *nu, const usb_radio_t *r, int n)
 {
@@ -1373,8 +1428,8 @@ static int p2p_states(ui_p2p_state_t *out, int max)
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
     .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
-    .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .net_confirm = net_confirm,
-    .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
+    .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .eth_speeds = eth_speeds,
+    .vlans_get = vlans_get, .vlan_apply = vlan_apply, .vlan_remove = mgmt_vlan_remove, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
     .telegram_state = telegram_state, .telegram_test = mgmt_telegram_test,

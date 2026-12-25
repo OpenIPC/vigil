@@ -59,7 +59,6 @@
     X(S_DISCARD, "Discard") \
     X(S_SAVED, "Saved") \
     X(S_NOT_MANAGED, "vigild does not manage this system (it is not OpenIPC firmware): shown, not changed.") \
-    X(S_KEEP_Q, "Keep these network settings?") \
     X(S_KEEP, "Keep") \
     X(S_UNDO, "Undo") \
     X(S_DEVICE_NAME, "Device name") \

@@ -1442,6 +1442,52 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
               "browser: Ethernet's Status and Settings")
+        # The same page on a board (the answers made up here: a test must
+        # not touch the host's network): DHCP off keeps what the lease gave,
+        # the change is sent as it is, the way to the new address shown.
+        c.js(ETH_BOARD)
+        c.js("VG.route()")
+        inp = "document.querySelector('.row[data-path=\"%s\"] input')"
+        check(c.wait("(%s || {}).disabled === true" % (inp % "address"), 10) and c.js(inp % "netmask" + ".value") == "255.255.254.0",
+              "browser: DHCP's lease shown, greyed")
+        c.js(inp % "dhcp" + ".click()")
+        got = c.js("['address', 'netmask', 'gateway', 'dns1'].map(k => { const i = document.querySelector('.row[data-path=\"' + k + '\"] input');"
+                   " return i.disabled ? 'off' : i.value; }).join()")
+        check(got == "192.0.2.50,255.255.254.0,192.0.2.1,192.0.2.1", "browser: DHCP off: the lease's values stay to be changed (%s)" % got)
+        check(c.js("[...document.querySelector('.row[data-path=speed] select').options].map(o => o.textContent).join()") ==
+              "Auto,10 Mbit/s,100 Mbit/s", "browser: the speeds the port has")
+        c.js(inp % "address" + ".value = '192.0.2.60'")
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        link = c.wait("(document.querySelector('.netmove a') || {}).href", 8)
+        sent = c.js("window.__sent")
+        check(link and link.startswith("http://192.0.2.60") and link.endswith("/?net=" + "ab" * 16) and sent["confirm"] is True and
+              sent["address"] == "192.0.2.60" and sent["netmask"] == "255.255.254.0" and sent["speed"] == 0 and
+              c.js("/Undone in 1?\\d+ s/.test(document.querySelector('.netmove').textContent)"),
+              "browser: saved: a link to the new address, undone unless opened (%s %s)" % (link, sent))
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-move-1280x800.png"))
+        c.js("window.__pending = null; window.__cfg = window.__sent")
+        check(c.wait("!document.querySelector('.netmove') && /Network settings changed/.test(document.querySelector('#toast').textContent)", 8),
+              "browser: reached there: said so, nothing asked")
+        c.wait("%s && !%s.disabled" % (inp % "address", inp % "address"), 8)
+        c.js("(() => { const u = %s; u.checked = false; %s.value = '192.0.2.61'; })()" % (inp % "undo", inp % "address"))
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+        check(c.wait("window.__sent.address === '192.0.2.61' && window.__sent.confirm === false", 8) and
+              c.wait("!document.querySelector('.netmove')", 8) and
+              not c.js("/Not reached/.test(document.querySelector('#toast').textContent)"), "browser: the undo off: forced, no word of an undo")
+        c.js("document.querySelectorAll('.veil').forEach(x => x.remove())")
+        # A VLAN: listed, one added with the netmask filled in
+        c.js("VG.route()")
+        check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === 'VLAN 10')", 8), "browser: VLAN 10 listed")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add VLAN').click()")
+        c.js("(() => { const f = document.querySelector('.row[data-path=id]').parentElement; f.querySelector('[data-path=id] input').value = 20;"
+             " f.querySelector('[data-path=address] input').value = '10.0.20.2';"
+             " [...f.querySelectorAll('button')].find(b => b.textContent === 'Save VLAN').click(); })()")
+        check(c.wait("window.__vlan && window.__vlan.join() === '/network/vlans/20,10.0.20.2,255.255.255.0'", 8),
+              "browser: VLAN 20 sent (%s)" % c.js("window.__vlan"))
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-vlan-1280x800.png"))
+        c.js("VG.api = window.__api; location.hash = '#/settings/network/ports'")
         # Playback of two cameras at once, the screen's 2x2 (up to four)
         c.js("location.hash = '#/playback'")
         c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
@@ -1942,6 +1988,30 @@ def foreign_disk(vigild, tmp, pw_hash, shots):
         check(stop(vd) == 0, "foreign: vigild stops cleanly")
     if FAILS:
         print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
+
+
+# A board's network behind Network > Ethernet, answered in the page: a
+# lease from DHCP, 10 and 100 Mbit/s, VLAN 10. What is sent is kept in
+# window.__sent and window.__vlan; window.__pending is the change waiting.
+ETH_BOARD = """(() => {
+  window.__api = window.__api || VG.api;
+  window.__cfg = { dhcp: true, address: '', netmask: '', gateway: '', dns1: '', dns2: '', mtu: 0, speed: 0 };
+  window.__pending = null;
+  const st = { interface: 'eth0', present: true, up: true, link: true, speed: 100, duplex: 'full', mac: '02:00:00:00:00:01', mtu: 1500,
+    address: '192.0.2.50', netmask: '255.255.254.0', gateway: '192.0.2.1', dns: ['192.0.2.1'], addresses: null };
+  const vl = { id: 10, config: { dhcp: false, address: '10.0.10.2', netmask: '255.255.255.0', gateway: '' },
+    status: { present: true, up: true, link: true, address: '10.0.10.2', netmask: '255.255.255.0' } };
+  const ok = (data, status) => ({ ok: true, status: status || 200, data });
+  VG.api = async (m, p, b) => {
+    if (p === '/network/ethernet' && m === 'GET') return ok({ managed: true, config: window.__cfg, status: st, speeds: [10, 100], pending: window.__pending });
+    if (p === '/network/ethernet') { window.__sent = b; window.__pending = b.confirm ? { interface: 'eth0', seconds: 110 } : null;
+      return ok(b.confirm ? { job: 1, confirm_within: 120, token: 'ab'.repeat(16) } : { job: 1 }, 202); }
+    if (p === '/network/vlans') return ok({ managed: true, supported: true, max: 8, vlans: [vl] });
+    if (p.startsWith('/network/vlans/')) { window.__vlan = [p, b.address, b.netmask]; return ok({ job: 1 }, 202); }
+    if (p === '/jobs/1') return ok({ id: 1, state: 'done', message: '' });
+    return window.__api(m, p, b);
+  };
+})()"""
 
 
 def main():

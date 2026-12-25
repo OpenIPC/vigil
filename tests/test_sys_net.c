@@ -124,6 +124,71 @@ void test_sys_net(void)
     CHECK(net_restore("eth0", NULL, err, sizeof err) == 0 && !fake_exists("/etc/network/interfaces.d/eth0"),
           "restore to no file removes it");
 
+    /* The speed: a line of its own, the address left up, set through the driver. */
+    fake_file("/etc/network/interfaces.d/eth0", FW_ETH0);
+    net_cfg_t sp = { .ifname = "eth0", .dhcp = 1, .speed = 10 };
+    fake_clear_log();
+    CHECK(net_apply(&sp, &old, err, sizeof err) == 0 && fake_ran("link eth0 10") && !fake_ran("ifup") && !fake_ran("ifdown"),
+          "10 Mb/s alone: no restart: %s (%s)", fake_log, err);
+    free(old);
+    CHECK(net_read("eth0", &back, err, sizeof err) == 0 && back.speed == 10 && back.dhcp, "link-speed read back: %d", back.speed);
+    now = fake_read("/etc/network/interfaces.d/eth0");
+    CHECK(now && strstr(now, "    link-speed 10\n") && strstr(now, "hwaddress"), "written: %s", now);
+    free(now);
+    sp.speed = 1000;
+    CHECK(net_apply(&sp, &old, err, sizeof err) < 0 && old && strstr(err, "cannot do 1000"), "a speed the port has not: %s", err);
+    CHECK(net_restore("eth0", old, err, sizeof err) == 0 && fake_link_offer == 10, "put back, its speed too");
+    free(old);
+    sp.speed = 55;
+    CHECK(net_validate(&sp, field, sizeof field, err, sizeof err) < 0 && !strcmp(field, "speed"), "55 Mb/s refused");
+    sp.speed = 0;
+    CHECK(net_apply(&sp, &old, err, sizeof err) == 0 && fake_ran("link eth0 0"), "all speeds again");
+    free(old);
+
+    /* VLANs: names, a stanza that makes the interface, sorted, removed. */
+    char on[16];
+    CHECK(net_vlan_id("eth0.10", on, sizeof on) == 10 && !strcmp(on, "eth0") && !net_vlan_id("eth0", NULL, 0) &&
+              !net_vlan_id("eth0.x", NULL, 0) && !net_vlan_id("eth0.010", NULL, 0) && !net_vlan_id("eth0.", NULL, 0),
+          "a VLAN by its name");
+    net_cfg_t v10 = { .ifname = "eth0.10", .address = "10.0.10.2", .netmask = "255.255.255.0" };
+    net_cfg_t v4 = { .ifname = "eth0.4", .dhcp = 1 };
+    fake_clear_log();
+    fake_file("/sys/class/net/eth0/address", "00:12:31:a5:7c:02\n");
+    CHECK(net_apply(&v10, &old, err, sizeof err) == 0 && !old && fake_ran("ifup eth0.10") && !fake_ran("link "), "VLAN 10: %s", err);
+    CHECK(net_apply(&v4, &old, err, sizeof err) == 0 && !old, "VLAN 4");
+    now = fake_read("/etc/network/interfaces.d/eth0.10");
+    CHECK(now && !strcmp(now, "iface eth0.10 inet static\n"
+                              "    hw-mac-address 00:12:31:a5:7c:02\n    metric 100\n"
+                              "    address 10.0.10.2\n    netmask 255.255.255.0\n"), "its stanza:\n%s", now);
+    t = net_stanza(&v10, now);
+    CHECK(t && now && !strcmp(t, now), "written again, the same:\n%s", t);
+    free(t);
+    free(now);
+    net_cfg_t v5 = { .ifname = "eth0.5", .dhcp = 1, .mtu = 1400 };
+    t = net_stanza(&v5, NULL);
+    char *t5 = net_stanza(&v5, t);
+    CHECK(t && t5 && strstr(t, "    up ip link set dev eth0.5 mtu 1400\n") && !strcmp(t, t5), "its MTU, once it is there:\n%s", t5);
+    free(t5);
+    free(t);
+    net_cfg_t vs[NET_VLANS_MAX];
+    CHECK(net_vlans("eth0", vs, NET_VLANS_MAX) == 2 && !strcmp(vs[0].ifname, "eth0.4") && !strcmp(vs[1].address, "10.0.10.2"),
+          "listed by number");
+    v4 = (net_cfg_t){ .ifname = "eth0.4095", .dhcp = 1 };
+    CHECK(net_validate(&v4, field, sizeof field, err, sizeof err) < 0 && !strcmp(field, "id"), "4095 refused");
+    CHECK(!net_vlan_supported(), "a kernel without VLANs");
+    fake_mkdir("/proc/net/vlan");
+    CHECK(net_vlan_supported(), "one with");
+    fake_mkdir("/sys/class/net/eth0.10");
+    fake_clear_log();
+    net_vlans_up("eth0", 0);
+    CHECK(fake_ran("ifup eth0.4") && !fake_ran("ifup eth0.10"), "only the missing one: %s", fake_log);
+    net_vlans_up("eth0", 1);
+    CHECK(fake_ran("ifdown -f eth0.10\nifup eth0.10"), "each again after eth0's restart");
+    CHECK(net_vlan_remove("eth0.10", err, sizeof err) == 0 && fake_ran("vconfig rem eth0.10") &&
+              !fake_exists("/etc/network/interfaces.d/eth0.10") && net_vlans("eth0", vs, NET_VLANS_MAX) == 1, "removed: %s", err);
+    CHECK(net_vlan_remove("eth0", err, sizeof err) < 0, "eth0 is none");
+    net_vlan_remove("eth0.4", err, sizeof err);
+
     /* Status */
     fake_file("/sys/class/net/eth0/flags", "0x1003\n");
     fake_file("/sys/class/net/eth0/carrier", "1\n");

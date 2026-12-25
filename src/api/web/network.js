@@ -10,36 +10,59 @@
   const { S, fmtTime, kv, objForm, row, saveBar, sectionPage, sections, serviceAction, showErrors, title } = VG.set;
 
   // ---- Network -----------------------------------------------------------------------
-  // Keep these network settings? The countdown from the API (pending), on
-  // whatever page is open: the change waits for it even when the user has
-  // moved on, as on the screen.
-  let keepOpen = false;
-  function keepAsk(after) {
-    if (keepOpen) return;
-    keepOpen = true;
-    const line = h('p.muted');
+  // The change under way: where the recorder is going, a link there, and
+  // (`within`) the seconds left until it is undone unless someone opens it
+  // there. Nothing to confirm: the link's token, or a login at the new
+  // address, keeps it (mgmt_net_reached). While the old address still
+  // answers, this page says how it ended.
+  let moveOpen = false;
+  function moveShow(o, after) {
+    if (moveOpen) return;
+    moveOpen = true;
+    const until = o.within ? Date.now() + o.within * 1000 : 0;
+    const left = h('p'), url = o.to && VG.netUrl(o.to, o.port, o.token);
     const veil = h('div.veil');
-    let t = null;
-    const end = (msg, kind) => { clearInterval(t); veil.remove(); keepOpen = false; if (msg) VG.toast(msg, kind); if (after) after(); };
-    const act = (ok) => async () => {
-      const r = await VG.api('POST', '/network/ethernet/' + (ok ? 'confirm' : 'revert'));
-      end(r.ok ? (ok ? T('Network settings kept') : T('Undoing the network change')) : VG.why(r), r.ok ? (ok ? 'ok' : 'bad') : 'bad');
-    };
-    veil.appendChild(h('div.ask.win', h('h3', T('Keep these network settings?')), line,
-      h('div.acts', h('button', { type: 'button', on: { click: act(false) } }, T('Undo')), h('button.primary', { type: 'button', on: { click: act(true) } }, T('Keep')))));
+    let t = null, asking = false, applied = !o.job;
+    const end = (msg, kind) => { clearInterval(t); veil.remove(); moveOpen = false; if (msg) VG.toast(msg, kind); if (after) after(); };
+    veil.appendChild(h('div.ask.win.netmove', h('h3', T('Changing the network')),
+      url ? h('p', T('The recorder moves to {0}. Open it there and log in.', o.to)) : o.dhcp ? h('p', T('The new address comes from DHCP: see it on the recorder\'s screen or in the router.')) : null,
+      left, h('div.acts', h('button', { type: 'button', on: { click: () => end() } }, T('Close')),
+        url ? h('a.btn.primary', { href: url, target: '_blank', rel: 'noopener' }, T('Open {0}', o.to)) : null)));
     document.body.appendChild(veil);
-    const tick = async () => {
-      const r = await VG.api('GET', '/network/ethernet');
-      if (!r.ok) return;                    // the address moved: the countdown goes on by itself
-      if (!r.data.pending) { end(T('No confirmation: the previous network settings are back'), 'bad'); return; }
-      line.textContent = T('Undone in {0} s unless you keep them.', r.data.pending.seconds);
+    const look = async () => {
+      if (asking) return;
+      asking = true;
+      try {
+        if (!applied) {
+          const j = await VG.api('GET', '/jobs/' + o.job);
+          if (j.ok && j.data.state === 'failed') { end(T('Not applied: {0}', T.m(j.data.message || j.data.state)), 'bad'); return; }
+          applied = j.ok && j.data.state === 'done';
+          if (!applied) return;
+        }
+        const r = await VG.api('GET', '/network/ethernet');
+        if (!r.ok || r.data.pending || !moveOpen) return;
+        // What was left empty the recorder may have filled in (a netmask).
+        const c = r.data.config, w = o.want || {}, kept = !until || Object.keys(w).every((k) => w[k] === '' || String(c[k]) === String(w[k]));
+        end(kept ? T('Network settings changed') : T('Not reached at the new address: the previous settings are back'), kept ? 'ok' : 'bad');
+      } finally { asking = false; }
+    };
+    const tick = () => {
+      const s = Math.max(0, Math.round((until - Date.now()) / 1000));
+      // At 0 it is undone and answers here again, which look() says, or
+      // it was opened there and this page has nobody to ask.
+      left.textContent = s ? T('Undone in {0} s unless the recorder is opened at its new address.', s) : '';
+      look();
     };
     tick();
-    t = setInterval(tick, 500);
+    t = setInterval(tick, 1000);
   }
+  // The web's address on `ip`; `token` keeps the change that waits.
+  VG.netUrl = (ip, port, token) => location.protocol + '//' + ip + (port && port !== 80 ? ':' + port : '') + '/' + (token ? '?net=' + token : '');
+
   // Network > Ethernet, as the screen's: its state, the settings (DHCP's
-  // lease shown, greyed, while it is on), a change undone after 60 s
-  // unless kept, the IP aliases and VNIC.
+  // lease shown, greyed, while it is on, and left in the fields to be
+  // changed when it goes off), the speed, whether a change is undone when
+  // the new address is not reached, the VLANs, the IP aliases and VNIC.
   async function ethernet(pane) {
     const d = await VG.get('/network/ethernet');
     title(pane, T('Ethernet'));
@@ -58,8 +81,8 @@
     }
     // DHCP on: the address fields greyed, showing what the lease gave.
     const lease = { address: st.address, netmask: st.netmask, gateway: st.gateway, dns1: (st.dns || [])[0], dns2: (st.dns || [])[1] };
-    const typed = {};                       // the static values, as stored or as typed since
-    for (const k of ['address', 'netmask', 'gateway', 'dns1', 'dns2']) { typed[k] = c[k] || ''; F[k].addEventListener('input', () => { if (!dhcp.checked) typed[k] = F[k].value; }); }
+    const typed = {};                       // the static values: as stored, else what DHCP gave, or as typed since
+    for (const k of ['address', 'netmask', 'gateway', 'dns1', 'dns2']) { typed[k] = c[k] || (c.dhcp && lease[k]) || (k === 'netmask' ? MASK : ''); F[k].addEventListener('input', () => { if (!dhcp.checked) typed[k] = F[k].value; }); }
     const syncDhcp = () => {
       for (const k of ['address', 'netmask', 'gateway', 'dns1', 'dns2']) {
         F[k].disabled = dhcp.checked;
@@ -68,31 +91,105 @@
     };
     dhcp.onchange = syncDhcp;
     syncDhcp();
+    const speeds = d.speeds || [];
+    const speed = h('select', [0].concat(speeds, c.speed && !speeds.includes(c.speed) ? [c.speed] : [])
+      .map((v) => h('option', { value: v }, v ? T('{0} Mbit/s', v) : T('Auto'))));
+    speed.value = String(c.speed || 0);
+    speed.disabled = !speeds.length;
+    panel.appendChild(row(T('Link speed'), speed, speeds.length ? T('Auto: the fastest both ends have. This port: up to {0} Mbit/s.', Math.max(...speeds))
+      : T('This port\'s driver does not let it be set.'), 'speed'));
+    const undo = h('input', { type: 'checkbox' });
+    undo.checked = true;
+    panel.appendChild(row(T('Undo if not reached'), undo, T('The old settings come back after {0} s unless the recorder\'s web is opened at the new address. Off: changed whatever happens.', 120), 'undo'));
     pane.appendChild(panel);
-    pane.appendChild(h('p.muted', T('A change is undone after 60 s unless you keep it: if the new settings cut the recorder off, it comes back by itself.')));
     let al = null;
     pane.appendChild(saveBar(async () => {
-      const body = { dhcp: dhcp.checked };
-      for (const k in F) if (!(dhcp.checked && k !== 'mtu')) body[k] = k === 'mtu' ? Number(F[k].value || 0) : F[k].value;
-      const ethDirty = body.dhcp !== !!c.dhcp || Object.keys(F).some((k) => !(dhcp.checked && k !== 'mtu') && String(body[k]) !== String(k === 'mtu' ? c.mtu || 0 : c[k] || ''));
+      const body = { dhcp: dhcp.checked, speed: Number(speed.value) };
+      for (const k in F) if (!(dhcp.checked && k !== 'mtu')) body[k] = k === 'mtu' ? Number(F[k].value || 0) : F[k].value.trim();
+      const ethDirty = Object.keys(body).some((k) => String(body[k]) !== String(k === 'dhcp' ? !!c.dhcp : k === 'mtu' || k === 'speed' ? c[k] || 0 : c[k] || ''));
       const alDirty = !!(al && al.dirty());
-      // Aliases alone: saved on their own, no countdown.
+      // Aliases alone: saved on their own.
       if (!ethDirty) { if (alDirty && await al.save() && pane.isConnected) VG.route(); return; }
-      // The interface first: refused or not applied, nothing is saved (the
-      // aliases typed stay to be saved again); applied, the aliases after it.
       if (!d.managed) { VG.toast(T('Not changed: vigild does not manage this system'), 'bad'); return; }
-      const r = await VG.api('PUT', '/network/ethernet', body);
+      // The aliases first, while this address still answers.
+      if (alDirty && !(await al.save())) return;
+      const r = await VG.api('PUT', '/network/ethernet', Object.assign({ confirm: undo.checked }, body));
       if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
-      // asked only once the change is applied, as on the screen
-      if (r.data && r.data.job) {
-        const j = await VG.job(r.data.job);
-        if (j.state !== 'done') { VG.toast(T('Not applied: {0}', j.message || j.state), 'bad'); return; }
+      // The web's port there: this page's own, else (a router's forward
+      // in between) what the server listens on.
+      let port = Number(location.port) || 80;
+      if (location.hostname !== st.address) {
+        const p = await VG.api('GET', '/network/ports');
+        const m = p.ok && p.data.web && /:(\d+)$/.exec(p.data.web.listen || '');
+        if (m) port = Number(m[1]);
       }
-      if (alDirty) await al.save(T('Ethernet changed;'));
-      keepAsk(() => { if (pane.isConnected) VG.route(); });
+      moveShow({ job: r.data.job, within: r.data.confirm_within, token: r.data.token, want: body, dhcp: body.dhcp && !c.dhcp, port,
+        to: !body.dhcp && body.address !== st.address ? body.address : null }, () => { if (pane.isConnected) VG.route(); });
     }, () => VG.route()));
+    await vlansPanel(pane, d.managed);
     al = await aliasesPanel(pane, 'eth0', true);
-    if (d.pending) keepAsk(() => { if (pane.isConnected) VG.route(); });
+    if (d.pending) moveShow({ within: d.pending.seconds, dhcp: c.dhcp }, () => { if (pane.isConnected) VG.route(); });
+  }
+
+  // The wired port's tagged VLANs: a row each with its address, Edit and
+  // Remove; the form under the list, saved on its own, at once.
+  const MASK = '255.255.255.0';
+  async function vlansPanel(pane, managed) {
+    const box = h('div');
+    pane.appendChild(h('h4', 'VLAN'));
+    pane.appendChild(box);
+    await draw();
+    async function draw() {
+      const r = await VG.api('GET', '/network/vlans');
+      box.textContent = '';
+      if (!r.ok) { box.appendChild(h('p.st-bad', VG.why(r))); return; }
+      const d = r.data, panel = h('div.panel'), form = h('div');
+      box.appendChild(panel);
+      box.appendChild(form);
+      for (const v of d.vlans) {
+        const s = v.status, ip = s.address || v.config.address;
+        panel.appendChild(row('VLAN ' + v.id, h('span', ip ? ip + ' / ' + (s.address ? s.netmask : v.config.netmask) : '-',
+          v.config.dhcp ? ' (DHCP)' : '', ', ', !s.present || !s.up ? T('down') : s.link ? T('up') : T('no cable'), ' ',
+          h('button', { type: 'button', on: { click: () => edit(v) } }, T('Edit')), ' ',
+          h('button', { type: 'button', on: { click: () => remove(v) } }, T('Remove'))), null, 'vlan' + v.id));
+      }
+      if (!d.vlans.length) panel.appendChild(h('p.muted', d.supported ? T('No VLANs.') : T('This firmware\'s kernel has no VLANs.')));
+      panel.appendChild(h('div.acts', h('button', { type: 'button', disabled: !managed || !d.supported || d.vlans.length >= d.max,
+        on: { click: () => edit(null) } }, icon('plus'), T('Add VLAN'))));
+      const go = async (r2) => {
+        if (!r2.ok && r2.status !== 202) { showErrors(form, r2); return; }
+        const j = await VG.job(r2.data.job);
+        VG.toast(j.state === 'done' ? T('Saved') : T('Not applied: {0}', T.m(j.message || j.state || '')), j.state === 'done' ? 'ok' : 'bad');
+        if (j.state === 'done' && pane.isConnected) await draw();
+      };
+      async function remove(v) {
+        if (await VG.ask({ title: T('Remove VLAN {0}?', v.id), yes: T('Remove') })) await go(await VG.api('DELETE', '/network/vlans/' + v.id));
+      }
+      function edit(v) {
+        form.textContent = '';
+        const c = v ? v.config : { dhcp: false, netmask: MASK };
+        const id = h('input', { type: 'number', min: 1, max: 4094, value: v ? v.id : '', disabled: !!v });
+        const dhcp = h('input', { type: 'checkbox' }), I = {};
+        dhcp.checked = c.dhcp;
+        for (const k of ['address', 'netmask', 'gateway']) I[k] = h('input', { value: c[k] || (k === 'netmask' ? MASK : ''), inputmode: 'decimal', spellcheck: 'false' });
+        const sync = () => { for (const k in I) I[k].disabled = dhcp.checked; };
+        dhcp.onchange = sync;
+        sync();
+        form.appendChild(h('div.panel', row(T('VLAN number'), id, T('1 to 4094: the tag the switch sends on this port.'), 'id'), row('DHCP', dhcp, null, 'dhcp'),
+          row(T('IP address'), I.address, null, 'address'), row(T('Netmask'), I.netmask, null, 'netmask'),
+          row(T('Gateway'), I.gateway, T('Usually empty: Ethernet\'s own is used first.'), 'gateway'),
+          h('div.acts', h('button', { type: 'button', on: { click: () => { form.textContent = ''; } } }, T('Cancel')),
+            h('button.primary', { type: 'button', on: { click: async () => {
+              const n = Number(id.value);
+              if (!Number.isInteger(n) || n < 1 || n > 4094) { form.querySelector('.row[data-path=id]').err(T('1 to 4094')); return; }
+              if (!v && d.vlans.some((x) => x.id === n)) { form.querySelector('.row[data-path=id]').err(T('Listed already')); return; }
+              const b = { dhcp: dhcp.checked };
+              if (!dhcp.checked) for (const k in I) b[k] = I[k].value.trim();
+              await go(await VG.api('PUT', '/network/vlans/' + n, b));
+            } } }, T('Save VLAN')))));
+        (v ? I.address : id).focus();
+      }
+    }
   }
 
   // Every IPv4 address ip listed at vigild's last look, the aliases marked.

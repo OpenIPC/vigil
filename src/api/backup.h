@@ -103,7 +103,7 @@ typedef struct {
     int  users_now, users_new, users_no_password, groups_new;
     int  root_password;             /* root's password is set from the export */
     int  system;                    /* the export has the system's settings, and they apply here */
-    int  hostname_change, tz_change, ntp_change, net_change, wifi_change;
+    int  hostname_change, tz_change, ntp_change, net_change, vlan_change, wifi_change;
     int  net_cuts;                  /* after the reboot the recorder may be at another address */
     int  reboot;                    /* network settings apply at the next boot */
     int  applied;                   /* backup_import with apply: done */

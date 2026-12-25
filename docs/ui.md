@@ -614,7 +614,7 @@ asks first, as every page does. With a keyboard: Tab goes Back, the list
 (Up and Down move in it, Enter opens one), the sub-page's widgets, Cancel,
 Save; Ctrl+S saves.
 
-![Network, Ethernet](../tests/ui/network_keep.png)
+![Network, Ethernet](../tests/ui/network_undo.png)
 
 A sub-page is either a schema form placed in the pane (`ui_form_embed`:
 DDNS, UPnP, SMTP, Alarm center, HTTP API are sections of
@@ -628,10 +628,14 @@ What changes the system goes through the model's management calls
 
 **Network.** *Ethernet*: the link (speed, duplex), MAC and the addresses
 in use, refreshed every 2 s; DHCP, address, netmask, gateway, two DNS
-servers, MTU. A bad value is marked and named in a toast; an applied change
-asks "Keep these network settings?" with the seconds left before it is
-undone (Keep, Undo) — on whatever screen is open by then, since the
-recorder may have been cut off by the change. *Addresses in force* lists
+servers, MTU, *Link speed* (Auto and the speeds the port has). DHCP switched
+off leaves the lease's values in the fields. A bad value is marked and named
+in a toast; a change is made at once and nothing is asked. *Undo if not
+reached* (off) has it undone unless the recorder's web is opened at the new
+address: a line at the top of the page counts the seconds, and a toast says
+how it ended on whatever screen is open by then. *VLAN*: a row a VLAN with
+its address and state, Edit and Remove; Add VLAN and Edit open a form under
+them (number, DHCP, address, netmask, gateway), saved on its own. *Addresses in force* lists
 every IPv4 address `ip` showed at vigild's last look (every 10 s), each of
 vigild's aliases marked "alias", VNIC's "alias, auto (VNIC)". Under it,
 *IP aliases* (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):

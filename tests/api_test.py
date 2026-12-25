@@ -701,6 +701,15 @@ def main():
         check(st == 409 and "does not manage" in err["error"], "ethernet: PUT refused here (%s)" % st)
         st, _, _ = api.json("POST", "/api/v1/network/ethernet/confirm")
         check(st == 409, "confirm without a change: 409 (%s)" % st)
+        check(isinstance(eth["speeds"], list) and "speed" in eth["config"], "ethernet: the speeds the port has (%s)" % eth["speeds"])
+        st, _, vl = api.json("GET", "/api/v1/network/vlans")
+        check(st == 200 and vl["managed"] is False and isinstance(vl["supported"], bool) and vl["vlans"] == [] and vl["max"] == 8,
+              "vlans: none (%s %s)" % (st, vl))
+        st, _, err = api.json("PUT", "/api/v1/network/vlans/10", {"address": "10.0.10.2"})
+        check(st == 409, "vlans: PUT refused here (%s)" % st)
+        st, _, _ = api.json("PUT", "/api/v1/network/vlans/ten", {"dhcp": True})
+        st2, _, _ = api.json("DELETE", "/api/v1/network/vlans/12345")
+        check(st == 404 and st2 == 404, "vlans: not a number, 404 (%s %s)" % (st, st2))
         check(eth["status"].get("addresses", "missing") is None, "ethernet: no addresses read here")
         # aliases and VNIC: settings of vigil.yaml, applied only where vigild manages the network
         st, _, al = api.json("GET", "/api/v1/network/aliases")

@@ -10,6 +10,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <strings.h>
+#include <arpa/inet.h>
 #include <sys/wait.h>
 
 #include "alarm.h"
@@ -32,8 +34,10 @@
 #include "sys_nas.h"
 #include "sys_raid.h"
 #include "rec_store.h"
+#include "vg_random.h"
 #include "vg_thread.h"
 
+#define ETH_IF        "eth0"        /* the wired port the pages set */
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount a share */
 #define NAS_PROBE_EVERY 30          /* s between asking a mounted share's server whether it answers */
@@ -47,7 +51,7 @@ typedef enum {
     J_NET, J_WIFI, J_NTP_SYNC, J_NTP_CHECK, J_NTP_DAEMON, J_DDNS, J_SMTP_TEST, J_MAIL, J_ALARM,
     J_FORMAT, J_MOUNT, J_UNMOUNT, J_NAS_TEST, J_NAS_MOUNT, J_SMART, J_IPCHECK, J_NAS_UMOUNT, J_ALIAS,
     J_RAID_CREATE, J_RAID_REPLACE, J_RAID_REMOVE, J_RAID_DELETE, J_RAID_ASSEMBLE, J_NAS_PROBE, J_SCAN,
-    J_TG_TEST, J_HOOK_TEST,
+    J_TG_TEST, J_HOOK_TEST, J_NET_UP, J_VLAN_RM,
 } jkind_t;
 
 /* The jobs that change disks: one at a time for a disk, none during a
@@ -93,6 +97,7 @@ static struct {
     int    had_old;
     time_t deadline;
 } g_pend;
+static char g_net_token[33];        /* the last change's, "" none waits */
 
 static int               g_confirm_secs = MGMT_CONFIRM_SECS;
 static mgmt_ntp_status_t g_ntp;
@@ -135,7 +140,8 @@ static const char *kind_name(jkind_t k)
                                      "smtp-test", "mail", "alarm", "format", "mount", "unmount",
                                      "nas-test", "nas-mount", "smart", "ip-check", "nas-unmount", "aliases",
                                      "raid-create", "raid-replace", "raid-remove", "raid-delete",
-                                     "raid-assemble", "nas-probe", "scan", "telegram-test", "hook-test" };
+                                     "raid-assemble", "nas-probe", "scan", "telegram-test", "hook-test", "network-up",
+                                     "vlan-remove" };
     return n[k];
 }
 
@@ -533,18 +539,23 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         if (g_confirm_secs >= 10) sleep(1);
         char *old = NULL;
         rc = net_apply(&s->net, &old, err, sizeof err);
-        /* ifdown took the interface's aliases along. */
+        /* ifdown took the interface's aliases along, and its VLANs' routes. */
+        if (!net_vlan_id(s->net.ifname, NULL, 0)) net_vlans_up(s->net.ifname, 1);
         mgmt_alias_kick();
         if (rc < 0 && old) {
             /* ifup failed: put the old file back at once. */
             char e2[256];
             net_restore(s->net.ifname, old, e2, sizeof e2);
+            if (!net_vlan_id(s->net.ifname, NULL, 0)) net_vlans_up(s->net.ifname, 1);
             snprintf(msg, cap, "%.200s; the previous settings are back", err);
             free(old);
             events_push(0, "network: change failed");
             return -1;
         }
         if (rc < 0) {
+            /* a VLAN that never came up leaves no file behind */
+            char e2[256];
+            if (net_vlan_id(s->net.ifname, NULL, 0)) net_vlan_remove(s->net.ifname, e2, sizeof e2);
             snprintf(msg, cap, "%s", err);
             free(old);
             return -1;
@@ -565,11 +576,26 @@ static int run_job(slot_t *s, char *msg, size_t cap)
         }
         pthread_mutex_unlock(&g_lock);
         free(old);
-        snprintf(msg, cap, s->confirm ? "applied; confirm within %d s or it is undone" : "applied",
+        snprintf(msg, cap, s->confirm ? "applied; undone in %d s unless reached at the new address" : "applied",
                  g_confirm_secs);
-        events_push(0, s->confirm ? "network: confirm in %d s" : "network changed", g_confirm_secs);
+        events_push(0, s->confirm ? "network: undone in %d s" : "network changed", g_confirm_secs);
         return 0;
     }
+    case J_NET_UP: {
+        /* What the firmware's boot leaves to vigild: the speed, the VLANs. */
+        net_cfg_t c;
+        if (net_read(ETH_IF, &c, err, sizeof err) == 0 && c.speed && net_speed_set(ETH_IF, c.speed, err, sizeof err) < 0)
+            vg_log("mgmt: %s", err);
+        net_vlans_up(ETH_IF, 0);
+        mgmt_alias_kick();
+        return 0;
+    }
+    case J_VLAN_RM:
+        rc = net_vlan_remove(s->net.ifname, err, sizeof err);
+        mgmt_alias_kick();
+        snprintf(msg, cap, "%s", rc < 0 ? err : "removed");
+        if (rc == 0) events_push(0, "network changed");
+        return rc;
     case J_WIFI:
         rc = wifi_set(s->a, s->b, s->payload ? s->payload : "", s->c, err, sizeof err);
         if (s->payload) memset(s->payload, 0, strlen(s->payload));
@@ -1146,8 +1172,9 @@ static void *timer(void *arg)
         if (revert) {
             char err[256];
             int rc = net_restore(ifname, had_old ? old : NULL, err, sizeof err);
+            net_vlans_up(ifname, 1);
             mgmt_alias_kick();
-            vg_log("mgmt: %s: no confirmation in time; previous settings restored%s%s", ifname,
+            vg_log("mgmt: %s: not reached at its new address in time; previous settings restored%s%s", ifname,
                    rc ? ": " : "", rc ? err : "");
             events_push(0, "network: rolled back");
             oplog_push("", "system", "network_rolled_back", ifname);
@@ -1260,6 +1287,10 @@ int mgmt_start(void)
     mgmt_fw_init();
     if (mgmt_p2p_init() < 0) vg_log("mgmt: cannot start the P2P clients' thread");
     if (mgmt_lldp_init() < 0) vg_log("mgmt: cannot start the LLDP thread");
+    if (sys_managed() && !sys_fake_files_only()) {
+        slot_t j = { .kind = J_NET_UP, .internal = 1 };
+        submit(&j);
+    }
     vg_log("mgmt: %s", sys_managed() ? "managing this system (OpenIPC)"
                                      : "not an OpenIPC system: network, time and disks are left alone");
     return 0;
@@ -1306,19 +1337,104 @@ void mgmt_stop(void)
 
 /* ---- network ----------------------------------------------------------------------- */
 
+static uint32_t ip_of(const char *s)
+{
+    struct in_addr a;
+    return inet_pton(AF_INET, s, &a) == 1 ? ntohl(a.s_addr) : 0;
+}
+
+/* Two interfaces of one subnet: what goes out where is a toss-up. */
+static int net_overlap(const char *a, const char *am, const char *b, const char *bm)
+{
+    uint32_t m = ip_of(am) & ip_of(bm);
+    return a[0] && b[0] && m && (ip_of(a) & m) == (ip_of(b) & m);
+}
+
+/* `c` against the wired port and its VLANs: too many of them, a kernel
+ * without, a speed the port has not, a subnet another has. */
+static int net_clash(const net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
+{
+    net_cfg_t v[NET_VLANS_MAX + 1];
+    char parent[16], e[96];
+    int id = net_vlan_id(c->ifname, parent, sizeof parent), n = net_vlans(ETH_IF, v, NET_VLANS_MAX), known = 0;
+    if (!id && strcmp(c->ifname, ETH_IF)) return 0;
+    for (int i = 0; i < n; ++i) known |= !strcmp(v[i].ifname, c->ifname);
+    if (id && !known) {
+        snprintf(field, fcap, "id");
+        if (strcmp(parent, ETH_IF)) return snprintf(err, cap, "VLANs are on " ETH_IF), -1;
+        if (!net_vlan_supported()) return snprintf(err, cap, "this firmware's kernel has no VLANs"), -1;
+        if (n >= NET_VLANS_MAX) return snprintf(err, cap, "%d VLANs at most", NET_VLANS_MAX), -1;
+        field[0] = 0;
+    }
+    if (c->speed) {
+        unsigned can = 0;
+        sys_ops()->link_speed(c->ifname, -1, &can);
+        if (!(can & (c->speed == 10 ? SYS_LINK_10 : c->speed == 100 ? SYS_LINK_100 : SYS_LINK_1000))) {
+            snprintf(field, fcap, "speed");
+            snprintf(err, cap, "this port cannot do %d Mb/s", c->speed);
+            return -1;
+        }
+    }
+    if (c->dhcp) return 0;
+    if (net_read(ETH_IF, &v[n], e, sizeof e) == 0) {
+        if (v[n].dhcp) sys_ops()->ifaddr(ETH_IF, v[n].address, v[n].netmask, sizeof v[n].address);
+        ++n;
+    }
+    for (int i = 0; i < n; ++i)
+        if (strcmp(v[i].ifname, c->ifname) && net_overlap(c->address, c->netmask, v[i].address, v[i].netmask)) {
+            snprintf(field, fcap, "address");
+            snprintf(err, cap, "in the subnet of %s (%s)", v[i].ifname, v[i].address);
+            return -1;
+        }
+    return 0;
+}
+
+int mgmt_vlan_remove(int id, char *err, size_t cap)
+{
+    err[0] = 0;
+    if (!sys_managed()) return MGMT_EUNMANAGED;
+    net_cfg_t v[NET_VLANS_MAX];
+    int n = net_vlans(ETH_IF, v, NET_VLANS_MAX);
+    for (int i = 0; i < n; ++i) {
+        if (net_vlan_id(v[i].ifname, NULL, 0) != id) continue;
+        slot_t j = { .kind = J_VLAN_RM, .net = v[i] };
+        snprintf(j.pub.target, sizeof j.pub.target, "%s", v[i].ifname);
+        int job = submit(&j);
+        if (job < 0) {
+            snprintf(err, cap, "too many changes under way");
+            return MGMT_EBUSY;
+        }
+        oplog_pushf(NULL, NULL, "network_changed", "%s removed", v[i].ifname);
+        return job;
+    }
+    snprintf(err, cap, "no VLAN %d", id);
+    return MGMT_EINVAL;
+}
+
 int mgmt_net_apply(const net_cfg_t *cfg, int confirm, char *field, size_t fcap, char *err, size_t cap)
 {
     field[0] = err[0] = 0;
     if (!sys_managed()) return MGMT_EUNMANAGED;
     if (net_validate(cfg, field, fcap, err, cap) < 0) return MGMT_EINVAL;
+    if (net_clash(cfg, field, fcap, err, cap) < 0) return MGMT_EINVAL;
+    if (net_vlan_id(cfg->ifname, NULL, 0)) confirm = 0;
     slot_t j = { .kind = J_NET, .net = *cfg, .confirm = confirm };
+    if (confirm) {
+        unsigned char r[16];
+        char hex[33] = "";
+        if (vg_random(r, sizeof r, VG_RAND_STRONG) == 0)
+            for (int i = 0; i < 16; ++i) snprintf(hex + 2 * i, 3, "%02x", r[i]);
+        pthread_mutex_lock(&g_lock);
+        memcpy(g_net_token, hex, sizeof hex);
+        pthread_mutex_unlock(&g_lock);
+    }
     snprintf(j.pub.target, sizeof j.pub.target, "%s", cfg->ifname);
     int id = submit(&j);
     if (id < 0) {
         snprintf(err, cap, "too many changes under way");
         return MGMT_EBUSY;
     }
-    oplog_pushf(NULL, NULL, "network_changed", "%s%s", cfg->ifname, confirm ? ", to be confirmed" : "");
+    oplog_pushf(NULL, NULL, "network_changed", "%s%s", cfg->ifname, confirm ? ", undone unless reached" : "");
     return id;
 }
 
@@ -1355,6 +1471,28 @@ int mgmt_net_confirm(void)
         oplog_push(NULL, NULL, "network_confirmed", NULL);
     }
     return a ? 0 : -1;
+}
+
+void mgmt_net_token(char *out, size_t cap)
+{
+    pthread_mutex_lock(&g_lock);
+    snprintf(out, cap, "%s", g_net_token);
+    pthread_mutex_unlock(&g_lock);
+}
+
+int mgmt_net_reached(const char *local, const char *token)
+{
+    char ifname[16], addr[16] = "", mask[16];
+    pthread_mutex_lock(&g_lock);
+    int ok = g_pend.active && (!token || (g_net_token[0] && !strcmp(token, g_net_token)));
+    snprintf(ifname, sizeof ifname, "%s", g_pend.ifname);
+    pthread_mutex_unlock(&g_lock);
+    if (!ok || !local) return 0;
+    if (!strncasecmp(local, "::ffff:", 7)) local += 7;
+    if (sys_ops()->ifaddr(ifname, addr, mask, sizeof addr) < 0 || strcmp(addr, local)) return 0;
+    if (mgmt_net_confirm() < 0) return 0;
+    vg_log("mgmt: %s: reached at %s", ifname, addr);
+    return 1;
 }
 
 int mgmt_net_revert(void)

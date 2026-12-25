@@ -24,6 +24,10 @@ button.primary:hover:not(:disabled) { background: var(--vg-color-accent); filter
 button.danger { border-color: var(--vg-color-bad); color: var(--vg-color-bad); }
 button.danger.solid { background: var(--vg-color-bad); color: #fff; font-weight: 600; }
 button .icon { width: 16px; height: 16px; }
+/* A link that is a window's main button: it opens another address. */
+a.btn { background: var(--vg-color-accent); border: 1px solid var(--vg-color-accent); border-radius: var(--vg-radius-sm);
+  color: #fff; text-decoration: none; padding: 6px 12px; }
+a.btn:hover { filter: brightness(1.12); }
 .veil { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: center;
         justify-content: center; z-index: 50; padding: var(--vg-space-md); }
 .ask { background: var(--vg-color-panel); border: 2px solid var(--vg-color-bad); border-radius: var(--vg-radius-md);
