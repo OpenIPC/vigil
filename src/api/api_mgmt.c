@@ -207,109 +207,138 @@ static void net_cfg_from(net_cfg_t *c, const cJSON *b)
     if (!c->dhcp && !c->netmask[0]) snprintf(c->netmask, sizeof c->netmask, "255.255.255.0");
 }
 
-static int ethernet(struct mg_connection *conn, const char *m)
+static void speeds_json(cJSON *d, const char *ifname)
 {
-    if (get(m)) {
-        net_cfg_t c;
-        char err[128];
-        net_read(ETH, &c, err, sizeof err);
-        cJSON *d = cJSON_CreateObject();
-        cJSON_AddBoolToObject(d, "managed", sys_managed());
-        cJSON_AddItemToObject(d, "config", net_cfg_json(&c));
-        cJSON_AddItemToObject(d, "status", net_status_json(ETH));
-        unsigned can = 0;
-        sys_ops()->link_speed(ETH, -1, &can);
-        cJSON *sp = cJSON_AddArrayToObject(d, "speeds");
-        if (can & SYS_LINK_10) cJSON_AddItemToArray(sp, cJSON_CreateNumber(10));
-        if (can & SYS_LINK_100) cJSON_AddItemToArray(sp, cJSON_CreateNumber(100));
-        if (can & SYS_LINK_1000) cJSON_AddItemToArray(sp, cJSON_CreateNumber(1000));
-        char ifn[16];
-        int left;
-        if (mgmt_net_pending(ifn, sizeof ifn, &left)) {
-            cJSON *p = cJSON_AddObjectToObject(d, "pending");
-            cJSON_AddStringToObject(p, "interface", ifn);
-            cJSON_AddNumberToObject(p, "seconds", left);
-        } else {
-            cJSON_AddNullToObject(d, "pending");
-        }
-        return send_json(conn, 200, d);
+    unsigned can = 0;
+    sys_ops()->link_speed(ifname, -1, &can);
+    cJSON *sp = cJSON_AddArrayToObject(d, "speeds");
+    if (can & SYS_LINK_10) cJSON_AddItemToArray(sp, cJSON_CreateNumber(10));
+    if (can & SYS_LINK_100) cJSON_AddItemToArray(sp, cJSON_CreateNumber(100));
+    if (can & SYS_LINK_1000) cJSON_AddItemToArray(sp, cJSON_CreateNumber(1000));
+}
+
+static void pending_json(cJSON *d)
+{
+    char ifn[16];
+    int left;
+    if (mgmt_net_pending(ifn, sizeof ifn, &left)) {
+        cJSON *p = cJSON_AddObjectToObject(d, "pending");
+        cJSON_AddStringToObject(p, "interface", ifn);
+        cJSON_AddNumberToObject(p, "seconds", left);
+    } else {
+        cJSON_AddNullToObject(d, "pending");
     }
-    if (!is(m, "PUT")) return method_not_allowed(conn, "GET, HEAD, PUT");
+}
+
+/* PUT of one interface's settings, `ifname` a wired port or a VLAN. */
+static int iface_put(struct mg_connection *conn, const char *ifname)
+{
     cJSON *b = body_json(conn);
     if (!b) return 400;
     net_cfg_t c;
-    char err[256], field[32];
-    net_read(ETH, &c, err, sizeof err);
+    net_status_t st;
+    char err[256] = "", field[32] = "";
+    int vlan = net_vlan_id(ifname, NULL, 0) != 0;
+    net_read(ifname, &c, err, sizeof err);
+    net_status(ifname, &st);
+    if (vlan && !st.stanza) c.dhcp = !*jstr(b, "address", "");      /* a new one given an address has that */
     net_cfg_from(&c, b);
     /* Over the API the change is undone unless vigild is reached at the
      * new address (or it is confirmed): the client may be cut off by it.
      * "confirm": false: it stays whatever happens. */
-    int confirm = jint(b, "confirm", 1);
+    int confirm = jint(b, "confirm", 1) && !vlan;
     cJSON_Delete(b);
     int rc = mgmt_net_apply(&c, confirm, field, sizeof field, err, sizeof err);
-    if (rc > 0) {
-        cJSON *d = cJSON_CreateObject();
-        cJSON_AddNumberToObject(d, "job", rc);
-        if (confirm) {
-            char tok[33];
-            mgmt_net_token(tok, sizeof tok);
-            cJSON_AddNumberToObject(d, "confirm_within", MGMT_CONFIRM_SECS);
-            cJSON_AddStringToObject(d, "token", tok);
-        }
-        return send_json(conn, 202, d);
+    if (rc <= 0) return answer(conn, rc, field, err);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "job", rc);
+    if (confirm) {
+        char tok[33];
+        mgmt_net_token(tok, sizeof tok);
+        cJSON_AddNumberToObject(d, "confirm_within", MGMT_CONFIRM_SECS);
+        cJSON_AddStringToObject(d, "token", tok);
     }
-    char path[48];
-    snprintf(path, sizeof path, "%s", field);
-    return answer(conn, rc, path, err);
+    return send_json(conn, 202, d);
 }
 
-/* /api/v1/network/vlans: GET the VLANs of the wired port; PUT and DELETE
- * .../<id>, one of them. */
-static int vlans(struct mg_connection *conn, const char *uri, const char *m)
+static int ethernet(struct mg_connection *conn, const char *m)
 {
-    const char *rest = uri + strlen("/api/v1/network/vlans");
-    char err[256] = "", field[32] = "";
+    if (is(m, "PUT")) return iface_put(conn, ETH);
+    if (!get(m)) return method_not_allowed(conn, "GET, HEAD, PUT");
+    net_cfg_t c;
+    char err[128];
+    net_read(ETH, &c, err, sizeof err);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddBoolToObject(d, "managed", sys_managed());
+    cJSON_AddItemToObject(d, "config", net_cfg_json(&c));
+    cJSON_AddItemToObject(d, "status", net_status_json(ETH));
+    speeds_json(d, ETH);
+    pending_json(d);
+    return send_json(conn, 200, d);
+}
+
+static void radio_iface_json(cJSON *arr, const char *ifname, const char *kind)
+{
+    if (!ifname[0]) return;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "interface", ifname);
+    cJSON_AddStringToObject(o, "kind", kind);
+    cJSON_AddItemToObject(o, "status", net_status_json(ifname));
+    cJSON_AddItemToArray(arr, o);
+}
+
+/* /api/v1/network/interfaces: GET every interface, the wired ports each
+ * followed by its VLANs, then Wi-Fi's and LTE's (set on their own); PUT
+ * .../<name> a port or a VLAN (one not there is made), DELETE a VLAN. */
+static int interfaces(struct mg_connection *conn, const char *uri, const char *m)
+{
+    const char *rest = uri + strlen("/api/v1/network/interfaces");
     if (!*rest) {
         if (!get(m)) return method_not_allowed(conn, "GET, HEAD");
-        net_cfg_t v[NET_VLANS_MAX];
-        int n = net_vlans(ETH, v, NET_VLANS_MAX);
+        net_cfg_t v[NET_IFACES_MAX];
+        int n = net_ifaces(v, NET_IFACES_MAX);
         cJSON *d = cJSON_CreateObject();
         cJSON_AddBoolToObject(d, "managed", sys_managed());
-        cJSON_AddBoolToObject(d, "supported", net_vlan_supported());
-        cJSON_AddNumberToObject(d, "max", NET_VLANS_MAX);
-        cJSON *arr = cJSON_AddArrayToObject(d, "vlans");
+        cJSON_AddBoolToObject(d, "vlans_supported", net_vlan_supported());
+        cJSON_AddNumberToObject(d, "vlans_max", NET_VLANS_MAX);
+        pending_json(d);
+        cJSON *arr = cJSON_AddArrayToObject(d, "interfaces");
         for (int i = 0; i < n; ++i) {
+            char on[16] = "";
+            int id = net_vlan_id(v[i].ifname, on, sizeof on);
             cJSON *o = cJSON_CreateObject();
-            cJSON_AddNumberToObject(o, "id", net_vlan_id(v[i].ifname, NULL, 0));
+            cJSON_AddStringToObject(o, "interface", v[i].ifname);
+            cJSON_AddStringToObject(o, "kind", id ? "vlan" : "ethernet");
+            if (id) {
+                cJSON_AddNumberToObject(o, "vlan", id);
+                cJSON_AddStringToObject(o, "parent", on);
+            } else {
+                speeds_json(o, v[i].ifname);
+            }
             cJSON_AddItemToObject(o, "config", net_cfg_json(&v[i]));
             cJSON_AddItemToObject(o, "status", net_status_json(v[i].ifname));
             cJSON_AddItemToArray(arr, o);
         }
+        char wifi[16], lte[16];
+        net_radio_ifs(wifi, lte);
+        radio_iface_json(arr, wifi, "wifi");
+        radio_iface_json(arr, lte, "lte");
         return send_json(conn, 200, d);
     }
-    net_cfg_t c;
-    char name[16];
-    snprintf(name, sizeof name, ETH ".%.6s", rest + 1);
-    int id = strlen(rest + 1) <= 4 ? net_vlan_id(name, NULL, 0) : 0;
-    if (!id) return send_error(conn, 404, "no such VLAN", NULL);
-    int rc;
-    if (is(m, "DELETE")) {
-        rc = mgmt_vlan_remove(id, err, sizeof err);
-        if (rc == MGMT_EINVAL) return send_error(conn, 404, err, NULL);
-    } else if (is(m, "PUT")) {
-        cJSON *b = body_json(conn);
-        if (!b) return 400;
-        net_status_t st;
-        net_read(name, &c, err, sizeof err);
-        net_status(name, &st);
-        if (!st.stanza) c.dhcp = !*jstr(b, "address", "");      /* a new one given an address has that */
-        net_cfg_from(&c, b);
-        cJSON_Delete(b);
-        rc = mgmt_net_apply(&c, 0, field, sizeof field, err, sizeof err);
-    } else {
-        return method_not_allowed(conn, "PUT, DELETE");
-    }
-    if (rc <= 0) return answer(conn, rc, field, err);
+    ++rest;
+    /* eth0, eth1, eth0.10: nothing else is set here. */
+    char on[16] = "";
+    int id = strlen(rest) < 16 ? net_vlan_id(rest, on, sizeof on) : 0;
+    const char *port = id ? on : rest;
+    if (strncmp(port, "eth", 3) || strlen(port) != 4 || port[3] < '0' || port[3] > '9')
+        return send_error(conn, 404, "no such interface", NULL);
+    if (is(m, "PUT")) return iface_put(conn, rest);
+    if (!is(m, "DELETE")) return method_not_allowed(conn, "PUT, DELETE");
+    if (!id) return send_error(conn, 409, "a port cannot be removed", NULL);
+    char err[256] = "";
+    int rc = mgmt_net_remove(rest, err, sizeof err);
+    if (rc == MGMT_EINVAL) return send_error(conn, 404, err, NULL);
+    if (rc <= 0) return answer(conn, rc, NULL, err);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "job", rc);
     return send_json(conn, 202, d);
@@ -2140,7 +2169,7 @@ int api_mgmt_request(struct mg_connection *conn, const char *uri, const char *m)
         if (rc < 0) return send_error(conn, 409, "no network change is waiting for a confirmation", NULL);
         return answer(conn, MGMT_OK, NULL, NULL);
     }
-    if (!strncmp(uri, "/api/v1/network/vlans", 21) && (!uri[21] || uri[21] == '/')) return vlans(conn, uri, m);
+    if (!strncmp(uri, "/api/v1/network/interfaces", 26) && (!uri[26] || uri[26] == '/')) return interfaces(conn, uri, m);
     if (!strcmp(uri, "/api/v1/network/aliases")) return aliases(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi")) return wifi(conn, m);
     if (!strcmp(uri, "/api/v1/network/wifi/scan")) return wifi_scan_req(conn, m);

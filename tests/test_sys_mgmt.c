@@ -149,8 +149,11 @@ void test_sys_mgmt(void)
     /* In that order; other workers' commands may come between. */
     const char *up = strstr(fake_log, "ifup eth0\n"), *dn = up ? strstr(up, "ifdown -f eth0.20\n") : NULL;
     CHECK(dn && strstr(dn, "ifup eth0.20\n"), "eth0 restarted, then its VLAN: %s", fake_log);
-    CHECK(mgmt_vlan_remove(21, err, sizeof err) == MGMT_EINVAL, "no VLAN 21");
-    id = mgmt_vlan_remove(20, err, sizeof err);
+    CHECK(mgmt_net_remove("eth0.21", err, sizeof err) == MGMT_EINVAL && mgmt_net_remove("eth0", err, sizeof err) == MGMT_EINVAL,
+          "no VLAN 21, eth0 stays");
+    net_cfg_t e3 = { .ifname = "eth3", .dhcp = 1 };
+    CHECK(mgmt_net_apply(&e3, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && !strcmp(field, "interface"), "no port eth3: %s", err);
+    id = mgmt_net_remove("eth0.20", err, sizeof err);
     CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && !fake_exists("/etc/network/interfaces.d/eth0.20"), "removed");
     net_cfg_t gb = { .ifname = "eth0", .dhcp = 1, .speed = 1000 };
     CHECK(mgmt_net_apply(&gb, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && !strcmp(field, "speed"), "no gigabit: %s", err);

@@ -614,7 +614,7 @@ asks first, as every page does. With a keyboard: Tab goes Back, the list
 (Up and Down move in it, Enter opens one), the sub-page's widgets, Cancel,
 Save; Ctrl+S saves.
 
-![Network, Ethernet](../tests/ui/network_undo.png)
+![Network, Ethernet](../tests/ui/network_ethernet.png)
 
 A sub-page is either a schema form placed in the pane (`ui_form_embed`:
 DDNS, UPnP, SMTP, Alarm center, HTTP API are sections of
@@ -626,30 +626,36 @@ What changes the system goes through the model's management calls
 `src/sys`); a slow one is a job the sub-page follows on a timer
 (`ui_set_follow_job`), so the screen never waits.
 
-**Network.** *Ethernet*: the link (speed, duplex), MAC and the addresses
-in use, refreshed every 2 s; DHCP, address, netmask, gateway, two DNS
-servers, MTU, *Link speed* (Auto and the speeds the port has). DHCP switched
-off leaves the lease's values in the fields. A bad value is marked and named
-in a toast; a change is made at once and nothing is asked. *Undo if not
-reached* (off) has it undone unless the recorder's web is opened at the new
-address: a line at the top of the page counts the seconds, and a toast says
-how it ended on whatever screen is open by then. *VLAN*: a row a VLAN with
-its address and state, Edit and Remove; Add VLAN and Edit open a form under
-them (number, DHCP, address, netmask, gateway), saved on its own. *Addresses in force* lists
-every IPv4 address `ip` showed at vigild's last look (every 10 s), each of
-vigild's aliases marked "alias", VNIC's "alias, auto (VNIC)". Under it,
-*IP aliases* (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
-the VNIC switch, the interface's aliases (each "in force", "not on the
-interface yet" or "new: added when you save", VNIC's marked "auto (VNIC)"
-and without Remove: VNIC removes them), and *Add an address*: the address
-and its prefix, checked at once, the reason in red under the field when
-refused (no prefix, listed already, VNIC's, the interface's own address).
-Save applies the aliases at once, without the countdown, which only an
-interface's own settings need; a change to both does both. *Wi-Fi* has
-the same list for its interface once it is up, without VNIC (which is
-eth0's).
+**Network.** *Ethernet*: every interface in one list, each with its
+address, mode (DHCP or static) and link (the speed, "no cable", "no
+lease"), refreshed every 2 s: the wired ports, each with its VLANs set in
+under it, then Wi-Fi's and LTE's, which open their own pages. Under it is
+the form of the interface chosen, with only what applies to it: DHCP; the
+address, netmask, gateway and (a port) two DNS servers side by side; the
+extra addresses; and behind *More*, which stays as it was left, the link
+speed, MTU, MAC, VNIC (eth0) and *Undo if not reached*. *Add VLAN* opens
+the form empty with a VLAN number, on the port chosen (or the chosen
+VLAN's); *Remove* takes the chosen VLAN away, asked first; a port has
+none. Choosing another row with unsaved changes asks first, as leaving
+the page does.
 
-![Network, Ethernet: IP aliases](../tests/ui/network_aliases_refused.png)
+DHCP switched off leaves the lease's values in the fields. A bad value is
+marked and named in a toast; a change is made at once and nothing is
+asked. *Undo if not reached* (off) has it undone unless the recorder's web
+is opened at the new address: a line at the top of the page counts the
+seconds, and a toast says how it ended on whatever screen is open by then.
+
+*Extra addresses* (`ip_aliases`,
+[management.md](management.md#ip-aliases-and-vnic)): each a button that
+takes it off, marked "new" until saved and "not in force yet" until the
+interface has it; VNIC's are marked "auto" and cannot be taken off: VNIC
+removes them. One added is checked at once, the reason in red under the
+field when refused (listed already, VNIC's, the interface's own address).
+Save applies them at once, without the countdown, which only a port's own
+settings need; a change to both does both. *Wi-Fi* has the same row for
+its interface once it is up.
+
+![Network, Ethernet: an extra address refused](../tests/ui/network_aliases_refused.png)
 
 *Wi-Fi*: a USB adapter (its name and USB id,
 its driver and the firmware profile that loads it, `wlandev`), the

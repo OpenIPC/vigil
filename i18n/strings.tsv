@@ -76,9 +76,9 @@ u	%d KB/s	%d KB/s	%d КБ/с	%d KB/s
 u	%d Mbit/s	%d Mbit/s	%d Мбит/с	%d Mbit/s
 u	%d added	%d añadidas	Добавлено: %d	已添加%d个
 u	%d added, %d not: %s	%d añadidas, %d no: %s	Добавлено: %d, не добавлено: %d — %s	已添加%d个，%d个未添加：%s
+u	%d addresses at most	%d direcciones como máximo	не больше %d адресов	最多 %d 个地址
 u	%d alarm acknowledged	%d alarma confirmada	Подтверждено тревог: %d	已确认%d条报警
 u	%d alarms acknowledged	%d alarmas confirmadas	Подтверждено тревог: %d	已确认%d条报警
-u	%d aliases at most	%d alias como máximo	Псевдонимов не более %d	最多%d个别名
 u	%d cameras	%d cámaras	Камер: %d	%d台摄像机
 u	%d channel in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	%d canal en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: %d. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	%d个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 u	%d channels cleared	%d canales vaciados	Очищено каналов: %d	已清除%d个通道
@@ -295,7 +295,7 @@ uw	/tmp has room for {0} MB, the archive is {1} MB	/tmp tiene sitio para {0} MB,
 uw	/tmp is full	/tmp está lleno	/tmp заполнен	/tmp已满
 uw	0..100, the sound the HDMI output carries. Where the board has no sound on HDMI (or nothing plays yet) it is kept for when there is.	0..100, el sonido que lleva la salida HDMI. Donde la placa no tiene sonido por HDMI (o aún no suena nada) se guarda para cuando lo haya.	0..100, громкость звука на выходе HDMI. Если на плате нет звука по HDMI (или ещё ничего не играет), значение сохраняется на будущее.	0..100，HDMI输出的声音。主板HDMI无声音（或尚无播放内容）时，保留供有声音时使用。
 uw	0: none.	0: ninguno.	0: нет.	0：无。
-u	0: the interface's default.	0: el valor predeterminado de la interfaz.	0: по умолчанию для интерфейса.	0：使用接口默认值。
+uw	0: the interface's default.	0: el valor predeterminado de la interfaz.	0: по умолчанию для интерфейса.	0：使用接口默认值。
 uw	0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP 554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443, HLS 80, HLSS 443).	0: el propio del protocolo (RTSP 554, NETIP 34567, Dahua 37777, Hikvision su RTSP 554, su puerto HTTP para ISAPI es snapshot_port; RTMP 1935, RTMPS 443, HLS 80, HLSS 443).	0: по умолчанию для протокола (RTSP 554, NETIP 34567, Dahua 37777, Hikvision — его RTSP 554, HTTP-порт для ISAPI — snapshot_port; RTMP 1935, RTMPS 443, HLS 80, HLSS 443).	0：使用协议默认端口（RTSP 554、NETIP 34567、Dahua 37777、Hikvision用其RTSP 554，ISAPI所用HTTP端口为snapshot_port；RTMP 1935、RTMPS 443、HLS 80、HLSS 443）。
 u	1 .. 9   0   Home	1 .. 9   0   Inicio	1 .. 9   0   Home	1 .. 9   0   Home
 uw	1 hour	1 hora	1 час	1小时
@@ -454,7 +454,6 @@ uw	Add VLAN	Añadir VLAN	Добавить VLAN	添加 VLAN
 uw	Add a camera	Añadir una cámara	Добавить камеру	添加摄像机
 u	Add a group	Añadir un grupo	Добавить группу	添加用户组
 uw	Add all	Añadir todo	Добавить все	全部添加
-uw	Add an address	Añadir una dirección	Добавить адрес	添加地址
 uw	Add camera	Añadir cámara	Добавить камеру	添加摄像机
 u	Add channel %d	Añadir canal %d	Добавить канал %d	添加通道%d
 w	Add channel {0}	Añadir canal {0}	Добавить канал {0}	添加通道{0}
@@ -974,6 +973,7 @@ uw	December	Diciembre	Декабрь	十二月
 u	Decoder	Decodificador	Декодер	解码器
 uw	Decoders	Decodificadores	Декодеры	解码器
 uw	Decoding	Decodificación	Декодирование	解码
+w	Decrease	Reducir	Уменьшить	减少
 uw	Default	Predeterminado	По умолчанию	默认
 uw	Delete	Eliminar	Удалить	删除
 u	Delete %s? Everything on it is lost, its recordings too; %s become free disks.	¿Eliminar %s? Se pierde todo su contenido, también las grabaciones; %s quedan como discos libres.	Удалить %s? Всё на нём будет потеряно, записи тоже; %s станут свободными дисками.	删除%s？其上所有内容都将丢失，包括录像；%s变为空闲硬盘。
@@ -1013,7 +1013,7 @@ uw	Directory on the disk	Directorio en el disco	Папка на диске	硬�
 uw	Disabled	Desactivado	Отключено	已禁用
 uw	Discard	Descartar	Отбросить	放弃
 uw	Discard the changes and read the camera again?	¿Descartar los cambios y leer la cámara otra vez?	Сбросить изменения и снова прочитать настройки камеры?	放弃更改并重新读取摄像机？
-u	Discard the changes on this page?	¿Descartar los cambios de esta página?	Сбросить изменения на этой странице?	放弃本页的更改？
+uw	Discard the changes on this page?	¿Descartar los cambios de esta página?	Сбросить изменения на этой странице?	放弃本页的更改？
 uw	Disk	Disco	Диск	硬盘
 uw	Disk Groups	Grupos de discos	Группы дисков	盘组
 uw	Disk Maintenance	Mantenim. de discos	Сервис дисков	硬盘维护
@@ -1149,6 +1149,9 @@ u	Extended test (%d min)	Prueba extendida (%d min)	Расширенный тес
 w	Extended test ({0} min)	Prueba extendida ({0} min)	Расширенный тест ({0} мин)	扩展测试（{0} 分钟）
 uw	External HTTP port	Puerto HTTP externo	Внешний HTTP-порт	外部HTTP端口
 uw	External RTSP port	Puerto RTSP externo	Внешний RTSP-порт	外部RTSP端口
+uw	Extra addresses	Direcciones extra	Доп. адреса	附加地址
+u	Extra addresses not saved: %s	Direcciones extra no guardadas: %s	Доп. адреса не сохранены: %s	附加地址未保存：%s
+u	Extra addresses saved	Direcciones extra guardadas	Доп. адреса сохранены	附加地址已保存
 uw	Extra large	Muy grande	Очень крупный	特大
 w	F1: help	F1: ayuda	F1: справка	F1：帮助
 u	FAILING	FALLANDO	СБОИТ	即将故障
@@ -1243,7 +1246,6 @@ uw	Gateway	Puerta de enlace	Шлюз	网关
 uw	General	General	Общие	常规
 w	Generic RTSP	RTSP genérico	Обычный RTSP	通用RTSP
 uw	Get	Obtener	Получить	获取
-uw	Get the address from the network's DHCP server.	Obtener la dirección del servidor DHCP de la red.	Получить адрес от DHCP-сервера сети.	从网络中的DHCP服务器获取地址。
 uw	Get the firmware	Obtener el firmware	Получить прошивку	获取固件
 uw	GetEventProperties: no topics	GetEventProperties: sin temas	GetEventProperties: нет тем	GetEventProperties：无主题
 uw	GetNetworkInterfaces: no interface token	GetNetworkInterfaces: sin token de interfaz	GetNetworkInterfaces: нет токена интерфейса	GetNetworkInterfaces：无接口令牌
@@ -1341,8 +1343,6 @@ u	ID	ID	ID	ID
 uw	IP address	Dirección IP	IP-адрес	IP地址
 uw	IP address conflict	Conflicto de dirección IP	Конфликт IP-адресов	IP地址冲突
 uw	IP aliases	Alias de IP	IP-псевдонимы	IP别名
-u	IP aliases not saved: %s	Alias de IP no guardados: %s	IP-псевдонимы не сохранены: %s	IP别名未保存：%s
-u	IP aliases saved	Alias de IP guardados	IP-псевдонимы сохранены	IP别名已保存
 uw	IP cameras	Cámaras IP	IP-камеры	IP摄像机
 uw	IP class	Clase IP	Класс IP	IP优先级
 uw	IPv4 address and port of its web server, or just the port. Empty: off. A change moves it at once (Network -> Ports); a port that is taken is refused.	Dirección IPv4 y puerto de su servidor web, o solo el puerto. Vacío: desactivado. Un cambio lo traslada de inmediato (Red -> Puertos); un puerto ocupado se rechaza.	Адрес IPv4 и порт его веб-сервера или только порт. Пусто: выкл. Изменение применяется сразу (Сеть -> Порты); занятый порт отклоняется.	其Web服务器的IPv4地址和端口，或仅端口。留空：关闭。更改立即生效（网络 -> 端口）；已被占用的端口会被拒绝。
@@ -1374,6 +1374,7 @@ w	In {0}	Entrada {0}	Приём {0}	接收{0}
 w	In {0} of {1}	Entrada {0} de {1}	Приём {0} из {1}	接收{0} / {1}
 u	Included, protected by a password\nLeft out	Incluidas, protegidas por contraseña\nOmitidas	Включить, под паролем\nНе включать	包含，用密码保护\n不包含
 u	Included: the cameras', the services', the users' and root's, sealed with the password below; the import asks for it. Left out: they are entered again after an import.	Incluidas: las de las cámaras, servicios, usuarios y root, selladas con la contraseña de abajo; al importar se pide. Omitidas: se vuelven a introducir tras importar.	Включены: камер, служб, пользователей и root, зашифрованы паролем ниже; импорт его запросит. Не включены: после импорта вводятся заново.	包含：摄像机、服务、用户和root的密码，用下面的密码加密；导入时需要输入。不包含：导入后重新输入。
+w	Increase	Aumentar	Увеличить	增加
 uw	Index save interval (s)	Intervalo de guardado del índice (s)	Интервал сохранения индекса (с)	索引保存间隔（秒）
 w	Info and worse	Información y peores	Информация и выше	信息及以上
 uw	Installed	Instalado	Установлено	已安装
@@ -1470,7 +1471,6 @@ w	Left out	Omitidas	Не включать	不包含
 w	Left out: the cameras' and users' passwords must be typed again after an import.	Omitidas: las contraseñas de cámaras y usuarios deben escribirse otra vez tras importar.	Не включены: пароли камер и пользователей после импорта нужно ввести заново.	不包含：导入后须重新输入摄像机和用户的密码。
 uw	Legend	Leyenda	Легенда	图例
 w	Length	Duración	Длина	时长
-w	Less	Menos	Меньше	更少
 u	Letters, digits, '.', '_' and '-'; not root.	Letras, dígitos, '.', '_' y '-'; no root.	Буквы, цифры, «.», «_» и «-»; не root.	字母、数字、'.'、'_'和'-'；不能为root。
 uw	Letters, digits, - and _.	Letras, dígitos, - y _.	Буквы, цифры, - и _.	字母、数字、-和_。
 uw	Letters, digits, - and _; unique.	Letras, dígitos, - y _; único.	Буквы, цифры, - и _; уникальное.	字母、数字、-和_；不可重复。
@@ -1612,7 +1612,7 @@ uw	Modem	Módem	Модем	调制解调器
 uw	ModifyPassword refused (Ret {0})	ModifyPassword rechazado (Ret {0})	отказ на ModifyPassword (Ret {0})	ModifyPassword被拒绝（Ret {0}）
 uw	Mon	Lun	Пн	周一
 uw	Monday	Lunes	Понедельник	星期一
-w	More	Más	Больше	更多
+uw	More	Más	Ещё	更多
 uw	More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them with ip addr, labelled <interface>:vg, and puts them back when the interface loses them (a restart, a DHCP renewal).	Más direcciones IPv4 para una interfaz, además de la propia (fija o DHCP): vigild las añade con ip addr, etiquetadas <interfaz>:vg, y las repone cuando la interfaz las pierde (un reinicio, una renovación DHCP).	Дополнительные адреса IPv4 интерфейса помимо его собственного (статического или DHCP): vigild добавляет их через ip addr с меткой <interface>:vg и возвращает, когда интерфейс их теряет (перезапуск, продление аренды DHCP).	在接口自身地址（静态或DHCP）之外添加更多IPv4地址：vigild用ip addr添加，标签为<interface>:vg，接口丢失时（重启、DHCP续租）重新添加。
 uw	More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Más opciones del cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Другие параметры клиента camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	camex客户端的更多选项：--mtu=N、--transport=tcp、--keepalive=S、--server-timeout=S、--network-selector=WORD、--create-network、--web-port=N、--bind-dev=IFACE、--verbose。
 uw	More settings...	Más ajustes...	Доп. настройки...	更多设置...
@@ -1673,6 +1673,8 @@ uw	Network to join	Red a la que unirse	Сеть для подключения	�
 uw	Never	Nunca	Никогда	从不
 uw	New	Nuevo	Новый	新
 uw	New IP address	Nueva dirección IP	Новый IP-адрес	新IP地址
+u	New VLAN on %s	VLAN nueva en %s	Новая VLAN на %s	%s 上的新 VLAN
+w	New VLAN on {0}	VLAN nueva en {0}	Новая VLAN на {0}	{0} 上的新 VLAN
 uw	New address	Nueva dirección	Новый адрес	新地址
 uw	New array	Nueva matriz	Новый массив	新阵列
 uw	New disk	Disco nuevo	Новый диск	新硬盘
@@ -1708,11 +1710,9 @@ uw	No USB disk or share to back up to: plug one in	No hay disco USB ni recurso d
 w	No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).	No hay disco USB ni recurso: conecte un disco (Almacenamiento > Gestor de discos lo monta) o añada un recurso (Almacenamiento > Almac. de red).	Нет USB-диска или сетевой папки: подключите диск (монтируется в Хранилище > Диспетчер дисков) или добавьте папку (Хранилище > Сетевые диски).	没有USB硬盘或共享：请插入硬盘（存储 > 硬盘管理会挂载）或添加共享（存储 > 网络存储）。
 u	No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or set up Network Storage.	No hay disco USB ni recurso: conecte un disco (Almacenamiento > Gestor de discos lo monta) o configure Almacenamiento de red.	Нет USB-диска или сетевой папки: подключите диск (монтируется в Хранилище > Диспетчер дисков) или настройте сетевые диски.	没有USB硬盘或共享：请插入硬盘（存储 > 硬盘管理会挂载）或设置网络存储。
 uw	No UTC control now: no camera signal, or its format has none	Sin control UTC ahora: no hay señal de cámara, o su formato no lo tiene	Управление UTC сейчас недоступно: нет сигнала камеры или формат сигнала его не поддерживает	当前无UTC控制：无摄像机信号，或其制式不支持
-uw	No VLANs.	Sin VLAN.	VLAN нет.	没有 VLAN。
 uw	No Wi-Fi adapter	Sin adaptador Wi-Fi	Нет адаптера Wi-Fi	无Wi-Fi网卡
 uw	No alarm now.	No hay alarmas ahora.	Сейчас тревог нет.	当前无报警。
 uw	No alarm since vigild started.	Ninguna alarma desde que arrancó vigild.	С запуска vigild тревог не было.	vigild启动以来无报警。
-uw	No aliases: the interface has its own address only.	Sin alias: la interfaz solo tiene su propia dirección.	IP-псевдонимов нет: у интерфейса только собственный адрес.	无别名：接口仅有自身地址。
 u	No analytics engine. Video memory: %u MB at %s.	Sin motor de analítica. Memoria de vídeo: %u MB en %s.	Нет движка аналитики. Видеопамять: %u МБ при %s.	无分析引擎。视频内存：%u MB，%s。
 w	No analytics engine. Video memory: {0} MB at {1}.	Sin motor de analítica. Memoria de vídeo: {0} MB en {1}.	Нет движка аналитики. Видеопамять: {0} МБ при {1}.	无分析引擎。视频内存：{0} MB，{1}。
 uw	No answer	Sin respuesta	Нет ответа	无应答
@@ -2300,7 +2300,6 @@ uw	Sat	Sáb	Сб	周六
 uw	Saturation	Saturación	Насыщенность	饱和度
 uw	Saturday	Sábado	Суббота	星期六
 uw	Save	Guardar	Сохранить	保存
-uw	Save VLAN	Guardar VLAN	Сохранить VLAN	保存 VLAN
 w	Save the clip	Guardar el clip	Сохранить клип	保存剪辑
 w	Save the clip?	¿Guardar el clip?	Сохранить клип?	保存剪辑？
 u	Save the page	Guardar la página	Сохранить страницу	保存页面
@@ -2457,6 +2456,7 @@ uw	Started	Iniciado	Запущено	已开始
 u	Starts	Empieza	Начало	开始时间
 uw	Starttls	Starttls	Starttls	Starttls
 uw	State	Estado	Статус	状态
+uw	Static	Estática	Статич.	静态
 uw	Status	Estado	Статус	状态
 uw	Status icons	Iconos de estado	Значки состояния	状态图标
 uw	Status icons background	Fondo de iconos de estado	Фон значков состояния	状态图标背景
@@ -2951,12 +2951,10 @@ u	User %s added	Usuario %s añadido	Пользователь %s добавлен
 u	User %s changed	Usuario %s modificado	Пользователь %s изменён	已修改用户%s
 u	User %s removed	Usuario %s eliminado	Пользователь %s удалён	已删除用户%s
 uw	Users	Usuarios	Пользователи	用户
-uw	Usually empty: Ethernet's own is used first.	Normalmente vacía: primero se usa la de Ethernet.	Обычно пусто: сначала используется шлюз Ethernet.	通常留空：优先使用以太网的网关。
+uw	Usually no gateway here: eth0's is used first.	Normalmente sin puerta de enlace: se usa primero la de eth0.	Шлюз тут обычно не нужен: сначала идёт шлюз eth0.	此处通常不填网关：优先使用 eth0 的网关。
 uw	Usually the cable or the connection, not the disk	Suele ser el cable o la conexión, no el disco	Обычно дело в кабеле или соединении, а не в диске	通常是线缆或连接问题，而非硬盘
 uw	V gain	Ganancia V	Усиление V	V增益
 uw	VLAN number	Número de VLAN	Номер VLAN	VLAN 编号
-uw	VLANs are on eth0	las VLAN van en eth0	VLAN создаются на eth0	VLAN 建在 eth0 上
-u	VLANs saved	VLAN guardadas	VLAN сохранены	VLAN 已保存
 uw	VNIC	VNIC	VNIC	虚拟网卡
 uw	VNIC needs arping, which this firmware does not have	VNIC necesita arping, que este firmware no tiene	Для VNIC нужен arping, которого нет в этой прошивке	虚拟网卡需要arping，本固件没有
 u	VOICE-ADMIT	VOICE-ADMIT	VOICE-ADMIT	VOICE-ADMIT
@@ -3059,8 +3057,6 @@ uw	With a disk: the pool's directory under its mount point.	Con un disco: el dir
 uw	With block size: a segment ends at the first keyframe once it holds this much.	Con tamaño de bloque: un segmento termina en el primer fotograma clave una vez alcanzado este tamaño.	По размеру блока: сегмент заканчивается на первом ключевом кадре после набора этого объёма.	按块大小：段内数据达到该大小后在首个关键帧处结束。
 uw	With block time: a segment ends at the first keyframe this long after it began.	Con tiempo de bloque: un segmento termina en el primer fotograma clave pasado este tiempo desde su inicio.	По времени блока: сегмент заканчивается на первом ключевом кадре спустя это время после начала.	按块时间：段开始该时长后在首个关键帧处结束。
 uw	With buzzer_gpio: the buzzer sounds when the GPIO is low.	Con buzzer_gpio: el zumbador suena cuando el GPIO está en nivel bajo.	С buzzer_gpio: зуммер звучит при низком уровне GPIO.	使用buzzer_gpio时：GPIO为低电平时蜂鸣器鸣响。
-u	With its prefix (24: 255.255.255.0). Kept beside the interface's own address, static or DHCP.	Con su prefijo (24: 255.255.255.0). Se mantiene junto a la dirección propia de la interfaz, estática o DHCP.	С префиксом (24: 255.255.255.0). Действует вместе с собственным адресом интерфейса, статическим или DHCP.	带前缀长度（24：255.255.255.0）。与接口自身地址（静态或DHCP）并存。
-w	With its prefix. Kept beside the interface's own address, static or DHCP.	Con su prefijo. Se mantiene junto a la dirección propia de la interfaz, estática o DHCP.	С префиксом. Действует вместе с собственным адресом интерфейса, статическим или DHCP.	带前缀长度。与接口自身地址（静态或DHCP）并存。
 uw	With its prefix: 192.168.1.250/24.	Con su prefijo: 192.168.1.250/24.	С префиксом: 192.168.1.250/24.	带前缀长度：192.168.1.250/24。
 uw	With out_gpios: an output is on when its GPIO is low.	Con out_gpios: una salida está activada cuando su GPIO está en nivel bajo.	С out_gpios: выход включён при низком уровне его GPIO.	使用out_gpios时：GPIO为低电平时输出接通。
 uw	With type custom: events, the API's event WebSocket, the alarm center's POSTs and mails (curl 8.9 or later marks those).	Con tipo personalizado: eventos, el WebSocket de eventos de la API, los POST y correos a la central de alarmas (curl 8.9 o posterior los marca).	При типе custom: события, WebSocket событий API, POST в центр тревог и письма (curl 8.9 и новее помечает их).	类型为custom时：事件、API的事件WebSocket、报警中心的POST和邮件（curl 8.9及以上版本才会标记这些）。
@@ -3158,6 +3154,7 @@ uw	a parameter set of {0} bytes	un conjunto de parámetros de {0} bytes	набо
 uw	a playback of {0} main streams sets it	lo determina la reproducción de {0} flujos principales	определяется воспроизведением основных потоков: {0}	由{0}路主码流的回放决定
 uw	a playlist too long	lista de reproducción demasiado larga	слишком длинный плейлист	播放列表过长
 uw	a playlist's address that does not read	dirección de una lista de reproducción ilegible	некорректный адрес плейлиста	播放列表地址无法解析
+w	a port cannot be removed	un puerto no se puede quitar	порт нельзя удалить	端口无法删除
 uw	a position the camera does not offer	una posición que la cámara no ofrece	камера не поддерживает такое положение	摄像机不提供的位置
 uw	a realm of {0} bytes	un realm de {0} bytes	realm в {0} байт	{0}字节的realm
 uw	a redirection that leads nowhere	una redirección que no lleva a ninguna parte	слишком много перенаправлений или перенаправление в никуда	重定向无目标
@@ -3229,9 +3226,7 @@ uw	around the plate	alrededor de la matrícula	вокруг номера	车牌�
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
 u	at	a las	в	于
 uw	at most {0} bytes	{0} bytes como máximo	не более {0} байт	最多{0}字节
-u	auto	auto	авто	自动
-w	auto (VNIC),	auto (VNIC),	авто (VNIC),	自动（虚拟网卡），
-u	auto (VNIC), 	auto (VNIC), 	авто (VNIC), 	自动（虚拟网卡）， 
+uw	auto	auto	авто	自动
 u	auto, 	auto, 	авто, 	自动， 
 u	avg	media	средн.	平均
 uw	back channel PLAY	canal de retorno PLAY	обратный канал PLAY	回传通道PLAY
@@ -3435,7 +3430,6 @@ uw	https: the server's certificate is checked against the firmware's CA bundle. 
 u	human	persona	человек	人形
 uw	illegal request	petición no permitida	недопустимый запрос	非法请求
 u	image	imagen	изображение	镜像
-uw	in force	vigente	действует	生效中
 u	in the last %d minutes	en los últimos %d minutos	за последние %d минут	最近%d分钟内
 u	in use	en uso	используется	使用中
 uw	inactive	inactivo	неактивен	未激活
@@ -3549,9 +3543,8 @@ uw	network: change failed	red: el cambio falló	сеть: изменение н�
 uw	network: confirmed	red: confirmada	сеть: подтверждено	网络：已确认
 uw	network: rolled back	red: revertida	сеть: выполнен откат	网络：已回退
 uw	never	nunca	никогда	从不
+uw	new	nueva	новый	新
 w	new group	nuevo grupo	новая группа	新建用户组
-w	new: added when saved	nuevo: se añade al guardar	новый: добавится при сохранении	新增：保存时添加
-u	new: added when you save	nuevo: se añade cuando guarde	новый: добавится, когда сохраните	新增：保存时添加
 uw	no	no	нет	否
 w	no AAC encoder: a camera's G.711 goes as silence	sin codificador AAC: el G.711 de una cámara va como silencio	нет кодера AAC: вместо звука G.711 камеры передаётся тишина	无AAC编码器：摄像机的G.711按静音处理
 uw	no DHIP on ports {0} and {1}	sin DHIP en los puertos {0} y {1}	нет DHIP на портах {0} и {1}	端口{0}和{1}上没有DHIP
@@ -3615,6 +3608,7 @@ uw	no free md device	no hay dispositivo md libre	нет свободного у�
 uw	no greeting from an FTP server	sin saludo de un servidor FTP	нет приветствия FTP-сервера	未收到FTP服务器问候
 uw	no host name to update	no hay nombre de host que actualizar	нет имени хоста для обновления	没有要更新的主机名
 w	no interface to announce on	no hay interfaz en la que anunciar	нет интерфейса для отправки объявлений	没有可通告的接口
+uw	no lease	sin concesión	нет аренды	无租约
 w	no likeness kept of that face (no face embedding model then)	no se guardó el parecido de ese rostro (entonces no había modelo de rostros)	для этого лица нет данных сходства (тогда не было модели лиц)	该人脸没有保存相似度数据（当时没有人脸模型）
 uw	no limit	sin límite	без ограничения	不限制
 u	no local display	sin pantalla local	нет локального дисплея	无本地显示
@@ -3693,6 +3687,7 @@ w	no such share	no existe ese recurso de red	нет такой сетевой п
 w	no such snapshot	no existe esa captura	нет такого снимка	没有该截图
 uw	no such user	no existe ese usuario	нет такого пользователя	无此用户
 w	no such webhook	no existe ese webhook	нет такого webhook	没有该Webhook
+uw	no such wired port	no existe ese puerto	нет такого порта	没有此有线端口
 w	no surface scan is running	no hay ningún examen de superficie en curso	проверка поверхности не идёт	没有正在进行的表面扫描
 uw	no talk	sin intercom	нет аудиосвязи	不支持对讲
 uw	no update key: the user name and password, or the host's key as the password	sin clave de actualización: el usuario y la contraseña, o la clave del host como contraseña	нет ключа обновления: имя и пароль пользователя или ключ хоста вместо пароля	没有更新密钥：填用户名和密码，或以主机密钥作密码
@@ -3753,6 +3748,7 @@ w	not found	no encontrado	не найдено	未找到
 uw	not found (scan again)	no encontrado (vuelva a explorar)	не найдено (просканируйте снова)	未找到（请重新扫描）
 uw	not found (search again)	no encontrado (vuelva a buscar)	не найдено (повторите поиск)	未找到（请重新搜索）
 w	not here	aquí no	не здесь	此处没有
+uw	not in force yet	aún sin aplicar	ещё не применён	尚未生效
 u	not in this build	no incluido en esta compilación	нет в этой сборке	此版本不含
 uw	not known	desconocido	неизвестно	未知
 uw	not known before writing	no se conoce antes de escribir	неизвестно до записи	写入前未知
@@ -3761,7 +3757,6 @@ w	not known before writing (kernel {0}, built {1})	no se conoce antes de escribi
 uw	not mounted	no montado	не смонтирован	未挂载
 uw	not mounted: trying again	no montado: reintentando	не смонтирован: повторная попытка	未挂载：正在重试
 uw	not now	ahora no	не сейчас	暂不
-uw	not on the interface yet	aún no está en la interfaz	пока не на интерфейсе	接口上尚未生效
 uw	not one of its options	no es una de sus opciones	такого варианта нет	不在可选项中
 uw	not one vigil sets	no es uno que vigil ajuste	vigil его не задаёт	不由vigil设置
 uw	not passed on (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	no se transmite (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	не передаётся (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	不予传递（--mtu、--transport、--keepalive、--server-timeout、--network-selector、--create-network、--web-port、--bind-dev、--verbose）
@@ -4450,8 +4445,8 @@ w	{0}: {1} in, {2} out	{0}: {1} de entrada, {2} de salida	{0}: {1} вход., {2
 w	{0}: {1} of {2}	{0}: {1} de {2}	{0}: {1} из {2}	{0}：{1} / {2}
 w	{0}: {1} of {2} ({3} %), file {4} of {5}: {6}	{0}: {1} de {2} ({3} %), archivo {4} de {5}: {6}	{0}: {1} из {2} ({3} %), файл {4} из {5}: {6}	{0}：{1} / {2}（{3} %），文件{4} / {5}：{6}
 w	{0}: {1}, {2}, {3}. Everything on it is lost: its partitions, files and recordings.{4}{5} Afterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be undone.	{0}: {1}, {2}, {3}. Se pierde todo lo que contiene: particiones, archivos y grabaciones.{4}{5} Después no tiene sistema de archivos: formatéelo (Gestor de discos) para volver a grabar en él. No se puede deshacer.	{0}: {1}, {2}, {3}. Всё на нём будет потеряно: разделы, файлы и записи.{4}{5} После этого на нём нет файловой системы: отформатируйте (Диспетчер дисков), чтобы писать на него. Отменить нельзя.	{0}：{1}、{2}、{3}。其上所有内容将丢失：分区、文件和录像。{4}{5}之后它没有文件系统：需再次格式化（硬盘管理）才能录像。此操作无法撤销。
-w	{0}IP aliases not saved: {1}	{0}Alias IP no guardados: {1}	{0}IP-псевдонимы не сохранены: {1}	{0}IP别名未保存：{1}
-w	{0}IP aliases saved	{0}Alias IP guardados	{0}IP-псевдонимы сохранены	{0}IP别名已保存
+w	{0}Extra addresses not saved: {1}	{0}Direcciones extra no guardadas: {1}	{0}Доп. адреса не сохранены: {1}	{0}附加地址未保存：{1}
+w	{0}Extra addresses saved	{0}Direcciones extra guardadas	{0}Доп. адреса сохранены	{0}附加地址已保存
 w	{0}It reads back otherwise: {1}	{0}La lectura da otra cosa: {1}	{0}При чтении вернулись другие значения: {1}	{0}回读结果不同：{1}
 w	{0}SATA {1} (the drive: up to {2})	{0}SATA {1} (la unidad: hasta {2})	{0}SATA {1} (накопитель: до {2})	{0}SATA {1}（硬盘最高{2}）
 w	{0}SATA, up to {1}	{0}SATA, hasta {1}	{0}SATA, до {1}	{0}SATA，最高{1}

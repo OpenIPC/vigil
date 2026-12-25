@@ -12,7 +12,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 | Page | Item | State | How |
 |---|---|---|---|
-| Network | Ethernet | works | DHCP or static address, netmask, gateway, two DNS servers, MTU, the link's speed (Auto, or one of those the port has); link, speed, MAC and the addresses in use. A change is made at once, and asks nothing; optionally it is undone unless the web is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs of the port, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
+| Network | Ethernet | works | Every wired port, its VLANs, and Wi-Fi's and LTE's interface in one list with address, mode and link; of the one chosen DHCP or static address, netmask, gateway, two DNS servers, extra addresses, MTU, the link's speed (Auto, or one of those the port has), MAC. A change is made at once, and asks nothing; optionally it is undone unless the web is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
 | | Wi-Fi | works | A USB adapter is recognised by its USB id even before its driver is loaded, with the firmware profile that loads it; joining sets `wlandev`, `wlanssid` and `wlanpass`, loads the driver the firmware's way and brings wlan0 up. Scan with `iw`. Without an adapter the page says so. |
 | | LTE | detection | USB modems by their USB id (and the profile of `/etc/wireless/modem` that names them, or by their driver), "Use this profile" sets `wlandev` for the next boot; a modem's network interface and its state once the firmware has brought it up. |
 | | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each saying why when it does not listen; the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
@@ -119,31 +119,40 @@ the speed as it starts. A change of the speed alone leaves the address up.
 
 ### VLANs
 
-A tagged VLAN of the wired port (802.1Q) is an interface of its own,
+A tagged VLAN of a wired port (802.1Q) is an interface of its own,
 `eth0.<number>`, with its stanza in `/etc/network/interfaces.d/eth0.10`:
 
 ```
 iface eth0.10 inet static
     hw-mac-address 00:12:31:a5:7c:02
-    metric 100
+    metric 110
     address 10.0.10.2
     netmask 255.255.255.0
 ```
 
 The firmware's `if-pre-up.d/vlan` makes the interface from its name; it
-fails for one without a MAC address, so eth0's own is written there. The
-firmware's `S40network` brings eth0 up only, so vigild brings the VLANs
-up as it starts, and again whenever eth0 was restarted. A gateway is
-usually left empty; one given has a higher metric than eth0's, which stays
-the way out. A VLAN's change is never undone by itself: eth0 still answers.
-A VLAN in the subnet of eth0 or of another is refused. The kernel needs
+fails for one without a MAC address, so the port's own is written there.
+The firmware's `S40network` brings eth0 up only, so vigild brings the
+VLANs up as it starts, and again whenever their port was restarted. A
+gateway is usually left empty; one given has a higher metric than eth0's,
+which stays the way out. A VLAN's change is never undone by itself: its
+port still answers. A VLAN in the subnet of another interface is refused.
+Removing one takes its extra addresses along. The kernel needs
 `CONFIG_VLAN_8021Q` (built in or as the `8021q` module); without it the
 pages say so and VLANs cannot be added.
 
+### A second port
+
+Boards with two wired ports have `eth1` in the list too (one a modem's
+driver made is LTE's). Its stanza has a `metric`, 5100 for eth1, so that
+its gateway comes after eth0's; the line also says that vigild set the
+port, and those vigild brings up as it starts. A port whose stanza is
+still the firmware's is shown and left alone.
+
 ### IP aliases and VNIC
 
-More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, the
-Ethernet and Wi-Fi pages, `/api/v1/network/aliases`) are vigild's own, not
+More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, *Extra
+addresses* on the Ethernet and Wi-Fi pages, `/api/v1/network/aliases`) are vigild's own, not
 the stanza's: the interface's address stays what the stanza says, static
 or DHCP, and vigild adds the aliases beside it with busybox `ip`:
 

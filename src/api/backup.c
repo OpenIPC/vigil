@@ -261,15 +261,10 @@ static cJSON *system_doc(xkey_t *x, int *wifi_pw, char *err, size_t cap)
     cJSON_AddStringToObject(tz, "tz", c.tz);
     cJSON *ntp = cJSON_AddArrayToObject(d, "ntp_servers");
     for (int i = 0; i < c.n_servers; ++i) cJSON_AddItemToArray(ntp, cJSON_CreateString(c.servers[i]));
-    net_cfg_t n;
-    char e[160];
-    if (net_read(ETH, &n, e, sizeof e) == 0) {
-        cJSON *ifs = cJSON_AddObjectToObject(d, "interfaces");
-        if_put(ifs, &n);
-        net_cfg_t v[NET_VLANS_MAX];
-        int nv = net_vlans(ETH, v, NET_VLANS_MAX);
-        for (int i = 0; i < nv; ++i) if_put(ifs, &v[i]);
-    }
+    net_cfg_t v[NET_IFACES_MAX];
+    int nv = net_ifaces(v, NET_IFACES_MAX);
+    cJSON *ifs = nv ? cJSON_AddObjectToObject(d, "interfaces") : NULL;
+    for (int i = 0; i < nv; ++i) if_put(ifs, &v[i]);
     wifi_env_t w;
     wifi_env_get(&w);
     cJSON *wo = cJSON_AddObjectToObject(d, "wifi");
@@ -603,8 +598,8 @@ typedef struct {
     char         ntp[4][64];
     int          n_ntp, has_ntp;
     int          has_eth;
-    net_cfg_t    eth, vlan[NET_VLANS_MAX];
-    int          n_vlan;
+    net_cfg_t    eth, other[NET_IFACES_MAX];  /* eth0; further ports and VLANs */
+    int          n_other;
     int          has_wifi;
     wifi_env_t   wifi;
 } sysimp_t;
@@ -654,10 +649,12 @@ static int read_system(const char *text, size_t len, xkey_t *x, sysimp_t *si, ch
     const cJSON *vl;
     cJSON_ArrayForEach(vl, ifs) {
         char on[16];
-        if (!vl->string || !net_vlan_id(vl->string, on, sizeof on) || strcmp(on, ETH) || !cJSON_IsObject(vl)) continue;
-        if (si->n_vlan >= NET_VLANS_MAX) break;
-        if (if_take(&si->vlan[si->n_vlan], vl->string, vl, err, cap) < 0) goto out;
-        ++si->n_vlan;
+        if (!vl->string || !strcmp(vl->string, ETH) || !cJSON_IsObject(vl)) continue;
+        if (!net_vlan_id(vl->string, on, sizeof on)) snprintf(on, sizeof on, "%.15s", vl->string);
+        if (strncmp(on, "eth", 3) || strlen(on) != 4 || on[3] < '0' || on[3] > '9') continue;
+        if (si->n_other >= NET_IFACES_MAX) break;
+        if (if_take(&si->other[si->n_other], vl->string, vl, err, cap) < 0) goto out;
+        ++si->n_other;
     }
     const cJSON *w = cJSON_GetObjectItemCaseSensitive(d, "wifi");
     if (cJSON_IsObject(w)) {
@@ -692,6 +689,16 @@ static void net_words(const net_cfg_t *n, char *out, size_t cap)
 {
     if (n->dhcp) snprintf(out, cap, "DHCP");
     else snprintf(out, cap, "static %s/%s%s%s", n->address, n->netmask, n->gateway[0] ? " via " : "", n->gateway);
+}
+
+/* A further port or a VLAN of the export: this recorder has the port, and
+ * the kernel VLANs. */
+static int other_fits(const net_cfg_t *n)
+{
+    char on[16], port[NET_PORTS_MAX][16];
+    int vlan = net_vlan_id(n->ifname, on, sizeof on), np = net_ports(port, NET_PORTS_MAX), have = 0;
+    for (int i = 0; i < np; ++i) have |= !strcmp(port[i], vlan ? on : n->ifname);
+    return have && (!vlan || net_vlan_supported());
 }
 
 /* What the system part changes, into the summary. */
@@ -733,18 +740,18 @@ static void system_summary(const sysimp_t *si, const backup_import_opts_t *o, ba
             }
         }
     }
-    for (int i = 0; i < si->n_vlan; ++i) {
+    for (int i = 0; i < si->n_other; ++i) {
         net_cfg_t cur;
         net_status_t st;
         char e[160], w[96];
-        net_status(si->vlan[i].ifname, &st);
-        if (net_read(si->vlan[i].ifname, &cur, e, sizeof e) == 0 && st.stanza && net_same(&cur, &si->vlan[i])) continue;
-        if (!st.stanza && !net_vlan_supported()) {
-            line(s, 1, "%s left out: this firmware's kernel has no VLANs", si->vlan[i].ifname);
+        net_status(si->other[i].ifname, &st);
+        if (net_read(si->other[i].ifname, &cur, e, sizeof e) == 0 && st.stanza && net_same(&cur, &si->other[i])) continue;
+        if (!other_fits(&si->other[i])) {
+            line(s, 1, "%s left out: this recorder has no such port, or its kernel no VLANs", si->other[i].ifname);
             continue;
         }
-        net_words(&si->vlan[i], w, sizeof w);
-        line(s, 0, "%s: %s, from the next boot", si->vlan[i].ifname, w);
+        net_words(&si->other[i], w, sizeof w);
+        line(s, 0, "%s: %s, from the next boot", si->other[i].ifname, w);
         s->vlan_change = 1;
     }
     if (si->has_wifi) {
@@ -1088,11 +1095,9 @@ static int import_locked(const void *data, size_t len, const backup_import_opts_
         if (s->ntp_change &&
             mgmt_ntp_set(nc->time.ntp, si->ntp, si->n_ntp, nc->time.ntp_interval, e, sizeof e) != MGMT_OK)
             line(s, 1, "The NTP servers were not set: %s", e);
-        for (int i = 0; s->vlan_change && i < si->n_vlan; ++i) {
-            net_status_t st;
-            net_status(si->vlan[i].ifname, &st);
-            if ((st.stanza || net_vlan_supported()) && net_write(&si->vlan[i], e, sizeof e) < 0)
-                line(s, 1, "%s not changed: %s", si->vlan[i].ifname, e);
+        for (int i = 0; s->vlan_change && i < si->n_other; ++i) {
+            if (other_fits(&si->other[i]) && net_write(&si->other[i], e, sizeof e) < 0)
+                line(s, 1, "%s not changed: %s", si->other[i].ifname, e);
         }
         if (s->net_change && net_write(&si->eth, e, sizeof e) < 0) {
             line(s, 1, "The Ethernet settings were not written: %s", e);

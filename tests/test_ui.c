@@ -2189,55 +2189,89 @@ static void fm_addrs(ui_net_status_t *st, const char *ifname)
             a->is_auto = g_mg_al[i].is_auto;
         }
 }
-static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
-{
-    *c = g_mg_eth;
-    fm_status(st, 0);
-    fm_addrs(st, "eth0");
-}
-static int  g_mg_undo, g_mg_vlan_n = 1, g_mg_vlan_ok = 1;
-static ui_vlan_t g_mg_vlan[UI_VLANS_MAX] = {
-    { 10, { .address = "10.0.10.2", .netmask = "255.255.255.0" }, 1, 1, "10.0.10.2", "255.255.255.0" } };
+static int  g_mg_undo, g_mg_vlan_n = 1, g_mg_vlan_ok = 1, g_mg_eth1, g_mg_radio;
+static struct { int id; ui_net_cfg_t cfg; } g_mg_vlan[UI_VLANS_MAX] = {
+    { 10, { .address = "10.0.10.2", .netmask = "255.255.255.0" } } };
 static ui_net_cfg_t g_mg_eth_was;
-static int  fm_eth_apply(const ui_net_cfg_t *c, int undo, char *field, size_t fcap, char *err, size_t cap)
+/* eth0 with its VLANs, a second port without a cable (g_mg_eth1), wlan0 (g_mg_radio). */
+static int  fm_ifaces_get(ui_iface_t *out, int max, int *vlans)
 {
-    if (!c->dhcp && strcmp(c->netmask, "255.255.255.0") && strcmp(c->netmask, "255.255.0.0")) {
-        snprintf(field, fcap, "netmask");
-        snprintf(err, cap, "not a netmask (255.255.255.0, ...)");
-        return UI_MGMT_EINVAL;
+    int n = 0;
+    if (vlans) *vlans = g_mg_vlan_ok;
+    memset(out, 0, (size_t)max * sizeof *out);
+    ui_iface_t *f = &out[n++];
+    snprintf(f->name, sizeof f->name, "eth0");
+    f->cfg = g_mg_eth;
+    fm_status(&f->st, 0);
+    fm_addrs(&f->st, "eth0");
+    f->speeds[0] = 10;
+    f->speeds[1] = 100;
+    f->n_speeds = 2;
+    f->vnic = 1;
+    for (int i = 0; i < g_mg_vlan_n && n < max; ++i) {
+        f = &out[n++];
+        f->kind = UI_IF_VLAN;
+        f->vlan = g_mg_vlan[i].id;
+        snprintf(f->on, sizeof f->on, "eth0");
+        snprintf(f->name, sizeof f->name, "eth0.%d", f->vlan);
+        f->cfg = g_mg_vlan[i].cfg;
+        fm_status(&f->st, 0);
+        snprintf(f->st.address, sizeof f->st.address, "%s", f->cfg.address);
+        snprintf(f->st.netmask, sizeof f->st.netmask, "%s", f->cfg.netmask);
+        f->st.gateway[0] = 0;
     }
-    g_mg_eth_was = g_mg_eth;
-    g_mg_eth = *c;
-    g_mg_pending = g_mg_undo = undo;
-    return ++g_mg_jobs;
+    if (g_mg_eth1 && n < max) {
+        f = &out[n++];
+        snprintf(f->name, sizeof f->name, "eth1");
+        f->cfg.dhcp = 1;
+        f->st.present = f->st.up = 1;
+        f->speeds[0] = 1000;
+        f->n_speeds = 1;
+    }
+    if (g_mg_radio && n < max) {
+        f = &out[n++];
+        f->kind = UI_IF_WIFI;
+        snprintf(f->name, sizeof f->name, "wlan0");
+        f->cfg.dhcp = 1;
+        fm_status(&f->st, 1);
+    }
+    return n;
 }
-static int  fm_pending(int *secs) { if (secs) *secs = 57; return g_mg_pending; }
-static int  fm_speeds(int *out, int max) { (void)max; out[0] = 10; out[1] = 100; return 2; }
-static int  fm_vlans_get(ui_vlan_t *out, int max, int *supported)
-{
-    *supported = g_mg_vlan_ok;
-    for (int i = 0; i < g_mg_vlan_n && i < max; ++i) out[i] = g_mg_vlan[i];
-    return g_mg_vlan_n;
-}
-static int  fm_vlan_apply(int id, const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
+static int  fm_iface_apply(const char *name, const ui_net_cfg_t *c, int undo, char *field, size_t fcap, char *err, size_t cap)
 {
     if (!c->dhcp && !c->address[0]) {
         snprintf(field, fcap, "address");
         snprintf(err, cap, "not an IPv4 address");
         return UI_MGMT_EINVAL;
     }
-    int i = 0;
-    while (i < g_mg_vlan_n && g_mg_vlan[i].id != id) ++i;
-    if (i == g_mg_vlan_n) ++g_mg_vlan_n;
-    memset(&g_mg_vlan[i], 0, sizeof g_mg_vlan[i]);
-    g_mg_vlan[i].id = id;
-    g_mg_vlan[i].cfg = *c;
+    if (!c->dhcp && strcmp(c->netmask, "255.255.255.0") && strcmp(c->netmask, "255.255.0.0")) {
+        snprintf(field, fcap, "netmask");
+        snprintf(err, cap, "not a netmask (255.255.255.0, ...)");
+        return UI_MGMT_EINVAL;
+    }
+    if (strchr(name, '.')) {
+        int i = 0, id = atoi(strchr(name, '.') + 1);
+        while (i < g_mg_vlan_n && g_mg_vlan[i].id != id) ++i;
+        if (i == g_mg_vlan_n) ++g_mg_vlan_n;
+        g_mg_vlan[i].id = id;
+        g_mg_vlan[i].cfg = *c;
+        return ++g_mg_jobs;
+    }
+    g_mg_eth_was = g_mg_eth;
+    g_mg_eth = *c;
+    g_mg_pending = g_mg_undo = undo;
     return ++g_mg_jobs;
 }
-static int  fm_vlan_remove(int id, char *err, size_t cap)
+static int  fm_pending(char *ifname, size_t cap, int *secs)
+{
+    if (secs) *secs = 57;
+    if (ifname && g_mg_pending) snprintf(ifname, cap, "eth0");
+    return g_mg_pending;
+}
+static int  fm_iface_remove(const char *name, char *err, size_t cap)
 {
     (void)err; (void)cap;
-    if (g_mg_vlan_n && g_mg_vlan[g_mg_vlan_n - 1].id == id) --g_mg_vlan_n;
+    if (g_mg_vlan_n && g_mg_vlan[g_mg_vlan_n - 1].id == atoi(strchr(name, '.') + 1)) --g_mg_vlan_n;
     return ++g_mg_jobs;
 }
 /* g_mg_wifi: 0 none, 1 wlan0 up (wlandev set), 2 a USB adapter plugged in
@@ -3558,13 +3592,10 @@ static void fake_mgmt(ui_model_t *m)
 {
     g_mg = *m->mgmt;                    /* real: time zone parsing */
     g_mg.managed = fm_managed;
-    g_mg.eth_get = fm_eth_get;
-    g_mg.eth_apply = fm_eth_apply;
+    g_mg.ifaces_get = fm_ifaces_get;
+    g_mg.iface_apply = fm_iface_apply;
+    g_mg.iface_remove = fm_iface_remove;
     g_mg.net_pending = fm_pending;
-    g_mg.eth_speeds = fm_speeds;
-    g_mg.vlans_get = fm_vlans_get;
-    g_mg.vlan_apply = fm_vlan_apply;
-    g_mg.vlan_remove = fm_vlan_remove;
     g_mg.wifi_get = fm_wifi_get;
     g_mg.wifi_scan_start = fm_wifi_scan_start;
     g_mg.wifi_scan = fm_wifi_scan;
@@ -6271,10 +6302,10 @@ static void test_p2p_page(void);
 static void test_rtmp_page(void);
 static void test_webhooks_page(void);
 
-/* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
- * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
- * the interface's own, no prefix), added and removed, saved without the
- * interface's own settings; VNIC's alias shown as auto, without Remove. */
+/* Network -> Ethernet's extra addresses and VNIC: Add refused with the
+ * reason (a duplicate, VNIC's, the interface's own), added and taken off,
+ * saved without the interface's own settings; VNIC's shown as auto, not
+ * removable. */
 static lv_obj_t *button_near(const char *text, int nth)
 {
     int seen = 0;
@@ -6306,74 +6337,79 @@ static int count_buttons(const char *text)
     return n;
 }
 
-/* The text fields before "Add an address": Ethernet's six, the VLAN form's four. */
-#define AL_TA 10
 
 static void alias_type(const char *addr, int prefix)
 {
-    lv_obj_t *a = textarea(AL_TA), *p = textarea(AL_TA + 1);
+    lv_obj_t *add = button_near("Add", 1)  /* 0: Add VLAN */, *box = add ? lv_obj_get_parent(add) : NULL;
+    lv_obj_t *a = box ? first_of(box, &lv_textarea_class) : NULL, *p = NULL;
+    for (uint32_t i = 1; box && !p && i < lv_obj_get_child_count(box); ++i)
+        p = first_of(lv_obj_get_child(box, (int32_t)i), &lv_textarea_class);
     if (a) lv_textarea_set_text(a, addr);
     char t[8];
     snprintf(t, sizeof t, "%d", prefix);
     if (p) lv_textarea_set_text(p, t);
-    press_btn(button_near("Add", 1));       /* 0: Add VLAN */
+    press_btn(add);
 }
 
-/* The pane scrolled so that the IP aliases section starts at its top. */
-static void show_aliases(void)
+static lv_obj_t *alias_field(void)
 {
-    lv_obj_t *t = find("IP aliases", 0);
-    if (!t) return;
-    lv_obj_t *pane = lv_obj_get_parent(t);
-    lv_obj_scroll_to_y(pane, lv_obj_get_y(t) - VG_SPACE_SM, LV_ANIM_OFF);
-    run(50);
+    lv_obj_t *add = button_near("Add", 1)  /* 0: Add VLAN */;
+    return add ? first_of(lv_obj_get_parent(add), &lv_textarea_class) : NULL;
+}
+
+/* Ethernet's More, open or closed. */
+static void more(int open)
+{
+    lv_obj_t *l = find("More", 1);
+    int is = l && strstr(lv_label_get_text(l), LV_SYMBOL_DOWN) != NULL;
+    if (l && is != open) press_btn(lv_obj_get_parent(l));
 }
 
 static void test_network_aliases(void)
 {
-    g_mg_vlan_n = 0;                    /* its Remove would be counted */
     run(VG_DURATION_TOAST);
     move_to(W / 2, H - 1);
     run(300);
     click_text("Main menu");
     click_text("NETWORK");
     run(200);
-    CHECK(find("Addresses in force", 0) && find("10.10.0.250/24   alias", 1) &&
-          find("192.168.0.250/24   alias, auto (VNIC)", 1), "Ethernet: the addresses in force, the aliases marked");
-    CHECK(find("IP aliases", 0) && find("auto (VNIC), in force", 1) && count_buttons("Remove") == 1,
-          "the list: VNIC's shown as auto, only the user's removable");
+    CHECK(find("Extra addresses", 0) && find("192.168.0.250/24  auto", 0) && find("10.10.0.250/24  " LV_SYMBOL_CLOSE, 0),
+          "the extra addresses: VNIC's shown as auto, only the user's removable");
+    more(1);
     lv_obj_t *vsw = row_ctl("VNIC", &lv_switch_class);
     CHECK(vsw && lv_obj_has_state(vsw, LV_STATE_CHECKED), "VNIC: on, as set");
-    show_aliases();
-    shot("network_aliases");
 
     alias_type("10.10.0.250", 16);
-    CHECK(find("Not added: listed already", 1) && lv_obj_has_state(textarea(AL_TA), LV_STATE_USER_1) &&
+    CHECK(find("Not added: listed already", 1) && lv_obj_has_state(alias_field(), LV_STATE_USER_1) &&
           g_mg_al_n == 2, "a duplicate (another prefix): refused, marked");
     alias_type("192.168.0.250", 24);
     CHECK(find("listed already (VNIC's)", 1), "VNIC's address: refused");
     alias_type("192.168.1.20", 24);
     CHECK(find("192.168.1.20 is eth0's own address", 1), "the interface's own address: refused");
-    show_aliases();
+    more(0);
     shot("network_aliases_refused");
     alias_type("172.16.0.250", 24);
-    CHECK(find("172.16.0.250/24", 0) && find("new: added when you save", 1) &&
-          !lv_obj_has_state(textarea(AL_TA), LV_STATE_USER_1) && g_mg_al_n == 2, "a free one: listed, not saved yet");
-    press_btn(button_near("Remove", 0));
-    CHECK(!find("10.10.0.250/24", 0) && g_mg_al_n == 2, "Remove: off the list, not saved yet");
-    show_aliases();
+    CHECK(find("172.16.0.250/24  new  " LV_SYMBOL_CLOSE, 0) && !lv_obj_has_state(alias_field(), LV_STATE_USER_1) &&
+          g_mg_al_n == 2, "a free one: listed as new, not saved yet");
+    press_btn(button_near("10.10.0.250/24  " LV_SYMBOL_CLOSE, 0));
+    CHECK(!find("10.10.0.250/24", 1) && g_mg_al_n == 2, "taken off the list, not saved yet");
     shot("network_aliases_edit");
+    press_btn(find("VLAN 10", 0) ? lv_obj_get_parent(find("VLAN 10", 0)) : NULL);
+    CHECK(ui_popup_is_open() && find("Discard the changes", 1), "another interface with unsaved changes: asks first");
+    click_text("Cancel");
+    CHECK(find("172.16.0.250/24", 1), "Cancel: the changes are still there");
     click_text(SAVE);
     run(300);
     CHECK(g_mg_al_saves == 1 && g_mg_al_n == 2 && !strcmp(g_mg_al[1].address, "172.16.0.250/24") &&
-          g_mg_al[0].is_auto && !g_mg_pending && !ui_popup_is_open() && find("IP aliases saved", 1),
+          g_mg_al[0].is_auto && !g_mg_pending && !ui_popup_is_open() && find("Extra addresses saved", 1),
           "Save: the user's list, VNIC's kept, no countdown (the interface's own unchanged)");
-    CHECK(find("not on the interface yet", 1), "the new one: not on the interface until vigild applies it");
+    CHECK(find("172.16.0.250/24  not in force yet", 1), "the new one: not on the interface until vigild applies it");
     g_mg_al[1].applied = 1;
     run(2200);
-    CHECK(find("172.16.0.250/24   alias", 1) && find("in force", 1), "applied: in force, in the status");
+    CHECK(find("172.16.0.250/24  " LV_SYMBOL_CLOSE, 0), "applied: nothing more said of it");
 
     /* VNIC off: a save says so; VNIC's alias goes */
+    more(1);
     lv_obj_t *sw = row_ctl("VNIC", &lv_switch_class);
     if (sw) {
         lv_obj_remove_state(sw, LV_STATE_CHECKED);
@@ -6382,7 +6418,8 @@ static void test_network_aliases(void)
     click_text(SAVE);
     run(300);
     CHECK(g_mg_al_saves == 2 && !g_mg_vnic && g_mg_al_n == 1, "VNIC off: saved, its alias dropped");
-    CHECK(!find("auto (VNIC)", 1), "no auto alias listed");
+    CHECK(!find("/24  auto", 1), "no auto address listed");
+    more(0);
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -6391,7 +6428,6 @@ static void test_network_aliases(void)
     g_mg_vnic = 1;
     g_mg_al[0] = (ui_alias_t){ "eth0", "10.10.0.250/24", 0, 1 };
     g_mg_al[1] = (ui_alias_t){ "eth0", "192.168.0.250/24", 1, 1 };
-    g_mg_vlan_n = 1;
 }
 
 static void test_network_pages(void)
@@ -6401,9 +6437,11 @@ static void test_network_pages(void)
     run(300);
     click_text("Main menu");
     click_text("NETWORK");
-    CHECK(find("Network", 1) && find("Ethernet", 0) && find("up, 100 Mb/s full", 0) &&
-          find("00:12:31:a5:7c:02", 0), "Ethernet: status");
-    lv_obj_t *mask = textarea(1);
+    CHECK(find("Ethernet", 0) && find("192.168.1.20/24", 0) && find("100 Mbit/s", 0) && find("Static", 0) &&
+              find("VLAN 10", 0) && find("10.0.10.2/24", 0), "Ethernet: the interfaces, eth0 and its VLAN");
+    CHECK(!find("00:12:31:a5:7c:02", 0) && !row_ctl("VLAN number", &lv_textarea_class), "the MAC under More, no VLAN number");
+    shot("network_ethernet");
+    lv_obj_t *mask = row_ctl("Netmask", &lv_textarea_class);
     CHECK(mask && !strcmp(lv_textarea_get_text(mask), "255.255.255.0"), "Ethernet: the stored netmask");
     lv_textarea_set_text(mask, "255.0.255.0");
     click_text(SAVE);
@@ -6418,6 +6456,9 @@ static void test_network_pages(void)
     CHECK(!strcmp(g_mg_eth.netmask, "255.255.0.0"), "the change went to the model");
     /* Undone unless reached: a line that counts, no question; then how it ended. */
     run(VG_DURATION_TOAST);
+    more(1);
+    CHECK(find("00:12:31:a5:7c:02", 0), "More: the MAC");
+    shot("network_more");
     lv_obj_t *undo = row_ctl("Undo if not reached", &lv_switch_class), *spd = row_ctl("Link speed", &lv_dropdown_class);
     CHECK(undo && !lv_obj_has_state(undo, LV_STATE_CHECKED), "the undo is off until asked for");
     CHECK(spd && !strcmp(lv_dropdown_get_options(spd), "Auto\n10 Mbit/s\n100 Mbit/s"), "the speeds this port has, no gigabit");
@@ -6427,11 +6468,13 @@ static void test_network_pages(void)
     run(800);
     CHECK(g_mg_pending && g_mg_eth.speed == 100 && !ui_popup_is_open() && find("Undone in 57 s unless", 1),
           "with the undo: the line counts, nothing is asked");
+    more(0);
     shot("network_undo");
     g_mg_pending = 0;                   /* somebody opened the web there */
     run(700);
     CHECK(!find("Undone in", 1) && find("Network settings changed", 1), "reached: kept, said so");
     run(VG_DURATION_TOAST);
+    more(1);
     if ((undo = row_ctl("Undo if not reached", &lv_switch_class)) != NULL) lv_obj_add_state(undo, LV_STATE_CHECKED);
     if ((spd = row_ctl("Link speed", &lv_dropdown_class)) != NULL) lv_dropdown_set_selected(spd, 1);
     click_text(SAVE);
@@ -6441,50 +6484,75 @@ static void test_network_pages(void)
     run(700);
     spd = row_ctl("Link speed", &lv_dropdown_class);
     CHECK(find("Not reached at the new address", 1) && spd && lv_dropdown_get_selected(spd) == 2, "not reached: the old ones shown again");
+    more(0);
     run(VG_DURATION_TOAST);
     /* DHCP off: what the lease gave stays in the fields. */
     g_mg_eth = (ui_net_cfg_t){ .dhcp = 1 };
     nav_to("DDNS");
     nav_to("Ethernet");
-    lv_obj_t *dhcp = row_ctl("DHCP", &lv_switch_class);
-    CHECK(dhcp && lv_obj_has_state(textarea(0), LV_STATE_DISABLED) && lv_textarea_get_text(textarea(0))[0], "DHCP: the lease, greyed");
+    lv_obj_t *dhcp = row_ctl("DHCP", &lv_switch_class), *ip = row_ctl("IP address", &lv_textarea_class);
+    lv_obj_t *gw = row_ctl("Gateway", &lv_textarea_class);
+    mask = row_ctl("Netmask", &lv_textarea_class);
+    CHECK(dhcp && ip && gw && mask && lv_obj_has_state(ip, LV_STATE_DISABLED) && lv_textarea_get_text(ip)[0], "DHCP: the lease, greyed");
     if (dhcp) {
         lv_obj_remove_state(dhcp, LV_STATE_CHECKED);
         lv_obj_send_event(dhcp, LV_EVENT_VALUE_CHANGED, NULL);
     }
-    CHECK(!lv_obj_has_state(textarea(0), LV_STATE_DISABLED) && lv_textarea_get_text(textarea(0))[0] &&
-              !strcmp(lv_textarea_get_text(textarea(1)), "255.255.255.0") && lv_textarea_get_text(textarea(2))[0],
+    CHECK(ip && !lv_obj_has_state(ip, LV_STATE_DISABLED) && lv_textarea_get_text(ip)[0] &&
+              !strcmp(lv_textarea_get_text(mask), "255.255.255.0") && lv_textarea_get_text(gw)[0],
           "DHCP off: address, netmask and gateway stay to be changed");
     if (dhcp) lv_obj_add_state(dhcp, LV_STATE_CHECKED);      /* nothing changed: no question on leaving */
     g_mg_eth = (ui_net_cfg_t){ .address = "192.168.1.20", .netmask = "255.255.255.0", .gateway = "192.168.1.1",
                                 .dns1 = "192.168.1.1" };
+    g_mg_eth1 = g_mg_radio = 1;         /* a second port, and Wi-Fi */
     nav_to("DDNS");
     nav_to("Ethernet");
-    /* VLANs: listed; one added, its form's errors, removed. */
-    CHECK(find("VLAN 10", 0) && find("10.0.10.2 / 255.255.255.0, up", 0), "VLAN 10 listed");
-    click_far("Add VLAN");
+    /* A VLAN's row: its settings in the form, only what it has. */
+    CHECK(find("eth1", 0) && find("no cable", 0) && find("wlan0  Wi-Fi", 0), "the second port and Wi-Fi in the list");
+    press_btn(find("VLAN 10", 0) ? lv_obj_get_parent(find("VLAN 10", 0)) : NULL);
+    ip = row_ctl("IP address", &lv_textarea_class);
+    CHECK(find("eth0, VLAN 10", 0) && ip && !strcmp(lv_textarea_get_text(ip), "10.0.10.2") && !find("DNS 1", 0) &&
+              find("Usually no gateway here", 1), "VLAN 10's settings, without DNS");
+    more(1);
+    CHECK(!find("Link speed", 0) && !find("VNIC", 0) && find("MTU", 0), "More of a VLAN: no speed, no VNIC");
+    more(0);
+    click_text("Add VLAN");
     run(100);
+    CHECK(find("New VLAN on eth0", 0) && !find("Extra addresses", 0), "Add VLAN: the form, empty, on the VLAN's port");
     lv_obj_t *vid = row_ctl("VLAN number", &lv_textarea_class);
     if (vid) lv_textarea_set_text(vid, "10");
-    click_far("Save VLAN");
+    click_text(SAVE);
     run(100);
     CHECK(find("Listed already", 1) && vid && lv_obj_has_state(vid, LV_STATE_USER_1), "a second VLAN 10: refused");
     run(VG_DURATION_TOAST);
     if (vid) lv_textarea_set_text(vid, "20");
-    click_far("Save VLAN");
+    click_text(SAVE);
     run(100);
     CHECK(find("not an IPv4 address", 1) && g_mg_vlan_n == 1, "no address: refused");
-    lv_obj_t *va = vid ? lv_obj_get_parent(vid) : NULL;
-    while (va && !find_in(va, "Save VLAN", 0)) va = lv_obj_get_parent(va);
-    va = va ? row_ctl_in(va, "IP address", &lv_textarea_class) : NULL;
-    if (va) lv_textarea_set_text(va, "10.0.20.2");
+    ip = row_ctl("IP address", &lv_textarea_class);
+    if (ip) lv_textarea_set_text(ip, "10.0.20.2");
+    run(VG_DURATION_TOAST);
     shot("network_vlan");
-    click_far("Save VLAN");
+    click_text(SAVE);
     run(800);
     CHECK(g_mg_vlan_n == 2 && g_mg_vlan[1].id == 20 && !strcmp(g_mg_vlan[1].cfg.address, "10.0.20.2") &&
-              !strcmp(g_mg_vlan[1].cfg.netmask, "255.255.255.0") && find("VLAN 20", 0) && !find("Save VLAN", 0),
-          "VLAN 20 added, its netmask filled in, the form gone");
-    g_mg_vlan_n = 1;
+              !strcmp(g_mg_vlan[1].cfg.netmask, "255.255.255.0") && find("eth0, VLAN 20", 0) &&
+              !row_ctl("VLAN number", &lv_textarea_class),
+          "VLAN 20 added, its netmask filled in, selected in the list");
+    run(VG_DURATION_TOAST);
+    click_text("Remove");
+    CHECK(ui_popup_is_open() && find("Remove VLAN 20?", 0), "Remove asks");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Remove", 0);
+    press_btn(yes ? lv_obj_get_parent(yes) : NULL);
+    run(800);
+    CHECK(g_mg_vlan_n == 1 && !find("VLAN 20", 1) && find("eth0", 0), "VLAN 20 removed, its port selected");
+    lv_obj_t *rb = button_near("Remove", 0);
+    CHECK(rb && lv_obj_has_state(rb, LV_STATE_DISABLED), "a port cannot be removed");
+    press_btn(find("wlan0  Wi-Fi", 0) ? lv_obj_get_parent(find("wlan0  Wi-Fi", 0)) : NULL);
+    run(200);
+    CHECK(find("No Wi-Fi adapter", 0), "Wi-Fi's row opens its page");
+    g_mg_eth1 = g_mg_radio = 0;
+    nav_to("DDNS");
 
     nav_to("Wi-Fi");
     CHECK(find("No Wi-Fi adapter", 0) && !find(SAVE, 0), "Wi-Fi: no adapter, nothing to save");
@@ -6624,11 +6692,21 @@ static void shots_network(void)
                                          "Webhooks", "Alarm center", "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
+    g_mg_eth1 = g_mg_radio = 1;
     click_text("NETWORK");
-    show_aliases();
-    shot("network-ethernet-aliases");
+    shot("network-ethernet-all");
+    more(1);
+    shot("network-ethernet-more");
+    more(0);
+    press_btn(find("VLAN 10", 0) ? lv_obj_get_parent(find("VLAN 10", 0)) : NULL);
+    shot("network-ethernet-vlan-set");
+    click_text("Add VLAN");
+    shot("network-ethernet-vlan-new");
+    g_mg_eth1 = g_mg_radio = 0;
     nav_to("Wi-Fi");
-    show_aliases();
+    if (find("Extra addresses", 0)) lv_obj_scroll_to_view_recursive(find("Extra addresses", 0), LV_ANIM_OFF);
+    if (find("Adapter", 0)) lv_obj_scroll_by_bounded(lv_obj_get_parent(find("Adapter", 0)), 0, -VG_SPACE_XL, LV_ANIM_OFF);
+    run(50);
     shot("network-wifi-aliases");
     nav_to("QoS");
     for (int t = 1; t <= 2; ++t) {
@@ -6665,7 +6743,7 @@ static void shots_network(void)
     click_text("Scan");
     shot("network-wifi-scan");
     nav_to("Ethernet");
-    lv_obj_t *mask = textarea(1);
+    lv_obj_t *mask = row_ctl("Netmask", &lv_textarea_class);
     if (mask) lv_textarea_set_text(mask, "255.0.255.0");
     click_text(SAVE);
     shot("network-ethernet-error");
@@ -6679,9 +6757,6 @@ static void shots_network(void)
     shot("network-ethernet-undo");
     g_mg_pending = 0;
     run(700);
-    click_far("Add VLAN");
-    shot("network-ethernet-vlan");
-    click_far("Cancel");
     quiet();
     g_mg_wifi = 2;
     nav_to("Wi-Fi");

@@ -83,7 +83,7 @@ void mgmt_stop(void);
  * undone unless vigild is reached at the interface's new address
  * (mgmt_net_reached), or mgmt_net_confirm comes, within
  * MGMT_CONFIRM_SECS; without it the change just stays. A VLAN's (eth0.10)
- * is never waited for: eth0 keeps its address. Returns the job id (> 0)
+ * is never waited for: its port keeps its address. Returns the job id (> 0)
  * or an error. */
 int mgmt_net_apply(const net_cfg_t *cfg, int confirm, char *field, size_t fcap, char *err, size_t cap);
 
@@ -99,8 +99,9 @@ int mgmt_net_reached(const char *local, const char *token);
 /* The token of the change just asked for with `confirm` (32 hex). */
 void mgmt_net_token(char *out, size_t cap);
 
-/* Remove VLAN `id` of eth0: the job id, or an error. */
-int mgmt_vlan_remove(int id, char *err, size_t cap);
+/* Remove the VLAN `ifname` (eth0.10) and its aliases: the job id, or an
+ * error. A port cannot be removed. */
+int mgmt_net_remove(const char *ifname, char *err, size_t cap);
 /* For the tests: a shorter wait (and no pause before applying). */
 void mgmt_set_confirm_secs(int secs);
 /* For the tests: a share that is not mounted is tried again this often

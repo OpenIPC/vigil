@@ -499,15 +499,6 @@ typedef struct {
     int  speed;                     /* 10, 100, 1000 Mbit/s offered alone; 0 all the port has */
 } ui_net_cfg_t;
 
-/* A tagged VLAN of the wired port: its settings, and what it has now. */
-typedef struct {
-    int          id;                /* 1..4094 */
-    ui_net_cfg_t cfg;               /* no speed, no DNS */
-    int          up, link;
-    char         address[16], netmask[16];
-} ui_vlan_t;
-#define UI_VLANS_MAX 8
-
 /* An address of an interface as ip lists it: "a.b.c.d/p", vigild's alias
  * or not, VNIC's or not. */
 typedef struct {
@@ -523,6 +514,21 @@ typedef struct {
     ui_addr_t addrs[8];             /* every IPv4 address in force, at vigild's last look */
     int  n_addrs;                   /* -1: not looked (a system vigild does not manage) */
 } ui_net_status_t;
+
+/* A row of Network > Ethernet's list. */
+enum { UI_IF_PORT, UI_IF_VLAN, UI_IF_WIFI, UI_IF_LTE };
+typedef struct {
+    char            name[16];       /* "eth0", "eth0.10", "wlan0" */
+    int             kind;           /* UI_IF_* */
+    int             vlan;           /* a VLAN's number, and its port */
+    char            on[16];
+    ui_net_cfg_t    cfg;
+    ui_net_status_t st;
+    int             speeds[3], n_speeds;    /* a port's, Mbit/s (none: not to be set) */
+    int             vnic;           /* VNIC adds its addresses here */
+} ui_iface_t;
+#define UI_IFACES_MAX 14
+#define UI_VLANS_MAX  8
 
 /* An extra address of an interface (ip_aliases). */
 typedef struct {
@@ -953,18 +959,18 @@ enum {
 typedef struct {
     int (*managed)(void);           /* vigild may change this system */
 
-    /* Ethernet; eth_apply: with `undo` the change is undone unless
-     * someone opens the recorder's web at its new address in time
-     * (net_pending counts down), without it it stays whatever happens. */
-    void (*eth_get)(ui_net_cfg_t *cfg, ui_net_status_t *st);
-    int  (*eth_apply)(const ui_net_cfg_t *cfg, int undo, char *field, size_t fcap, char *err, size_t cap);
-    int  (*net_pending)(int *secs_left);    /* 1 while a change waits */
-    int  (*eth_speeds)(int *out, int max);  /* the speeds the port has, Mbit/s: how many (0: not to be set) */
-    /* The VLANs (`supported`: the kernel has them), one changed or made,
-     * one removed: job ids. */
-    int  (*vlans_get)(ui_vlan_t *out, int max, int *supported);
-    int  (*vlan_apply)(int id, const ui_net_cfg_t *cfg, char *field, size_t fcap, char *err, size_t cap);
-    int  (*vlan_remove)(int id, char *err, size_t cap);
+    /* The interfaces: each wired port with its VLANs after it, then
+     * Wi-Fi's and LTE's (which have pages of their own). `vlans`: this
+     * kernel has VLANs. iface_apply sets a port or a VLAN (one not there
+     * is made): with `undo` a port's change is undone unless someone opens
+     * the recorder's web at its new address in time (net_pending counts
+     * down), without it it stays whatever happens. iface_remove: a VLAN,
+     * with its extra addresses. Both job ids. */
+    int  (*ifaces_get)(ui_iface_t *out, int max, int *vlans);
+    int  (*iface_apply)(const char *name, const ui_net_cfg_t *cfg, int undo, char *field, size_t fcap, char *err,
+                        size_t cap);
+    int  (*iface_remove)(const char *name, char *err, size_t cap);
+    int  (*net_pending)(char *ifname, size_t cap, int *secs_left);   /* 1 while a change waits */
     void (*wifi_get)(ui_wifi_t *w, ui_net_status_t *st);
     /* A scan runs in the background (iw takes up to 20 s): wifi_scan_start
      * starts one (0, or < 0 with err; one already running is joined), and

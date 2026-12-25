@@ -158,7 +158,7 @@ void test_sys_net(void)
     CHECK(net_apply(&v4, &old, err, sizeof err) == 0 && !old, "VLAN 4");
     now = fake_read("/etc/network/interfaces.d/eth0.10");
     CHECK(now && !strcmp(now, "iface eth0.10 inet static\n"
-                              "    hw-mac-address 00:12:31:a5:7c:02\n    metric 100\n"
+                              "    hw-mac-address 00:12:31:a5:7c:02\n    metric 110\n"
                               "    address 10.0.10.2\n    netmask 255.255.255.0\n"), "its stanza:\n%s", now);
     t = net_stanza(&v10, now);
     CHECK(t && now && !strcmp(t, now), "written again, the same:\n%s", t);
@@ -174,7 +174,7 @@ void test_sys_net(void)
     CHECK(net_vlans("eth0", vs, NET_VLANS_MAX) == 2 && !strcmp(vs[0].ifname, "eth0.4") && !strcmp(vs[1].address, "10.0.10.2"),
           "listed by number");
     v4 = (net_cfg_t){ .ifname = "eth0.4095", .dhcp = 1 };
-    CHECK(net_validate(&v4, field, sizeof field, err, sizeof err) < 0 && !strcmp(field, "id"), "4095 refused");
+    CHECK(net_validate(&v4, field, sizeof field, err, sizeof err) < 0 && !strcmp(field, "vlan"), "4095 refused");
     CHECK(!net_vlan_supported(), "a kernel without VLANs");
     fake_mkdir("/proc/net/vlan");
     CHECK(net_vlan_supported(), "one with");
@@ -188,6 +188,35 @@ void test_sys_net(void)
               !fake_exists("/etc/network/interfaces.d/eth0.10") && net_vlans("eth0", vs, NET_VLANS_MAX) == 1, "removed: %s", err);
     CHECK(net_vlan_remove("eth0", err, sizeof err) < 0, "eth0 is none");
     net_vlan_remove("eth0.4", err, sizeof err);
+
+    /* A second port: listed with its VLANs after eth0's, its routes after
+     * eth0's too; brought up at the start only when vigild set it. */
+    char port[NET_PORTS_MAX][16];
+    net_cfg_t all[NET_IFACES_MAX], e1 = { .ifname = "eth1", .address = "10.9.0.2", .netmask = "255.255.255.0" },
+              e1v = { .ifname = "eth1.7", .dhcp = 1 };
+    CHECK(net_ports(port, NET_PORTS_MAX) == 1 && !strcmp(port[0], "eth0"), "one port");
+    fake_mkdir("/sys/class/net/eth1");
+    CHECK(net_ports(port, NET_PORTS_MAX) == 2 && !strcmp(port[1], "eth1"), "two ports");
+    fake_file("/etc/network/interfaces.d/eth1", "iface eth1 inet dhcp\n");
+    fake_clear_log();
+    net_port_up("eth1");
+    CHECK(!fake_ran("ifup eth1"), "the firmware's own stanza: left alone");
+    CHECK(net_apply(&e1, &old, err, sizeof err) == 0, "eth1: %s", err);
+    free(old);
+    now = fake_read("/etc/network/interfaces.d/eth1");
+    CHECK(now && strstr(now, "    metric 5100\n") && !strstr(now, "hw-mac-address"), "eth1's stanza:\n%s", now);
+    t = net_stanza(&e1, now);
+    CHECK(t && now && !strcmp(t, now), "written again, the same:\n%s", t);
+    free(t);
+    free(now);
+    fake_clear_log();
+    net_port_up("eth1");
+    CHECK(fake_ran("ifup eth1"), "set by vigild: brought up at the start: %s", fake_log);
+    CHECK(net_apply(&e1v, &old, err, sizeof err) == 0 && net_ifaces(all, NET_IFACES_MAX) == 3 &&
+              !strcmp(all[0].ifname, "eth0") && !strcmp(all[1].ifname, "eth1") && !strcmp(all[2].ifname, "eth1.7"),
+          "every interface, each port's VLANs after it");
+    free(old);
+    net_vlan_remove("eth1.7", err, sizeof err);
 
     /* Status */
     fake_file("/sys/class/net/eth0/flags", "0x1003\n");

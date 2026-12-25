@@ -37,7 +37,6 @@
 #include "vg_random.h"
 #include "vg_thread.h"
 
-#define ETH_IF        "eth0"        /* the wired port the pages set */
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount a share */
 #define NAS_PROBE_EVERY 30          /* s between asking a mounted share's server whether it answers */
@@ -583,10 +582,12 @@ static int run_job(slot_t *s, char *msg, size_t cap)
     }
     case J_NET_UP: {
         /* What the firmware's boot leaves to vigild: the speed, the VLANs. */
-        net_cfg_t c;
-        if (net_read(ETH_IF, &c, err, sizeof err) == 0 && c.speed && net_speed_set(ETH_IF, c.speed, err, sizeof err) < 0)
-            vg_log("mgmt: %s", err);
-        net_vlans_up(ETH_IF, 0);
+        char port[NET_PORTS_MAX][16];
+        int np = net_ports(port, NET_PORTS_MAX);
+        for (int i = 0; i < np; ++i) {
+            net_port_up(port[i]);
+            net_vlans_up(port[i], 0);
+        }
         mgmt_alias_kick();
         return 0;
     }
@@ -1350,20 +1351,27 @@ static int net_overlap(const char *a, const char *am, const char *b, const char 
     return a[0] && b[0] && m && (ip_of(a) & m) == (ip_of(b) & m);
 }
 
-/* `c` against the wired port and its VLANs: too many of them, a kernel
+/* `c` against the wired ports and their VLANs: too many of them, a kernel
  * without, a speed the port has not, a subnet another has. */
 static int net_clash(const net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
-    net_cfg_t v[NET_VLANS_MAX + 1];
-    char parent[16], e[96];
-    int id = net_vlan_id(c->ifname, parent, sizeof parent), n = net_vlans(ETH_IF, v, NET_VLANS_MAX), known = 0;
-    if (!id && strcmp(c->ifname, ETH_IF)) return 0;
-    for (int i = 0; i < n; ++i) known |= !strcmp(v[i].ifname, c->ifname);
+    net_cfg_t v[NET_IFACES_MAX];
+    char parent[16] = "", port[NET_PORTS_MAX][16];
+    int id = net_vlan_id(c->ifname, parent, sizeof parent), n = net_ifaces(v, NET_IFACES_MAX);
+    int np = net_ports(port, NET_PORTS_MAX), known = 0, nv = 0, on = 0;
+    for (int i = 0; i < n; ++i) {
+        known |= !strcmp(v[i].ifname, c->ifname);
+        nv += net_vlan_id(v[i].ifname, NULL, 0) != 0;
+    }
+    for (int i = 0; i < np; ++i) on |= !strcmp(port[i], id ? parent : c->ifname);
+    if (!on) {
+        snprintf(field, fcap, "interface");
+        return snprintf(err, cap, "no such wired port"), -1;
+    }
     if (id && !known) {
-        snprintf(field, fcap, "id");
-        if (strcmp(parent, ETH_IF)) return snprintf(err, cap, "VLANs are on " ETH_IF), -1;
+        snprintf(field, fcap, "vlan");
         if (!net_vlan_supported()) return snprintf(err, cap, "this firmware's kernel has no VLANs"), -1;
-        if (n >= NET_VLANS_MAX) return snprintf(err, cap, "%d VLANs at most", NET_VLANS_MAX), -1;
+        if (nv >= NET_VLANS_MAX) return snprintf(err, cap, "%d VLANs at most", NET_VLANS_MAX), -1;
         field[0] = 0;
     }
     if (c->speed) {
@@ -1376,38 +1384,47 @@ static int net_clash(const net_cfg_t *c, char *field, size_t fcap, char *err, si
         }
     }
     if (c->dhcp) return 0;
-    if (net_read(ETH_IF, &v[n], e, sizeof e) == 0) {
-        if (v[n].dhcp) sys_ops()->ifaddr(ETH_IF, v[n].address, v[n].netmask, sizeof v[n].address);
-        ++n;
-    }
-    for (int i = 0; i < n; ++i)
-        if (strcmp(v[i].ifname, c->ifname) && net_overlap(c->address, c->netmask, v[i].address, v[i].netmask)) {
+    for (int i = 0; i < n; ++i) {
+        if (!strcmp(v[i].ifname, c->ifname)) continue;
+        if (v[i].dhcp) {
+            v[i].address[0] = v[i].netmask[0] = 0;
+            sys_ops()->ifaddr(v[i].ifname, v[i].address, v[i].netmask, sizeof v[i].address);
+        }
+        if (net_overlap(c->address, c->netmask, v[i].address, v[i].netmask)) {
             snprintf(field, fcap, "address");
             snprintf(err, cap, "in the subnet of %s (%s)", v[i].ifname, v[i].address);
             return -1;
         }
+    }
     return 0;
 }
 
-int mgmt_vlan_remove(int id, char *err, size_t cap)
+int mgmt_net_remove(const char *ifname, char *err, size_t cap)
 {
     err[0] = 0;
     if (!sys_managed()) return MGMT_EUNMANAGED;
-    net_cfg_t v[NET_VLANS_MAX];
-    int n = net_vlans(ETH_IF, v, NET_VLANS_MAX);
+    net_cfg_t v[NET_IFACES_MAX];
+    int n = net_ifaces(v, NET_IFACES_MAX);
     for (int i = 0; i < n; ++i) {
-        if (net_vlan_id(v[i].ifname, NULL, 0) != id) continue;
+        if (strcmp(v[i].ifname, ifname) || !net_vlan_id(ifname, NULL, 0)) continue;
+        /* Its extra addresses go with it: no page lists them any more. */
+        mgmt_alias_t a[IP_ALIASES_MAX];
+        int vnic = 0, na = mgmt_aliases(&vnic, a, IP_ALIASES_MAX), keep = 0;
+        for (int k = 0; k < na; ++k)
+            if (strcmp(a[k].ifname, ifname)) a[keep++] = a[k];
+        char field[32];
+        if (keep < na && mgmt_aliases_set(vnic, a, keep, field, sizeof field, err, cap) != MGMT_OK) return MGMT_EFAIL;
         slot_t j = { .kind = J_VLAN_RM, .net = v[i] };
-        snprintf(j.pub.target, sizeof j.pub.target, "%s", v[i].ifname);
+        snprintf(j.pub.target, sizeof j.pub.target, "%s", ifname);
         int job = submit(&j);
         if (job < 0) {
             snprintf(err, cap, "too many changes under way");
             return MGMT_EBUSY;
         }
-        oplog_pushf(NULL, NULL, "network_changed", "%s removed", v[i].ifname);
+        oplog_pushf(NULL, NULL, "network_changed", "%s removed", ifname);
         return job;
     }
-    snprintf(err, cap, "no VLAN %d", id);
+    snprintf(err, cap, "no such VLAN");
     return MGMT_EINVAL;
 }
 

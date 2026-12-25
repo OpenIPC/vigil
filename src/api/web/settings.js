@@ -113,8 +113,8 @@
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: T('Less'), on: { click: by(-1) } }, icon('minus')), el,
-        h('button.step', { type: 'button', tabindex: '-1', title: T('More'), on: { click: by(1) } }, icon('plus')),
+      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: T('Decrease'), on: { click: by(-1) } }, icon('minus')), el,
+        h('button.step', { type: 'button', tabindex: '-1', title: T('Increase'), on: { click: by(1) } }, icon('plus')),
         f.min != null && f.max != null ? h('span.range', f.min + ' … ' + f.max) : null);
       return w;
     }

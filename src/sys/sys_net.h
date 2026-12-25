@@ -28,7 +28,7 @@
  *
  *   iface eth0.10 inet static
  *       hw-mac-address 00:12:31:a5:7c:02
- *       metric 100
+ *       metric 110
  *       address 10.0.10.2
  *       netmask 255.255.255.0
  *
@@ -36,7 +36,9 @@
  * in a test of the MAC and so fails without one: eth0's own is given.
  * The firmware brings up eth0 only, so vigild brings these up when it
  * starts and after eth0 was restarted (net_vlans_up). The metric keeps
- * eth0's default route before one of a VLAN's.
+ * eth0's default route before one of a VLAN's. A second wired port's
+ * stanza has one too, which also says that vigild set the port: those it
+ * brings up at its start (net_port_up), one nobody set it leaves alone.
  *
  * `link-speed 100` (Debian's option name; busybox ifup ignores it) is
  * the one speed the port offers, set by vigild through the driver.
@@ -86,6 +88,16 @@ int net_same(const net_cfg_t *a, const net_cfg_t *b);
 int net_vlan_id(const char *ifname, char *parent, size_t cap);
 /* The VLANs of `parent` with a stanza, by number, at most `max`. */
 int net_vlans(const char *parent, net_cfg_t *out, int max);
+/* The wired ports: eth0, and any further ethN there is that is no modem's
+ * (LTE's page has those). Their count, at most `max`. */
+#define NET_PORTS_MAX  4
+#define NET_IFACES_MAX (NET_PORTS_MAX + NET_VLANS_MAX)
+int net_ports(char (*out)[16], int max);
+/* Every wired port's settings, each followed by its VLANs'; their count. */
+int net_ifaces(net_cfg_t *out, int max);
+/* At vigild's start: a port other than eth0 brought up when vigild set it
+ * and it is not up, and any port's speed. */
+void net_port_up(const char *ifname);
 /* This kernel has VLANs (built in, or its 8021q module is there). */
 int net_vlan_supported(void);
 /* Bring up the VLANs of `parent` that are not there, or (force) each
@@ -187,6 +199,10 @@ typedef struct {
  * driver (OpenIPC brings modems up as RNDIS/ECM, /etc/wireless/modem),
  * and the USB modems plugged in. */
 void lte_info(lte_info_t *l);
+
+/* Only the names of the wireless and the modem's interface ("" none): a
+ * look at sysfs, nothing run. */
+void net_radio_ifs(char wifi[16], char lte[16]);
 
 /* wlandev = `profile` (a modem profile of /etc/wireless/modem): the
  * firmware loads the modem at the next boot. Note that Wi-Fi and modem
