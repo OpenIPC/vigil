@@ -2874,11 +2874,11 @@ static int  fm_host_set(const char *n, char *err, size_t cap)
 /* Accounts, in memory: the rules users.c enforces that the pages show. */
 static ui_user_t  g_fu[8];
 static int        g_nfu;
-static ui_group_t g_fg[8] = { { "admin", 0xff, 1, 0, 0 }, { "user", 0x3, 1, 1, 0 } };
+static ui_group_t g_fg[8] = { { "admin", 0x7ff, 1, 0, 0 }, { "user", 0x3, 1, 1, 0 } };
 static int        g_nfg = 2;
 static unsigned   g_fgen = 1;
 static const char *const k_fperms[] = { "live", "playback", "ptz", "cameras", "storage", "network", "system",
-                                        "users" };
+                                        "users", "remote", "backup", "talk" };
 
 static unsigned fa_gen(void) { return g_fgen; }
 static int fa_users(ui_user_t *o, int max)
@@ -3009,7 +3009,7 @@ static int fa_login(const char *name, const char *pass, unsigned *perms, char *w
     char want[48];
     snprintf(want, sizeof want, "%spw", name);
     if (!strcmp(name, "root")) {
-        *perms = 0xff;
+        *perms = 0x7ff;
         return !strcmp(pass, "rootpw");
     }
     for (int i = 0; i < g_nfu; ++i)
@@ -3592,7 +3592,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.users = fa_users;
     g_mg.groups = fa_groups;
     g_mg.perm_names = k_fperms;
-    g_mg.n_perms = 8;
+    g_mg.n_perms = 11;
     g_mg.user_add = fa_user_add;
     g_mg.user_update = fa_user_update;
     g_mg.user_delete = fa_user_delete;
@@ -6719,7 +6719,11 @@ static lv_obj_t *disk_row(const char *name)
         lv_obj_t *l = find_nth(lv_screen_active(), name, k);
         if (!l) return NULL;
         lv_obj_t *box = lv_obj_get_parent(l);
-        if (lv_obj_get_index(l) == 0 && box && lv_obj_get_index(box) == 0) return lv_obj_get_parent(box);
+        if (lv_obj_get_index(l) != 0 || !box || lv_obj_get_index(box) != 0) continue;
+        /* the first line of a row of several (the table's own first is its
+         * head): the whole row, its buttons may be on another */
+        lv_obj_t *row = lv_obj_get_parent(box);
+        return lv_obj_get_index(row) == 0 ? lv_obj_get_parent(row) : row;
     }
 }
 

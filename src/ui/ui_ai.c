@@ -1315,7 +1315,7 @@ static void *srch_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_width(l, UI_PX(90));
     k->kind_chip[0] = chip(k, r2, _("All"), kind_chip_cb);
     for (int i = 0; i < N_KIND_CHIPS; ++i) k->kind_chip[i + 1] = chip(k, r2, _(KIND_CHIPS[i].name), kind_chip_cb);
-    lv_obj_t *r3 = hbox(f);
+    lv_obj_t *r3 = wrap_row(f);
     l = ui_label(r3, _("When"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
     k->range_dd = ui_set_dropdown(s, r3, _(RANGES), g_q.range, 200);

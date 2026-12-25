@@ -589,6 +589,10 @@ static void online_build(fwup_t *u)
     }
     lv_obj_t *box = ui_set_row(p, _("Version"), NULL);
     lv_obj_t *hb = ui_set_hbox(box);
+    /* a long word for Upgrade goes under the list, not past the edge */
+    lv_obj_set_width(hb, LV_PCT(100));
+    lv_obj_set_flex_flow(hb, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(hb, VG_SPACE_SM, 0);
     u->ver_dd = ui_set_dropdown(u->s, hb, opts, u->ver < count ? u->ver : 0, 470);
     lv_obj_add_event_cb(u->ver_dd, ver_cb, LV_EVENT_VALUE_CHANGED, u);
     lv_obj_t *go = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, _("Upgrade..."));

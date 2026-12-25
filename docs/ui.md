@@ -789,7 +789,8 @@ it, what it is (model and filesystem; a share's protocol), capacity, used
 (by recordings where it is recorded onto, else by files), its mode, group,
 state (recording, ready, mounted, not mounted, unformatted, offline,
 scanning, ...) and its disk's SMART verdict, then Format and Mount /
-Unmount (never on a device that holds the system); a row that holds
+Unmount (never on a device that holds the system; under the row where the
+language's words or the UI's size leave no room beside it); a row that holds
 recordings has a line under it with the span of its video, oldest and
 newest ("Video 2026-11-11  12:26 ... 2026-11-26  14:25", the target's
 `oldest` and `newest` in `/api/v1/record/status`). The model is cut short
@@ -1014,7 +1015,8 @@ an editor in the pane (an empty password on Edit keeps it), Remove asks
 first; the list follows changes made through the API. Changes apply at
 once. *System account password* changes root's (the board's console and
 SSH login too, so it asks for the current one first), in the shadow file
-and sealed for RTSP, ONVIF and NETIP ([security.md](security.md)). *Groups*: a row per group with a toggle per permission (Live,
+and sealed for RTSP, ONVIF and NETIP ([security.md](security.md)). *Groups*: a row per group (its permissions named on their buttons,
+under it, where the table would be wider than the page) with a toggle per permission (Live,
 Playback, PTZ, Cameras, Storage, Network, System, Users, Remote: the zero
 channel, this screen from a browser), saved with Save;
 `admin` is read-only, `user` cannot be removed. The on-screen UI does not

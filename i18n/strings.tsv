@@ -563,7 +563,7 @@ u	Another face	Otro rostro	Другое лицо	另一张人脸
 u	Another search or change is running	Hay otra búsqueda o cambio en curso	Уже идёт другой поиск или изменение	另一个搜索或更改正在进行
 w	Any level	Cualquier nivel	Любой уровень	任意级别
 uw	Anywhere	Cualquier sitio	Везде	任意位置
-uw	Anywhere (one camera to draw)	Cualquier sitio (una cámara para dibujar)	Везде (для рисования выберите одну камеру)	任意位置（选一台摄像机绘制）
+uw	Anywhere (one camera to draw)	Todo (dibujar: una cámara)	Везде (рисовать: одна камера)	任意位置（绘制需选一台）
 uw	Applied at once to new connections, to the cameras' sessions and to open WebSockets; an open web page or API connection keeps its old mark until it reconnects. Only vigild's own packets are marked, not other programs' (sshd, ntpd).	Se aplica de inmediato a conexiones nuevas, a las sesiones de las cámaras y a los WebSockets abiertos; una página web o conexión API abierta conserva su marca anterior hasta reconectar. Solo se marcan los paquetes de vigild, no los de otros programas (sshd, ntpd).	Сразу применяется к новым соединениям, сеансам камер и открытым WebSocket; открытая веб-страница или соединение API сохраняет старую метку до переподключения. Помечаются только пакеты самого vigild, не других программ (sshd, ntpd).	立即应用于新连接、摄像机会话和已打开的WebSocket；已打开的网页或API连接在重连前保持旧标记。仅标记vigild自身的数据包，不含其他程序（sshd、ntpd）。
 uw	Apply	Aplicar	Применить	应用
 u	Apply %s? %s	¿Aplicar %s? %s	Применить %s? %s	应用%s？%s
@@ -2512,7 +2512,7 @@ uw	Take over	Tomar control	Принять	接管
 u	Take over %s from %s?\n\nThe recordings already on it stay and can still be played. From now on this recorder records onto it, and when the disk is full the oldest recordings, the other recorder's included, are overwritten.	¿Tomar control de %s de %s?\n\nLas grabaciones que ya contiene se conservan y se pueden reproducir. A partir de ahora este grabador graba en él y, cuando el disco esté lleno, se sobrescriben las grabaciones más antiguas, incluidas las del otro grabador.	Принять %s от %s?\n\nУже имеющиеся на нём записи останутся и будут воспроизводиться. С этого момента регистратор записывает на него, а при заполнении диска перезаписываются самые старые записи, включая записи другого регистратора.	从%s接管%s？\n\n其中已有的录像保留，仍可回放。从现在起本录像机向其录像，硬盘写满时最早的录像（包括另一台录像机的）将被覆盖。
 w	Take over {0} from {1}?	¿Tomar control de {0} de {1}?	Принять {0} у {1}?	从{1}接管{0}？
 uw	Taken when a camera reports an event in its Snapshot week's half hours of that event (schedule).	Se toman cuando una cámara informa de un evento en las medias horas de ese evento en su semana de Captura (horario).	Делается, когда камера сообщает о событии в получасовые интервалы этого события в неделе «Снимки» (расписание).	当摄像机在该事件的抓图周计划时段（半小时格）内上报事件时抓取（计划）。
-uw	Takes a day	Uso diario	Занимает в сутки	每天占用
+uw	Takes a day	Uso diario	В сутки	每天占用
 w	Takes effect when vigild starts again.	Surte efecto cuando vigild se inicie de nuevo.	Вступит в силу после перезапуска vigild.	vigild重新启动后生效。
 u	Taking over %s: recording onto it starts in a moment	Tomando control de %s: la grabación en él comienza en un momento	%s принимается: запись на него скоро начнётся	正在接管%s：稍后开始向其录像
 w	Taking over {0}: recording onto it starts in a moment	Tomando control de {0}: la grabación en él comienza en un momento	{0} принимается: запись на него скоро начнётся	正在接管{0}：稍后开始向其录像
@@ -3479,7 +3479,7 @@ w	looking closer at {0} change...	examinando de cerca {0} cambio...	уточне
 w	looking closer at {0} changes...	examinando de cerca {0} cambios...	уточнение изменений: {0}...	正在仔细查看{0}处变化...
 uw	looking up the recordings	buscando las grabaciones	поиск записей	正在查找录像
 uw	main	principal	основной	主码流
-uw	main + sub	principal + sub	основной + доп.	主+子码流
+uw	main + sub	principal + sub	осн. + доп.	主+子码流
 uw	main or sub	principal o sub	основной или доп.	主或子码流
 uw	main or sub: the camera's stream as it sends it, never re-encoded. H.265 goes as Enhanced RTMP (YouTube takes it); for a server that takes only H.264, push an H.264 stream (often the sub).	main o sub: el flujo de la cámara tal como lo envía, sin recodificar. H.265 va como Enhanced RTMP (YouTube lo admite); para un servidor que solo admite H.264, envíe un flujo H.264 (a menudo el sub).	main или sub: поток камеры, как она его передаёт, без перекодирования. H.265 идёт как Enhanced RTMP (YouTube принимает); если сервер принимает только H.264, передавайте поток H.264 (часто это доп. поток).	main或sub：摄像机发送的原始码流，绝不重新编码。H.265以Enhanced RTMP发送（YouTube支持）；对只接受H.264的服务器，请推H.264码流（通常是子码流）。
 uw	master (unreleased)	master (sin publicar)	master (не выпущен)	master（未发布）
