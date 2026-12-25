@@ -627,8 +627,8 @@ What changes the system goes through the model's management calls
 (`ui_set_follow_job`), so the screen never waits.
 
 **Network.** *Ethernet*: every interface in one tree, each with its
-address, mode (DHCP, static, or VNIC) and link (the speed, "no cable", "no
-lease"), refreshed every 2 s: the wired ports, each with its aliases and
+address, mode (DHCP, static, or VNIC) and speed (a wired port's, or "no
+cable"; the others say only what is wrong: "no lease", "down"), refreshed every 2 s: the wired ports, each with its aliases and
 its VLANs set in under it, then Wi-Fi's and LTE's. Under it is the form of
 the row chosen, with only what applies to it. A port: DHCP; the address,
 netmask and gateway under one another, two DNS servers beside them; the link speed, MTU,

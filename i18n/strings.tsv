@@ -835,9 +835,9 @@ w	Check {0}	Comprobar {0}	Проверить {0}	检查{0}
 uw	Checked	Comprobado	Проверено	已校验
 u	Checked %s: %d build(s) for %s.	Comprobado %s: %d compilación(es) para %s.	Проверено %s: сборок: %d для %s.	%s检查：%d个版本适用于%s。
 u	Checked %s: a newer build is out.	Comprobado %s: hay una compilación más nueva.	Проверено %s: вышла новая сборка.	%s检查：有更新版本。
-u	Checked %s: the build index has no builds for %s yet. Upgrade from a file instead (below, or through the API).	Comprobado %s: el índice de compilaciones aún no tiene ninguna para %s. Actualice desde un archivo (abajo, o con la API).	Проверено %s: в индексе пока нет сборок для %s. Обновите из файла (ниже или через API).	%s检查：构建索引中尚无%s的版本。请改用文件升级（见下，或通过API）。
+u	Checked %s: no builds for %s yet. Upgrade from a file below.	Comprobado %s: aún no hay compilaciones para %s. Actualice desde un archivo, más abajo.	Проверено %s: сборок для %s пока нет. Обновите из файла ниже.	%s 已检查：暂无 %s 的版本。请用下方的文件升级。
 u	Checked %s: this is the newest nightly build.	Comprobado %s: esta es la compilación diaria más reciente.	Проверено %s: это новейшая ночная сборка.	%s检查：当前已是最新的每日构建版本。
-w	Checked {0}: the build index has no builds for {1} yet. Upgrade from a file instead (below, or through the API).	Comprobado {0}: el índice de compilaciones aún no tiene ninguna para {1}. Actualice desde un archivo (abajo, o con la API).	Проверено {0}: в индексе пока нет сборок для {1}. Обновите из файла (ниже или через API).	{0}检查：构建索引中尚无{1}的版本。请改用文件升级（见下，或通过API）。
+w	Checked {0}: no builds for {1} yet. Upgrade from a file below.	Comprobado {0}: aún no hay compilaciones para {1}. Actualice desde un archivo, más abajo.	Проверено {0}: сборок для {1} пока нет. Обновите из файла ниже.	{0} 已检查：暂无 {1} 的版本。请用下方的文件升级。
 w	Checked {0}: {1}	Comprobado {0}: {1}	Проверено {0}: {1}	{0}检查：{1}
 w	Checked {0}: {1} set in OpenIPC/nvtnpu-models' releases{2}.	Comprobado {0}: {1} conjunto en las versiones de OpenIPC/nvtnpu-models{2}.	Проверено {0}: комплектов в релизах OpenIPC/nvtnpu-models: {1}{2}.	{0}检查：OpenIPC/nvtnpu-models发布中有{1}套{2}。
 w	Checked {0}: {1} sets in OpenIPC/nvtnpu-models' releases{2}.	Comprobado {0}: {1} conjuntos en las versiones de OpenIPC/nvtnpu-models{2}.	Проверено {0}: комплектов в релизах OpenIPC/nvtnpu-models: {1}{2}.	{0}检查：OpenIPC/nvtnpu-models发布中有{1}套{2}。

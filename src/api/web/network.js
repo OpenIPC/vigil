@@ -72,14 +72,18 @@
   // [the state, whether it is good]
   function linkText(f) {
     const st = f.status || {};
-    if (!st.present || !st.up) return [T('down'), false];
-    if (st.link === false) return [T('no cable'), false];
+    // The speed is a real port's; of the others only what is wrong is
+    // said, and a VLAN without a link is its port's to say.
+    const port = f.kind === 'ethernet';
+    if (!st.present || !st.up || (st.link === false && !wired(f))) return [T('down'), false];
+    if (st.link === false) return [port ? T('no cable') : '', false];
     if (f.config && f.config.dhcp && !st.address) return [T('no lease'), false];
-    return [st.speed && wired(f) ? T('{0} Mbit/s', st.speed) + (st.duplex === 'half' ? ', ' + T.m('half') : '') : T('up'), true];
+    if (!port) return ['', true];
+    return [st.speed ? T('{0} Mbit/s', st.speed) + (st.duplex === 'half' ? ', ' + T.m('half') : '') : T('up'), true];
   }
   function ifCells(x) {
     if (x.al) return [x.f ? T('Alias') : x.al.interface + ', ' + T('Alias'), x.al.address, x.al.auto ? 'VNIC' : T('Static'),
-      h('span', { class: x.al.applied ? 'st-ok' : 'muted' }, x.al.applied ? T('up') : T('not in force yet'))];
+      h('span.muted', x.al.applied ? '' : T('not in force yet'))];
     const f = x.f, st = f.status || {}, c = f.config, ip = st.address || (c && !c.dhcp && c.address), l = linkText(f);
     return [f.kind === 'vlan' ? 'VLAN ' + f.vlan : f.interface + (f.kind === 'wifi' ? '  Wi-Fi' : f.kind === 'lte' ? '  LTE' : ''),
       ip ? ip + '/' + prefixOf(st.address ? st.netmask : c.netmask) : '-', !c ? '-' : c.dhcp ? 'DHCP' : T('Static'),

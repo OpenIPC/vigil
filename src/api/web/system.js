@@ -405,7 +405,7 @@
       const builds = on.builds || [];
       if (!on.checked) body.appendChild(h('div.acts', chk, h('span.muted', T(' The OpenIPC build index: which builds exist for this recorder.'))));
       else if (!on.ok) body.appendChild(h('div', h('div.acts', chk), h('p.st-warn', T('⚠ The check at {0} failed: {1}', when, on.error || ''))));
-      else if (!builds.length) body.appendChild(h('div', h('div.acts', chk), h('p.muted', T('Checked {0}: the build index has no builds for {1} yet. Upgrade from a file instead (below, or through the API).', when, on.platform || T('this board')))));
+      else if (!builds.length) body.appendChild(h('div', h('div.acts', chk), h('p.muted', T('Checked {0}: no builds for {1} yet. Upgrade from a file below.', when, on.platform || T('this board')))));
       else {
         const n = on.nightly, newer = n && !n.current && n.date > (c.date || 0);
         body.appendChild(h('div.acts', chk));

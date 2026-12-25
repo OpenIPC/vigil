@@ -206,8 +206,8 @@ static void row_fill(eth_t *e, int k)
         lv_label_set_text(e->cell[k][0], t);
         lv_label_set_text(e->cell[k][1], x->address);
         lv_label_set_text(e->cell[k][2], x->is_auto ? "VNIC" : _("Static"));
-        lv_label_set_text(e->cell[k][3], x->applied ? _("up") : _("not in force yet"));
-        lv_obj_set_style_text_color(e->cell[k][3], x->applied ? UI_C(OK) : UI_C(TEXT2), 0);
+        lv_label_set_text(e->cell[k][3], x->applied ? "" : _("not in force yet"));
+        lv_obj_set_style_text_color(e->cell[k][3], UI_C(TEXT2), 0);
         return;
     }
     const ui_iface_t *f = &e->it[e->nd[k].i];
@@ -219,14 +219,17 @@ static void row_fill(eth_t *e, int k)
     else snprintf(t, sizeof t, "-");
     lv_label_set_text(e->cell[k][1], t);
     lv_label_set_text(e->cell[k][2], f->cfg.dhcp ? "DHCP" : _("Static"));
-    int ok = 0;
+    /* The speed is a real port's; of the others only what is wrong is said,
+     * and a VLAN without a link is its port's to say. */
+    int ok = 0, port = f->kind == UI_IF_PORT;
     const char *w = t;
-    if (!f->st.present || !f->st.up) w = _("down");
-    else if (!f->st.link) w = _("no cable");
+    if (!f->st.present || !f->st.up || (!f->st.link && !port && f->kind != UI_IF_VLAN)) w = _("down");
+    else if (!f->st.link) w = port ? _("no cable") : "";
     else if (f->cfg.dhcp && !f->st.address[0]) w = _("no lease");
     else {
         ok = 1;
-        if (f->st.speed && (f->kind == UI_IF_PORT || f->kind == UI_IF_VLAN)) {
+        if (!port) w = "";
+        else if (f->st.speed) {
             snprintf(t, sizeof t, _("%d Mbit/s"), f->st.speed);
             if (!strcmp(f->st.duplex, "half")) {
                 size_t l = strlen(t);

@@ -5985,7 +5985,7 @@ static void upgrade_walk(const char *pre)
     g_fw_on.ok = 1;
     snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
     run(1300);
-    CHECK(find("has no builds for ssr621q_lite yet", 1), "not in the index: said so");
+    CHECK(find("no builds for ssr621q_lite yet", 1), "not in the index: said so");
     SHOT("-not-listed");
     fw_reset();
 #undef SHOT
@@ -6420,7 +6420,7 @@ static void test_network_aliases(void)
     CHECK(find("not in force yet", 0), "not on the interface until vigild applies it");
     for (int i = 0; i < g_mg_al_n; ++i) g_mg_al[i].applied = 1;
     run(2200);
-    CHECK(!find("not in force yet", 0), "applied: up, like the rest");
+    CHECK(!find("not in force yet", 0) && !find("up", 0) && count_in(lv_screen_active(), "100 Mbit/s") == 1, "applied: nothing said; the speed is the port's alone");
     alias_type("172.16.0.251", "255.255.0.0");
     run(300);
     CHECK(g_mg_al_saves == 2 && g_mg_al_n == 3 && find("172.16.0.251/16", 0) && !find("172.16.0.250/24", 0), "changed: the old one gone");

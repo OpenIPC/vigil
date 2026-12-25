@@ -555,8 +555,8 @@ static void online_build(fwup_t *u)
         return;
     }
     if (!u->on.n) {
-        snprintf(t, sizeof t, _("Checked %s: the build index has no builds for %s yet. Upgrade from a file instead "
-                 "(below, or through the API)."), when, u->on.platform[0] ? u->on.platform : _("this board"));
+        snprintf(t, sizeof t, _("Checked %s: no builds for %s yet. Upgrade from a file below."), when,
+                 u->on.platform[0] ? u->on.platform : _("this board"));
         ui_set_note(p, t, UI_C(TEXT2));
         return;
     }
