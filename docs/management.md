@@ -12,7 +12,7 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 | Page | Item | State | How |
 |---|---|---|---|
-| Network | Ethernet | works | Every wired port, its VLANs, and Wi-Fi's and LTE's interface in one list with address, mode and link; of the one chosen DHCP or static address, netmask, gateway, two DNS servers, extra addresses, MTU, the link's speed (Auto, or one of those the port has), MAC. A change is made at once, and asks nothing; optionally it is undone unless the web is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
+| Network | Ethernet | works | Every wired port with its aliases and VLANs, and Wi-Fi's and LTE's interface, in one tree with address, mode and link; of the one chosen DHCP or static address, netmask, gateway, two DNS servers, MTU, the link's speed (Auto, or one of those the port has), MAC. On the screen a change is made at once; the web asks whether to have it undone unless the recorder is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
 | | Wi-Fi | works | A USB adapter is recognised by its USB id even before its driver is loaded, with the firmware profile that loads it; joining sets `wlandev`, `wlanssid` and `wlanpass`, loads the driver the firmware's way and brings wlan0 up. Scan with `iw`. Without an adapter the page says so. |
 | | LTE | detection | USB modems by their USB id (and the profile of `/etc/wireless/modem` that names them, or by their driver), "Use this profile" sets `wlandev` for the next boot; a modem's network interface and its state once the firmware has brought it up. |
 | | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each saying why when it does not listen; the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
@@ -96,10 +96,11 @@ iface eth0 inet static
     hwaddress ether $(get_mac eth0)
 ```
 
-**Undo.** A change is made at once; nothing is asked. Since it can cut off
-whoever made it, it may be made to be undone after 120 s unless the
-recorder is reached at its new address ("Undo if not reached": on in the
-web and the API unless turned off, off on the screen until turned on).
+**Undo.** On the screen a change is made at once and nothing is asked.
+Over the network it can cut off whoever made it, so the web asks before a
+port's change: *Apply* has it undone after 120 s unless the recorder is
+reached at its new address, *Apply without checking* keeps it whatever
+happens (the API's `confirm`, true unless given).
 Reached means a web page or an API call by someone logged in, or the link
 the web's Ethernet page gives (`http://<new address>/?net=<token>`, a
 token of that change only: it keeps the change and gives no access),
@@ -137,7 +138,7 @@ VLANs up as it starts, and again whenever their port was restarted. A
 gateway is usually left empty; one given has a higher metric than eth0's,
 which stays the way out. A VLAN's change is never undone by itself: its
 port still answers. A VLAN in the subnet of another interface is refused.
-Removing one takes its extra addresses along. The kernel needs
+Removing one takes its aliases along. The kernel needs
 `CONFIG_VLAN_8021Q` (built in or as the `8021q` module); without it the
 pages say so and VLANs cannot be added.
 
@@ -151,8 +152,8 @@ still the firmware's is shown and left alone.
 
 ### IP aliases and VNIC
 
-More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, *Extra
-addresses* on the Ethernet and Wi-Fi pages, `/api/v1/network/aliases`) are vigild's own, not
+More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, rows under
+their interface on the Ethernet page, `/api/v1/network/aliases`) are vigild's own, not
 the stanza's: the interface's address stays what the stanza says, static
 or DHCP, and vigild adds the aliases beside it with busybox `ip`:
 

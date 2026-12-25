@@ -52,13 +52,29 @@ static void hover_cb(lv_event_t *e);
 static void scale_sync(void);
 static void scale_read(void);
 
+/* A widget being disabled makes LVGL reset the pointer, which then forgets
+ * what it hovers: that one is never told the pointer left, and stays lit.
+ * Told here, once the pointer is over something else. */
+static lv_obj_t *g_hovered;
+static void hover_left_cb(lv_event_t *ev)
+{
+    lv_obj_t *now = lv_event_get_param(ev), *was = g_hovered;
+    if (now == was) return;
+    g_hovered = now;
+    if (was && lv_obj_is_valid(was) && lv_obj_has_state(was, LV_STATE_HOVERED))
+        lv_obj_send_event(was, LV_EVENT_HOVER_LEAVE, lv_event_get_target(ev));
+}
+
 void ui_app_set_pointer(lv_indev_t *indev)
 {
     if (indev == g_pointer) return;
     g_pointer = indev;
     /* On the indev, not on each item: every pointer (a USB mouse, the zero
      * channel's) reaches LVGL through it. */
-    if (indev) lv_indev_add_event_cb(indev, hover_cb, LV_EVENT_HOVER_OVER, NULL);
+    if (!indev) return;
+    lv_indev_add_event_cb(indev, hover_cb, LV_EVENT_HOVER_OVER, NULL);
+    lv_indev_add_event_cb(indev, hover_left_cb, LV_EVENT_HOVER_OVER, NULL);
+    lv_indev_add_event_cb(indev, hover_left_cb, LV_EVENT_PRESSED, NULL);
 }
 int ui_keyboard_in_use(void) { return g_kbd_used; }
 

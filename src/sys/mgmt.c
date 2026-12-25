@@ -1407,7 +1407,7 @@ int mgmt_net_remove(const char *ifname, char *err, size_t cap)
     int n = net_ifaces(v, NET_IFACES_MAX);
     for (int i = 0; i < n; ++i) {
         if (strcmp(v[i].ifname, ifname) || !net_vlan_id(ifname, NULL, 0)) continue;
-        /* Its extra addresses go with it: no page lists them any more. */
+        /* Its aliases go with it. */
         mgmt_alias_t a[IP_ALIASES_MAX];
         int vnic = 0, na = mgmt_aliases(&vnic, a, IP_ALIASES_MAX), keep = 0;
         for (int k = 0; k < na; ++k)

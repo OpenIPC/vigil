@@ -35,6 +35,7 @@ a.btn:hover { filter: brightness(1.12); }
        gap: var(--vg-space-sm); }
 .ask h3 { margin: 0; color: var(--vg-color-bad); font-weight: 500; }
 .ask .acts { justify-content: flex-end; }
+.netapply p { margin: 0 0 8px; }
 button.on { background: var(--vg-color-accent); border-color: var(--vg-color-accent); color: #fff; }
 input, select, textarea { background: var(--vg-color-panel2); border: 1px solid var(--vg-color-line);
          border-radius: var(--vg-radius-sm); padding: 4px 8px; min-height: 28px; min-width: 0; }
@@ -207,13 +208,9 @@ table.t td select { width: auto; max-width: none; }
 table.t td input.switch { width: 34px; }
 .iflist table.t tbody tr { cursor: pointer; } .iflist table.t tbody tr.on td { background: var(--vg-color-card-hover); }
 .iflist table.t tbody tr:focus-visible { outline: 2px solid var(--vg-color-accent); outline-offset: -2px; }
-.iflist table.t td.in { padding-left: 28px; } .iflist table.t td { white-space: pre; } .iflist .acts { margin-top: 8px; align-items: center; }
+.iflist table.t td.in1 { padding-left: 28px; } .iflist table.t td.in2 { padding-left: 48px; } .iflist table.t td { white-space: pre; } .iflist .acts { margin-top: 8px; align-items: center; }
 .fcells { display: flex; flex-wrap: wrap; gap: 6px 10px; } .fcell { display: flex; flex-direction: column; gap: 2px; }
 .fcell small { color: var(--vg-color-text2); font-size: 13px; } .fcell input { width: 9.5em; } .fcell.bad input { border-color: var(--vg-color-bad); }
-.row .ctl > div > .acts { margin: 0; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; } .chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px 2px 10px;
-  border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); white-space: pre; } .chip.muted { padding-right: 10px; } .chip button { padding: 2px; border: 0; background: none; }
-details.more > summary { cursor: pointer; padding: 8px 0; color: var(--vg-color-text2); }
 table.t tr.bad td { background: rgba(237, 64, 20, .08); }
 table.t td.cut { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scroll { overflow-x: auto; max-width: 100%; }

@@ -530,7 +530,7 @@ typedef struct {
 #define UI_IFACES_MAX 14
 #define UI_VLANS_MAX  8
 
-/* An extra address of an interface (ip_aliases). */
+/* An alias: one more address of an interface (ip_aliases). */
 typedef struct {
     char ifname[16];
     char address[20];               /* "a.b.c.d/p" */
@@ -962,15 +962,11 @@ typedef struct {
     /* The interfaces: each wired port with its VLANs after it, then
      * Wi-Fi's and LTE's (which have pages of their own). `vlans`: this
      * kernel has VLANs. iface_apply sets a port or a VLAN (one not there
-     * is made): with `undo` a port's change is undone unless someone opens
-     * the recorder's web at its new address in time (net_pending counts
-     * down), without it it stays whatever happens. iface_remove: a VLAN,
-     * with its extra addresses. Both job ids. */
+     * is made), whatever happens then. iface_remove: a VLAN, with its
+     * aliases. Both job ids. */
     int  (*ifaces_get)(ui_iface_t *out, int max, int *vlans);
-    int  (*iface_apply)(const char *name, const ui_net_cfg_t *cfg, int undo, char *field, size_t fcap, char *err,
-                        size_t cap);
+    int  (*iface_apply)(const char *name, const ui_net_cfg_t *cfg, char *field, size_t fcap, char *err, size_t cap);
     int  (*iface_remove)(const char *name, char *err, size_t cap);
-    int  (*net_pending)(char *ifname, size_t cap, int *secs_left);   /* 1 while a change waits */
     void (*wifi_get)(ui_wifi_t *w, ui_net_status_t *st);
     /* A scan runs in the background (iw takes up to 20 s): wifi_scan_start
      * starts one (0, or < 0 with err; one already running is joined), and

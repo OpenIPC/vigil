@@ -139,12 +139,18 @@ ETHERNET = "#/settings/network/ethernet"
 OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
           " const b = [...document.querySelectorAll('.pane button')].find((x) => x.textContent.trim() === T('Add VLAN'));"
           " if (b) b.click(); r(!!b); }, 900))"),
-         (ETHERNET, "more", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
-          " const m = document.querySelector('details.more'); if (m) m.open = true; r(!!m); }, 900))"),
+         (ETHERNET, "eth0", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => r(!!document.querySelector('.pane [data-path=vnic]')), 900))"),
+         (ETHERNET, "alias", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
+          " const b = [...document.querySelectorAll('.pane button')].find((x) => x.textContent.trim() === T('Add alias'));"
+          " if (b) b.click(); r(!!b); }, 900))"),
+         (ETHERNET, "apply", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
+          " document.querySelector('.pane [data-path=mtu] input').value = 1400; document.querySelector('.acts.sticky button.primary').click();"
+          " setTimeout(() => r(!!document.querySelector('.netapply')), 300); }, 900))"),
          (ETHERNET, "move", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
           " const q = (k) => document.querySelector('.pane [data-path=' + k + '] input'); q('dhcp').click(); q('address').value = '192.0.2.60';"
           " document.querySelector('.acts.sticky button.primary').click();"
-          " setTimeout(() => r(!!document.querySelector('.netmove a')), 700); }, 900))")]
+          " setTimeout(() => document.querySelector('.netapply button.primary').click(), 200);"
+          " setTimeout(() => r(!!document.querySelector('.netmove a')), 900); }, 900))")]
 CLOSE = "if (window.__api) VG.api = window.__api; document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
 
 SETTLED = """(() => { const m = document.getElementById('main'); if (!m) return ''; const n = m.querySelectorAll('*').length;

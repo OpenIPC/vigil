@@ -76,7 +76,6 @@ u	%d KB/s	%d KB/s	%d КБ/с	%d KB/s
 u	%d Mbit/s	%d Mbit/s	%d Мбит/с	%d Mbit/s
 u	%d added	%d añadidas	Добавлено: %d	已添加%d个
 u	%d added, %d not: %s	%d añadidas, %d no: %s	Добавлено: %d, не добавлено: %d — %s	已添加%d个，%d个未添加：%s
-u	%d addresses at most	%d direcciones como máximo	не больше %d адресов	最多 %d 个地址
 u	%d alarm acknowledged	%d alarma confirmada	Подтверждено тревог: %d	已确认%d条报警
 u	%d alarms acknowledged	%d alarmas confirmadas	Подтверждено тревог: %d	已确认%d条报警
 u	%d cameras	%d cámaras	Камер: %d	%d台摄像机
@@ -171,7 +170,6 @@ u	%s free, about %s needed%s	%s libres, se necesitan unos %s%s	Свободно 
 u	%s holds no pool of another recorder	%s no contiene el pool de otro grabador	На %s нет пула другого регистратора	%s中没有其他录像机的录像池
 u	%s holds the system: it is never written	%s contiene el sistema: nunca se escribe en él	На %s находится система: запись на этот диск не выполняется	%s存放系统：永远不会写入
 u	%s is a member of a RAID array that is not running: format it first if that array is no longer wanted	%s es miembro de una matriz RAID que no está en marcha: formatéelo antes si ya no quiere esa matriz	%s входит в незапущенный массив RAID: если массив больше не нужен, сначала отформатируйте его	%s是未运行的RAID阵列的成员：如不再需要该阵列，请先格式化
-u	%s is added when you save.	%s se añade al guardar.	Адрес %s будет добавлен при сохранении.	保存时添加%s。
 u	%s is in a RAID array: take it out of the array first	%s está en una matriz RAID: primero sáquelo de la matriz	%s в массиве RAID: сначала выведите его из массива	%s在RAID阵列中：请先从阵列中取出
 u	%s is not in the index (a local build, or an old one): a build chosen here cannot take you back to it.	%s no está en el índice (compilación local o antigua): una compilación elegida aquí no permite volver a ella.	%s нет в индексе (локальная или старая сборка): вернуться на неё, выбрав сборку здесь, будет нельзя.	%s不在索引中（本地构建或旧版本）：在此选择的版本无法让您退回到它。
 u	%s is not in the settings any more	%s ya no está en los ajustes	%s больше нет в настройках	%s已不在设置中
@@ -363,8 +361,8 @@ u	A USB stick or disk, mounted. From a computer: the HTTP API, POST /api/v1/syst
 u	A box: %d %% across from %d %%, %d %% down from %d %%	Un recuadro: %d %% de ancho desde %d %%, %d %% de alto desde %d %%	Рамка: ширина %d %% (от %d %%), высота %d %% (от %d %%)	方框：横向占%d %%（从%d %%起），纵向占%d %%（从%d %%起）
 w	A box: {0} % across from {1} %, {2} % down from {3} %	Un recuadro: {0} % de ancho desde {1} %, {2} % de alto desde {3} %	Рамка: ширина {0} % (от {1} %), высота {2} % (от {3} %)	方框：横向占{0} %（从{1} %起），纵向占{2} %（从{3} %起）
 uw	A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gives the recorder one in its /24 on eth0: an automatic alias, the highest free one from .250 down (asked by ARP first). It goes again when no camera is left in that subnet. XM cameras come at 192.168.1.10.	Una cámara añadida en una dirección privada (10/8, 172.16/12, 192.168/16) a la que no llega ninguna dirección del grabador hace que el grabador reciba una en su /24 en eth0: un alias automático, la más alta libre desde .250 hacia abajo (se consulta antes por ARP). Se quita cuando no queda ninguna cámara en esa subred. Las cámaras XM vienen en 192.168.1.10.	Для камеры, добавленной по частному адресу (10/8, 172.16/12, 192.168/16), недоступному ни с одного адреса регистратора, на eth0 назначается адрес из её сети /24: автоматический IP-псевдоним, наибольший свободный от .250 вниз (сначала проверяется по ARP). Он удаляется, когда в этой подсети не остаётся камер. У камер XM заводской адрес 192.168.1.10.	若添加的摄像机使用私有地址（10/8、172.16/12、192.168/16）且录像机任何地址都无法到达，则在eth0上分配其/24内的地址：自动别名，从.250向下取最高的空闲地址（先用ARP探询）。该子网中不再有摄像机时自动删除。XM摄像机默认地址为192.168.1.10。
-w	A camera added at a private address that none of the recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down (auto). It goes when no camera is left in that subnet.	Una cámara añadida en una dirección privada a la que no llega ninguna dirección del grabador (192.168.1.10 de XM) hace que el grabador reciba una en su /24 aquí, la primera libre desde .250 hacia abajo (auto). Se quita cuando no queda ninguna cámara en esa subred.	Для камеры, добавленной по частному адресу, недоступному ни с одного адреса регистратора (192.168.1.10 у XM), здесь назначается адрес в её сети /24, первый свободный от .250 вниз (авто). Он убирается, когда в этой подсети не остаётся камер.	若添加的摄像机使用录像机任何地址都无法到达的私有地址（如XM的192.168.1.10），则在此分配其/24内的地址，从.250向下取第一个空闲地址（auto）。该子网中不再有摄像机时自动删除。
-u	A camera added at a private address that none of the recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from .250 down, shown as auto. It goes when no camera is left in that subnet.	Una cámara añadida en una dirección privada a la que no llega ninguna dirección del grabador (192.168.1.10 de XM) hace que el grabador reciba una en su /24 en esta interfaz: la primera libre desde .250 hacia abajo, mostrada como auto. Se quita cuando no queda ninguna cámara en esa subred.	Для камеры, добавленной по частному адресу, недоступному ни с одного адреса регистратора (192.168.1.10 у XM), на этом интерфейсе назначается адрес в её сети /24: первый свободный от .250 вниз, помечается «авто». Он убирается, когда в этой подсети не остаётся камер.	若添加的摄像机使用录像机任何地址都无法到达的私有地址（如XM的192.168.1.10），则在本接口上分配其/24内的地址：从.250向下取第一个空闲地址，显示为auto。该子网中不再有摄像机时自动删除。
+w	A camera added at a private address that none of the recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down, an alias marked VNIC. It goes when no camera is left in that subnet.	Una cámara añadida en una dirección privada a la que no llega ninguna dirección del grabador (192.168.1.10 de XM) hace que el grabador reciba una en su /24 aquí, la primera libre desde .250 hacia abajo: un alias marcado VNIC. Se quita cuando no queda ninguna cámara en esa subred.	Для камеры, добавленной по частному адресу, недоступному ни с одного адреса регистратора (192.168.1.10 у XM), здесь назначается адрес в её сети /24, первый свободный от .250 вниз: псевдоним с пометкой VNIC. Он убирается, когда в этой подсети не остаётся камер.	若添加的摄像机使用录像机任何地址都无法到达的私有地址（如XM的192.168.1.10），则在此分配其/24内的地址，从.250向下取第一个空闲地址，即标为VNIC的别名。该子网中不再有摄像机时自动删除。
+u	A camera added at a private address that none of the recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from .250 down, an alias marked VNIC. It goes when no camera is left in that subnet.	Una cámara añadida en una dirección privada a la que no llega ninguna dirección del grabador (192.168.1.10 de XM) hace que el grabador reciba una en su /24 en esta interfaz: la primera libre desde .250 hacia abajo, un alias marcado VNIC. Se quita cuando no queda ninguna cámara en esa subred.	Для камеры, добавленной по частному адресу, недоступному ни с одного адреса регистратора (192.168.1.10 у XM), на этом интерфейсе назначается адрес в её сети /24: первый свободный от .250 вниз, псевдоним с пометкой VNIC. Он убирается, когда в этой подсети не остаётся камер.	若添加的摄像机使用录像机任何地址都无法到达的私有地址（如XM的192.168.1.10），则在本接口上分配其/24内的地址：从.250向下取第一个空闲地址，即标为VNIC的别名。该子网中不再有摄像机时自动删除。
 uw	A camera's event (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input, other, animal) or the recorder's own: camera_offline, disk_full, disk_error, no_disk, rec_failed, net_down (the Ethernet cable out), ip_conflict, login_lockout, raid_degraded (a RAID array degraded, rebuilding or failed), nas_lost (a share recorded onto not mounted or not answering), disk_warning (SMART's early signs on a disk), rec_slow (a recording disk does not keep up: pictures dropped); plate: a camera read a licence plate of alarm_actions.plates; plate_read: a camera read any plate. The recorder's own detection: rec_human, rec_vehicle, rec_animal, rec_face, rec_plate.	Un evento de cámara (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input, other, animal) o propio del grabador: camera_offline, disk_full, disk_error, no_disk, rec_failed, net_down (cable Ethernet desconectado), ip_conflict, login_lockout, raid_degraded (matriz RAID degradada, reconstruyéndose o fallida), nas_lost (recurso en el que se graba no montado o sin responder), disk_warning (primeros avisos SMART de un disco), rec_slow (un disco de grabación no da abasto: se pierden imágenes); plate: una cámara leyó una matrícula de alarm_actions.plates; plate_read: una cámara leyó cualquier matrícula. La detección propia del grabador: rec_human, rec_vehicle, rec_animal, rec_face, rec_plate.	Событие камеры (motion, human, face, vehicle, line_crossing, intrusion, video_loss, tamper, alarm_input, other, animal) или самого регистратора: camera_offline, disk_full, disk_error, no_disk, rec_failed, net_down (отключён кабель Ethernet), ip_conflict, login_lockout, raid_degraded (массив RAID деградирован, восстанавливается или отказал), nas_lost (сетевая папка для записи не смонтирована или не отвечает), disk_warning (ранние признаки отказа диска по SMART), rec_slow (диск не успевает записывать: кадры теряются); plate: камера прочитала номер из alarm_actions.plates; plate_read: камера прочитала любой номер. Собственное обнаружение регистратора: rec_human, rec_vehicle, rec_animal, rec_face, rec_plate.	摄像机事件（motion、human、face、vehicle、line_crossing、intrusion、video_loss、tamper、alarm_input、other、animal）或录像机自身事件：camera_offline、disk_full、disk_error、no_disk、rec_failed、net_down（网线拔出）、ip_conflict、login_lockout、raid_degraded（RAID阵列降级、重建或失效）、nas_lost（用于录像的网络共享未挂载或无应答）、disk_warning（SMART对硬盘的早期预警）、rec_slow（录像硬盘跟不上：丢帧）；plate：摄像机识别到alarm_actions.plates中的车牌；plate_read：摄像机识别到任意车牌。录像机自身侦测：rec_human、rec_vehicle、rec_animal、rec_face、rec_plate。
 u	A continuous recording is cut into segments of this length (Time) or size (Size), each a file in playback's and backup's lists and backed up as a file of its own. A segment also ends where recording stops and where it changes from continuous to event recording.	La grabación continua se corta en segmentos de esta duración (Tiempo) o tamaño (Tamaño), cada uno un archivo en las listas de reproducción y respaldo, y se respalda como archivo propio. Un segmento también termina donde se detiene la grabación y donde pasa de continua a grabación por evento.	Непрерывная запись делится на сегменты этой длительности («Время») или размера («Размер»), каждый — отдельный файл в списках «Воспроизведение» и «Архивирование» и архивируется отдельным файлом. Сегмент также заканчивается при остановке записи и при переходе от непрерывной записи к записи по событию.	连续录像按此长度（时间）或大小（大小）分段，每段在回放和备份列表中是一个文件，备份时也单独成文件。录像停止处以及连续录像与事件录像切换处也会分段。
 uw	A disabled camera keeps its tile, empty.	Una cámara desactivada conserva su celda, vacía.	У отключённой камеры ячейка остаётся, но пустая.	禁用的摄像机保留其画面位置，显示为空。
@@ -453,6 +451,7 @@ uw	Add	Añadir	Добавить	添加
 uw	Add VLAN	Añadir VLAN	Добавить VLAN	添加 VLAN
 uw	Add a camera	Añadir una cámara	Добавить камеру	添加摄像机
 u	Add a group	Añadir un grupo	Добавить группу	添加用户组
+uw	Add alias	Añadir alias	Добавить псевдоним	添加别名
 uw	Add all	Añadir todo	Добавить все	全部添加
 uw	Add camera	Añadir cámara	Добавить камеру	添加摄像机
 u	Add channel %d	Añadir canal %d	Добавить канал %d	添加通道%d
@@ -509,6 +508,7 @@ uw	Alarm's end too	También el fin	И конец тревоги	报警结束也�
 uw	Alarms	Alarmas	Тревоги	报警
 uw	Alarms and events	Alarmas y eventos	Тревоги и события	报警与事件
 uw	Alarms meanwhile wait and go in the next mail.	Las alarmas mientras tanto esperan y van en el siguiente correo.	Тревоги, возникшие за это время, уходят в следующем письме.	期间的报警暂存，随下一封邮件发送。
+uw	Alias	Alias	Псевдоним	别名
 uw	All	Todos	Все	全部
 u	All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse	Todo\nErrores\nAdvertencias y peores\nAvisos y peores\nInformación y peores	Все\nОшибки\nПредупреждения и выше\nЗамечания и выше\nИнформация и выше	全部\n错误\n警告及以上\n通知及以上\n信息及以上
 u	All\nNot added\nAdded	Todos\nNo añadidos\nAñadidos	Все\nНе добавленные\nДобавленные	全部\n未添加\n已添加
@@ -529,7 +529,6 @@ uw	Also the network	También la red	И сеть	同时包括网络
 uw	Also when the alarm ends ({state} stop); otherwise only its start.	También cuando termina la alarma ({state} stop); si no, solo al empezar.	Также по окончании тревоги ({state} stop); иначе только при начале.	报警结束时也发送（{state} stop）；否则仅在开始时发送。
 uw	Always	Siempre	Всегда	始终
 uw	An NVR's largest main stream decoded for the screen (2mp, 4mp, 5mp, 8mp, 12mp); a larger camera shows its sub-stream. "": the platform's own layout. Applied by a reboot.	El mayor flujo principal de un NVR decodificado para la pantalla (2mp, 4mp, 5mp, 8mp, 12mp); una cámara mayor muestra su subflujo. "": la disposición propia de la plataforma. Se aplica al reiniciar.	Самый большой основной поток NVR, декодируемый для экрана (2mp, 4mp, 5mp, 8mp, 12mp); камера с большим разрешением показывает доп. поток. "": как задано для платформы. Применяется после перезагрузки.	NVR为屏幕解码的最大主码流（2mp、4mp、5mp、8mp、12mp）；更大的摄像机显示子码流。""：平台默认布局。重启后生效。
-w	An address and its prefix: 192.168.1.250/24	Una dirección y su prefijo: 192.168.1.250/24	Адрес и его префикс: 192.168.1.250/24	地址及其前缀：192.168.1.250/24
 w	An alarm rule that sends to it must be changed first.	Antes hay que cambiar una regla de alarma que envía a él.	Сначала нужно изменить правило тревоги, которое его использует.	须先更改发送到它的报警规则。
 w	An analog input has no camera detection.	Una entrada analógica no tiene detección de cámara.	У аналогового входа нет обнаружения на стороне камеры.	模拟输入没有摄像机侦测功能。
 uw	An analog input reads no plates	Una entrada analógica no lee matrículas	На аналоговом входе номера не распознаются	模拟输入不识别车牌
@@ -569,8 +568,11 @@ uw	Applied at once to new connections, to the cameras' sessions and to open WebS
 uw	Apply	Aplicar	Применить	应用
 u	Apply %s? %s	¿Aplicar %s? %s	Применить %s? %s	应用%s？%s
 uw	Apply and reboot	Aplicar y reiniciar	Применить и перезагрузить	应用并重启
+w	Apply without checking	Aplicar sin comprobar	Применить без проверки	不检查直接应用
+w	Apply without checking: the change stays, even if the recorder cannot be reached.	Aplicar sin comprobar: el cambio queda, aunque no se pueda acceder al grabador.	Применить без проверки: изменение останется, даже если регистратор станет недоступен.	不检查直接应用：即使无法访问录像机，更改也会保留。
 w	Apply {0} channels at {1}, {2}? The recorder reboots; recording stops until it is back.	¿Aplicar {0} canales a {1}, {2}? El grabador se reinicia; la grabación se detiene hasta que vuelva.	Применить: каналов {0}, {1}, {2}? Регистратор перезагрузится; до конца загрузки записи не будет.	以{1}、{2}应用{0}个通道？录像机将重启；恢复前停止录像。
 w	Apply {0}? {1}	¿Aplicar {0}? {1}	Применить {0}? {1}	应用{0}？{1}
+w	Apply: the old settings come back after {0} s unless you open the recorder at its new address.	Aplicar: los ajustes anteriores vuelven a los {0} s si no abre el grabador en su nueva dirección.	Применить: прежние настройки вернутся через {0} с, если не открыть регистратор по новому адресу.	应用：若 {0} 秒内未在新地址打开录像机，则恢复旧设置。
 w	Applying {0}{1}	Aplicando {0}{1}	Применение {0}{1}	正在应用{0}{1}
 uw	April	Abril	Апрель	四月
 uw	Area	Área	Зона	区域
@@ -790,6 +792,7 @@ u	Change IP: %s	Cambiar IP: %s	Сменить IP: %s	修改IP：%s
 w	Change IP: {0}	Cambiar IP: {0}	Сменить IP: {0}	修改IP：{0}
 uw	Change password	Cambiar contraseña	Сменить пароль	修改密码
 uw	Change the user	Cambiar el usuario	Изменить пользователя	更换用户
+w	Change {0}?	¿Cambiar {0}?	Изменить {0}?	更改 {0}？
 u	Changed elsewhere meanwhile: open it again	Cambiado en otro sitio mientras tanto: vuelva a abrirlo	Тем временем изменено в другом месте: откройте снова	期间已在别处更改：请重新打开
 u	Changed file	Archivo cambiado	Изменённый файл	已更改的文件
 uw	Changes	Cambios	Изменения	更改
@@ -1149,9 +1152,6 @@ u	Extended test (%d min)	Prueba extendida (%d min)	Расширенный тес
 w	Extended test ({0} min)	Prueba extendida ({0} min)	Расширенный тест ({0} мин)	扩展测试（{0} 分钟）
 uw	External HTTP port	Puerto HTTP externo	Внешний HTTP-порт	外部HTTP端口
 uw	External RTSP port	Puerto RTSP externo	Внешний RTSP-порт	外部RTSP端口
-uw	Extra addresses	Direcciones extra	Доп. адреса	附加地址
-u	Extra addresses not saved: %s	Direcciones extra no guardadas: %s	Доп. адреса не сохранены: %s	附加地址未保存：%s
-u	Extra addresses saved	Direcciones extra guardadas	Доп. адреса сохранены	附加地址已保存
 uw	Extra large	Muy grande	Очень крупный	特大
 w	F1: help	F1: ayuda	F1: справка	F1：帮助
 u	FAILING	FALLANDO	СБОИТ	即将故障
@@ -1612,7 +1612,7 @@ uw	Modem	Módem	Модем	调制解调器
 uw	ModifyPassword refused (Ret {0})	ModifyPassword rechazado (Ret {0})	отказ на ModifyPassword (Ret {0})	ModifyPassword被拒绝（Ret {0}）
 uw	Mon	Lun	Пн	周一
 uw	Monday	Lunes	Понедельник	星期一
-uw	More	Más	Ещё	更多
+w	More	Más	Ещё	更多
 uw	More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them with ip addr, labelled <interface>:vg, and puts them back when the interface loses them (a restart, a DHCP renewal).	Más direcciones IPv4 para una interfaz, además de la propia (fija o DHCP): vigild las añade con ip addr, etiquetadas <interfaz>:vg, y las repone cuando la interfaz las pierde (un reinicio, una renovación DHCP).	Дополнительные адреса IPv4 интерфейса помимо его собственного (статического или DHCP): vigild добавляет их через ip addr с меткой <interface>:vg и возвращает, когда интерфейс их теряет (перезапуск, продление аренды DHCP).	在接口自身地址（静态或DHCP）之外添加更多IPv4地址：vigild用ip addr添加，标签为<interface>:vg，接口丢失时（重启、DHCP续租）重新添加。
 uw	More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Más opciones del cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Другие параметры клиента camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	camex客户端的更多选项：--mtu=N、--transport=tcp、--keepalive=S、--server-timeout=S、--network-selector=WORD、--create-network、--web-port=N、--bind-dev=IFACE、--verbose。
 uw	More settings...	Más ajustes...	Доп. настройки...	更多设置...
@@ -1676,6 +1676,8 @@ uw	New IP address	Nueva dirección IP	Новый IP-адрес	新IP地址
 u	New VLAN on %s	VLAN nueva en %s	Новая VLAN на %s	%s 上的新 VLAN
 w	New VLAN on {0}	VLAN nueva en {0}	Новая VLAN на {0}	{0} 上的新 VLAN
 uw	New address	Nueva dirección	Новый адрес	新地址
+u	New alias on %s	Alias nuevo en %s	Новый псевдоним на %s	%s 上的新别名
+w	New alias on {0}	Alias nuevo en {0}	Новый псевдоним на {0}	{0} 上的新别名
 uw	New array	Nueva matriz	Новый массив	新阵列
 uw	New disk	Disco nuevo	Новый диск	新硬盘
 uw	New field	Zona nueva	Новая зона	新区域
@@ -1856,7 +1858,7 @@ u	Not managed	No gestionado	Не управляется	未管理
 u	Not mounted: 	Sin montar: 	Не смонтирован: 	未挂载： 
 u	Not moved: %s	No movido: %s	Не перемещено: %s	未移动：%s
 uw	Not probing	Sin sondeo	Не опрашивается	未探测
-uw	Not reached at the new address: the previous settings are back	Nadie entró por la nueva dirección: se han restaurado los ajustes anteriores	По новому адресу никто не зашёл: возвращены прежние настройки	新地址无人访问：已恢复之前的设置
+w	Not reached at the new address: the previous settings are back	Nadie entró por la nueva dirección: se han restaurado los ajustes anteriores	По новому адресу никто не зашёл: возвращены прежние настройки	新地址无人访问：已恢复之前的设置
 u	Not read yet.	Aún sin leer.	Ещё не прочитано.	尚未读取。
 u	Not recording: no directory set.	Sin grabar: no hay directorio definido.	Нет записи: не задана папка.	未录像：未设置目录。
 u	Not removed: %s	No quitado: %s	Не убрано: %s	未移除：%s
@@ -1959,7 +1961,6 @@ uw	On GitHub	En GitHub	На GitHub	在GitHub上
 u	On the picture: hold to move, wheel to zoom.	En la imagen: mantener para mover, rueda para zoom.	На изображении: удерживайте кнопку для поворота камеры, колесо — зум.	在画面上：按住移动，滚轮变倍。
 u	On the picture: the wheel zooms.	En la imagen: la rueda hace zoom.	На изображении: колесо — зум.	在画面上：滚轮变倍。
 uw	On-screen UI	Interfaz en pantalla	Экранный интерфейс	屏幕界面
-u	On: the old settings come back after %d s unless the recorder's web is opened at the new address.	Sí: los ajustes anteriores vuelven a los %d s si nadie abre la web del grabador en la nueva dirección.	Вкл.: прежние настройки вернутся через %d с, если веб регистратора не открыли по новому адресу.	开：若 %d 秒内无人在新地址打开录像机网页，则恢复旧设置。
 w	One camera	Una cámara	Одна камера	单台摄像机
 uw	One class at least: to report none, switch the kind off	Al menos una clase: para no informar ninguna, desactive el tipo	Хотя бы один класс: чтобы не сообщать ни о каком, выключите тип	至少保留一个类别：若不上报任何类别，请关闭该类型
 u	One file (vigil-config-<name>-<date>.tar) with vigil's settings (the cameras, recording, the services, the screen), its users and groups, and what vigil sets on the system: the host name, the time zone and NTP servers, the Ethernet settings and the Wi-Fi network.	Un archivo (vigil-config-<name>-<date>.tar) con los ajustes de vigil (cámaras, grabación, servicios, pantalla), sus usuarios y grupos, y lo que vigil define en el sistema: el nombre de host, la zona horaria y los servidores NTP, los ajustes Ethernet y la red Wi-Fi.	Один файл (vigil-config-<name>-<date>.tar) с настройками vigil (камеры, запись, службы, экран), пользователями и группами и тем, что vigil задаёт в системе: имя хоста, часовой пояс и NTP-серверы, настройки Ethernet и сеть Wi-Fi.	一个文件（vigil-config-<name>-<date>.tar），含vigil的设置（摄像机、录像、服务、屏幕）、用户和用户组，以及vigil在系统上的设置：主机名、时区和NTP服务器、以太网设置和Wi-Fi网络。
@@ -2198,6 +2199,8 @@ u	Remove %s? Its client stops.	¿Quitar %s? Su cliente se detiene.	Убрать 
 u	Remove %s? Its stream stops.	¿Quitar %s? Su flujo se detiene.	Убрать %s? Его поток остановится.	移除%s？其推流停止。
 u	Remove VLAN %d?	¿Quitar la VLAN %d?	Удалить VLAN %d?	删除 VLAN %d？
 w	Remove VLAN {0}?	¿Quitar la VLAN {0}?	Удалить VLAN {0}?	删除 VLAN {0}？
+u	Remove alias %s?	¿Quitar el alias %s?	Удалить псевдоним %s?	删除别名 %s？
+w	Remove alias {0}?	¿Quitar el alias {0}?	Удалить псевдоним {0}?	删除别名 {0}？
 u	Remove item %d from %s? It is saved at once.	¿Quitar el elemento %d de %s? Se guarda de inmediato.	Убрать элемент %d из %s? Сохраняется сразу.	移除第%d项（来自%s）？立即保存。
 u	Remove the group %s?	¿Quitar el grupo %s?	Убрать группу %s?	移除组%s？
 w	Remove the group {0}?	¿Quitar el grupo {0}?	Убрать группу {0}?	移除组{0}？
@@ -2683,7 +2686,6 @@ uw	The neural networks' files: where they are, and which licence-plate set is us
 w	The new address comes from DHCP: see it on the recorder's screen or in the router.	La nueva dirección la da el DHCP: véala en la pantalla del grabador o en el router.	Новый адрес выдаст DHCP: он виден на экране регистратора или в роутере.	新地址由 DHCP 分配：请在录像机屏幕或路由器上查看。
 uw	The new password and its confirmation differ	La nueva contraseña y su confirmación no coinciden	Новый пароль и подтверждение не совпадают	新密码与确认密码不一致
 uw	The number its recordings are kept under; 0: its channel's. Set when a new Mode moves the camera to another channel, so its recordings follow it. Not to be edited by hand.	El número bajo el que se guardan sus grabaciones; 0: el de su canal. Se define cuando un nuevo Modo mueve la cámara a otro canal, para que sus grabaciones la sigan. No editar a mano.	Номер, под которым хранятся его записи; 0: номер канала. Задаётся, когда новый режим переносит камеру на другой канал, чтобы записи следовали за ней. Не менять вручную.	其录像归属的编号；0：所在通道号。当新模式将摄像机移到另一通道时设置，使录像随之迁移。请勿手动修改。
-w	The old settings come back after {0} s unless the recorder's web is opened at the new address. Off: changed whatever happens.	Los ajustes anteriores vuelven a los {0} s si nadie abre la web del grabador en la nueva dirección. No: se cambia pase lo que pase.	Прежние настройки вернутся через {0} с, если веб регистратора не открыли по новому адресу. Выкл.: сменить в любом случае.	若 {0} 秒内无人在新地址打开录像机网页，则恢复旧设置。关：无论如何都更改。
 uw	The oldest snapshots go when they take more. 0: no limit.	Las capturas más antiguas se borran cuando ocupan más. 0: sin límite.	Самые старые снимки удаляются, когда их объём превышает это значение. 0: без ограничения.	超出时删除最早的抓图。0：不限制。
 uw	The on-screen UI's pixels, where the board has the choice (Novatek NVRs; ignored elsewhere). argb8888 (the default): 32 bits a pixel, smooth edges and see-through shades over the video. argb1555: 16 bits, half the display's memory reads for the UI (about 200 MB/s less at 1080p60) and 4 MB less of the video memory, for a board whose picture tears or drops out under load; the UI is either opaque or a hole over the video (no see-through shades), text edges are harder and colours are dithered. Read when vigild starts; back to argb8888 only after a reboot (the display keeps the plane it was given until then).	Los píxeles de la interfaz en pantalla, donde la placa permite elegir (NVR Novatek; en otros se ignora). argb8888 (predeterminado): 32 bits por píxel, bordes suaves y sombras translúcidas sobre el vídeo. argb1555: 16 bits, la mitad de lecturas de la memoria de pantalla para la interfaz (unos 200 MB/s menos a 1080p60) y 4 MB menos de memoria de vídeo, para una placa cuya imagen se rompe o se corta bajo carga; la interfaz es opaca o un hueco sobre el vídeo (sin sombras translúcidas), los bordes del texto son más duros y los colores se difuminan por tramado. Se lee al iniciar vigild; para volver a argb8888 solo tras un reinicio (la pantalla conserva el plano asignado hasta entonces).	Формат пикселей экранного интерфейса там, где плата даёт выбор (NVR на Novatek; на других игнорируется). argb8888 (по умолчанию): 32 бита на пиксель, гладкие края и полупрозрачность поверх видео. argb1555: 16 бит, вдвое меньше чтений памяти дисплеем для интерфейса (примерно на 200 МБ/с меньше при 1080p60) и на 4 МБ меньше видеопамяти — для платы, у которой под нагрузкой изображение рвётся или пропадает; интерфейс либо непрозрачен, либо полностью прозрачен (без полупрозрачности), края текста грубее, цвета с дизерингом. Читается при запуске vigild; обратно на argb8888 — только после перезагрузки (до неё дисплей сохраняет выделенную ему плоскость).	屏幕界面的像素格式（主板可选时，如Novatek NVR；其他忽略）。argb8888（默认）：每像素32位，边缘平滑，可在视频上显示半透明阴影。argb1555：16位，界面读取显存减半（1080p60时约少200MB/s），视频内存少占4MB，用于高负载下画面撕裂或掉帧的主板；界面要么不透明要么镂空露出视频（无半透明阴影），文字边缘较粗糙，颜色用抖动实现。vigild启动时读取；改回argb8888需重启后生效（显示器在此之前保持原图层）。
 uw	The on-screen menus, panels, buttons and text at this share of their full size: 100, 90, 80 or 70 (another number is taken as the nearest of them). Smaller leaves more of the screen to the video; the live view's tiles fill it at every size. The web interface keeps its own.	Los menús, paneles, botones y texto en pantalla a esta proporción de su tamaño completo: 100, 90, 80 o 70 (otro número se toma como el más cercano). Más pequeños dejan más pantalla al vídeo; las celdas de la vista en vivo la llenan con cualquier tamaño. La interfaz web mantiene el suyo.	Масштаб экранных меню, панелей, кнопок и текста в процентах от полного размера: 100, 90, 80 или 70 (другое число округляется до ближайшего из них). Чем меньше, тем больше экрана для видео; ячейки онлайн-просмотра заполняют его при любом размере. У веб-интерфейса свой масштаб.	屏幕菜单、面板、按钮和文字按完整尺寸的比例显示：100、90、80或70（其他数值取最接近者）。越小留给视频的空间越多；实时预览画面在任何尺寸下都填满屏幕。Web界面保持自身设置。
@@ -2910,8 +2912,6 @@ u	UTC offset	Desfase UTC	Смещение от UTC	UTC偏移
 uw	UTC protocol	Protocolo UTC	Протокол UTC	UTC协议
 u	UTC: this camera's protocol has no %s	UTC: el protocolo de esta cámara no tiene %s	UTC: в протоколе камеры нет %s	UTC：此摄像机的协议没有%s
 uw	Undo	Deshacer	Отменить	撤销
-uw	Undo if not reached	Deshacer sin acceso	Откат без входа	无人访问则撤销
-u	Undone in %d s unless the recorder's web is opened at %s.	Se deshará en %d s si no se abre la web del grabador en %s.	Откат через %d с, если веб регистратора не открыть по адресу %s.	%d 秒内未在 %s 打开录像机网页则撤销。
 w	Undone in {0} s unless the recorder is opened at its new address.	Se deshará en {0} s si no se abre el grabador en su nueva dirección.	Откат через {0} с, если не открыть регистратор по новому адресу.	若不在新地址打开录像机，{0} 秒后撤销。
 uw	Unknown	Desconocido	Неизвестно	未知
 uw	Unmount	Desmontar	Размонт.	卸载
@@ -2957,6 +2957,7 @@ uw	V gain	Ganancia V	Усиление V	V增益
 uw	VLAN number	Número de VLAN	Номер VLAN	VLAN 编号
 uw	VNIC	VNIC	VNIC	虚拟网卡
 uw	VNIC needs arping, which this firmware does not have	VNIC necesita arping, que este firmware no tiene	Для VNIC нужен arping, которого нет в этой прошивке	虚拟网卡需要arping，本固件没有
+uw	VNIC's: it goes with the last camera in this subnet.	De VNIC: se quita con la última cámara de esta subred.	От VNIC: убирается с последней камерой этой подсети.	由VNIC添加：该子网最后一台摄像机移除后自动删除。
 u	VOICE-ADMIT	VOICE-ADMIT	VOICE-ADMIT	VOICE-ADMIT
 uw	Value	Valor	Знач.	值
 uw	Value and worst are the drive's own scores (higher is better); at or below the threshold the drive counts as failing. Amber rows: a count that only grows on a sick disk is not zero. Interface CRC errors are usually the cable or the connection.	El valor y el peor son puntuaciones propias de la unidad (cuanto más alto, mejor); en el umbral o por debajo, la unidad se considera defectuosa. Filas en ámbar: un contador que solo crece en un disco enfermo no está a cero. Los errores CRC de interfaz suelen deberse al cable o la conexión.	Значение и худшее значение — собственные оценки диска (чем выше, тем лучше); при оценке на уровне порога или ниже диск считается неисправным. Жёлтые строки: не равен нулю счётчик, который растёт только у неисправного диска. Ошибки CRC интерфейса обычно возникают из-за кабеля или соединения.	当前值和最差值为硬盘自身评分（越高越好）；低于或等于阈值时视为故障。黄色行：仅在故障硬盘上增长的计数不为零。接口CRC错误通常由线缆或连接引起。
@@ -3051,7 +3052,6 @@ uw	Who	Quién	Кто	操作者
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
-w	Wi-Fi saved;	Wi-Fi guardado;	Wi-Fi сохранён;	Wi-Fi已保存；
 uw	Wide dynamic range	Amplio rango dinámico	Широкий динамич. диапазон (WDR)	宽动态
 uw	With a disk: the pool's directory under its mount point.	Con un disco: el directorio del pool bajo su punto de montaje.	С диском: папка пула под его точкой монтирования.	有disk时：录像池在其挂载点下的目录。
 uw	With block size: a segment ends at the first keyframe once it holds this much.	Con tamaño de bloque: un segmento termina en el primer fotograma clave una vez alcanzado este tamaño.	По размеру блока: сегмент заканчивается на первом ключевом кадре после набора этого объёма.	按块大小：段内数据达到该大小后在首个关键帧处结束。
@@ -3226,7 +3226,7 @@ uw	around the plate	alrededor de la matrícula	вокруг номера	车牌�
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
 u	at	a las	в	于
 uw	at most {0} bytes	{0} bytes como máximo	не более {0} байт	最多{0}字节
-uw	auto	auto	авто	自动
+u	auto	auto	авто	自动
 u	auto, 	auto, 	авто, 	自动， 
 u	avg	media	средн.	平均
 uw	back channel PLAY	canal de retorno PLAY	обратный канал PLAY	回传通道PLAY
@@ -3543,7 +3543,6 @@ uw	network: change failed	red: el cambio falló	сеть: изменение н�
 uw	network: confirmed	red: confirmada	сеть: подтверждено	网络：已确认
 uw	network: rolled back	red: revertida	сеть: выполнен откат	网络：已回退
 uw	never	nunca	никогда	从不
-uw	new	nueva	новый	新
 w	new group	nuevo grupo	новая группа	新建用户组
 uw	no	no	нет	否
 w	no AAC encoder: a camera's G.711 goes as silence	sin codificador AAC: el G.711 de una cámara va como silencio	нет кодера AAC: вместо звука G.711 камеры передаётся тишина	无AAC编码器：摄像机的G.711按静音处理
@@ -3709,6 +3708,7 @@ uw	not a disk	no es un disco	не диск	不是硬盘
 uw	not a disk's name (uuid:, label:, dev:)	no es un nombre de disco (uuid:, label:, dev:)	это не имя диска (uuid:, label:, dev:)	不是硬盘名称（uuid:、label:、dev:）
 uw	not a host name	no es un nombre de host	не имя хоста	不是主机名
 uw	not a level this system makes	un nivel que este sistema no crea	эта система не поддерживает такой уровень	本系统不支持创建的级别
+uw	not a netmask (255.255.255.0, ...)	no es una máscara de red (255.255.255.0, ...)	это не маска подсети (255.255.255.0, ...)	不是子网掩码（255.255.255.0 等）
 uw	not a network camera	no es una cámara de red	не сетевая камера	不是网络摄像机
 u	not a new order of the channels	no es un orden nuevo de los canales	некорректный новый порядок каналов	不是通道的新排列
 uw	not a part of the camera's settings (image, encoding, osd)	no es una parte de los ajustes de la cámara (image, encoding, osd)	это не раздел настроек камеры (image, encoding, osd)	不是摄像机设置的组成部分（image、encoding、osd）
@@ -3749,7 +3749,6 @@ uw	not found (scan again)	no encontrado (vuelva a explorar)	не найдено 
 uw	not found (search again)	no encontrado (vuelva a buscar)	не найдено (повторите поиск)	未找到（请重新搜索）
 w	not here	aquí no	не здесь	此处没有
 uw	not in force yet	aún sin aplicar	ещё не применён	尚未生效
-u	not in this build	no incluido en esta compilación	нет в этой сборке	此版本不含
 uw	not known	desconocido	неизвестно	未知
 uw	not known before writing	no se conoce antes de escribir	неизвестно до записи	写入前未知
 u	not known before writing (kernel %s, built %s)	no se conoce antes de escribir (núcleo %s, compilado %s)	неизвестно до записи (ядро %s, сборка %s)	写入前未知（内核%s，构建于%s）
@@ -4445,8 +4444,6 @@ w	{0}: {1} in, {2} out	{0}: {1} de entrada, {2} de salida	{0}: {1} вход., {2
 w	{0}: {1} of {2}	{0}: {1} de {2}	{0}: {1} из {2}	{0}：{1} / {2}
 w	{0}: {1} of {2} ({3} %), file {4} of {5}: {6}	{0}: {1} de {2} ({3} %), archivo {4} de {5}: {6}	{0}: {1} из {2} ({3} %), файл {4} из {5}: {6}	{0}：{1} / {2}（{3} %），文件{4} / {5}：{6}
 w	{0}: {1}, {2}, {3}. Everything on it is lost: its partitions, files and recordings.{4}{5} Afterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be undone.	{0}: {1}, {2}, {3}. Se pierde todo lo que contiene: particiones, archivos y grabaciones.{4}{5} Después no tiene sistema de archivos: formatéelo (Gestor de discos) para volver a grabar en él. No se puede deshacer.	{0}: {1}, {2}, {3}. Всё на нём будет потеряно: разделы, файлы и записи.{4}{5} После этого на нём нет файловой системы: отформатируйте (Диспетчер дисков), чтобы писать на него. Отменить нельзя.	{0}：{1}、{2}、{3}。其上所有内容将丢失：分区、文件和录像。{4}{5}之后它没有文件系统：需再次格式化（硬盘管理）才能录像。此操作无法撤销。
-w	{0}Extra addresses not saved: {1}	{0}Direcciones extra no guardadas: {1}	{0}Доп. адреса не сохранены: {1}	{0}附加地址未保存：{1}
-w	{0}Extra addresses saved	{0}Direcciones extra guardadas	{0}Доп. адреса сохранены	{0}附加地址已保存
 w	{0}It reads back otherwise: {1}	{0}La lectura da otra cosa: {1}	{0}При чтении вернулись другие значения: {1}	{0}回读结果不同：{1}
 w	{0}SATA {1} (the drive: up to {2})	{0}SATA {1} (la unidad: hasta {2})	{0}SATA {1} (накопитель: до {2})	{0}SATA {1}（硬盘最高{2}）
 w	{0}SATA, up to {1}	{0}SATA, hasta {1}	{0}SATA, до {1}	{0}SATA，最高{1}
@@ -4552,7 +4549,6 @@ u	  No disk to write to: plug in a USB stick (Storage > Disk Manager mounts i
 u	  No export found on the disks: plug in the USB stick that has one.	  No se encontró ninguna exportación en los discos: conecte la memoria USB que la tenga.	  На дисках нет экспорта: вставьте USB-флешку, на которой он есть.	  硬盘上未找到导出文件：请插入存有导出文件的U盘。
 u	  No picture: %s	  Sin imagen: %s	  Нет изображения: %s	  无画面：%s
 u	  Not active yet: vigild has no UPnP client, so no port is forwarded. The settings are kept for when it has one.	  Aún no está activo: vigild no tiene cliente UPnP, así que no se redirige ningún puerto. Los ajustes se conservan para cuando lo tenga.	  Пока не действует: у vigild нет клиента UPnP, порты не пробрасываются. Настройки сохраняются до его появления.	  尚未生效：vigild没有UPnP客户端，因此未做端口映射。设置予以保留，待有客户端时使用。
-u	  Not added: %s	  No añadido: %s	  Не добавлено: %s	  未添加：%s
 u	  Not listening: %s	  Sin escuchar: %s	  Не принимает подключения: %s	  未监听：%s
 u	  Nowhere to download to: %s	  No hay dónde descargar: %s	  Некуда скачивать: %s	  无处可下载：%s
 u	  P2P is not available on this image: it has no camex.	  P2P no está disponible en esta imagen: no tiene camex.	  P2P недоступен в этом образе: в нём нет camex.	  本固件不支持P2P：没有camex。

@@ -3,9 +3,7 @@
  * SMTP, Telegram, Alarm center, QoS, LLDP, P2P, RTMP (docs/management.md).
  *
  * Ethernet and Wi-Fi change the system through the model's management
- * calls (jobs); an Ethernet change is asked nothing about: it stays, or
- * (a switch) is undone unless the recorder's web is opened at the new
- * address in time. DDNS, UPnP, SMTP and the
+ * calls (jobs); a change is made at once and nothing is asked. DDNS, UPnP, SMTP and the
  * alarm center are settings of vigil.yaml: the schema's forms, with the
  * service's last result and its action (update now, a test mail). */
 #include <stdio.h>
@@ -73,198 +71,43 @@ static void status_fill(status_w_t *w, const ui_net_status_t *st)
     else lv_label_set_text(w->dns, or_dash(st->dns1));
 }
 
-/* ---- extra addresses (IP aliases) ----------------------------------------------------- */
+/* ---- Ethernet ------------------------------------------------------------------------ */
 
-/* The extra addresses of one interface: each a button that takes it off,
- * and an Add checked at once, saved with the sub-page. The list holds
- * every interface's: a save of one keeps the others'. VNIC's are shown as
- * auto, not removable: VNIC removes them (its switch is under Ethernet's
- * More). */
+/* Every interface in one tree: the wired ports, each with its aliases and
+ * its VLANs (with theirs) under it, then Wi-Fi's and LTE's, set on their
+ * own pages. The form under it is the selected row's, with only what
+ * applies to it; Add VLAN and Add alias open it empty. A change is made
+ * at once: asking for it to be undone unless the recorder is reached
+ * again is for who may cut himself off, the web's user. */
+#define MASK24      "255.255.255.0"
 #define ALIASES_MAX 16
+#define ROWS_MAX    (UI_IFACES_MAX + ALIASES_MAX)
+enum { ADD_NONE, ADD_VLAN, ADD_ALIAS };
+
+typedef struct {                            /* what the form shows: a row, or one to be added on `name` */
+    char name[16];
+    char alias[20];                         /* "": the interface itself */
+    int  add;
+} pick_t;
 
 typedef struct {
-    ui_set_t   *s;
-    char        ifname[16];
-    int         vnic;
-    ui_alias_t  stored[ALIASES_MAX], cur[ALIASES_MAX];
-    int         n_stored, n_cur;
-    lv_obj_t   *vnic_sw, *row, *list, *addr, *prefix, *why;
-} aliases_t;
+    ui_set_t     *s;
+    ui_iface_t    it[UI_IFACES_MAX];
+    ui_alias_t    al[ALIASES_MAX];          /* every interface's */
+    int           n, vlans, n_al, vnic;     /* vlans: this kernel has them */
+    struct { int i, a; } nd[ROWS_MAX];      /* the rows: interface, alias (-1: the interface itself) */
+    int           nn;
+    pick_t        sel, want;                /* want: the one to go to once asked, or once a job ends */
+    int           busy;                     /* a change is being applied */
+    lv_obj_t     *row[ROWS_MAX], *cell[ROWS_MAX][4];
+    lv_obj_t     *job, *table, *add, *add_al, *remove, *no_vlan, *title, *form;
+    lv_obj_t     *id, *dhcp, *addr, *mask, *gw, *dns1, *dns2, *addr_note;
+    lv_obj_t     *speed, *speed_note, *mtu, *mac, *vnic_sw, *page, *page_btn;
+    int           speeds[5], n_speeds;      /* [0] 0: Auto */
+    lv_timer_t   *timer;
+} eth_t;
 
-static void aliases_rows(aliases_t *a);
-
-/* The line under the Add row: why not, or what happens; hidden when none. */
-static void why_set(aliases_t *a, const char *text, lv_color_t c)
-{
-    if (!a->why) return;
-    lv_label_set_text(a->why, text);
-    lv_obj_set_style_text_color(a->why, c, 0);
-    if (text[0]) lv_obj_remove_flag(a->why, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(a->why, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void alias_remove_cb(lv_event_t *ev)
-{
-    aliases_t *a = lv_event_get_user_data(ev);
-    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(ev));
-    if (i < 0 || i >= a->n_cur) return;
-    memmove(&a->cur[i], &a->cur[i + 1], (size_t)(a->n_cur - i - 1) * sizeof a->cur[0]);
-    --a->n_cur;
-    aliases_rows(a);
-}
-
-static void alias_add_cb(lv_event_t *ev)
-{
-    aliases_t *a = lv_event_get_user_data(ev);
-    ui_alias_t n;
-    memset(&n, 0, sizeof n);
-    snprintf(n.ifname, sizeof n.ifname, "%s", a->ifname);
-    snprintf(n.address, sizeof n.address, "%.15s/%d", lv_textarea_get_text(a->addr), ui_set_number_get(a->prefix));
-    char err[160] = "";
-    lv_obj_remove_state(a->addr, LV_STATE_USER_1);
-    if (a->n_cur >= ALIASES_MAX) snprintf(err, sizeof err, _("%d addresses at most"), ALIASES_MAX);
-    else if (!MG()->alias_check) snprintf(err, sizeof err, _("not in this build"));
-    else MG()->alias_check(a->ifname, n.address, a->cur, a->n_cur, err, sizeof err);
-    char t[220];
-    if (err[0]) {
-        lv_obj_add_state(a->addr, LV_STATE_USER_1);
-        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Not added: %s"), ui_tm(err));
-        why_set(a, t, UI_C(BAD));
-        return;
-    }
-    a->cur[a->n_cur++] = n;
-    lv_textarea_set_text(a->addr, "");
-    snprintf(t, sizeof t, _("%s is added when you save."), n.address);
-    why_set(a, t, UI_C(TEXT2));
-    aliases_rows(a);
-}
-
-static int alias_stored(const aliases_t *a, const ui_alias_t *x)
-{
-    for (int i = 0; i < a->n_stored; ++i)
-        if (!strcmp(a->stored[i].address, x->address) && !strcmp(a->stored[i].ifname, x->ifname)) return 1;
-    return 0;
-}
-
-static void aliases_rows(aliases_t *a)
-{
-    int shown = 0;
-    lv_obj_clean(a->list);
-    for (int i = 0; i < a->n_cur; ++i) {
-        const ui_alias_t *x = &a->cur[i];
-        if (strcmp(x->ifname, a->ifname)) continue;
-        ++shown;
-        const char *state = !alias_stored(a, x) ? _("new") : x->applied ? "" : _("not in force yet");
-        char t[96];
-        snprintf(t, sizeof t, "%s%s%s%s%s", x->address, x->is_auto ? "  " : "", x->is_auto ? _("auto") : "",
-                 state[0] ? "  " : "", state);
-        if (x->is_auto) {
-            ui_label(a->list, t, VG_FONT_MD_LV, UI_C(TEXT2));
-            continue;
-        }
-        size_t l = strlen(t);
-        snprintf(t + l, sizeof t - l, "  " LV_SYMBOL_CLOSE);
-        lv_obj_t *rm = ui_set_button(a->s, a->list, NULL, t);
-        lv_obj_set_user_data(rm, (void *)(intptr_t)i);
-        lv_obj_add_event_cb(rm, alias_remove_cb, LV_EVENT_CLICKED, a);
-    }
-    if (shown) lv_obj_remove_flag(a->list, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(a->list, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void aliases_load(aliases_t *a)
-{
-    a->n_stored = MG()->aliases_get ? MG()->aliases_get(&a->vnic, a->stored, ALIASES_MAX) : 0;
-    memcpy(a->cur, a->stored, sizeof a->cur);
-    a->n_cur = a->n_stored;
-    if (a->vnic_sw) {
-        if (a->vnic) lv_obj_add_state(a->vnic_sw, LV_STATE_CHECKED);
-        else lv_obj_remove_state(a->vnic_sw, LV_STATE_CHECKED);
-    }
-    aliases_rows(a);
-}
-
-/* Their row in section `sec`. */
-static void aliases_build(ui_set_t *s, lv_obj_t *sec, aliases_t *a, const char *ifname)
-{
-    memset(a, 0, sizeof *a);
-    a->s = s;
-    snprintf(a->ifname, sizeof a->ifname, "%s", ifname);
-    if (!MG()->aliases_get) return;
-    lv_obj_t *box = ui_set_row(sec, _("Extra addresses"), NULL), *right = lv_obj_get_parent(box);
-    a->row = lv_obj_get_parent(right);
-    a->list = box;
-    box = lv_obj_create(right);
-    ui_plain(box);
-    ui_ring_room(box);
-    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(box, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(box, VG_SPACE_SM, 0);
-    a->addr = ui_set_text(s, box, "", 15, 176);
-    ui_label(box, "/", VG_FONT_MD_LV, UI_C(TEXT));
-    a->prefix = ui_set_number(s, box, 24, 1, 32);
-    lv_obj_t *add = ui_set_button(s, box, LV_SYMBOL_PLUS, _("Add"));
-    lv_obj_add_event_cb(add, alias_add_cb, LV_EVENT_CLICKED, a);
-    a->why = ui_set_note(right, "", UI_C(TEXT2));   /* under the field, in the row */
-    why_set(a, "", UI_C(TEXT2));
-    aliases_load(a);
-}
-
-static int aliases_dirty(const aliases_t *a)
-{
-    if (!a->list) return 0;
-    if (a->vnic_sw && lv_obj_has_state(a->vnic_sw, LV_STATE_CHECKED) != !!a->vnic) return 1;
-    int ns = 0, nc = 0;
-    for (int i = 0; i < a->n_stored; ++i) ns += !a->stored[i].is_auto;
-    for (int i = 0; i < a->n_cur; ++i) {
-        if (a->cur[i].is_auto) continue;
-        ++nc;
-        if (!alias_stored(a, &a->cur[i])) return 1;
-    }
-    return ns != nc;
-}
-
-/* 0 saved (or nothing to save), -1 refused (said so). */
-static int aliases_save(aliases_t *a)
-{
-    if (!aliases_dirty(a)) return 0;
-    int vnic = a->vnic_sw ? lv_obj_has_state(a->vnic_sw, LV_STATE_CHECKED) : a->vnic;
-    char err[200] = "";
-    int rc = MG()->aliases_set ? MG()->aliases_set(vnic, a->cur, a->n_cur, err, sizeof err) : UI_MGMT_EFAIL;
-    if (rc < 0) {
-        ui_toast(UI_TOAST_BAD, _("Extra addresses not saved: %s"),
-                 rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
-        return -1;
-    }
-    why_set(a, "", UI_C(TEXT2));
-    aliases_load(a);
-    return 0;
-}
-
-/* The list again (applied, VNIC's coming and going) unless it is being
- * edited. */
-static void aliases_tick(aliases_t *a)
-{
-    if (!a->list || aliases_dirty(a) || !MG()->aliases_get) return;
-    ui_alias_t now[ALIASES_MAX];
-    int vnic = 0, n = MG()->aliases_get(&vnic, now, ALIASES_MAX), same = n == a->n_stored && !vnic == !a->vnic;
-    for (int i = 0; i < n && same; ++i)
-        same = !strcmp(now[i].address, a->stored[i].address) && !strcmp(now[i].ifname, a->stored[i].ifname) &&
-               now[i].applied == a->stored[i].applied && now[i].is_auto == a->stored[i].is_auto;
-    if (!same) aliases_load(a);             /* else the keyboard keeps its place */
-}
-
-/* ---- Ethernet: a change that waits to be reached ------------------------------------------ */
-
-typedef struct eth eth_t;
-static eth_t       *g_eth;          /* the Ethernet sub-page while it is open */
-static lv_timer_t  *g_wait;         /* a change waits, whatever page is open */
-static ui_net_cfg_t g_want;         /* ... these settings, of this port */
-static char         g_want_if[16];
-static void         eth_look(eth_t *e, int fill);
-static void         eth_note(eth_t *e, const char *text);
+static eth_t *g_eth;                        /* the sub-page while it is open: jobs end later */
 
 static int cfg_same(const ui_net_cfg_t *a, const ui_net_cfg_t *b)
 {
@@ -274,71 +117,18 @@ static int cfg_same(const ui_net_cfg_t *a, const ui_net_cfg_t *b)
            !strcmp(a->dns1, b->dns1) && !strcmp(a->dns2, b->dns2);
 }
 
-/* Interface `name` as it is now, NULL when there is none (until the next call). */
-static const ui_iface_t *iface_now(const char *name)
-{
-    static ui_iface_t it[UI_IFACES_MAX];
-    int n = MG()->ifaces_get(it, UI_IFACES_MAX, NULL);
-    for (int i = 0; i < n; ++i)
-        if (!strcmp(it[i].name, name)) return &it[i];
-    return NULL;
-}
-
-static void wait_tick(lv_timer_t *t)
-{
-    int secs = 0;
-    const ui_iface_t *f = iface_now(g_want_if);
-    if (MG()->net_pending(NULL, 0, &secs)) {
-        char line[320];
-        const char *at = !f ? "" : f->st.address[0] ? f->st.address : f->cfg.address;
-        snprintf(line, sizeof line, _("Undone in %d s unless the recorder's web is opened at %s."), secs, at[0] ? at : "...");
-        if (g_eth) eth_note(g_eth, line);
-        return;
-    }
-    lv_timer_delete(t);
-    g_wait = NULL;
-    if (f && cfg_same(&f->cfg, &g_want)) ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
-    else ui_toast(UI_TOAST_WARN, "%s", _("Not reached at the new address: the previous settings are back"));
-    if (g_eth) {
-        eth_note(g_eth, "");
-        eth_look(g_eth, 1);
-    }
-}
-
-/* ---- Ethernet ------------------------------------------------------------------------ */
-
-/* Every interface in one list: the wired ports, each with its VLANs under
- * it, and Wi-Fi's and LTE's, which open their own pages. The form under
- * the list is the selected one's, with only what applies to it; Add VLAN
- * opens it empty. What is seldom changed is behind More. */
-#define MASK24 "255.255.255.0"
-
-struct eth {
-    ui_set_t     *s;
-    ui_iface_t    it[UI_IFACES_MAX];
-    int           n, vlans;                 /* vlans: this kernel has them */
-    char          sel[16];                  /* the form's interface; adding: its port */
-    int           adding, busy;             /* a VLAN being added; a change being applied */
-    char          want[16];                 /* the row to go to, once asked about the changes */
-    lv_obj_t     *row[UI_IFACES_MAX], *cell[UI_IFACES_MAX][4];
-    lv_obj_t     *job, *table, *add, *remove, *no_vlan, *title;
-    lv_obj_t     *id, *dhcp, *addr, *mask, *gw, *dns1, *dns2, *gw_note;
-    lv_obj_t     *more, *more_box, *speed, *speed_note, *mtu, *mac, *undo;
-    int           speeds[5], n_speeds;      /* [0] 0: Auto */
-    lv_timer_t   *timer;
-    aliases_t     al;
-};
-
-static int g_more;                          /* More is open: as it was left */
-
 static void show_obj(lv_obj_t *o, int on)
 {
     if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* The row ui_set_row gave the box of. */
-static lv_obj_t *row_of(lv_obj_t *box) { return lv_obj_get_parent(lv_obj_get_parent(box)); }
+/* The row ui_set_row gave widget `w`'s box of. */
+static lv_obj_t *row_of(lv_obj_t *w)
+{
+    while (lv_obj_get_parent(w) && lv_obj_get_parent(w) != g_eth->form) w = lv_obj_get_parent(w);
+    return w;
+}
 
 /* The line over the page: what happens, hidden when nothing does. */
 static void eth_note(eth_t *e, const char *text)
@@ -347,11 +137,31 @@ static void eth_note(eth_t *e, const char *text)
     show_obj(e->job, text[0] != 0);
 }
 
-static const ui_iface_t *eth_sel(const eth_t *e)
+static const ui_iface_t *eth_if(const eth_t *e, const char *name)
 {
     for (int i = 0; i < e->n; ++i)
-        if (!strcmp(e->it[i].name, e->sel)) return &e->it[i];
+        if (!strcmp(e->it[i].name, name)) return &e->it[i];
     return NULL;
+}
+
+static const ui_alias_t *eth_alias(const eth_t *e, const pick_t *p)
+{
+    for (int i = 0; i < e->n_al && p->alias[0]; ++i)
+        if (!strcmp(e->al[i].ifname, p->name) && !strcmp(e->al[i].address, p->alias)) return &e->al[i];
+    return NULL;
+}
+
+/* The interface the form is of: none for one to be added, or an alias. */
+static const ui_iface_t *eth_sel(const eth_t *e)
+{
+    return e->sel.add || e->sel.alias[0] ? NULL : eth_if(e, e->sel.name);
+}
+
+static int picked(const eth_t *e, int k)
+{
+    const char *al = e->nd[k].a < 0 ? "" : e->al[e->nd[k].a].address;
+    const char *name = e->nd[k].a < 0 ? e->it[e->nd[k].i].name : e->al[e->nd[k].a].ifname;
+    return !e->sel.add && !strcmp(e->sel.name, name) && !strcmp(e->sel.alias, al);
 }
 
 static int prefix_of(const char *mask)
@@ -361,18 +171,53 @@ static int prefix_of(const char *mask)
     return __builtin_popcount((a & 255) << 24 | (b & 255) << 16 | (c & 255) << 8 | (d & 255));
 }
 
-static void row_fill(eth_t *e, int i)
+/* A netmask's prefix, or -1 when it is none. */
+static int prefix_checked(const char *mask)
 {
-    const ui_iface_t *f = &e->it[i];
+    unsigned a, b, c, d;
+    char x;
+    if (sscanf(mask, "%u.%u.%u.%u%c", &a, &b, &c, &d, &x) != 4 || a > 255 || b > 255 || c > 255 || d > 255) return -1;
+    uint32_t m = a << 24 | b << 16 | c << 8 | d;
+    return !m || (~m & (~m + 1)) ? -1 : prefix_of(mask);
+}
+
+static void mask_of(int prefix, char *out, size_t cap)
+{
+    uint32_t m = prefix <= 0 ? 0 : 0xffffffffu << (32 - prefix);
+    snprintf(out, cap, "%u.%u.%u.%u", (unsigned)(m >> 24), (unsigned)(m >> 16 & 255), (unsigned)(m >> 8 & 255), (unsigned)(m & 255));
+}
+
+/* "eth0", "eth0, VLAN 10" */
+static void if_name(const eth_t *e, const char *name, char *out, size_t cap)
+{
+    const ui_iface_t *f = eth_if(e, name);
+    if (f && f->kind == UI_IF_VLAN) snprintf(out, cap, "%s, VLAN %d", f->on, f->vlan);
+    else snprintf(out, cap, "%s", name);
+}
+
+static void row_fill(eth_t *e, int k)
+{
     char t[64];
+    if (e->nd[k].a >= 0) {
+        const ui_alias_t *x = &e->al[e->nd[k].a];
+        if (e->nd[k].i < 0) snprintf(t, sizeof t, "%s, %s", x->ifname, _("Alias"));     /* its interface is not there */
+        else snprintf(t, sizeof t, "%s", _("Alias"));
+        lv_label_set_text(e->cell[k][0], t);
+        lv_label_set_text(e->cell[k][1], x->address);
+        lv_label_set_text(e->cell[k][2], x->is_auto ? "VNIC" : _("Static"));
+        lv_label_set_text(e->cell[k][3], x->applied ? _("up") : _("not in force yet"));
+        lv_obj_set_style_text_color(e->cell[k][3], x->applied ? UI_C(OK) : UI_C(TEXT2), 0);
+        return;
+    }
+    const ui_iface_t *f = &e->it[e->nd[k].i];
     if (f->kind == UI_IF_VLAN) snprintf(t, sizeof t, "VLAN %d", f->vlan);
     else snprintf(t, sizeof t, "%s%s", f->name, f->kind == UI_IF_WIFI ? "  Wi-Fi" : f->kind == UI_IF_LTE ? "  LTE" : "");
-    lv_label_set_text(e->cell[i][0], t);
+    lv_label_set_text(e->cell[k][0], t);
     const char *ip = f->st.address[0] ? f->st.address : f->cfg.dhcp ? "" : f->cfg.address;
     if (ip[0]) snprintf(t, sizeof t, "%s/%d", ip, prefix_of(f->st.address[0] ? f->st.netmask : f->cfg.netmask));
     else snprintf(t, sizeof t, "-");
-    lv_label_set_text(e->cell[i][1], t);
-    lv_label_set_text(e->cell[i][2], f->cfg.dhcp ? "DHCP" : _("Static"));
+    lv_label_set_text(e->cell[k][1], t);
+    lv_label_set_text(e->cell[k][2], f->cfg.dhcp ? "DHCP" : _("Static"));
     int ok = 0;
     const char *w = t;
     if (!f->st.present || !f->st.up) w = _("down");
@@ -388,8 +233,8 @@ static void row_fill(eth_t *e, int i)
             }
         } else w = _("up");
     }
-    lv_label_set_text(e->cell[i][3], w);
-    lv_obj_set_style_text_color(e->cell[i][3], ok ? UI_C(OK) : UI_C(TEXT2), 0);
+    lv_label_set_text(e->cell[k][3], w);
+    lv_obj_set_style_text_color(e->cell[k][3], ok ? UI_C(OK) : UI_C(TEXT2), 0);
 }
 
 static lv_obj_t *if_cell(lv_obj_t *row, const char *text, int pct, lv_color_t c)
@@ -430,34 +275,56 @@ static lv_obj_t *if_row(eth_t *e, int header)
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_HOVERED);
     lv_obj_set_style_bg_color(r, UI_C(CARD_HOVER), LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_CHECKED);
+    /* hovered alone would win: the row just clicked is under the mouse */
+    lv_obj_set_style_bg_color(r, UI_C(CARD_HOVER), LV_STATE_CHECKED | LV_STATE_HOVERED);
     lv_obj_add_style(r, &ui_st_focus, LV_STATE_FOCUSED);
     lv_obj_add_event_cb(r, eth_row_cb, LV_EVENT_CLICKED, e);
     lv_group_add_obj(ui_set_group(e->s), r);
     return r;
 }
 
+/* The rows in the tree's order; an alias of an interface that is not there
+ * (an adapter unplugged) last, so that it can still be removed. */
+static void nodes_build(eth_t *e)
+{
+    e->nn = 0;
+    for (int i = 0; i < e->n; ++i) {
+        e->nd[e->nn].i = i;
+        e->nd[e->nn++].a = -1;
+        for (int a = 0; a < e->n_al; ++a)
+            if (!strcmp(e->al[a].ifname, e->it[i].name)) {
+                e->nd[e->nn].i = i;
+                e->nd[e->nn++].a = a;
+            }
+    }
+    for (int a = 0; a < e->n_al; ++a)
+        if (!eth_if(e, e->al[a].ifname)) {
+            e->nd[e->nn].i = -1;
+            e->nd[e->nn++].a = a;
+        }
+}
+
 static void rows_build(eth_t *e)
 {
     static const char *const head[] = { N_("Interface"), N_("Address"), N_("Mode"), N_("Link") };
     static const int pct[] = { 22, 30, 18, 0 };
+    lv_group_t *g = ui_set_group(e->s);
     lv_obj_clean(e->table);
+    memset(e->row, 0, sizeof e->row);
     lv_obj_t *h = if_row(e, 1);
     for (int k = 0; k < 4; ++k) if_cell(h, _(head[k]), pct[k], UI_C(TEXT2));
-    for (int i = 0; i < e->n; ++i) {
+    for (int i = 0; i < e->nn; ++i) {
         lv_obj_t *r = e->row[i] = if_row(e, 0);
         for (int k = 0; k < 4; ++k) e->cell[i][k] = if_cell(r, "", pct[k], k == 2 ? UI_C(TEXT2) : UI_C(TEXT));
-        /* a VLAN stands in from its port */
-        if (e->it[i].kind == UI_IF_VLAN) lv_obj_set_style_pad_left(e->cell[i][0], VG_SPACE_XL, 0);
+        /* what is on another stands in from it */
+        int in = e->nd[i].i < 0 ? 0 : (e->it[e->nd[i].i].kind == UI_IF_VLAN) + (e->nd[i].a >= 0);
+        if (in) lv_obj_set_style_pad_left(e->cell[i][0], in * VG_SPACE_XL, 0);
         /* the keyboard's order: the list before the buttons under it */
-        lv_group_t *g = ui_set_group(e->s);
         if (e->add) {
             lv_obj_t *f = lv_group_get_focused(g);
             uint32_t at = 0, ng = lv_group_get_obj_count(g);
             while (at < ng && lv_group_get_obj_by_index(g, at) != e->add) ++at;
-            for (uint32_t k = ng - 1; at < ng && k > at; --k) {
-                lv_obj_t *prev = lv_group_get_obj_by_index(g, k - 1);
-                lv_group_swap_obj(prev, r);
-            }
+            for (uint32_t k = ng - 1; at < ng && k > at; --k) lv_group_swap_obj(lv_group_get_obj_by_index(g, k - 1), r);
             if (f) lv_group_focus_obj(f);
         }
     }
@@ -502,43 +369,68 @@ static void unmark(eth_t *e)
     for (size_t i = 0; i < sizeof w / sizeof w[0]; ++i) lv_obj_remove_state(w[i], LV_STATE_USER_1);
 }
 
-/* The form as the selected interface (or the new VLAN) has it. */
+/* The form as the selected row (or what is to be added) has it. */
 static void form_fill(eth_t *e)
 {
     ui_iface_t none;
-    const ui_iface_t *f = eth_sel(e);
-    char t[360];                            /* in Cyrillic, two bytes a letter */
-    if (e->adding || !f) {
+    const ui_iface_t *f = eth_sel(e), *on = eth_if(e, e->sel.name);
+    const ui_alias_t *x = eth_alias(e, &e->sel);
+    int alias = e->sel.add == ADD_ALIAS || e->sel.alias[0];
+    char t[360], nm[48];                    /* in Cyrillic, two bytes a letter */
+    if (!f) {
         memset(&none, 0, sizeof none);
         none.kind = UI_IF_VLAN;
+        if (x) {
+            snprintf(none.cfg.address, sizeof none.cfg.address, "%.*s", (int)strcspn(x->address, "/"), x->address);
+            mask_of(atoi(x->address + strcspn(x->address, "/") + 1), none.cfg.netmask, sizeof none.cfg.netmask);
+        }
         f = &none;
     }
-    int port = f->kind == UI_IF_PORT, first = port && f->vnic;
-    if (e->adding) snprintf(t, sizeof t, _("New VLAN on %s"), e->sel);
-    else if (port) snprintf(t, sizeof t, "%s", f->name);
-    else snprintf(t, sizeof t, "%s, VLAN %d", f->on, f->vlan);
+    int radio = f->kind == UI_IF_WIFI || f->kind == UI_IF_LTE, port = f->kind == UI_IF_PORT;
+    if_name(e, e->sel.name, nm, sizeof nm);
+    if (e->sel.add) snprintf(t, sizeof t, e->sel.add == ADD_VLAN ? _("New VLAN on %s") : _("New alias on %s"), nm);
+    else if (alias) snprintf(t, sizeof t, "%s, %s", nm, _("Alias"));
+    else snprintf(t, sizeof t, "%s", nm);
     lv_label_set_text(e->title, t);
-    for (int i = 0; i < e->n; ++i)
-        lv_obj_set_state(e->row[i], LV_STATE_CHECKED, !e->adding && !strcmp(e->it[i].name, e->sel));
+    for (int i = 0; i < e->nn; ++i) lv_obj_set_state(e->row[i], LV_STATE_CHECKED, picked(e, i));
     unmark(e);
-    show_obj(row_of(lv_obj_get_parent(e->id)), e->adding);
-    lv_obj_set_style_border_width(row_of(lv_obj_get_parent(e->dhcp)), e->adding ? 1 : 0, 0);
-    if (e->adding) lv_textarea_set_text(e->id, "");
+    show_obj(row_of(e->id), e->sel.add == ADD_VLAN);
+    show_obj(row_of(e->dhcp), !alias && !radio);
+    show_obj(row_of(e->addr), !radio);
+    show_obj(row_of(e->speed), port);
+    show_obj(row_of(e->mtu), !alias && !radio);
+    show_obj(row_of(e->mac), !alias && !e->sel.add);
+    if (e->vnic_sw) show_obj(row_of(e->vnic_sw), f->vnic);
+    show_obj(row_of(e->page), radio);
+    /* no line over the first one shown */
+    int seen = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(e->form); ++i) {
+        lv_obj_t *r = lv_obj_get_child(e->form, (int32_t)i);
+        if (lv_obj_has_flag(r, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_obj_set_style_border_width(r, seen++ ? 1 : 0, 0);
+    }
+    if (e->sel.add) lv_textarea_set_text(e->id, "");
     lv_obj_set_state(e->dhcp, LV_STATE_CHECKED, f->cfg.dhcp);
     addr_fill(e, f);
     eth_fields_enable(e);
+    if (x && x->is_auto) {
+        lv_obj_add_state(e->addr, LV_STATE_DISABLED);
+        lv_obj_add_state(e->mask, LV_STATE_DISABLED);
+    }
+    show_obj(lv_obj_get_parent(e->gw), !alias);
     /* resolv.conf is one for all: a VLAN gives it nothing */
     show_obj(lv_obj_get_parent(e->dns1), port);
     show_obj(lv_obj_get_parent(e->dns2), port);
-    show_obj(e->gw_note, !first);
+    lv_label_set_text(e->addr_note, x && x->is_auto ? _("VNIC's: it goes with the last camera in this subnet.")
+                                    : alias || f->vnic ? ""
+                                                       : _("Usually no gateway here: eth0's is used first."));
+    show_obj(e->addr_note, lv_label_get_text(e->addr_note)[0] != 0);
     snprintf(t, sizeof t, "%d", f->cfg.mtu);
     ta_set(e->mtu, t);
-    show_obj(row_of(lv_obj_get_parent(e->speed)), port);
     if (port) {
-        int max = 0;
+        int max = 0, at = 0;
         e->n_speeds = 1;
         for (int i = 0; i < f->n_speeds; ++i) e->speeds[e->n_speeds++] = f->speeds[i];
-        int at = 0;
         for (int i = 1; i < e->n_speeds; ++i) {
             if (e->speeds[i] > max) max = e->speeds[i];
             if (e->speeds[i] == f->cfg.speed) at = i;
@@ -557,24 +449,19 @@ static void form_fill(eth_t *e)
         else snprintf(t, sizeof t, "%s", _("This port's driver does not let it be set."));
         lv_label_set_text(e->speed_note, t);
     }
-    show_obj(row_of(lv_obj_get_parent(e->undo)), port);
-    show_obj(row_of(lv_obj_get_parent(e->mac)), !e->adding);
     lv_label_set_text(e->mac, or_dash(f->st.mac));
-    if (e->al.row) show_obj(e->al.row, !e->adding);
-    if (e->al.vnic_sw) show_obj(row_of(lv_obj_get_parent(e->al.vnic_sw)), first);
-    snprintf(e->al.ifname, sizeof e->al.ifname, "%s", f->name);
-    if (e->al.row) {
-        why_set(&e->al, "", UI_C(TEXT2));
-        lv_textarea_set_text(e->al.addr, "");
-        aliases_load(&e->al);
-    }
-    lv_obj_set_state(e->remove, LV_STATE_DISABLED, e->adding || port || !managed());
+    if (e->vnic_sw) lv_obj_set_state(e->vnic_sw, LV_STATE_CHECKED, e->vnic);
+    if (radio) lv_label_set_text(lv_obj_get_child(e->page_btn, -1), f->kind == UI_IF_WIFI ? "Wi-Fi" : "LTE");
+    int m = managed(), wired = on && (on->kind == UI_IF_PORT || on->kind == UI_IF_VLAN);
+    lv_obj_set_state(e->add, LV_STATE_DISABLED, !m || !e->vlans || !wired || kind_vlans(e) >= UI_VLANS_MAX);
+    lv_obj_set_state(e->add_al, LV_STATE_DISABLED, !m || !(wired || (on && on->kind == UI_IF_WIFI)) || e->n_al >= ALIASES_MAX);
+    lv_obj_set_state(e->remove, LV_STATE_DISABLED, !m || e->sel.add || !((x && !x->is_auto) || (!alias && f->kind == UI_IF_VLAN)));
 }
 
-/* What the form says. */
+/* What an interface's form says. */
 static void eth_values(eth_t *e, ui_net_cfg_t *c)
 {
-    const ui_iface_t *f = e->adding ? NULL : eth_sel(e);
+    const ui_iface_t *f = eth_sel(e);
     memset(c, 0, sizeof *c);
     if (f) *c = f->cfg;                     /* what the form does not show stays */
     c->dhcp = lv_obj_has_state(e->dhcp, LV_STATE_CHECKED);
@@ -589,12 +476,25 @@ static void eth_values(eth_t *e, ui_net_cfg_t *c)
     if (k < (uint32_t)e->n_speeds) c->speed = e->speeds[k];
 }
 
-static int eth_if_dirty(eth_t *e)
+static int vnic_dirty(eth_t *e)
 {
-    if (e->adding) return lv_textarea_get_text(e->id)[0] || lv_textarea_get_text(e->addr)[0];
+    const ui_iface_t *f = eth_sel(e);
+    return f && f->vnic && e->vnic_sw && lv_obj_has_state(e->vnic_sw, LV_STATE_CHECKED) != !!e->vnic;
+}
+
+static int form_dirty(eth_t *e)
+{
+    const char *ip = lv_textarea_get_text(e->addr);
+    if (e->sel.add) return ip[0] || (e->sel.add == ADD_VLAN && lv_textarea_get_text(e->id)[0]);
+    if (e->sel.alias[0]) {
+        char m[16];
+        size_t l = strcspn(e->sel.alias, "/");
+        mask_of(atoi(e->sel.alias + l + 1), m, sizeof m);
+        return strlen(ip) != l || strncmp(ip, e->sel.alias, l) || strcmp(lv_textarea_get_text(e->mask), m);
+    }
     const ui_iface_t *f = eth_sel(e);
     ui_net_cfg_t c, was;
-    if (!f) return 0;
+    if (!f || f->kind == UI_IF_WIFI || f->kind == UI_IF_LTE) return 0;
     eth_values(e, &c);
     was = f->cfg;
     if (!was.netmask[0]) snprintf(was.netmask, sizeof was.netmask, MASK24);     /* as the form fills it in */
@@ -604,72 +504,75 @@ static int eth_if_dirty(eth_t *e)
 static int eth_dirty(void *st)
 {
     eth_t *e = st;
-    return !e->busy && (eth_if_dirty(e) || (!e->adding && aliases_dirty(&e->al)));
+    return !e->busy && (form_dirty(e) || vnic_dirty(e));
 }
 
-/* The interfaces again: the list, and the form when nothing in it was
- * changed (or `fill`). */
+/* The interfaces and aliases again: the list, and the form when nothing in
+ * it was changed (or `fill`). */
 static void eth_look(eth_t *e, int fill)
 {
-    ui_iface_t *now = malloc(sizeof e->it);
-    if (!now) return;
-    int dirty = eth_dirty(e), n = MG()->ifaces_get(now, UI_IFACES_MAX, &e->vlans), same = n == e->n && e->row[0];
-    for (int i = 0; i < n && same; ++i) same = !strcmp(now[i].name, e->it[i].name);
+    eth_t *was = malloc(sizeof *was);
+    if (!was) return;
+    int dirty = eth_dirty(e), first = !e->row[0], vnic = 0;
+    memcpy(was, e, sizeof *was);
+    e->n = MG()->ifaces_get(e->it, UI_IFACES_MAX, &e->vlans);
+    e->n_al = MG()->aliases_get ? MG()->aliases_get(&vnic, e->al, ALIASES_MAX) : 0;
     /* What is being changed is compared with what it was. */
-    if (!fill && (dirty || e->busy))
-        for (int i = 0; i < n; ++i)
-            for (int k = 0; k < e->n; ++k)
-                if (!strcmp(now[i].name, e->it[k].name) && !strcmp(now[i].name, e->sel)) now[i].cfg = e->it[k].cfg;
-    memcpy(e->it, now, (size_t)n * sizeof *now);
-    free(now);
-    e->n = n;
+    if (!fill && (dirty || e->busy)) {
+        for (int i = 0; i < e->n; ++i)
+            for (int k = 0; k < was->n; ++k)
+                if (!strcmp(e->it[i].name, was->it[k].name) && !strcmp(e->it[i].name, e->sel.name)) e->it[i].cfg = was->it[k].cfg;
+    } else e->vnic = vnic;
+    nodes_build(e);
+    int same = !first && e->nn == was->nn;
+    for (int k = 0; k < e->nn && same; ++k) {
+        int i = e->nd[k].i, a = e->nd[k].a;
+        same = i == was->nd[k].i && a == was->nd[k].a && (i < 0 || !strcmp(e->it[i].name, was->it[i].name)) &&
+               (a < 0 || (!strcmp(e->al[a].address, was->al[a].address) && !strcmp(e->al[a].ifname, was->al[a].ifname)));
+    }
+    free(was);
     if (!same) rows_build(e);
-    for (int i = 0; i < n; ++i) row_fill(e, i);
+    for (int k = 0; k < e->nn; ++k) row_fill(e, k);
+    if (!eth_if(e, e->sel.name) || (e->sel.alias[0] && !eth_alias(e, &e->sel))) {   /* gone, or the first look */
+        const char *stay = eth_if(e, e->sel.name) ? e->sel.name : e->n ? e->it[0].name : "";
+        pick_t p = { .add = ADD_NONE };
+        snprintf(p.name, sizeof p.name, "%.15s", stay);
+        /* an alias whose interface is not there is still shown */
+        if (!e->sel.alias[0] || !eth_alias(e, &e->sel)) {
+            e->sel = p;
+            fill = 1;
+        }
+    }
     const ui_iface_t *f = eth_sel(e);
-    if (!f) {                               /* gone (or the first look) */
-        snprintf(e->sel, sizeof e->sel, "%.15s", n ? e->it[0].name : "");
-        e->adding = 0;
-        fill = 1;
-        f = eth_sel(e);
-    }
-    if (fill || !same) {
-        if (fill || !dirty) form_fill(e);
-    } else if (!dirty && !e->busy && !e->adding) {
-        if (f->cfg.dhcp) addr_fill(e, f);
+    if (fill || (!same && !dirty && !e->busy && !e->sel.add)) form_fill(e);
+    else if (!dirty && !e->busy && f) {
+        if (f->cfg.dhcp && f->kind != UI_IF_WIFI && f->kind != UI_IF_LTE) addr_fill(e, f);
         lv_label_set_text(e->mac, or_dash(f->st.mac));
-        aliases_tick(&e->al);
+        if (e->vnic_sw) lv_obj_set_state(e->vnic_sw, LV_STATE_CHECKED, e->vnic);
     }
-    if (!same)
-        for (int i = 0; i < n; ++i)
-            lv_obj_set_state(e->row[i], LV_STATE_CHECKED, !e->adding && !strcmp(e->it[i].name, e->sel));
+    for (int k = 0; k < e->nn; ++k) lv_obj_set_state(e->row[k], LV_STATE_CHECKED, picked(e, k));
     show_obj(e->no_vlan, !e->vlans);
-    lv_obj_set_state(e->add, LV_STATE_DISABLED, !e->vlans || kind_vlans(e) >= UI_VLANS_MAX || !managed());
 }
 
 static void eth_tick(lv_timer_t *t) { eth_look(lv_timer_get_user_data(t), 0); }
 
-/* The form shows `e->want` ("+": a new VLAN on the selected port). */
+/* The form shows e->want. */
 static void eth_goto(void *user)
 {
     (void)user;
     eth_t *e = g_eth;
-    if (!e) return;
-    if (e->want[0] == '+') {
-        const ui_iface_t *f = eth_sel(e);
-        if (f && f->kind == UI_IF_VLAN) snprintf(e->sel, sizeof e->sel, "%s", f->on);
-        e->adding = 1;
-    } else {
-        e->adding = 0;
-        snprintf(e->sel, sizeof e->sel, "%s", e->want);
-    }
+    if (!e || e->busy) return;
+    e->sel = e->want;
     form_fill(e);
-    if (e->adding) lv_group_focus_obj(e->id);
+    if (e->sel.add) lv_group_focus_obj(e->sel.add == ADD_VLAN ? e->id : e->addr);
 }
 
-static void eth_want(eth_t *e, const char *name)
+static void eth_want(eth_t *e, const char *name, const char *alias, int add)
 {
-    if (e->busy || (!e->adding && !strcmp(name, e->sel))) return;
-    snprintf(e->want, sizeof e->want, "%s", name);
+    if (e->busy || (e->sel.add == add && !strcmp(name, e->sel.name) && !strcmp(alias, e->sel.alias))) return;
+    snprintf(e->want.name, sizeof e->want.name, "%.15s", name);
+    snprintf(e->want.alias, sizeof e->want.alias, "%.19s", alias);
+    e->want.add = add;
     if (eth_dirty(e)) ui_confirm(TR(S_DISCARD_Q), TR(S_DISCARD), eth_goto, NULL);
     else eth_goto(NULL);
 }
@@ -678,19 +581,27 @@ static void eth_row_cb(lv_event_t *ev)
 {
     eth_t *e = lv_event_get_user_data(ev);
     lv_obj_t *r = lv_event_get_current_target(ev);
-    for (int i = 0; i < e->n; ++i) {
-        if (e->row[i] != r) continue;
-        if (e->it[i].kind == UI_IF_WIFI) ui_set_goto(e->s, 1);
-        else if (e->it[i].kind == UI_IF_LTE) ui_set_goto(e->s, 2);
-        else eth_want(e, e->it[i].name);
+    for (int k = 0; k < e->nn; ++k) {
+        if (e->row[k] != r) continue;
+        if (e->nd[k].a >= 0) eth_want(e, e->al[e->nd[k].a].ifname, e->al[e->nd[k].a].address, ADD_NONE);
+        else eth_want(e, e->it[e->nd[k].i].name, "", ADD_NONE);
         return;
     }
+}
+
+static void eth_page_cb(lv_event_t *ev)
+{
+    eth_t *e = lv_event_get_user_data(ev);
+    const ui_iface_t *f = eth_sel(e);
+    if (f) ui_set_goto(e->s, f->kind == UI_IF_WIFI ? 1 : 2);
 }
 
 static void eth_add_cb(lv_event_t *ev)
 {
     eth_t *e = lv_event_get_user_data(ev);
-    if (!e->adding) eth_want(e, "+");
+    const ui_iface_t *f = eth_if(e, e->sel.name);
+    if (lv_event_get_target(ev) == e->add_al) eth_want(e, e->sel.name, "", ADD_ALIAS);
+    else eth_want(e, f && f->kind == UI_IF_VLAN ? f->on : e->sel.name, "", ADD_VLAN);
 }
 
 static void eth_done(void *user, int ok, const char *msg)
@@ -699,79 +610,78 @@ static void eth_done(void *user, int ok, const char *msg)
     eth_t *e = g_eth;
     int was = e && e->busy;
     if (e) e->busy = 0;
-    if (!ok) {
-        ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
-        if (e) {
-            eth_note(e, "");
-            if (was) eth_look(e, !e->adding);       /* a new VLAN's form stays, to be corrected */
-        }
-        return;
-    }
-    if (was) {
-        e->adding = 0;
-        snprintf(e->sel, sizeof e->sel, "%s", e->want);
-    }
-    int secs = 0;
-    if (g_wait) lv_timer_delete(g_wait);
-    g_wait = NULL;
-    if (MG()->net_pending(g_want_if, sizeof g_want_if, &secs)) {
-        if (was) eth_look(e, 1);
-        g_wait = lv_timer_create(wait_tick, 500, NULL);
-        wait_tick(g_wait);
-        return;
-    }
-    ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
-    if (e) {
-        eth_note(e, "");
-        if (was) eth_look(e, 1);
-    }
+    if (ok) ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+    else ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(msg));
+    if (!e) return;
+    eth_note(e, "");
+    if (!was) return;
+    if (ok) e->sel = e->want;
+    eth_look(e, ok || !e->sel.add);         /* a new VLAN's form stays, to be corrected */
 }
 
-/* Job `rc` runs; after it the form shows `next`. Followed without a
- * label: how it ended is said even if this sub-page has been left. */
+/* Job `rc` runs; after it the form shows interface `next`. Followed without
+ * a label: how it ended is said even if this sub-page has been left. */
 static void eth_follow(eth_t *e, int rc, const char *next)
 {
-    snprintf(e->want, sizeof e->want, "%s", next);
+    memset(&e->want, 0, sizeof e->want);
+    snprintf(e->want.name, sizeof e->want.name, "%.15s", next);
     e->busy = 1;                            /* nothing left to save while it runs */
     eth_note(e, _(LV_SYMBOL_REFRESH "  Applying..."));
     ui_set_follow_job(e->s, rc, NULL, eth_done, NULL);
 }
 
+/* The aliases without the selected one, and with `add` (NULL: none), saved.
+ * 0, or -1 (said why). */
+static int aliases_save(eth_t *e, const char *add, int vnic)
+{
+    ui_alias_t l[ALIASES_MAX + 1];
+    int n = 0;
+    char err[200] = "";
+    for (int i = 0; i < e->n_al; ++i)
+        if (!e->sel.alias[0] || strcmp(e->al[i].ifname, e->sel.name) || strcmp(e->al[i].address, e->sel.alias)) l[n++] = e->al[i];
+    int rc = !MG()->aliases_set ? UI_MGMT_EFAIL : 0;
+    if (!rc && add) {
+        if (MG()->alias_check) rc = MG()->alias_check(e->sel.name, add, l, n, err, sizeof err);
+        memset(&l[n], 0, sizeof l[n]);
+        snprintf(l[n].ifname, sizeof l[n].ifname, "%s", e->sel.name);
+        snprintf(l[n++].address, sizeof l[0].address, "%.19s", add);
+    }
+    if (!rc) rc = MG()->aliases_set(vnic, l, n, err, sizeof err);
+    if (!rc) return 0;
+    if (add) lv_obj_add_state(e->addr, LV_STATE_USER_1);
+    ui_toast(UI_TOAST_BAD, _("Not applied: %s"), rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
+    return -1;
+}
+
 static void eth_remove_yes(void *user)
 {
     (void)user;
-    const ui_iface_t *f = g_eth ? eth_sel(g_eth) : NULL;
-    if (!f || f->kind != UI_IF_VLAN || g_eth->busy) return;
+    eth_t *e = g_eth;
+    if (!e || e->busy || e->sel.add) return;
+    if (e->sel.alias[0]) {
+        if (aliases_save(e, NULL, e->vnic) < 0) return;
+        e->sel.alias[0] = 0;
+        ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+        eth_look(e, 1);
+        return;
+    }
+    const ui_iface_t *f = eth_sel(e);
+    if (!f || f->kind != UI_IF_VLAN) return;
     char err[200] = "";
     int rc = MG()->iface_remove(f->name, err, sizeof err);
     if (rc <= 0) ui_toast(UI_TOAST_BAD, _("Not applied: %s"), ui_tm(err));
-    else eth_follow(g_eth, rc, f->on);
+    else eth_follow(e, rc, f->on);
 }
 
 static void eth_remove_cb(lv_event_t *ev)
 {
-    const ui_iface_t *f = eth_sel(lv_event_get_user_data(ev));
-    if (!f || f->kind != UI_IF_VLAN) return;
-    char q[64];
-    snprintf(q, sizeof q, _("Remove VLAN %d?"), f->vlan);
-    ui_confirm(q, TR(S_REMOVE), eth_remove_yes, NULL);
-}
-
-static void more_show(eth_t *e)
-{
-    show_obj(e->more_box, g_more);
-    lv_label_set_text_fmt(lv_obj_get_child(e->more, -1), "%s  %s", g_more ? LV_SYMBOL_DOWN : LV_SYMBOL_RIGHT, _("More"));
-}
-
-static void more_cb(lv_event_t *ev)
-{
     eth_t *e = lv_event_get_user_data(ev);
-    g_more = !g_more;
-    more_show(e);
-    if (g_more) {
-        lv_obj_update_layout(e->more_box);
-        lv_obj_scroll_to_view_recursive(e->more_box, LV_ANIM_OFF);
-    }
+    const ui_iface_t *f = eth_sel(e);
+    char q[96];
+    if (e->sel.alias[0]) snprintf(q, sizeof q, _("Remove alias %s?"), e->sel.alias);
+    else if (f && f->kind == UI_IF_VLAN) snprintf(q, sizeof q, _("Remove VLAN %d?"), f->vlan);
+    else return;
+    ui_confirm(q, TR(S_REMOVE), eth_remove_yes, NULL);
 }
 
 /* A field under its own name, several beside each other in one row. */
@@ -793,7 +703,6 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     if (!MG() || !MG()->ifaces_get) return NULL;
     eth_t *e = calloc(1, sizeof *e);
     if (!e) return NULL;
-    char t[360];
     e->s = s;
     not_managed_note(pane);
     e->job = ui_set_note(pane, "", UI_C(WARN));
@@ -806,65 +715,47 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_layout(e->table, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(e->table, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(e->table, 0, 0);
-    /* the list first in the keyboard's order: built before the buttons */
-    e->n = MG()->ifaces_get(e->it, UI_IFACES_MAX, &e->vlans);
-    rows_build(e);
     lv_obj_t *box = ui_set_hbox(sec);
     lv_obj_set_style_pad_top(box, VG_SPACE_SM, 0);
     e->add = ui_set_button(s, box, LV_SYMBOL_PLUS, _("Add VLAN"));
     lv_obj_add_event_cb(e->add, eth_add_cb, LV_EVENT_CLICKED, e);
+    e->add_al = ui_set_button(s, box, LV_SYMBOL_PLUS, _("Add alias"));
+    lv_obj_add_event_cb(e->add_al, eth_add_cb, LV_EVENT_CLICKED, e);
+    if (!MG()->aliases_get) show_obj(e->add_al, 0);
     e->remove = ui_set_button(s, box, LV_SYMBOL_TRASH, _("Remove"));
     lv_obj_add_event_cb(e->remove, eth_remove_cb, LV_EVENT_CLICKED, e);
     e->no_vlan = ui_label(box, _("This firmware's kernel has no VLANs."), VG_FONT_SM_LV, UI_C(TEXT2));
 
     e->title = ui_label(pane, "", VG_FONT_LG_LV, UI_C(TEXT));
-    sec = ui_set_section(pane, NULL);
+    sec = e->form = ui_set_section(pane, NULL);
     e->id = ui_set_text(s, ui_set_row(sec, _("VLAN number"), _("1 to 4094: the tag the switch sends on this port.")), "", 4, 100);
     lv_textarea_set_accepted_chars(e->id, "0123456789");
     e->dhcp = ui_set_switch(s, ui_set_row(sec, "DHCP", NULL), 0);
     lv_obj_add_event_cb(e->dhcp, eth_dhcp_cb, LV_EVENT_VALUE_CHANGED, e);
-    box = ui_set_row(sec, _("Address"), _("Usually no gateway here: eth0's is used first."));
-    e->gw_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
+    box = ui_set_row(sec, _("Address"), " ");
+    e->addr_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
     e->addr = addr_cell(e, box, _("IP address"));
     e->mask = addr_cell(e, box, _("Netmask"));
     e->gw = addr_cell(e, box, _("Gateway"));
     e->dns1 = addr_cell(e, box, "DNS 1");
     e->dns2 = addr_cell(e, box, "DNS 2");
-    aliases_build(s, sec, &e->al, "");
-    e->more = ui_set_button(s, sec, NULL, _("More"));
-    lv_obj_set_style_margin_top(e->more, VG_SPACE_SM, 0);
-    lv_obj_add_event_cb(e->more, more_cb, LV_EVENT_CLICKED, e);
-    e->more_box = lv_obj_create(sec);
-    ui_plain(e->more_box);
-    ui_ring_room(e->more_box);
-    lv_obj_set_size(e->more_box, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(e->more_box, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(e->more_box, LV_FLEX_FLOW_COLUMN);
-    box = ui_set_row(e->more_box, _("Link speed"), " ");
+    box = ui_set_row(sec, _("Link speed"), " ");
     e->speed_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
     e->speed = ui_set_dropdown(s, box, _("Auto"), 0, 160);
-    e->mtu = ui_set_number(s, ui_set_row(e->more_box, _("MTU"), _("0: the interface's default.")), 0, 0, 9000);
-    e->mac = ui_set_info(e->more_box, _("MAC address"), "");
-    if (e->al.row)
-        e->al.vnic_sw = ui_set_switch(s, ui_set_row(e->more_box, _("VNIC"),
-                                                    _("A camera added at a private address that none of the "
-                                                    "recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from "
-                                                    ".250 down, shown as auto. It goes when no camera is left in "
-                                                    "that subnet.")), 0);
-    snprintf(t, sizeof t, _("On: the old settings come back after %d s unless the recorder's web is opened at the new address."), 120);
-    e->undo = ui_set_switch(s, ui_set_row(e->more_box, _("Undo if not reached"), t), 0);
-    more_show(e);
+    e->mtu = ui_set_number(s, ui_set_row(sec, _("MTU"), _("0: the interface's default.")), 0, 0, 9000);
+    e->mac = ui_set_info(sec, _("MAC address"), "");
+    if (MG()->aliases_get)
+        e->vnic_sw = ui_set_switch(s, ui_set_row(sec, _("VNIC"),
+                                                 _("A camera added at a private address that none of the "
+                                                 "recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from "
+                                                 ".250 down, an alias marked VNIC. It goes when no camera is left in "
+                                                 "that subnet.")), 0);
+    e->page = ui_set_row(sec, _("Settings"), NULL);
+    e->page_btn = ui_set_button(s, e->page, LV_SYMBOL_RIGHT, "Wi-Fi");
+    lv_obj_add_event_cb(e->page_btn, eth_page_cb, LV_EVENT_CLICKED, e);
     g_eth = e;
     eth_look(e, 1);
     e->timer = lv_timer_create(eth_tick, STATUS_MS, e);
-    /* A change asked for elsewhere (the web) waits: say so here too. */
-    int secs = 0;
-    if (!g_wait && MG()->net_pending(g_want_if, sizeof g_want_if, &secs)) {
-        const ui_iface_t *f = iface_now(g_want_if);
-        if (f) g_want = f->cfg;
-        g_wait = lv_timer_create(wait_tick, 500, NULL);
-        wait_tick(g_wait);
-    }
     return e;
 }
 
@@ -881,35 +772,56 @@ static lv_obj_t *eth_field(eth_t *e, const char *f)
     return NULL;
 }
 
+static int alias_save(eth_t *e)
+{
+    char cidr[24];
+    int prefix = prefix_checked(lv_textarea_get_text(e->mask));
+    if (prefix < 0) {
+        lv_obj_add_state(e->mask, LV_STATE_USER_1);
+        ui_toast(UI_TOAST_BAD, _("Not applied: %s"), _("not a netmask (255.255.255.0, ...)"));
+        return -1;
+    }
+    snprintf(cidr, sizeof cidr, "%.15s/%d", lv_textarea_get_text(e->addr), prefix);
+    if (aliases_save(e, cidr, e->vnic) < 0) return -1;
+    e->sel.add = ADD_NONE;
+    snprintf(e->sel.alias, sizeof e->sel.alias, "%.19s", cidr);
+    ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+    eth_look(e, 1);
+    return 0;
+}
+
 static int eth_save(void *st)
 {
     eth_t *e = st;
-    if (e->busy) return 0;
-    const ui_iface_t *f = eth_sel(e);
-    int al = !e->adding && aliases_dirty(&e->al);
-    if (al && aliases_save(&e->al) < 0) return -1;
-    if (al && !eth_if_dirty(e)) {
-        ui_toast(UI_TOAST_OK, _("Extra addresses saved"));
-        return 0;
+    if (e->busy || (!eth_dirty(e) && !e->sel.add)) return 0;
+    unmark(e);
+    if (e->sel.add == ADD_ALIAS || e->sel.alias[0]) return alias_save(e);
+    if (vnic_dirty(e)) {
+        int on = lv_obj_has_state(e->vnic_sw, LV_STATE_CHECKED);
+        if (aliases_save(e, NULL, on) < 0) return -1;
+        e->vnic = on;
+        if (!form_dirty(e)) {
+            ui_toast(UI_TOAST_OK, "%s", _("Network settings changed"));
+            eth_look(e, 1);
+            return 0;
+        }
     }
     ui_net_cfg_t c;
     eth_values(e, &c);
     if (c.dhcp) c.address[0] = c.netmask[0] = c.gateway[0] = c.dns1[0] = c.dns2[0] = 0;
     char field[32] = "", err[200] = "", name[32];
-    int rc = 0, undo = 0;
-    unmark(e);
-    snprintf(name, sizeof name, "%s", e->sel);
-    if (e->adding) {
+    int rc = 0;
+    snprintf(name, sizeof name, "%s", e->sel.name);
+    if (e->sel.add) {
         int id = atoi(lv_textarea_get_text(e->id));
-        snprintf(name, sizeof name, "%s.%d", e->sel, id);
+        snprintf(name, sizeof name, "%s.%d", e->sel.name, id);
         snprintf(field, sizeof field, "vlan");
         if (id < 1 || id > 4094) rc = UI_MGMT_EINVAL, snprintf(err, sizeof err, "%s", _("1 to 4094"));
-        for (int i = 0; i < e->n && !rc; ++i)
-            if (!strcmp(e->it[i].name, name)) rc = UI_MGMT_EINVAL, snprintf(err, sizeof err, "%s", _("Listed already"));
-    } else if (f && f->kind == UI_IF_PORT) undo = lv_obj_has_state(e->undo, LV_STATE_CHECKED);
+        else if (eth_if(e, name)) rc = UI_MGMT_EINVAL, snprintf(err, sizeof err, "%s", _("Listed already"));
+    }
     if (!rc) {
         field[0] = 0;
-        rc = MG()->iface_apply(name, &c, undo, field, sizeof field, err, sizeof err);
+        rc = MG()->iface_apply(name, &c, field, sizeof field, err, sizeof err);
     }
     if (rc == UI_MGMT_EUNMANAGED) {
         ui_toast(UI_TOAST_BAD, _("Not changed: vigild does not manage this system"));
@@ -917,17 +829,10 @@ static int eth_save(void *st)
     }
     if (rc <= 0) {
         lv_obj_t *bad = eth_field(e, field);
-        if (bad) {
-            lv_obj_add_state(bad, LV_STATE_USER_1);
-            if (!g_more && (bad == e->mtu || bad == e->speed)) {
-                g_more = 1;
-                more_show(e);
-            }
-        }
+        if (bad) lv_obj_add_state(bad, LV_STATE_USER_1);
         ui_toast(UI_TOAST_BAD, _("Not applied: %s%s%s"), bad == e->id ? "" : field, field[0] && bad != e->id ? ": " : "", ui_tm(err));
         return -1;
     }
-    g_want = c;
     eth_follow(e, rc, name);
     return 0;
 }
@@ -936,7 +841,7 @@ static void eth_cancel(void *st)
 {
     eth_t *e = st;
     if (e->busy) return;
-    e->adding = 0;
+    e->sel.add = ADD_NONE;
     eth_look(e, 1);
 }
 
@@ -957,7 +862,6 @@ typedef struct {
     lv_obj_t  *ssid, *pass, *list, *job, *scan_note;
     lv_timer_t *scan_timer;         /* while a scan runs */
     char       profile[48];         /* wlandev to set: the adapter's when none is */
-    aliases_t  al;
 } wifi_t;
 
 static void net_pick_cb(lv_event_t *ev)
@@ -1088,7 +992,6 @@ static void *wifi_open(ui_set_t *s, lv_obj_t *pane)
                                                                     "open network.")
                                                                   : _("Empty: an open network.")),
                               64, 320);
-    if (w->w.ifname[0]) aliases_build(s, ui_set_section(pane, NULL), &w->al, w->w.ifname);
     w->job = ui_set_note(pane, "", UI_C(TEXT2));
     return w;
 }
@@ -1102,7 +1005,7 @@ static int wifi_dirty(void *st)
 {
     wifi_t *w = st;
     if (!w->ssid) return 0;
-    return wifi_join_dirty(w) || aliases_dirty(&w->al);
+    return wifi_join_dirty(w);
 }
 
 static void wifi_done(void *user, int ok, const char *msg)
@@ -1115,12 +1018,6 @@ static int wifi_save(void *st)
 {
     wifi_t *w = st;
     if (!w->ssid) return 0;
-    int al = aliases_dirty(&w->al);
-    if (al && aliases_save(&w->al) < 0) return -1;
-    if (al && !wifi_join_dirty(w)) {
-        ui_toast(UI_TOAST_OK, _("Extra addresses saved"));
-        return 0;
-    }
     char err[200] = "";
     int rc = MG()->wifi_set(lv_textarea_get_text(w->ssid), lv_textarea_get_text(w->pass), w->profile, err,
                             sizeof err);
@@ -1141,10 +1038,6 @@ static void wifi_cancel(void *st)
     if (!w->ssid) return;
     lv_textarea_set_text(w->ssid, w->w.ssid);
     lv_textarea_set_text(w->pass, "");
-    if (w->al.list) {
-        why_set(&w->al, "", UI_C(TEXT2));
-        aliases_load(&w->al);
-    }
 }
 
 /* ---- LTE --------------------------------------------------------------------------- */

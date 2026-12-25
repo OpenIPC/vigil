@@ -192,13 +192,13 @@ static int ifaces_get(ui_iface_t *out, int max, int *vlans)
     return k;
 }
 
-static int iface_apply(const char *name, const ui_net_cfg_t *c, int undo, char *field, size_t fcap, char *err, size_t cap)
+static int iface_apply(const char *name, const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
     net_cfg_t n;
     memset(&n, 0, sizeof n);
     CP(n.ifname, name);
     cfg_in(&n, c);
-    return mgmt_net_apply(&n, undo, field, fcap, err, cap);
+    return mgmt_net_apply(&n, 0, field, fcap, err, cap);
 }
 
 static void radios_copy(ui_radio_t *u, int *nu, const usb_radio_t *r, int n)
@@ -1414,7 +1414,7 @@ static int p2p_states(ui_p2p_state_t *out, int max)
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
     .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
-    .ifaces_get = ifaces_get, .iface_apply = iface_apply, .iface_remove = mgmt_net_remove, .net_pending = mgmt_net_pending,
+    .ifaces_get = ifaces_get, .iface_apply = iface_apply, .iface_remove = mgmt_net_remove,
     .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,

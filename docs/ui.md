@@ -626,36 +626,26 @@ What changes the system goes through the model's management calls
 `src/sys`); a slow one is a job the sub-page follows on a timer
 (`ui_set_follow_job`), so the screen never waits.
 
-**Network.** *Ethernet*: every interface in one list, each with its
-address, mode (DHCP or static) and link (the speed, "no cable", "no
-lease"), refreshed every 2 s: the wired ports, each with its VLANs set in
-under it, then Wi-Fi's and LTE's, which open their own pages. Under it is
-the form of the interface chosen, with only what applies to it: DHCP; the
-address, netmask, gateway and (a port) two DNS servers side by side; the
-extra addresses; and behind *More*, which stays as it was left, the link
-speed, MTU, MAC, VNIC (eth0) and *Undo if not reached*. *Add VLAN* opens
-the form empty with a VLAN number, on the port chosen (or the chosen
-VLAN's); *Remove* takes the chosen VLAN away, asked first; a port has
-none. Choosing another row with unsaved changes asks first, as leaving
-the page does.
+**Network.** *Ethernet*: every interface in one tree, each with its
+address, mode (DHCP, static, or VNIC) and link (the speed, "no cable", "no
+lease"), refreshed every 2 s: the wired ports, each with its aliases and
+its VLANs set in under it, then Wi-Fi's and LTE's. Under it is the form of
+the row chosen, with only what applies to it. A port: DHCP; the address,
+netmask, gateway and two DNS servers side by side; the link speed, MTU,
+MAC and VNIC (eth0). A VLAN: the same without DNS, speed and VNIC. An
+alias (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
+its address and netmask; VNIC's are shown greyed, VNIC removes them.
+Wi-Fi's and LTE's: a button to their own page. *Add VLAN* and *Add alias*
+open the form empty, on the chosen row's port or interface; *Remove* takes
+the chosen VLAN or alias away, asked first; a port has none. Choosing
+another row with unsaved changes asks first, as leaving the page does.
 
 DHCP switched off leaves the lease's values in the fields. A bad value is
-marked and named in a toast; a change is made at once and nothing is
-asked. *Undo if not reached* (off) has it undone unless the recorder's web
-is opened at the new address: a line at the top of the page counts the
-seconds, and a toast says how it ended on whatever screen is open by then.
+marked and named in a toast (an alias listed already, VNIC's, the
+interface's own address); a change is made at once and nothing is asked.
+An alias just added says "not in force yet" until the interface has it.
 
-*Extra addresses* (`ip_aliases`,
-[management.md](management.md#ip-aliases-and-vnic)): each a button that
-takes it off, marked "new" until saved and "not in force yet" until the
-interface has it; VNIC's are marked "auto" and cannot be taken off: VNIC
-removes them. One added is checked at once, the reason in red under the
-field when refused (listed already, VNIC's, the interface's own address).
-Save applies them at once, without the countdown, which only a port's own
-settings need; a change to both does both. *Wi-Fi* has the same row for
-its interface once it is up.
-
-![Network, Ethernet: an extra address refused](../tests/ui/network_aliases_refused.png)
+![Network, Ethernet: an alias refused](../tests/ui/network_alias_refused.png)
 
 *Wi-Fi*: a USB adapter (its name and USB id,
 its driver and the firmware profile that loads it, `wlandev`), the

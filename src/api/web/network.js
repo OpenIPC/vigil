@@ -59,14 +59,16 @@
   // The web's address on `ip`; `token` keeps the change that waits.
   VG.netUrl = (ip, port, token) => location.protocol + '//' + ip + (port && port !== 80 ? ':' + port : '') + '/' + (token ? '?net=' + token : '');
 
-  // Network > Ethernet, as the screen's: every interface in one list (the
-  // wired ports, each with its VLANs, then Wi-Fi's and LTE's, which open
-  // their own pages) and under it the selected one's settings, only what
-  // applies to it; Add VLAN opens the form empty, More holds what is
-  // seldom changed.
-  const MASK = '255.255.255.0', ADDR = ['address', 'netmask', 'gateway', 'dns1', 'dns2'];
-  let ifSel = '', moreOpen = false;         // as they were left
+  // Network > Ethernet, as the screen's: every interface in one tree (the
+  // wired ports, each with its aliases and its VLANs, then Wi-Fi's and
+  // LTE's, set on their own pages) and under it the selected row's
+  // settings, only what applies to it. Add VLAN and Add alias open the
+  // form empty.
+  const MASK = '255.255.255.0', ADDR = ['address', 'netmask', 'gateway', 'dns1', 'dns2'], ALIASES_MAX = 16;
+  let ifSel = '';                           // the row as it was left: 'eth0', 'eth0 10.10.0.250/24'
   const prefixOf = (m) => String(m || MASK).split('.').reduce((n, o) => n + Number(o).toString(2).replace(/0/g, '').length, 0);
+  const maskOf = (p) => [0, 1, 2, 3].map((i) => 256 - Math.pow(2, 8 - Math.min(8, Math.max(0, p - 8 * i)))).join('.');
+  const wired = (f) => !!f && (f.kind === 'ethernet' || f.kind === 'vlan');
   // [the state, whether it is good]
   function linkText(f) {
     const st = f.status || {};
@@ -75,97 +77,165 @@
     if (f.config && f.config.dhcp && !st.address) return [T('no lease'), false];
     return [st.speed && f.kind === 'ethernet' ? T('{0} Mbit/s', st.speed) + (st.duplex === 'half' ? ', ' + T.m('half') : '') : T('up'), true];
   }
-  function ifCells(f) {
-    const st = f.status || {}, c = f.config, ip = st.address || (c && !c.dhcp && c.address), l = linkText(f);
+  function ifCells(x) {
+    if (x.al) return [x.f ? T('Alias') : x.al.interface + ', ' + T('Alias'), x.al.address, x.al.auto ? 'VNIC' : T('Static'),
+      h('span', { class: x.al.applied ? 'st-ok' : 'muted' }, x.al.applied ? T('up') : T('not in force yet'))];
+    const f = x.f, st = f.status || {}, c = f.config, ip = st.address || (c && !c.dhcp && c.address), l = linkText(f);
     return [f.kind === 'vlan' ? 'VLAN ' + f.vlan : f.interface + (f.kind === 'wifi' ? '  Wi-Fi' : f.kind === 'lte' ? '  LTE' : ''),
       ip ? ip + '/' + prefixOf(st.address ? st.netmask : c.netmask) : '-', !c ? '-' : c.dhcp ? 'DHCP' : T('Static'),
       h('span', { class: l[1] ? 'st-ok' : 'muted' }, l[0])];
   }
+  // The tree's rows, { key, f, al, depth }; an alias of an interface that
+  // is not there last, so that it can still be removed.
+  function ifRows(d) {
+    const out = [], row1 = (f, al) => out.push({ key: (f ? f.interface : al.interface) + (al ? ' ' + al.address : ''), f, al,
+      depth: f ? (f.kind === 'vlan' ? 1 : 0) + (al ? 1 : 0) : 0 });
+    for (const f of d.interfaces) {
+      row1(f, null);
+      for (const a of d.aliases) if (a.interface === f.interface) row1(f, a);
+    }
+    for (const a of d.aliases) if (!d.interfaces.some((f) => f.interface === a.interface)) row1(null, a);
+    return out;
+  }
+  async function ifGet() {
+    const [d, a] = await Promise.all([VG.get('/network/interfaces'), VG.get('/network/aliases')]);
+    d.aliases = a.aliases;
+    d.vnic = a.vnic;
+    return d;
+  }
+  // The aliases saved: `drop` out, `add` in (either may be null). True, or false (said why).
+  async function aliasesPut(d, drop, add, vnic) {
+    const list = d.aliases.filter((a) => a !== drop && !a.auto).concat(add ? [add] : []).map((a) => ({ interface: a.interface, address: a.address }));
+    const r = await VG.api('PUT', '/network/aliases', { vnic, aliases: list });
+    if (r.ok) { VG.toast(T('Network settings changed'), 'ok'); return true; }
+    const e = ((r.data && r.data.errors) || [])[0];
+    VG.toast(T('Not applied: {0}', e ? T.m(e.message) : VG.why(r)), 'bad');
+    return false;
+  }
 
   async function ethernet(pane) {
-    let d = await VG.get('/network/interfaces');
+    let d = await ifGet(), rows = ifRows(d);
     title(pane, T('Ethernet'));
     if (!d.managed) pane.appendChild(h('p.st-warn', T('⚠ vigild does not manage this system\'s network: shown, not changed.')));
-    const body = h('tbody'), form = h('div'), vlans = d.interfaces.filter((f) => f.kind === 'vlan').length;
-    const add = h('button', { type: 'button', disabled: !d.managed || !d.vlans_supported || vlans >= d.vlans_max, on: { click: () => go(null) } }, icon('plus'), T('Add VLAN'));
+    const body = h('tbody'), form = h('div');
+    const addV = h('button', { type: 'button', on: { click: () => go(null, 'vlan') } }, icon('plus'), T('Add VLAN'));
+    const addA = h('button', { type: 'button', on: { click: () => go(null, 'alias') } }, icon('plus'), T('Add alias'));
     const del = h('button', { type: 'button', on: { click: remove } }, icon('trash'), T('Remove'));
     pane.appendChild(h('div.panel.iflist', h('div.scroll', h('table.t', h('thead', h('tr', [T('Interface'), T('Address'), T('Mode'), T('Link')].map((x) => h('th', x)))), body)),
-      h('div.acts', add, del, d.vlans_supported ? null : h('span.muted', T('This firmware\'s kernel has no VLANs.')))));
+      h('div.acts', addV, addA, del, d.vlans_supported ? null : h('span.muted', T('This firmware\'s kernel has no VLANs.')))));
     pane.appendChild(form);
-    const own = (f) => f.kind === 'ethernet' || f.kind === 'vlan';
-    const byName = (n) => d.interfaces.find((f) => f.interface === n && own(f));
-    if (!byName(ifSel)) ifSel = d.interfaces[0] ? d.interfaces[0].interface : '';
-    let cur = null;                         // the form's: { f, dirty, save }
+    let sel = rows.find((x) => x.key === ifSel) || rows.find((x) => x.key === ifSel.split(' ')[0]) || rows[0];
+    let cur = null;                         // the form's { add, dirty }
+    const again = () => { if (pane.isConnected) VG.route(); };
+    const done = (key) => { ifSel = key; again(); };
     function list() {
       body.textContent = '';
-      for (const f of d.interfaces) {
-        const open = () => { if (own(f)) go(f); else location.hash = '#/settings/network/' + f.kind; };
-        body.appendChild(h('tr', { tabindex: 0, dataset: { if: f.interface }, class: cur && cur.f === f.interface ? 'on' : '',
+      for (const x of rows) {
+        const open = () => go(x);
+        body.appendChild(h('tr', { tabindex: 0, dataset: { if: x.key }, class: !cur.add && sel === x ? 'on' : '',
           on: { click: open, keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } } },
-          ifCells(f).map((x, i) => h('td', { class: i === 0 && f.kind === 'vlan' ? 'in' : '' }, x))));
+          ifCells(x).map((c, i) => h('td', { class: i === 0 && x.depth ? 'in' + x.depth : '' }, c))));
       }
     }
-    const again = () => { if (pane.isConnected) VG.route(); };
-    // Another row, or (null) a new VLAN: asked about first when this one has changes.
-    async function go(f) {
-      if (cur && (f ? cur.f === f.interface : !cur.f)) return;
-      if (cur && cur.dirty() && !await VG.ask({ title: T('Discard the changes on this page?'), yes: T('Discard') })) return;
-      show(f);
+    // Another row, or one to add on the selected: asked about first when the form has changes.
+    async function go(x, add) {
+      if (add ? cur.add === add : !cur.add && sel === x) return;
+      if (cur.dirty() && !await VG.ask({ title: T('Discard the changes on this page?'), yes: T('Discard') })) return;
+      if (x) sel = x;
+      show(add);
     }
-    function show(f) {
-      const port = f ? f.parent || f.interface : (byName(ifSel) || {}).parent || ifSel;
+    function show(add) {
+      const f = sel.f, up = add === 'vlan' && f.kind === 'vlan' ? d.interfaces.find((x) => x.interface === f.parent) : f;
       form.textContent = '';
-      cur = ifForm(form, d, f, port, again);
-      if (f) ifSel = f.interface;
-      del.disabled = !d.managed || !f || f.kind !== 'vlan';
+      cur = Object.assign(add === 'alias' || (!add && sel.al) ? aliasForm(form, d, add ? null : sel.al, add ? f : sel.f, done, again)
+        : ifForm(form, d, add ? null : f, up, done, again), { add });
+      ifSel = sel.key;
+      const vlans = d.interfaces.filter((x) => x.kind === 'vlan').length;
+      addV.disabled = !d.managed || !d.vlans_supported || !wired(f) || vlans >= d.vlans_max;
+      addA.disabled = !d.managed || !f || f.kind === 'lte' || d.aliases.length >= ALIASES_MAX;
+      del.disabled = !d.managed || !!add || !(sel.al ? !sel.al.auto : f.kind === 'vlan');
       list();
     }
     async function remove() {
-      const f = byName(ifSel);
-      if (!f || f.kind !== 'vlan' || !await VG.ask({ title: T('Remove VLAN {0}?', f.vlan), yes: T('Remove') })) return;
+      const { f, al } = sel;
+      if (!await VG.ask({ title: al ? T('Remove alias {0}?', al.address) : T('Remove VLAN {0}?', f.vlan), yes: T('Remove') })) return;
+      if (al) { if (await aliasesPut(d, al, null, d.vnic)) done(al.interface); return; }
       const r = await VG.api('DELETE', '/network/interfaces/' + f.interface);
       if (!r.ok && r.status !== 202) { VG.toast(VG.why(r), 'bad'); return; }
       const j = await VG.job(r.data.job);
       if (j.state !== 'done') { VG.toast(T('Not applied: {0}', T.m(j.message || j.state || '')), 'bad'); return; }
       VG.toast(T('Network settings changed'), 'ok');
-      ifSel = f.parent;
-      again();
+      done(f.parent);
     }
-    d.aliases = await VG.get('/network/aliases');
-    show(byName(ifSel));
-    if (d.pending) moveShow({ within: d.pending.seconds, ifname: d.pending.interface, dhcp: ((byName(d.pending.interface) || {}).config || {}).dhcp }, again);
-    // The list follows what the interfaces do; one coming or going draws the page again.
+    show();
+    if (d.pending) {
+      const p = d.interfaces.find((f) => f.interface === d.pending.interface);
+      moveShow({ within: d.pending.seconds, ifname: d.pending.interface, dhcp: !!(p && p.config && p.config.dhcp) }, again);
+    }
+    // The list follows what the interfaces do; a row coming or going draws the page again.
     const t = setInterval(async () => {
       if (!pane.isConnected) { clearInterval(t); return; }
-      const r = await VG.api('GET', '/network/interfaces');
-      if (!r.ok || !pane.isConnected) return;
-      const names = (x) => x.interfaces.map((f) => f.interface).join();
-      if (names(r.data) !== names(d)) { if (cur && !cur.dirty() && !moveOpen) again(); return; }
-      r.data.interfaces.forEach((f, i) => {
-        d.interfaces[i].status = f.status;
-        const tr = body.children[i];
-        ifCells(Object.assign({}, f)).forEach((x, k) => { tr.children[k].textContent = ''; tr.children[k].append(x); });
-      });
+      let n;
+      try { n = ifRows(await ifGet()); } catch (e) { return; }
+      if (!pane.isConnected) return;
+      if (n.map((x) => x.key).join() !== rows.map((x) => x.key).join()) { if (!cur.add && !cur.dirty() && !moveOpen) again(); return; }
+      n.forEach((x, i) => ifCells(x).forEach((c, k) => { const td = body.children[i].children[k]; td.textContent = ''; td.append(c); }));
     }, 5000);
   }
 
-  // The settings of `f`, or of a new VLAN (null) on `port`, into `el`.
-  function ifForm(el, d, f, port, again) {
-    const isPort = !!f && f.kind === 'ethernet', st = (f && f.status) || {};
+  // Fields under their names, side by side in one row.
+  const fcells = (names, F, keys) => h('div.fcells', keys.map((k) => h('label.fcell', { dataset: { path: k } }, h('small', names[k]), F[k])));
+  const addrNames = () => ({ address: T('IP address'), netmask: T('Netmask'), gateway: T('Gateway'), dns1: 'DNS 1', dns2: 'DNS 2' });
+  const ifName = (f) => (f.kind === 'vlan' ? f.parent + ', VLAN ' + f.vlan : f.interface);
+
+  // Alias `al`, or a new one (null) of interface `f`, into `el`.
+  function aliasForm(el, d, al, f, done, again) {
+    const ifname = f ? f.interface : al.interface, name = f ? ifName(f) : ifname;
+    const [ip, p] = al ? al.address.split('/') : ['', 24], F = {};
+    F.address = h('input', { value: ip, inputmode: 'decimal', spellcheck: 'false', maxlength: 15, disabled: !!(al && al.auto) });
+    F.netmask = h('input', { value: maskOf(Number(p)), inputmode: 'decimal', spellcheck: 'false', maxlength: 15, disabled: !!(al && al.auto) });
+    el.appendChild(h('h4', al ? name + ', ' + T('Alias') : T('New alias on {0}', name)));
+    el.appendChild(h('div.panel', row(T('Address'), fcells(addrNames(), F, ['address', 'netmask']),
+      al && al.auto ? T('VNIC\'s: it goes with the last camera in this subnet.') : null, 'addr')));
+    const value = () => F.address.value.trim() + '/' + F.netmask.value.trim(), was = value();
+    const bad = (k, on) => el.querySelector('.fcell[data-path=' + k + ']').classList.toggle('bad', on);
+    async function save() {
+      if (al && value() === was) return;
+      const m = F.netmask.value.trim(), q = prefixOf(m), okMask = q > 0 && maskOf(q) === m;
+      bad('address', false);
+      bad('netmask', !okMask);
+      if (!okMask) { VG.toast(T('Not applied: {0}', T('not a netmask (255.255.255.0, ...)')), 'bad'); return; }
+      const a = { interface: ifname, address: F.address.value.trim() + '/' + q };
+      if (await aliasesPut(d, al, a, d.vnic)) done(ifname + ' ' + a.address);
+      else bad('address', true);
+    }
+    el.appendChild(saveBar(save, again));
+    if (!al) F.address.focus();
+    return { dirty: () => (al ? value() !== was : !!F.address.value) };
+  }
+
+  // The settings of `f`, or of a new VLAN (null) on port `up`, into `el`.
+  function ifForm(el, d, f, up, done, again) {
+    if (f && !wired(f)) {                   // Wi-Fi, LTE: on their own pages
+      const n = f.kind === 'wifi' ? 'Wi-Fi' : 'LTE';
+      el.appendChild(h('h4', f.interface));
+      el.appendChild(h('div.panel', row(T('Settings'), h('button', { type: 'button', on: { click: () => { location.hash = '#/settings/network/' + f.kind; } } }, n + ' ›')),
+        row(T('MAC address'), h('span', f.status.mac || '-'))));
+      return { dirty: () => false };
+    }
+    const isPort = !!f && f.kind === 'ethernet', st = (f && f.status) || {}, first = isPort && f.interface === 'eth0';
     const c = f ? f.config : { dhcp: false }, F = {};
     const dhcp = h('input', { type: 'checkbox' });
     dhcp.checked = c.dhcp;
-    el.appendChild(h('h4', !f ? T('New VLAN on {0}', port) : isPort ? f.interface : port + ', VLAN ' + f.vlan));
+    el.appendChild(h('h4', f ? ifName(f) : T('New VLAN on {0}', up.interface)));
     const panel = h('div.panel');
     const id = h('input', { type: 'number', min: 1, max: 4094 });
     if (!f) panel.appendChild(row(T('VLAN number'), id, T('1 to 4094: the tag the switch sends on this port.'), 'vlan'));
     panel.appendChild(row('DHCP', dhcp, null, 'dhcp'));
     // resolv.conf is one for all: a VLAN gives it nothing.
-    const names = { address: T('IP address'), netmask: T('Netmask'), gateway: T('Gateway'), dns1: 'DNS 1', dns2: 'DNS 2' };
     const shown = ADDR.filter((k) => isPort || !/^dns/.test(k));
     for (const k of shown) F[k] = h('input', { inputmode: 'decimal', spellcheck: 'false', maxlength: 15 });
-    panel.appendChild(row(T('Address'), h('div.fcells', shown.map((k) => h('label.fcell', { dataset: { path: k } }, h('small', names[k]), F[k]))),
-      isPort && port === 'eth0' ? null : T('Usually no gateway here: eth0\'s is used first.'), 'addr'));
+    panel.appendChild(row(T('Address'), fcells(addrNames(), F, shown), first ? null : T('Usually no gateway here: eth0\'s is used first.'), 'addr'));
     // DHCP on: the fields greyed, showing what the lease gave; off, it
     // stays in them to be changed.
     const lease = { address: st.address, netmask: st.netmask, gateway: st.gateway, dns1: (st.dns || [])[0], dns2: (st.dns || [])[1] };
@@ -177,25 +247,19 @@
     const sync = () => { for (const k of shown) { F[k].disabled = dhcp.checked; F[k].value = dhcp.checked ? lease[k] || '' : typed[k]; } };
     dhcp.onchange = sync;
     sync();
-    const al = f ? aliasesRow(d.aliases, f.interface) : null;
-    if (al) panel.appendChild(al.row);
-    // More
-    F.mtu = h('input', { type: 'number', min: 0, max: 9000, value: c.mtu || 0 });
     const speeds = (f && f.speeds) || [];
     const speed = h('select', [0].concat(speeds, c.speed && !speeds.includes(c.speed) ? [c.speed] : [])
       .map((v) => h('option', { value: v }, v ? T('{0} Mbit/s', v) : T('Auto'))));
     speed.value = String(c.speed || 0);
     speed.disabled = !speeds.length;
-    const undo = h('input', { type: 'checkbox' });
-    undo.checked = isPort;
-    const more = h('details.more', { open: moreOpen, on: { toggle: () => { moreOpen = more.open; } } }, h('summary', T('More')),
-      isPort ? row(T('Link speed'), speed, speeds.length ? T('Auto: the fastest both ends have. This port: up to {0} Mbit/s.', Math.max(...speeds))
-        : T('This port\'s driver does not let it be set.'), 'speed') : null,
-      row('MTU', F.mtu, T('0: the interface\'s default.'), 'mtu'),
-      f ? row(T('MAC address'), h('span', st.mac || '-')) : null,
-      isPort && port === 'eth0' ? al.vnicRow : null,
-      isPort ? row(T('Undo if not reached'), undo, T('The old settings come back after {0} s unless the recorder\'s web is opened at the new address. Off: changed whatever happens.', 120), 'undo') : null);
-    panel.appendChild(more);
+    if (isPort) panel.appendChild(row(T('Link speed'), speed, speeds.length ? T('Auto: the fastest both ends have. This port: up to {0} Mbit/s.', Math.max(...speeds))
+      : T('This port\'s driver does not let it be set.'), 'speed'));
+    F.mtu = h('input', { type: 'number', min: 0, max: 9000, value: c.mtu || 0 });
+    panel.appendChild(row('MTU', F.mtu, T('0: the interface\'s default.'), 'mtu'));
+    if (f) panel.appendChild(row(T('MAC address'), h('span', st.mac || '-')));
+    const vnic = h('input', { type: 'checkbox' });
+    vnic.checked = d.vnic;
+    if (first) panel.appendChild(row('VNIC', vnic, T('A camera added at a private address that none of the recorder\'s addresses reaches (XM\'s 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down, an alias marked VNIC. It goes when no camera is left in that subnet.'), 'vnic'));
     el.appendChild(panel);
     const value = () => {
       const b = { dhcp: dhcp.checked, mtu: Number(F.mtu.value || 0) };
@@ -204,26 +268,31 @@
       return b;
     };
     const was = JSON.stringify(value()), ifDirty = () => JSON.stringify(value()) !== was || (!f && !!id.value);
-    const dirty = () => ifDirty() || !!(al && al.dirty());
+    const vnicDirty = () => first && vnic.checked !== d.vnic;
     async function save() {
-      const alDirty = !!(al && al.dirty()), n = Number(id.value);
-      // Extra addresses alone: saved on their own.
-      if (f && !ifDirty()) { if (alDirty && await al.save()) again(); return; }
+      const n = Number(id.value);
+      if (f && !ifDirty() && !vnicDirty()) return;
       if (!f && (!Number.isInteger(n) || n < 1 || n > 4094)) { panel.querySelector('.row[data-path=vlan]').err(T('1 to 4094')); return; }
-      const name = f ? f.interface : port + '.' + n;
+      const name = f ? f.interface : up.interface + '.' + n;
       if (!f && d.interfaces.some((x) => x.interface === name)) { panel.querySelector('.row[data-path=vlan]').err(T('Listed already')); return; }
+      // A port's change may cut this page off: how it is made is asked.
+      let how = 'force';
+      if (isPort && ifDirty() && d.managed && !(how = await askApply(name))) return;
+      // VNIC first, while this address still answers.
+      if (vnicDirty()) {
+        if (!await aliasesPut(d, null, null, vnic.checked)) return;
+        d.vnic = vnic.checked;
+        if (!ifDirty()) { again(); return; }
+      }
       if (!d.managed) { VG.toast(T('Not changed: vigild does not manage this system'), 'bad'); return; }
-      // The extra addresses first, while this address still answers.
-      if (alDirty && !(await al.save())) return;
       const b = value();
-      const r = await VG.api('PUT', '/network/interfaces/' + name, Object.assign(isPort ? { confirm: undo.checked } : {}, b));
-      if (!r.ok && r.status !== 202) { if (r.data && (r.data.errors || []).some((e) => /^(mtu|speed)$/.test(e.path))) more.open = true; showErrors(el, r); return; }
+      const r = await VG.api('PUT', '/network/interfaces/' + name, Object.assign(isPort ? { confirm: how === 'check' } : {}, b));
+      if (!r.ok && r.status !== 202) { showErrors(el, r); return; }
       if (!isPort) {
         const j = await VG.job(r.data.job);
         if (j.state !== 'done') { VG.toast(T('Not applied: {0}', T.m(j.message || j.state || '')), 'bad'); return; }
         VG.toast(T('Network settings changed'), 'ok');
-        ifSel = name;
-        again();
+        done(name);
         return;
       }
       // The web's port there: this page's own, else (a router's forward
@@ -234,68 +303,31 @@
         const m = p.ok && p.data.web && /:(\d+)$/.exec(p.data.web.listen || '');
         if (m) web = Number(m[1]);
       }
-      // A port nobody opened this page through moves without this page.
-      const here = location.hostname === st.address || port === 'eth0';
-      moveShow({ job: r.data.job, within: r.data.confirm_within, token: r.data.token, want: b, ifname: name, dhcp: b.dhcp && !c.dhcp && here, port: web,
+      moveShow({ job: r.data.job, within: r.data.confirm_within, token: r.data.token, want: b, ifname: name, dhcp: b.dhcp && !c.dhcp, port: web,
         to: !b.dhcp && b.address !== st.address ? b.address : null }, again);
     }
     el.appendChild(saveBar(save, again));
     if (!f) id.focus();
-    return { f: f ? f.interface : '', dirty, save };
+    return { dirty: () => ifDirty() || vnicDirty() };
   }
 
-  // The extra addresses (IP aliases) of `ifname`, a row of its page's
-  // form: each with a button that takes it off, VNIC's as auto; and
-  // VNIC's switch. Saved with the page's Save, without the interface's
-  // countdown: the page asks whether they changed.
-  function aliasesRow(d, ifname) {
-    let list = d.aliases.map((a) => Object.assign({}, a));
-    const vnic = h('input', { type: 'checkbox' });
-    vnic.checked = d.vnic;
-    const chips = h('div.chips'), addr = h('input', { placeholder: '10.10.0.250/24', spellcheck: 'false', inputmode: 'decimal' });
-    const el = row(T('Extra addresses'), h('div', chips, h('div.acts', addr, h('button', { type: 'button', on: { click: add } }, icon('plus'), T('Add')))), null, 'aliases');
-    const vnicRow = row('VNIC', vnic, T('A camera added at a private address that none of the recorder\'s addresses reaches (XM\'s 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down (auto). It goes when no camera is left in that subnet.'), 'vnic');
-    function draw() {
-      chips.textContent = '';
-      list.forEach((a, i) => {
-        if (a.interface !== ifname) return;
-        const state = a.applied === undefined ? T('new') : a.applied ? '' : T('not in force yet');
-        const text = [a.address, a.auto ? T('auto') : '', state].filter(Boolean).join('  ');
-        chips.appendChild(a.auto ? h('span.chip.muted', text)
-          : h('span.chip', text, h('button', { type: 'button', title: T('Remove'), 'aria-label': T('Remove'), on: { click: () => { list.splice(i, 1); draw(); } } }, icon('x'))));
-      });
-      chips.classList.toggle('hidden', !chips.childNodes.length);
-    }
-    function add() {
-      const v = addr.value.trim(), ip = v.split('/')[0];
-      if (!/^\d+\.\d+\.\d+\.\d+\/\d+$/.test(v)) { el.err(T('An address and its prefix: 192.168.1.250/24')); return; }
-      if (list.some((a) => a.address.split('/')[0] === ip)) { el.err(T('Listed already')); return; }
-      el.err('');
-      list.push({ interface: ifname, address: v, auto: false });
-      addr.value = '';
-      draw();
-    }
-    draw();
-    const body = () => ({ vnic: vnic.checked, aliases: list.filter((a) => !a.auto).map((a) => ({ interface: a.interface, address: a.address })) });
-    let stored = JSON.stringify(body());
-    return {
-      row: el, vnicRow,
-      dirty: () => JSON.stringify(body()) !== stored,
-      // what: the page's other change saved before ('Wi-Fi saved;'), for the toast
-      save: async (what) => {
-        const sent = JSON.stringify(body());
-        const r = await VG.api('PUT', '/network/aliases', JSON.parse(sent));
-        if (!r.ok) {
-          const e = ((r.data && r.data.errors) || []).find((x) => /^aliases/.test(x.path));
-          el.err(e ? e.message : '');
-          VG.toast(T('{0}Extra addresses not saved: {1}', what ? what + ' ' : '', VG.why(r)), 'bad');
-          return false;
-        }
-        stored = sent;                         // saved: a change back is one again
-        VG.toast(T('{0}Extra addresses saved', what ? what + ' ' : ''), 'ok');
-        return true;
-      },
-    };
+  // Apply (undone unless the recorder is opened again): 'check'; without
+  // checking: 'force'; Cancel: ''.
+  function askApply(name) {
+    return new Promise((res) => {
+      const veil = h('div.veil');
+      const end = (v) => { veil.remove(); document.removeEventListener('keydown', key); res(v); };
+      const key = (e) => { if (e.key === 'Escape') end(''); };
+      const btn = (cls, text, v) => h('button' + cls, { type: 'button', on: { click: () => end(v) } }, text);
+      const ok = btn('.primary', T('Apply'), 'check');
+      veil.appendChild(h('div.ask.win.netapply', { role: 'dialog', 'aria-modal': 'true' }, h('h3', T('Change {0}?', name)),
+        h('p', T('Apply: the old settings come back after {0} s unless you open the recorder at its new address.', 120)),
+        h('p', T('Apply without checking: the change stays, even if the recorder cannot be reached.')),
+        h('div.acts', btn('', T('Cancel'), ''), btn('', T('Apply without checking'), 'force'), ok)));
+      document.addEventListener('keydown', key);
+      document.body.appendChild(veil);
+      ok.focus();
+    });
   }
 
   // Every IPv4 address ip listed at vigild's last look, the aliases marked.
@@ -314,7 +346,7 @@
   }
   // Network > Wi-Fi, as the screen's: the adapter (its driver and the
   // firmware's profile), the interface's state, the network to join with
-  // Scan, its extra addresses.
+  // Scan.
   async function wifi(pane) {
     const d = await VG.get('/network/wifi');
     title(pane, T('Wi-Fi'), T('A USB Wi-Fi adapter: the network to join.'));
@@ -357,19 +389,14 @@
       d.can_scan ? null : h('div.help', d.interface ? T('Scanning needs iw, which this firmware does not have.') : T('Scanning works once the adapter\'s interface is up.')), list), null, 'ssid'),
       row(T('Password'), pw, d.password_set ? T('Set. Type a new one to change it; empty: an open network.') : T('Empty: an open network.'), 'password'));
     pane.appendChild(form);
-    let al = null;
     pane.appendChild(saveBar(async () => {
-      const alDirty = !!(al && al.dirty());
-      if (ssid.value === (d.ssid || '') && !pw.value) { if (alDirty) await al.save(); return; }
-      // the network first; refused, nothing is saved
+      if (ssid.value === (d.ssid || '') && !pw.value) return;
       const body = { ssid: ssid.value };
       if (pw.value) body.password = pw.value;
       const r = await VG.api('PUT', '/network/wifi', body);
       if (!r.ok && r.status !== 202) { showErrors(pane, r); return; }
-      if (alDirty) await al.save(T('Wi-Fi saved;'));
-      else VG.toast(T('Saved'), 'ok');
+      VG.toast(T('Saved'), 'ok');
     }, () => VG.route()));
-    if (d.interface) { al = aliasesRow(await VG.get('/network/aliases'), d.interface); form.appendChild(al.row); }
   }
 
 
