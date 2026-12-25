@@ -381,9 +381,13 @@ static unsigned row_perms(groups_t *g, int i)
     return p;
 }
 
+/* A permission's button: a tick, with its name where the table has no
+ * column heads (its user data: the permission's number + 1, else 0). */
 static void tick_text(lv_obj_t *b)
 {
-    lv_label_set_text(ui_btn_label(b), lv_obj_has_state(b, LV_STATE_CHECKED) ? LV_SYMBOL_OK : " ");
+    int on = lv_obj_has_state(b, LV_STATE_CHECKED), p = (int)(intptr_t)lv_obj_get_user_data(b);
+    if (!p) lv_label_set_text(ui_btn_label(b), on ? LV_SYMBOL_OK : " ");
+    else lv_label_set_text_fmt(ui_btn_label(b), "%s%s", on ? LV_SYMBOL_OK "  " : "", perm_label(MG()->perm_names[p - 1]));
 }
 
 static void tick_cb(lv_event_t *e) { tick_text(lv_event_get_target(e)); }
@@ -439,12 +443,20 @@ static void groups_list(groups_t *g)
     g->n = MG()->groups(g->g, UI_GROUPS_MAX);
     memset(g->box, 0, sizeof g->box);
     lv_obj_clean(g->list);
-    int np = MG()->n_perms;
+    int np = LV_MIN(MG()->n_perms, 32);
+    /* A table while every permission has room for its column; else (long
+     * words, a large UI) each group's permissions under its name, named on
+     * their buttons, on as many lines as they take. */
+    int32_t need = UI_PX(130) + col_width(_("Users"), 56, VG_FONT_MD_LV) + col_width(_("built-in"), 32, VG_FONT_SM_LV) +
+                   (np + 2) * VG_SPACE_MD;
+    for (int b = 0; b < np; ++b) need += col_width(perm_label(MG()->perm_names[b]), 70, VG_FONT_SM_LV);
+    lv_obj_update_layout(g->list);
+    int table = need <= lv_obj_get_content_width(g->list);
     lv_obj_t *h = trow(g->list, 1);
     cell(h, _("Group"), 130, UI_C(TEXT2));
     int32_t wu = col_width(_("Users"), 56, VG_FONT_MD_LV), wp[32];
     lv_obj_set_width(cell(h, _("Users"), 56, UI_C(TEXT2)), wu);
-    for (int b = 0; b < np && b < 32; ++b) {
+    for (int b = 0; table && b < np; ++b) {
         const char *name = perm_label(MG()->perm_names[b]);
         lv_obj_t *l = cell(h, name, 70, UI_C(TEXT2));
         wp[b] = col_width(name, 70, VG_FONT_SM_LV);
@@ -459,9 +471,27 @@ static void groups_list(groups_t *g)
         char m[16];
         snprintf(m, sizeof m, "%d", x->members);
         lv_obj_set_width(cell(r, m, 56, UI_C(TEXT2)), wu);
-        for (int b = 0; b < np && b < 32; ++b) {
-            lv_obj_t *t = ui_btn(r, NULL, " ");
-            lv_obj_set_size(t, wp[b], UI_PX(32));
+        lv_obj_t *ticks = r;
+        if (!table) {
+            lv_obj_set_style_border_width(r, 0, 0);
+            lv_obj_set_style_min_height(r, 0, 0);
+            lv_obj_set_style_pad_top(r, VG_SPACE_MD, 0);
+            ticks = trow(g->list, 0);
+            lv_obj_set_flex_flow(ticks, LV_FLEX_FLOW_ROW_WRAP);
+            lv_obj_set_style_pad_gap(ticks, VG_SPACE_SM, 0);
+            lv_obj_set_style_pad_bottom(ticks, VG_SPACE_SM, 0);
+        }
+        for (int b = 0; b < np; ++b) {
+            lv_obj_t *t = ui_btn(ticks, NULL, " ");
+            if (table) {
+                lv_obj_set_size(t, wp[b], UI_PX(32));
+            } else {
+                /* as wide ticked as not: the others stay where they are */
+                char l[64];
+                snprintf(l, sizeof l, LV_SYMBOL_OK "  %s", perm_label(MG()->perm_names[b]));
+                lv_obj_set_user_data(t, (void *)(intptr_t)(b + 1));
+                lv_obj_set_size(t, col_width(l, 0, VG_FONT_MD_LV) + UI_PX(28), UI_PX(32));
+            }
             lv_obj_add_flag(t, LV_OBJ_FLAG_CHECKABLE);
             if (x->perms & (1u << b)) lv_obj_add_state(t, LV_STATE_CHECKED);
             if (!x->editable) lv_obj_add_state(t, LV_STATE_DISABLED);

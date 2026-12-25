@@ -885,7 +885,7 @@ void models_plate_why(const char *set, int found, int room, unsigned have_kb, un
 {
     if (!cap) return;
     if (!room)
-        snprintf(out, cap, "Too little video memory for plates: %u of %u MiB", have_kb >> 10, (need_kb + 1023) >> 10);
+        snprintf(out, cap, "Too little video memory for plates: %u of %u MB", have_kb >> 10, (need_kb + 1023) >> 10);
     else if (!found && set && *set)
         snprintf(out, cap, "Plate set %.47s is not installed: see Plate models", set);
     else if (!found)

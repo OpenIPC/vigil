@@ -5,7 +5,8 @@
   scripts/gen-icons.py           write src/ui/icons.c and src/ui/icons.h
   scripts/gen-icons.py --check   exit 1 if they are out of date (ctest)
 
-The sources are Tabler Icons (MIT, src/ui/icons/LICENSE), outline icons on
+The sources, but for OpenIPC's mark (src/api/web/logo.svg), are Tabler
+Icons (MIT, src/ui/icons/LICENSE), outline icons on
 a 24x24 grid drawn with a stroke. Each is rendered at the size it is shown
 at into an LVGL A8 image (alpha only): one byte a pixel, coloured when it
 is drawn (image_recolor, from the design tokens), which costs a quarter of
@@ -47,11 +48,19 @@ def ui_scales():
 SCALES = ui_scales()
 
 
+def dims(size):
+    """An icon's width and height: size is the side of a square, or both."""
+    return size if isinstance(size, tuple) else (size, size)
+
+
 def scaled(size, pct):
     """size at pct %, as ui_px rounds it."""
+    if isinstance(size, tuple):
+        return tuple(scaled(x, pct) for x in size)
     return (size * pct + 50) // 100
 
-# C name, source, size in pixels, stroke width (in the 24-unit grid)
+# C name, source, size in pixels (a square's side, or width and height),
+# stroke width (in the 24-unit grid)
 ICONS = [
     ("playback", "player-play.svg", 96, 1.5),
     ("ai", "brain.svg", 96, 1.5),
@@ -187,6 +196,8 @@ ICONS = [
     ("pb_scissors", "scissors.svg", 20, 2.25),
     ("pb_save", "device-floppy.svg", 20, 2.25),
     ("pb_filter", "filter.svg", 20, 2.25),
+    # OpenIPC's mark in the main menu's bar: the web interface's file
+    ("logo", "../../api/web/logo.svg", (87, 24), 0),
 ]
 
 
@@ -209,7 +220,8 @@ class Viewport(ctypes.Structure):
 
 
 def render(icon, size):
-    """Alpha bytes, size x size, row by row."""
+    """Alpha bytes, row by row."""
+    w, h = dims(size)
     def lib(name, soname):
         path = ctypes.util.find_library(name) or soname
         return ctypes.CDLL(path)
@@ -233,16 +245,16 @@ def render(icon, size):
     handle = rsvg.rsvg_handle_new_from_data(svg, len(svg), None)
     if not handle:
         sys.exit(f"{icon[1]}: librsvg cannot read it")
-    surface = cairo.cairo_image_surface_create(0, size, size)     # CAIRO_FORMAT_ARGB32
+    surface = cairo.cairo_image_surface_create(0, w, h)     # CAIRO_FORMAT_ARGB32
     cr = cairo.cairo_create(surface)
-    vp = Viewport(0, 0, size, size)
+    vp = Viewport(0, 0, w, h)
     if not rsvg.rsvg_handle_render_document(ctypes.c_void_p(handle), cr, ctypes.byref(vp), None):
         sys.exit(f"{icon[1]}: librsvg cannot render it")
     cairo.cairo_surface_flush(surface)
     stride = cairo.cairo_image_surface_get_stride(surface)
     data = cairo.cairo_image_surface_get_data(surface)
     # ARGB32 in native (little-endian) order: alpha is the fourth byte.
-    alpha = bytes(data[y * stride + x * 4 + 3] for y in range(size) for x in range(size))
+    alpha = bytes(data[y * stride + x * 4 + 3] for y in range(h) for x in range(w))
     cairo.cairo_destroy(cr)
     cairo.cairo_surface_destroy(surface)
     return alpha
@@ -255,7 +267,7 @@ def gen_h():
            " * colour them with the image_recolor style. */",
            "#ifndef ICONS_H", "#define ICONS_H", "", '#include "lvgl.h"', ""]
     for name, file, size, _ in ICONS:
-        out.append(f"extern const lv_image_dsc_t ui_icon_{name};{'':<4}/* {size} px, {file} */")
+        out.append(f"extern const lv_image_dsc_t ui_icon_{name};{'':<4}/* {'x'.join(map(str, dims(size))) if isinstance(size, tuple) else size} px, {os.path.basename(file)} */")
     sizes = ", ".join(f"{p} %" for p in SCALES[1:])
     out += ["",
             f"/* `icon` (one of the above) rendered for the UI's size `pct` ({sizes}:",
@@ -271,13 +283,14 @@ def gen_c():
            '#include "icons.h"', ""]
 
     def image(cname, data, size, static):
-        out.append(f"static const uint8_t k_{cname}[{size * size}] = {{")
+        w, h = dims(size)
+        out.append(f"static const uint8_t k_{cname}[{w * h}] = {{")
         for i in range(0, len(data), 24):
             out.append("    " + ",".join(f"0x{b:02x}" for b in data[i:i + 24]) + ",")
         out.append("};")
         out.append(f"{'static ' if static else ''}const lv_image_dsc_t {'k_img_' if static else 'ui_icon_'}{cname} = {{")
         out.append("    .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,")
-        out.append(f"                .w = {size}, .h = {size}, .stride = {size} }},")
+        out.append(f"                .w = {w}, .h = {h}, .stride = {w} }},")
         out.append(f"    .data_size = sizeof k_{cname},")
         out.append(f"    .data = k_{cname},")
         out.append("};")

@@ -23,14 +23,13 @@
   const pad = (n) => String(n).padStart(2, '0');
   const SPANS_MAX = 256;
   const mb = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : T('{0} MB', (b / 1e6).toFixed(1)));
-  const hm = (t) => { const d = new Date(t * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
-  const dt = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm(t) + ':' + pad(d.getSeconds()); };
+  const F = VG.fmt, hm = (t) => F.time(t, false), dt = (t) => F.dt(t);
   const len = (s) => { s = Math.max(0, Math.round(s)); return T('{0} min {1} s', (s >= 3600 ? Math.floor(s / 3600) + ' h ' : '') + pad(Math.floor(s / 60) % 60), pad(s % 60)); };
   const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
 
   // What a search chose stays while the page is open elsewhere, as the
   // screen keeps it (this page's module, not the browser's storage).
-  const G = { cams: null, stream: 'main', ev: '', month: null, from: null, to: null, picking: false, fromHm: '00:00', toHm: '23:59',
+  const G = { cams: null, stream: 'main', ev: '', month: null, from: null, to: null, picking: false, fromS: 0, toS: 86340,
     spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, eject: false, dest: '' };
 
   async function searchPage(pane) {
@@ -66,11 +65,10 @@
     const cal = h('div.cal', h('div.mon', h('button', { type: 'button', title: T('Previous month'), on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() - 1, 1); loadDays(); } } }, '‹'),
       calMon, h('button', { type: 'button', title: T('Next month'), on: { click: () => { G.month = new Date(G.month.getFullYear(), G.month.getMonth() + 1, 1); loadDays(); } } }, '›')), calDays);
     const fromL = h('span'), toL = h('span');
-    const fromT = h('input', { value: G.fromHm, size: 5, maxlength: 5, placeholder: 'HH:MM' }), toT = h('input', { value: G.toHm, size: 5, maxlength: 5, placeholder: 'HH:MM' });
+    const fromT = F.timeField(G.fromS), toT = F.timeField(G.toS);
     const range = () => {
-      const f = new Date(G.from * 1000), t = new Date(G.to * 1000);
-      fromL.textContent = f.toLocaleDateString(T.loc);
-      toL.textContent = t.toLocaleDateString(T.loc);
+      fromL.textContent = F.date(G.from);
+      toL.textContent = F.date(G.to);
     };
     let gen = 0;
     async function loadDays() {
@@ -89,7 +87,7 @@
       const tday = midnight(today);
       for (let d = 1; d <= n; ++d) {
         const t = new Date(m.getFullYear(), m.getMonth(), d).getTime() / 1000;
-        const b = h('button', { type: 'button', title: m.getFullYear() + '-' + pad(m.getMonth() + 1) + '-' + pad(d) + (has.has(d) ? T(': video') : T(': no video')) }, String(d));
+        const b = h('button', { type: 'button', title: F.date(t) + (has.has(d) ? T(': video') : T(': no video')) }, String(d));
         if (has.has(d)) b.classList.add('has');
         if (t >= G.from && t <= G.to) b.classList.add('sel');
         if (t === tday) b.classList.add('today');
@@ -173,13 +171,12 @@
       destSync();
     }
     selAll.onclick = () => { if (G.ticked.size === G.spans.length) G.ticked.clear(); else G.ticked = new Set(G.spans.map((_, i) => i)); drawResults(); };
-    const hhmm = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s.trim()); return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? Number(m[1]) * 3600 + Number(m[2]) * 60 : -1; };
     go.onclick = async () => {
-      const a = hhmm(fromT.value), b = hhmm(toT.value);
-      if (a < 0 || b < 0) { VG.toast(T('A time is HH:MM, 00:00 to 23:59'), 'bad'); return; }
+      const a = fromT.seconds, b = toT.seconds;
+      if (a == null || b == null) { VG.toast(T('Type a time as {0}', F.hint()), 'bad'); return; }
       if (!G.cams.size) { VG.toast(T('Choose a camera first'), 'bad'); return; }
-      G.fromHm = fromT.value.trim();
-      G.toHm = toT.value.trim();
+      G.fromS = a;
+      G.toS = b;
       const from = G.from + a, to = G.to + b + 59;
       if (to <= from) { VG.toast(T('The range ends before it starts'), 'bad'); return; }
       list.textContent = '';

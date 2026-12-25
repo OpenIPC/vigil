@@ -5,7 +5,7 @@
 // groups.js.
 'use strict';
 (function () {
-  const { h, icon } = VG;
+  const { h, icon } = VG, F = VG.fmt;
   // settings.js's helpers
   const { DAYS, DAY_NAMES, EVS, KINDS, OFF, S, chanPick, chanTicks, channelList, chansSet, chansText, choice, gb, kv, objForm, row, saveBar, sectionPage, sections, showErrors, title } = VG.set;
 
@@ -155,12 +155,13 @@
     let painting = false;
     function render() {
       const w = shown();
-      const t = h('table.sched', h('tr', h('th'), h('th'), Array.from({ length: 24 }, (_, i) => h('th', { colspan: '2', style: { textAlign: 'left' } }, String(i)))));
+      const t = h('table.sched', h('tr', h('th'), h('th'), 
+        Array.from({ length: F.h12 ? 8 : 24 }, (_, i) => h('th', { colspan: F.h12 ? '6' : '2', style: { textAlign: 'left' } }, F.h12 ? F.hour(i * 3) : String(i)))));
       DAYS.forEach((d, di) => EVS.forEach(([l, , name], r) => {
         const idx = di * 5 + r;
         const tr = h('tr.ev', r === 0 ? h('th', { rowspan: '5' }, DAY_NAMES[di]) : null, h('th', { title: name }, h('span.dot.ev-' + l)),
           Array.from(w[idx]).map((c, i) => {
-            const td = h('td', { class: c === '-' ? 'N' : c, title: DAY_NAMES[di] + ' ' + name + ' ' + String(i >> 1).padStart(2, '0') + ':' + (i & 1 ? '30' : '00') });
+            const td = h('td', { class: c === '-' ? 'N' : c, title: DAY_NAMES[di] + ' ' + name + ' ' + F.min(i * 30) });
             const set = () => {
               const s2 = shown(), ch2 = draw_l ? l : '-';
               s2[idx] = s2[idx].slice(0, i) + ch2 + s2[idx].slice(i + 1);
@@ -650,7 +651,7 @@
           h('td', rec ? t.group || 'main' : '-'), h('td', { class: /fail|error|offline|waiting/.test(state) ? 'st-bad' : state === 'recording' ? 'st-ok' : state === 'playback only' ? 'st-warn' : '' }, T.m(state)), h('td', hcell), h('td', acts)));
         // Another recorder's disk: whose, what that means, and Take over.
         if (t && t.foreign) tb.appendChild(h('tr.sub.foreign', h('td', { colSpan: 8 }, h('span.st-warn', T('⚠  Another recorder\'s disk ({0}): its recordings are played back, nothing is recorded onto it.', ownerOf(t))), ' ', h('button.takeover', { type: 'button', on: { click: () => takeover(t, r.name) } }, T('Take over')))));
-        const span = t && (t.oldest || t.newest) ? T('Video {0}', [t.oldest, t.newest].filter(Boolean).map((x) => new Date(x * 1000).toLocaleString(T.loc)).join(' ... ')) : '';
+        const span = t && (t.oldest || t.newest) ? T('Video {0}', [t.oldest, t.newest].filter(Boolean).map((x) => F.dt(x, false)).join(' ... ')) : '';
         if (span) tb.appendChild(h('tr.sub', h('td.muted', { colSpan: 8 }, (r.part ? '    ' : '') + span)));
       }
       box.appendChild(h('table.t', h('thead', h('tr', [T('Disk'), T('Capacity'), T('Used'), T('Mode'), T('Group'), T('State'), T('Health'), ''].map((x) => h('th', x)))), tb));
@@ -844,7 +845,7 @@
       const ok = d.managed !== false && st.supported;
       body.appendChild(h('div.acts', test('short', T('Short test ({0} min)', st.short_minutes || 2), ok && !st.running),
         test('extended', T('Extended test ({0} min)', st.extended_minutes || '?'), ok && !st.running),
-        st.running ? test('abort', T('Abort the test'), ok) : null, again, h('span.muted', T('Read {0}', new Date().toLocaleTimeString(T.loc)))));
+        st.running ? test('abort', T('Abort the test'), ok) : null, again, h('span.muted', T('Read {0}', F.time(new Date())))));
       if ((x.attributes || []).length) {
         body.appendChild(h('h4', T('Attributes')));
         body.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', ['ID', T('Attribute'), T('Value'), T('Worst'), T('Thresh'), T('Raw'), ''].map((t) => h('th', t)))),
@@ -1006,7 +1007,7 @@
     tweak: (f) => {
       const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
       if (!b || !rm || !rs) return;
-      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, T(' MiB'));
+      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, T(' MB'));
       b.el.after(min, mb);
       rm.remove();
       rs.remove();

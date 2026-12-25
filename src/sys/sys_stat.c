@@ -57,6 +57,7 @@ int sys_cpu_parse(const char *text, sys_cpu_t *out)
     for (int i = 0; i < n && i < 8; ++i) total += v[i];
     out->total = total;
     out->busy = total - v[3] - (n > 4 ? v[4] : 0);
+    memcpy(out->v, v, sizeof out->v);
     return 0;
 }
 
@@ -69,9 +70,21 @@ int sys_cpu_read(sys_cpu_t *out)
 
 int sys_cpu_load(const sys_cpu_t *prev, const sys_cpu_t *cur)
 {
-    if (cur->total <= prev->total || cur->busy < prev->busy) return -1;
-    unsigned long long dt = cur->total - prev->total, db = cur->busy - prev->busy;
-    if (db > dt) db = dt;
+    /* Field by field, in 32 bits: Hi3536DV100's 4.9 kernel adds a small
+     * negative number to its softirq count as 2^32 less it, 22 times in
+     * 5 s on a board, so the sum of them all said 100 % for ever; the low
+     * half stays right. No field moves by 2^31 between two readings. */
+    unsigned long long dt = 0, db = 0;
+    for (int i = 0; i < 8; ++i) {
+        int32_t d = (int32_t)(uint32_t)(cur->v[i] - prev->v[i]);
+        if (d < 0) {
+            if (i >= 3 && i <= 6) continue;         /* idle, iowait, irq, softirq may step back a little */
+            return -1;
+        }
+        dt += (unsigned)d;
+        if (i != 3 && i != 4) db += (unsigned)d;
+    }
+    if (!dt) return -1;
     return (int)((db * 1000 + dt / 2) / dt);
 }
 

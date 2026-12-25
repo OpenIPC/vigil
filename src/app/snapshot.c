@@ -349,7 +349,7 @@ static int pic_encode(const vigil_config_t *c, int ch, hal_pic_t *pic, const sna
     }
     char of[32] = "";
     if (w != pw || h != ph) snprintf(of, sizeof of, " (of %ux%u)", pw, ph);
-    vg_log("CAM%d: snapshot %ux%u%s from %s, encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h, of, what,
+    vg_log("CAM%d: snapshot %ux%u%s from %s, encoded %s in %lld ms (%ld KB, quality %d)", ch + 1, w, h, of, what,
            hw ? "by the platform" : "here", ms, n >> 10, q);
     *jpeg = out.p;
     *len = out.len;
@@ -527,7 +527,7 @@ static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t 
     long long avail = sys_mem_read(&mem) == 0 ? (long long)mem.avail : -1;
     unsigned by = pic_room(w, h, more, avail), want = fixed ? *fixed : 0;
     if (!by || (want && by > want)) {
-        snprintf(why, cap, "%lld MiB of memory left: no room for a %ux%u picture", avail >> 20, w, h);
+        snprintf(why, cap, "%lld MB of memory left: no room for a %ux%u picture", avail >> 20, w, h);
         return -1;
     }
     if (want) by = want;
@@ -540,7 +540,7 @@ static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t 
     static long long said;
     if (rc == 0 && by > 1 && (!said || mono_ms() - said > 60000)) {
         said = mono_ms();
-        vg_log("snapshot: %lld MiB of memory left: a %ux%u picture made at %ux%u", avail >> 20, w, h, pic->w, pic->h);
+        vg_log("snapshot: %lld MB of memory left: a %ux%u picture made at %ux%u", avail >> 20, w, h, pic->w, pic->h);
     }
     return rc;
 }
@@ -730,7 +730,7 @@ static int by_input(const config_camera_t *cam, unsigned char **jpeg, size_t *le
         snprintf(err, cap, "no picture from local input %d", cam->addr.channel + 1);
         return -1;
     }
-    vg_log("input %d: snapshot from the platform's encoder in %lld ms (%zu KiB)", cam->addr.channel + 1,
+    vg_log("input %d: snapshot from the platform's encoder in %lld ms (%zu KB)", cam->addr.channel + 1,
            mono_ms() - t0, *len >> 10);
     return 0;
 }
@@ -900,7 +900,7 @@ static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, s
         return -1;
     }
     int gone = snap_trim(dir, (uint64_t)c->snapshot.max_mb << 20);
-    vg_log("CAM%d: snapshot %s (%s, %zu KiB) in %s%s", ch + 1, nm, used, len >> 10, dir,
+    vg_log("CAM%d: snapshot %s (%s, %zu KB) in %s%s", ch + 1, nm, used, len >> 10, dir,
            gone ? ", the oldest removed for room" : "");
     events_push(ch + 1, "snapshot %s", kind);
     /* A copy to each FTP share that wants snapshots, read from the file

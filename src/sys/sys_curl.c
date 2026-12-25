@@ -386,7 +386,7 @@ static int freedns_key(const config_ddns_t *d, char *key, size_t kcap, char *msg
         if (found) break;
     }
     free(out);
-    if (!found && cut) snprintf(msg, cap, "the freedns.afraid.org account's list is over %d KiB: %s not found in it",
+    if (!found && cut) snprintf(msg, cap, "the freedns.afraid.org account's list is over %d KB: %s not found in it",
                                 LIST_MAX / 1024, d->host);
     else if (!found) snprintf(msg, cap, "the freedns.afraid.org account has no IPv4 record %s", d->host);
     return found ? 0 : -1;

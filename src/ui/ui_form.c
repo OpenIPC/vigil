@@ -133,6 +133,21 @@ static void report(ui_save_rc_t rc, const ui_errors_t *errs, int restart_needed)
 
 static int row_of(const form_t *f) { return f->item < 0 ? 0 : f->item; }
 
+/* A time of day, stored as HH:MM: shown and typed in the chosen format. */
+static int is_clock(const form_t *f, int i)
+{
+    const ui_section_t *s = section(f->sec);
+    return !strcmp(s->key, "reboot") && !strcmp(s->fields[i].key, "time");
+}
+
+static const char *clock_shown(const char *v, char *buf, size_t cap)
+{
+    int t = ui_read_clock(v);
+    if (t < 0) return v;
+    ui_format_min(t / 60, buf, cap);
+    return buf;
+}
+
 /* The widget's value as text. */
 static void widget_value(const form_t *f, int i, char *buf, size_t cap)
 {
@@ -142,6 +157,10 @@ static void widget_value(const form_t *f, int i, char *buf, size_t cap)
     case UI_FIELD_STRING:
     case UI_FIELD_INT:
         snprintf(buf, cap, "%s", lv_textarea_get_text(w));
+        if (is_clock(f, i)) {
+            int t = ui_read_clock(buf);
+            if (t >= 0) snprintf(buf, cap, "%02d:%02d", t / 3600, t / 60 % 60);
+        }
         break;
     case UI_FIELD_BOOL:
         snprintf(buf, cap, "%d", lv_obj_has_state(w, LV_STATE_CHECKED) ? 1 : 0);
@@ -298,9 +317,10 @@ static void field_row(lv_obj_t *list, form_t *f, int i)
     char range[48] = "";
     switch (fd->kind) {
     case UI_FIELD_STRING:
-        f->w[i] = text_area(right, f, i, value);
+        f->w[i] = text_area(right, f, i, is_clock(f, i) ? clock_shown(value, range, sizeof range) : value);
+        range[0] = 0;
         lv_obj_set_width(f->w[i], LV_PCT(100));
-        if (fd->max_len > 0) lv_textarea_set_max_length(f->w[i], (uint32_t)fd->max_len);
+        if (fd->max_len > 0) lv_textarea_set_max_length(f->w[i], is_clock(f, i) ? 12 : (uint32_t)fd->max_len);
         break;
     case UI_FIELD_INT: {
         lv_obj_t *box = lv_obj_create(right);
@@ -415,9 +435,11 @@ static void widgets_from_vals(form_t *f)
         const char *v = f->vals[row_of(f) * f->n_fields + i];
         switch (s->fields[i].kind) {
         case UI_FIELD_STRING:
-        case UI_FIELD_INT:
-            lv_textarea_set_text(f->w[i], v);
+        case UI_FIELD_INT: {
+            char t[24];
+            lv_textarea_set_text(f->w[i], is_clock(f, i) ? clock_shown(v, t, sizeof t) : v);
             break;
+        }
         case UI_FIELD_BOOL:
             if (!strcmp(v, "1")) lv_obj_add_state(f->w[i], LV_STATE_CHECKED);
             else lv_obj_remove_state(f->w[i], LV_STATE_CHECKED);

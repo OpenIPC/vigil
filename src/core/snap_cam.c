@@ -150,7 +150,7 @@ int snap_netip_take(snap_netip_rx_t *rx, const netip_hdr_t *h, const uint8_t *bo
     }
     if (rx->framed && rx->jpeg.len + len > rx->want) len = rx->want - rx->jpeg.len;
     if (snap_jpeg_put(&rx->jpeg, body, len) < 0) {
-        snprintf(err, cap, "the snapshot is larger than %u MiB", SNAP_JPEG_MAX >> 20);
+        snprintf(err, cap, "the snapshot is larger than %u MB", SNAP_JPEG_MAX >> 20);
         return -1;
     }
     ++rx->chunks;
@@ -482,7 +482,7 @@ static int http_get_once(const char *host, int port, const char *path, const cha
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
         if (n <= 0) break;
         if (snap_jpeg_put(&raw, buf, (size_t)n) < 0) {
-            snprintf(err, cap, "the answer is larger than %u MiB", SNAP_JPEG_MAX >> 20);
+            snprintf(err, cap, "the answer is larger than %u MB", SNAP_JPEG_MAX >> 20);
             rc = -1;
             break;
         }

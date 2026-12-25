@@ -359,7 +359,7 @@ static int create(struct mg_connection *conn)
     const cJSON *split = cJSON_GetObjectItemCaseSensitive(b, "split_mb");
     if (!bad && split && !cJSON_IsNull(split)) {
         if (!cJSON_IsNumber(split) || split->valuedouble < 0 || split->valuedouble > 1048576)
-            bad = "split_mb", why = "files at most this many MiB (0: auto, under 4 GiB on vfat)";
+            bad = "split_mb", why = "files at most this many MB (0: auto, under 4 GB on vfat)";
         else r->split_bytes = (uint64_t)split->valuedouble << 20;
     }
     r->eject = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "eject"));

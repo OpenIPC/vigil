@@ -205,8 +205,7 @@ void *ui_cfg_export_open(ui_set_t *s, lv_obj_t *pane)
         size_t l = strlen(opts);
         snprintf(opts + l, sizeof opts - l, "%s%s  (%s)", i ? "\n" : "", x->pl[i].path, x->pl[i].label);
     }
-    lv_obj_t *box = ui_set_row(sec, _("Save to"), _("A USB stick or disk, mounted. From a computer: the HTTP API, "
-                                               "POST /api/v1/system/config/export."));
+    lv_obj_t *box = ui_set_row(sec, _("Save to"), _("A USB stick or disk. To a computer: the web interface, on the same page."));
     if (x->n) {
         x->dest = ui_set_dropdown(s, box, opts, 0, 600);
     } else {
@@ -367,8 +366,7 @@ void *ui_cfg_import_open(ui_set_t *s, lv_obj_t *pane)
         size_t l = strlen(opts);
         snprintf(opts + l, sizeof opts - l, "%s%s", i ? "\n" : "", m->f[i].path);
     }
-    lv_obj_t *box = ui_set_row(sec, _("File"), _("vigil-config-*.tar at the top of a mounted disk, the newest first. "
-                                            "From a computer: POST /api/v1/system/config/import."));
+    lv_obj_t *box = ui_set_row(sec, _("File"), _("The exports on the disks, the newest first. From a computer: the web interface, on the same page."));
     if (m->n) {
         m->file = ui_set_dropdown(s, box, opts, 0, 600);
         lv_obj_add_event_cb(m->file, imp_changed_cb, LV_EVENT_VALUE_CHANGED, m);
@@ -502,9 +500,8 @@ void *ui_cfg_reset_open(ui_set_t *s, lv_obj_t *pane)
 
     sec = ui_set_section(pane, _("The whole firmware"));
     lv_obj_set_style_border_color(sec, UI_C(BAD), 0);
-    ui_set_note(sec, _("The firmware as it was flashed: OpenIPC's firstboot erases every setting of the system "
-                     "(vigil's, the network, SSH keys, root's password) and reboots. The recorder then comes "
-                     "back unclaimed, as new; the U-Boot environment (MAC, Wi-Fi network) stays."), UI_C(TEXT));
+    ui_set_note(sec, _("Erases every setting (the recorder's, the network, SSH keys, root's password) and reboots. The recorder "
+                         "comes back as new; its MAC address and Wi-Fi network stay."), UI_C(TEXT));
     if (!managed())
         ui_set_note(sec, _(LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
                                            "no factory reset here."), UI_C(WARN));

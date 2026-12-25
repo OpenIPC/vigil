@@ -1357,14 +1357,19 @@ static int col_w(int w, int sum)
 
 /* The list's columns at 100 %: what fits beside Format and Unmount. The
  * name's column holds the model under it ("WDC WD40PURZ, ext4"). */
-enum { DC_NAME = 230, DC_SIZE = 70, DC_USED = 70, DC_MODE = 120, DC_GROUP = 70, DC_STATE = 100, DC_HEALTH = 70,
+enum { DC_NAME = 215, DC_SIZE = 70, DC_USED = 70, DC_MODE = 120, DC_GROUP = 70, DC_STATE = 115, DC_HEALTH = 70,
        DC_SUM = DC_NAME + DC_SIZE + DC_USED + DC_MODE + DC_GROUP + DC_STATE + DC_HEALTH };
+
+/* What the list's columns share out by their widths (list_build): the
+ * row, less its buttons where they are beside them. */
+static int g_dc_room;
+static int dc_w(int w) { return g_dc_room * w / DC_SUM; }
 
 /* A column of one line, cut with dots. */
 static lv_obj_t *col(lv_obj_t *row, const char *text, int w, lv_color_t c)
 {
     lv_obj_t *l = ui_label(row, text, VG_FONT_SM_LV, c);
-    lv_obj_set_width(l, col_w(w, DC_SUM));
+    lv_obj_set_width(l, dc_w(w));
     lv_obj_set_height(l, lv_font_get_line_height(VG_FONT_SM_LV));
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     return l;
@@ -1393,7 +1398,7 @@ static lv_obj_t *cell_box(lv_obj_t *row, int w)
     lv_obj_t *b = lv_obj_create(row);
     ui_plain(b);
     ui_ring_room(b);
-    lv_obj_set_size(b, col_w(w, DC_SUM), LV_SIZE_CONTENT);
+    lv_obj_set_size(b, dc_w(w), LV_SIZE_CONTENT);
     lv_obj_set_layout(b, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
     return b;
@@ -1787,6 +1792,22 @@ static void video_span(const ui_rec_target_t *t, char *out, size_t cap)
     else snprintf(out, cap, _("Video %s"), a[0] ? a : b);
 }
 
+/* The line of video_span(), a partition's set in as its name is. */
+static lv_obj_t *span_label(lv_obj_t *parent, int part, const char *span)
+{
+    char line[110];
+    snprintf(line, sizeof line, "%s%s", part ? "    " : "", span);
+    lv_obj_t *l = ui_label(parent, line, VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    return l;
+}
+
+/* The width of a row's button of that text. */
+static int btn_w(const char *text)
+{
+    return lv_text_get_width(text, (uint32_t)strlen(text), VG_FONT_MD_LV, 0) + 2 * VG_SPACE_MD + 2;
+}
+
 static void list_build(disks_t *dk)
 {
     list_rows(dk);
@@ -1796,6 +1817,13 @@ static void list_build(disks_t *dk)
     for (lv_obj_t *o = foc; o; o = lv_obj_get_parent(o))
         if (lv_obj_get_parent(o) == dk->table) foc_code = (intptr_t)lv_obj_get_user_data(foc);
     lv_obj_clean(dk->table);
+    /* The buttons beside the columns while the language's words leave them
+     * the room, else under them. */
+    lv_obj_update_layout(dk->table);
+    int room = lv_obj_get_content_width(dk->table) - 8 * VG_SPACE_SM;      /* less the gaps and the sides */
+    int btns = 2 * VG_SPACE_SM + btn_w(TR(S_FORMAT)) + LV_MAX(btn_w(TR(S_MOUNT)), btn_w(TR(S_UNMOUNT)));
+    int below = UI_PX(DC_SUM) + btns > room;
+    g_dc_room = below ? room : room - btns;
     lv_obj_t *h = trow(dk->table, 30);
     col(h, TR(S_DISK), DC_NAME, UI_C(TEXT2));
     col(h, TR(S_CAPACITY), DC_SIZE, UI_C(TEXT2));
@@ -1818,8 +1846,14 @@ static void list_build(disks_t *dk)
         int foreign = t && t->foreign;
         /* With video on it, a second line under the cells, in the row;
          * another recorder's disk, a line saying so with Take over. */
-        lv_obj_t *outer = trow(dk->table, 44), *r = outer;
-        if (span[0] || foreign) {
+        int member = d && (d->array[0] || !strcmp(d->state, "raid member"));
+        int whole_parts = d && !d->is_part && has_parts(dk, d->name) && rw->fs != rw->d;
+        int can_format = d && !d->system && !(!d->is_part && has_system_part(dk, d->name)) && !d->array[0];
+        int can_mount = f && !f->system && !(whole_parts && f == d) && f->fs[0] && !f->mnt[0] && !member;
+        int can_umount = f && !f->system && f->mnt[0];
+        int low = below && (can_format || can_mount || can_umount);
+        lv_obj_t *outer = trow(dk->table, 44), *r = outer, *br;
+        if (span[0] || foreign || low) {
             lv_obj_set_height(outer, LV_SIZE_CONTENT);
             lv_obj_set_flex_flow(outer, LV_FLEX_FLOW_COLUMN);
             lv_obj_set_flex_align(outer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -1865,7 +1899,6 @@ static void list_build(disks_t *dk)
         /* How it is used: what it can be is offered. A disk with
          * partitions of its own, a system or RAID member's, or one not
          * mounted cannot be recorded onto. */
-        int member = d && (d->array[0] || !strcmp(d->state, "raid member"));
         int can_use = modes && (t || (rw->share >= 0 && dk->ns[rw->share].mounted) ||
                                 (f && f->mnt[0] && !f->system && !f->ro && !member));
         lv_obj_t *mb = cell_box(r, DC_MODE);
@@ -1901,18 +1934,21 @@ static void list_build(disks_t *dk)
             if (code == foc_code) refocus = hl;
         }
 
-        int whole_parts = d && !d->is_part && has_parts(dk, d->name) && rw->fs != rw->d;
-        int can_format = d && !d->system && !(!d->is_part && has_system_part(dk, d->name)) && !d->array[0];
-        int can_mount = f && !f->system && !(whole_parts && f == d) && f->fs[0] && !f->mnt[0] && !member;
-        int can_umount = f && !f->system && f->mnt[0];
         struct { int on, act; const char *text; } b[] = {
             { can_format, DA_FORMAT, TR(S_FORMAT) },
             { can_mount, DA_MOUNT, TR(S_MOUNT) },
             { can_umount, DA_UNMOUNT, TR(S_UNMOUNT) },
         };
+        br = r;
+        if (low) {
+            /* The video's line and the buttons at its right. */
+            br = trow(outer, foreign ? 44 : 36);
+            lv_obj_set_style_border_width(br, 0, 0);
+            lv_obj_set_flex_grow(span_label(br, rw->part, span), 1);
+        }
         for (size_t k = 0; k < sizeof b / sizeof b[0]; ++k) {
             if (!b[k].on) continue;
-            lv_obj_t *bt = ui_set_button(dk->s, r, NULL, b[k].text);
+            lv_obj_t *bt = ui_set_button(dk->s, br, NULL, b[k].text);
             lv_obj_set_height(bt, UI_PX(32));
             intptr_t code = (intptr_t)i * DA_N + b[k].act;
             lv_obj_set_user_data(bt, (void *)code);
@@ -1945,13 +1981,10 @@ static void list_build(disks_t *dk)
             if (!MG()->rec_takeover) lv_obj_add_state(bt, LV_STATE_DISABLED);
             if (code == foc_code) refocus = bt;
         }
-        if (span[0]) {
-            char line[110];
-            snprintf(line, sizeof line, "%s%s", rw->part ? "    " : "", span);
-            lv_obj_t *vl = ui_label(outer, line, VG_FONT_SM_LV, UI_C(TEXT2));
+        if (span[0] && !low) {
+            lv_obj_t *vl = span_label(outer, rw->part, span);
             lv_obj_set_width(vl, LV_PCT(100));
             lv_obj_set_style_pad_hor(vl, VG_SPACE_SM, 0);
-            lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT);
         }
     }
     if (refocus) lv_group_focus_obj(refocus);

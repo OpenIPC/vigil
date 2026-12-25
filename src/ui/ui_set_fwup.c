@@ -51,7 +51,7 @@ static void day(long long t, char *out, size_t cap)
     time_t tt = (time_t)t;
     struct tm tm;
     gmtime_r(&tt, &tm);
-    strftime(out, cap, "%Y-%m-%d", &tm);
+    ui_format_date(&tm, out, cap);
 }
 
 /* "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)", or what can
@@ -555,8 +555,8 @@ static void online_build(fwup_t *u)
         return;
     }
     if (!u->on.n) {
-        snprintf(t, sizeof t, _("Checked %s: the build index has no builds for %s yet. Upgrade from a file instead "
-                 "(below, or through the API)."), when, u->on.platform[0] ? u->on.platform : _("this board"));
+        snprintf(t, sizeof t, _("Checked %s: no builds for %s yet. Upgrade from a file below."), when,
+                 u->on.platform[0] ? u->on.platform : _("this board"));
         ui_set_note(p, t, UI_C(TEXT2));
         return;
     }
@@ -589,6 +589,10 @@ static void online_build(fwup_t *u)
     }
     lv_obj_t *box = ui_set_row(p, _("Version"), NULL);
     lv_obj_t *hb = ui_set_hbox(box);
+    /* a long word for Upgrade goes under the list, not past the edge */
+    lv_obj_set_width(hb, LV_PCT(100));
+    lv_obj_set_flex_flow(hb, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(hb, VG_SPACE_SM, 0);
     u->ver_dd = ui_set_dropdown(u->s, hb, opts, u->ver < count ? u->ver : 0, 470);
     lv_obj_add_event_cb(u->ver_dd, ver_cb, LV_EVENT_VALUE_CHANGED, u);
     lv_obj_t *go = ui_set_button(u->s, hb, LV_SYMBOL_DOWNLOAD, _("Upgrade..."));
@@ -606,9 +610,7 @@ static void files_build(fwup_t *u)
     lv_obj_t *p = ui_set_section(u->body, _("From a USB stick or disk"));
     char t[384];
     if (!u->n_files) {
-        snprintf(t, sizeof t, _("No firmware archive found. Copy openipc.%s-nor-lite-split.tgz (from the OpenIPC "
-                 "release for this board) to a USB stick, in its top folder, and plug it in.%s"),
-                 u->fw.from.soc[0] ? u->fw.from.soc : "<soc>",
+        snprintf(t, sizeof t, "%s%s", _("No firmware found. Put the firmware .tgz from the releases page on a USB stick and plug it in."),
                  u->others ? _(" (Other .tgz files are there, not named like a release archive.)") : "");
         ui_set_note(p, t, UI_C(TEXT2));
         return;
@@ -721,9 +723,7 @@ static void build(fwup_t *u)
                              "starts as from the factory. Recordings on the disks stay.")
                            : _("Cameras, users, passwords and every setting carry over to the new firmware."),
                 u->wipe ? UI_C(BAD) : UI_C(TEXT2));
-    ui_set_note(u->body, _("The upgrade writes the kernel and the system (OpenIPC's sysupgrade); the boot loader is "
-                         "never touched. An archive can also be sent from a computer: POST "
-                         "/api/v1/system/firmware/upgrade."), UI_C(TEXT2));
+    ui_set_note(u->body, _("The boot loader is not touched. From a computer: the web interface, on the same page."), UI_C(TEXT2));
 }
 
 static void tick(lv_timer_t *t)

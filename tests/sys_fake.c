@@ -208,6 +208,23 @@ static int f_ifaddr(const char *ifname, char *addr, char *mask, size_t cap)
     return -1;
 }
 
+unsigned fake_link_can;
+int      fake_link_offer;
+
+static int f_link_speed(const char *ifname, int want, unsigned *can)
+{
+    if (can) *can = fake_link_can;
+    if (want < 0) return fake_link_offer;
+    unsigned bit = want == 10 ? SYS_LINK_10 : want == 100 ? SYS_LINK_100 : want ? SYS_LINK_1000 : 0;
+    if ((fake_link_can & bit) != bit) return -1;
+    if (want != fake_link_offer) {
+        char l[64];
+        snprintf(l, sizeof l, "link %s %d", ifname, want);
+        logf_(l);
+    }
+    return fake_link_offer = want;
+}
+
 void fake_ifaddr(const char *ifname, const char *addr, const char *mask)
 {
     for (int i = 0; i < 8; ++i)
@@ -231,7 +248,9 @@ void fake_init(void)
     static const sys_ops_t ops = { .run = f_run, .have = f_have, .sethostname = f_sethostname,
                                    .settime = f_settime, .mount = f_mount, .umount = f_umount,
                                    .reread_parts = f_reread, .ifaddr = f_ifaddr, .klog = f_klog,
-                                   .reach = f_reach };
+                                   .reach = f_reach, .link_speed = f_link_speed };
+    fake_link_can = SYS_LINK_10 | SYS_LINK_100;
+    fake_link_offer = 0;
     sys_set_ops(&ops);
     memset(g_ans, 0, sizeof g_ans);
     memset(g_have, 0, sizeof g_have);

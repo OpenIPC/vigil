@@ -636,10 +636,10 @@ static void mem_init(void)
     nvt_det_budget(b);
     g_mem_ok = 1;
     /* a line each: syslog cuts a long one */
-    fprintf(stderr, "novatek: the Mode's figures: %u KiB of video memory, base %u, planes %u + %u, zero channel %u\n",
+    fprintf(stderr, "novatek: the Mode's figures: %u KB of video memory, base %u, planes %u + %u, zero channel %u\n",
             b->video_kb, b->base_kb, b->plane_kb, b->gui_kb, b->zero_kb);
     for (int i = 0; i < n; ++i)
-        fprintf(stderr, "novatek: the Mode's figures at %ux%u: a decoder %u KiB, a channel analysed %u, the plates' "
+        fprintf(stderr, "novatek: the Mode's figures at %ux%u: a decoder %u KB, a channel analysed %u, the plates' "
                         "keyframe decoder %u\n", g_mem_det[i].w, g_mem_det[i].h,
                 nvr_dec_cost_kb(&b->dec, g_mem_det[i].w, g_mem_det[i].h), g_mem_det[i].kb, g_mem_key[i].kb);
 }
@@ -761,14 +761,14 @@ static int pools_init(void)
         if (det_room) {
             g_user_kb += det_room;
             if (g_nvr)
-                fprintf(stderr, "novatek: the mode's layout (%d channels, up to %ux%u, display %d): %u KiB for "
-                                "the decoders, %u KiB for the analytics\n", g_run.ip, g_run.max_w, g_run.max_h,
+                fprintf(stderr, "novatek: the mode's layout (%d channels, up to %ux%u, display %d): %u KB for "
+                                "the decoders, %u KB for the analytics\n", g_run.ip, g_run.max_w, g_run.max_h,
                         g_run.display, (unsigned)((have - left) >> 10), det_room);
             else if (det_room < det_kb)
-                fprintf(stderr, "novatek: %u of the %u KiB the recorder's detection asks for: fewer channels looked at\n",
+                fprintf(stderr, "novatek: %u of the %u KB the recorder's detection asks for: fewer channels looked at\n",
                         det_room, det_kb);
         } else {
-            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KiB): none\n", det_kb);
+            fprintf(stderr, "novatek: no HDAL memory left for the recorder's detection (%u KB): none\n", det_kb);
         }
     }
     /* without its own room detection would take the previews' and JPEG's blocks: none then */
@@ -784,7 +784,7 @@ static int pools_init(void)
         for (int i = 0; i < N_POOLS; ++i) all += pool_bytes(i, scale, enc_kb);
         if (all + fixed > have) {
             g_user_kb -= tv_kb;
-            fprintf(stderr, "novatek: no HDAL memory left for the TV output (%u KiB): none\n", tv_kb);
+            fprintf(stderr, "novatek: no HDAL memory left for the TV output (%u KB): none\n", tv_kb);
         } else {
             tv_room = 1;
         }
@@ -810,7 +810,7 @@ static int pools_init(void)
             for (int i = 0; i < N_POOLS && i < 16; ++i)
                 if (dec_pool(k_pools[i].type))
                     g_dec_extra_kb[i] = (unsigned)((left * pool_bytes(i, scale, enc_kb) / dec) >> 10) & ~3u;
-            fprintf(stderr, "novatek: no detection here: the %llu MiB it would have had go to the decoders' pools\n",
+            fprintf(stderr, "novatek: no detection here: the %llu MB it would have had go to the decoders' pools\n",
                     left >> 20);
         }
     }
@@ -876,18 +876,18 @@ static int pools_init(void)
                 tv_room = 0;
                 nvt_tv_reserved(0);
                 g_caps.tv_out = nvt_tv_available();
-                fprintf(stderr, "novatek: no room left in the user pool for the TV output (%u KiB): none\n", tv_kb);
+                fprintf(stderr, "novatek: no room left in the user pool for the TV output (%u KB): none\n", tv_kb);
             }
             if (tv_room) left -= tv_kb;
             unsigned det = det_kb ? (left >= det_min ? left & ~3u : 0) : 0;
-            fprintf(stderr, "novatek: the user pool is %u KiB, laid out before this vigild (%u KiB asked): "
-                            "detection has %u KiB\n", real_kb, g_user_kb, det);
+            fprintf(stderr, "novatek: the user pool is %u KB, laid out before this vigild (%u KB asked): "
+                            "detection has %u KB\n", real_kb, g_user_kb, det);
             g_user_kb = real_kb;
             nvt_det_reserved(det);
         }
     }
     if (ncp)
-        fprintf(stderr, "novatek: %d analog inputs: %llu KiB of capture and encoder pools\n", g_run.analog,
+        fprintf(stderr, "novatek: %d analog inputs: %llu KB of capture and encoder pools\n", g_run.analog,
                 fixed >> 10);
     return 0;
 }
@@ -2479,6 +2479,7 @@ void hal_dec_stats(hal_dec_stats_t *out)
 /* ---- what this platform does not do yet --------------------------------------------- */
 
 int hal_buzzer(int on) { (void)on; return -1; }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }

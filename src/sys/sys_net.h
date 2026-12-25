@@ -23,8 +23,28 @@
  * wlanpass), which the wlan0 stanza turns into a wpa_supplicant
  * configuration (wlan_conf).
  *
+ * A tagged VLAN of eth0 is an interface of its own, eth0.<id>, with a
+ * stanza in interfaces.d/eth0.<id> that makes it:
+ *
+ *   iface eth0.10 inet static
+ *       hw-mac-address 00:12:31:a5:7c:02
+ *       metric 110
+ *       address 10.0.10.2
+ *       netmask 255.255.255.0
+ *
+ * The firmware's if-pre-up.d/vlan makes it from its name; that script ends
+ * in a test of the MAC and so fails without one: eth0's own is given.
+ * The firmware brings up eth0 only, so vigild brings these up when it
+ * starts and after eth0 was restarted (net_vlans_up). The metric keeps
+ * eth0's default route before one of a VLAN's. A second wired port's
+ * stanza has one too, which also says that vigild set the port: those it
+ * brings up at its start (net_port_up), one nobody set it leaves alone.
+ *
+ * `link-speed 100` (Debian's option name; busybox ifup ignores it) is
+ * the one speed the port offers, set by vigild through the driver.
+ *
  * Only the lines vigild manages are rewritten: the method, address,
- * netmask, gateway, the DNS pre-up and an MTU pre-up. Anything else in
+ * netmask, gateway, the DNS pre-up, link-speed, a VLAN's own and an MTU pre-up. Anything else in
  * the stanza (hwaddress, metric, the Wi-Fi pre-ups, comments) is kept as
  * it was.
  */
@@ -33,12 +53,15 @@
 
 #include <stddef.h>
 
+#define NET_VLANS_MAX 8
+
 typedef struct {
     char ifname[16];
     int  dhcp;
     char address[16], netmask[16], gateway[16];
     char dns1[16], dns2[16];
     int  mtu;                       /* 0: the interface's default */
+    int  speed;                     /* 10, 100 or 1000 Mb/s offered alone; 0 all the port has */
 } net_cfg_t;
 
 typedef struct {
@@ -57,12 +80,42 @@ typedef struct {
  * interface without one is DHCP. 0, or -1 with `err`. */
 int net_read(const char *ifname, net_cfg_t *cfg, char *err, size_t cap);
 
+/* The same settings. */
+int net_same(const net_cfg_t *a, const net_cfg_t *b);
+
+/* The VLAN's number and (parent, may be NULL) what it is on, from its
+ * name: "eth0.10" 10; 0 when it is not a VLAN's name. */
+int net_vlan_id(const char *ifname, char *parent, size_t cap);
+/* The VLANs of `parent` with a stanza, by number, at most `max`. */
+int net_vlans(const char *parent, net_cfg_t *out, int max);
+/* The wired ports: eth0, and any further ethN there is that is no modem's
+ * (LTE's page has those). Their count, at most `max`. */
+#define NET_PORTS_MAX  4
+#define NET_IFACES_MAX (NET_PORTS_MAX + NET_VLANS_MAX)
+int net_ports(char (*out)[16], int max);
+/* Every wired port's settings, each followed by its VLANs'; their count. */
+int net_ifaces(net_cfg_t *out, int max);
+/* At vigild's start: a port other than eth0 brought up when vigild set it
+ * and it is not up, and any port's speed. */
+void net_port_up(const char *ifname);
+/* This kernel has VLANs (built in, or its 8021q module is there). */
+int net_vlan_supported(void);
+/* Bring up the VLANs of `parent` that are not there, or (force) each
+ * again: taking the parent down takes their routes. */
+void net_vlans_up(const char *parent, int force);
+/* Take a VLAN down and remove its stanza. 0, or -1 with `err`. */
+int net_vlan_remove(const char *ifname, char *err, size_t cap);
+/* The port offers what the stanza says again (vigild's start, the
+ * interface restarted). 0, or -1 with `err`. */
+int net_speed_set(const char *ifname, int speed, char *err, size_t cap);
+
 /* What the interface has now (sysfs, its address, the default route in
  * /proc/net/route, /etc/resolv.conf). */
 void net_status(const char *ifname, net_status_t *st);
 
 /* Check `cfg`: addresses, a contiguous netmask, the gateway in the
- * subnet and not the address itself, DNS servers, MTU 576..9000. Returns
+ * subnet and not the address itself, DNS servers, MTU 576..9000, the speed, a
+ * VLAN's number. Returns
  * 0, or -1 with the field ("address", ...) and the reason. */
 int net_validate(const net_cfg_t *cfg, char *field, size_t fcap, char *err, size_t cap);
 
@@ -71,7 +124,7 @@ int net_validate(const net_cfg_t *cfg, char *field, size_t fcap, char *err, size
 char *net_stanza(const net_cfg_t *cfg, const char *old);
 
 /* Write the stanza (atomically, 0644) and restart the interface:
- * ifdown -f, ifup. `old_text` gets the file as it was (malloc'd, NULL
+ * ifdown -f, ifup (left up when only the speed changes). `old_text` gets the file as it was (malloc'd, NULL
  * when there was none) so the change can be undone with net_restore.
  * 0, or -1 with `err` (nothing written when validation fails). */
 int net_apply(const net_cfg_t *cfg, char **old_text, char *err, size_t cap);
@@ -146,6 +199,10 @@ typedef struct {
  * driver (OpenIPC brings modems up as RNDIS/ECM, /etc/wireless/modem),
  * and the USB modems plugged in. */
 void lte_info(lte_info_t *l);
+
+/* Only the names of the wireless and the modem's interface ("" none): a
+ * look at sysfs, nothing run. */
+void net_radio_ifs(char wifi[16], char lte[16]);
 
 /* wlandev = `profile` (a modem profile of /etc/wireless/modem): the
  * firmware loads the modem at the next boot. Note that Wi-Fi and modem

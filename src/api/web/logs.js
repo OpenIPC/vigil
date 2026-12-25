@@ -16,11 +16,10 @@
   // the log's own page before it was Operation's
   VG.aliases.push((parts) => (parts[0] === 'logs' ? '#/settings/operation/logs' + (parts[1] ? '/' + encodeURIComponent(parts[1]) : '') : null));
   // 2026-11-26  14:32:05, as the screen writes it
-  const p2 = (n) => String(n).padStart(2, '0');
   const when = (t) => {
     if (typeof t !== 'number') return t || '';
     const d = new Date(t * 1000);
-    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '  ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+    return VG.fmt.dt(d);
   };
 
   function render(pane, args) {

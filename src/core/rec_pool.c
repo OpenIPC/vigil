@@ -1253,7 +1253,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
         p->chunk_bytes = id.chunk_mb << 20;
     }
     if (cfg->chunk_mb != id.chunk_mb && !fresh)
-        rec_note("the pool in %s has %u MiB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
+        rec_note("the pool in %s has %u MB chunks (record.chunk_mb %u applies to a new pool)", p->dir,
                id.chunk_mb, cfg->chunk_mb);
     uint32_t files = count_files(p), cut = 0, cut_to = 0;
     if (!readonly && cfg->shrink && cfg->pool_mb) {
@@ -1295,11 +1295,11 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
              * pool (recording goes on in it), over the size, said, and
              * cut again at the next mount. */
             if (err)
-                rec_note("%s: not cut to its size, %u MiB: %s: %u chunks deleted, %u kept, %u MiB over it", p->dir,
+                rec_note("%s: not cut to its size, %u MB: %s: %u chunks deleted, %u kept, %u MB over it", p->dir,
                          cfg->pool_mb, strerror(err), cut, files,
                          (unsigned)(((uint64_t)files * p->chunk_bytes >> 20) - cfg->pool_mb));
             else
-                rec_note("%s: cut to its size, %u MiB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
+                rec_note("%s: cut to its size, %u MB: %u chunks deleted, %u kept", p->dir, cfg->pool_mb, cut, files);
         }
     }
     if (!readonly) {
@@ -1313,7 +1313,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
             uint64_t lim = ((uint64_t)cfg->pool_mb << 20) / p->chunk_bytes;
             if (lim < 2) {
                 if (cfg->shrink)
-                    rec_note("%s: its size, %u MiB, is under two chunks of %u MiB: two are kept", p->dir,
+                    rec_note("%s: its size, %u MB, is under two chunks of %u MB: two are kept", p->dir,
                              cfg->pool_mb, (unsigned)(p->chunk_bytes >> 20));
                 lim = 2;
             }
@@ -1328,7 +1328,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
             uint64_t room = ai_img_room(total, (uint64_t)fs.f_bfree * fs.f_frsize, avail);
             if (avail < res && room < total / 100 * cfg->images_pct)
                 rec_note("%s: the pool keeps its %u chunks; the event images' share (%u %%) has what is free "
-                         "beside them, %llu MiB", p->dir, files, cfg->images_pct,
+                         "beside them, %llu MB", p->dir, files, cfg->images_pct,
                          (unsigned long long)(room >> 20));
         }
         if (want < 2 && files < 2) {
@@ -1472,7 +1472,7 @@ int rec_pool_mount(rec_pool_t *p, const rec_pool_cfg_t *cfg, time_t now)
     pthread_mutex_unlock(&p->mu);
     for (int c = 0; c < REC_CAMS; ++c)
         for (int s = 0; s < REC_STREAMS; ++s) p->ws[c][s].fd = -1;
-    rec_note("pool %016llx in %s: %u of %u chunks of %u MiB, on %s (flush every %u s)%s",
+    rec_note("pool %016llx in %s: %u of %u chunks of %u MB, on %s (flush every %u s)%s",
            (unsigned long long)p->pool_id, p->dir, p->n, p->want, p->chunk_bytes >> 20, p->media, p->flush_s,
            readonly ? ", read-only: another recorder's" : "");
     return 0;

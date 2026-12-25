@@ -113,10 +113,14 @@
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       };
-      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: T('Less'), on: { click: by(-1) } }, icon('minus')), el,
-        h('button.step', { type: 'button', tabindex: '-1', title: T('More'), on: { click: by(1) } }, icon('plus')),
+      w.el = h('span.spin', h('button.step', { type: 'button', tabindex: '-1', title: T('Decrease'), on: { click: by(-1) } }, icon('minus')), el,
+        h('button.step', { type: 'button', tabindex: '-1', title: T('Increase'), on: { click: by(1) } }, icon('plus')),
         f.min != null && f.max != null ? h('span.range', f.min + ' … ' + f.max) : null);
       return w;
+    }
+    if (f.path === 'reboot.time') {       // HH:MM in the file, here as the times are chosen
+      el = VG.fmt.timeField(VG.fmt.readTime(v || ''));
+      return { el, get: () => (el.seconds == null ? el.value : new Date(el.seconds * 1000).toISOString().slice(11, 16)), set: (x) => { el.seconds = VG.fmt.readTime(x || ''); } };
     }
     el = h('input', { type: f.secret === 'password' ? 'password' : 'text', maxlength: f.max_length || null,
                       autocomplete: f.secret ? 'new-password' : 'off', spellcheck: 'false' });
@@ -253,7 +257,7 @@
   function kv(pairs) {
     return h('div.panel', pairs.filter((p) => p).map(([k, v]) => h('div.row.ro', h('label', k), h('div.ctl', v == null || v === '' ? '—' : v))));
   }
-  const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString(T.loc) : T('never'));
+  const fmtTime = (t) => (t ? VG.fmt.dt(t, false) : T('never'));
   const gb = (b) => (b ? T('{0} GB', (b / 1e9).toFixed(b < 1e10 ? 1 : 0)) : '—');
 
   // ---- Recording -------------------------------------------------------------------
@@ -629,6 +633,7 @@
       }
       if (failed) return;
       for (const r of pane.querySelectorAll('.row')) if (r.err) r.err('');
+      VG.fmt.set({ date: docs.ui.date_format, time: docs.ui.time_format });
       VG.toast(T('Saved'), 'ok');
     }, () => VG.route()));
   }, 20, 'clock');

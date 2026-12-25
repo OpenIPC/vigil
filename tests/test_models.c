@@ -193,7 +193,7 @@ static void test_models_why(void)
     CHECK(strstr(w, "did not load") != NULL, "models: faces, there but refused: the platform's (%s)", w);
     /* plates: the memory first (a download would not help), then the set */
     models_plate_why("lpr", 1, 0, 52u << 10, 64u << 10, 0, w, sizeof w);
-    CHECK(strstr(w, "memory") && strstr(w, "52 of 64 MiB"), "models: plates, no room (%s)", w);
+    CHECK(strstr(w, "memory") && strstr(w, "52 of 64 MB"), "models: plates, no room (%s)", w);
     models_plate_why("lpr", 0, 0, 52u << 10, 64u << 10, 0, w, sizeof w);
     CHECK(strstr(w, "memory") != NULL, "models: plates, no room and no set: the room (%s)", w);
     models_plate_why("lpr-x", 0, 1, 0, 0, 0, w, sizeof w);

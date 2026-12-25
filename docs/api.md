@@ -135,13 +135,13 @@ defaults, commented.
 | `record.keep` | integer 0..64 | 3 | Not used, as `record.segment`. |
 | `record.allow_rootfs` | boolean | `false` | Test-only: count the root filesystem as a disk, for the host tests that record into the build tree. Not on the screen or the web page; the recorder records only onto disks (SATA, USB) and network shares, never onto a board's flash. |
 | `record.on_full` | `overwrite` or `stop` | `overwrite` | A full disk: the oldest recordings make room, or recording stops (`REC disk full`) until there is room. |
-| `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MiB, set when the pool is made (an existing pool keeps its own). |
-| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MiB, on every target; 0: the target less a reserve (2 %, at least 1 GiB, less on small media). A pool grows to a larger value, never shrinks. One target's own: `record_targets[].size_gb`. |
+| `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MB, set when the pool is made (an existing pool keeps its own). |
+| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MB, on every target; 0: the target less a reserve (2 %, at least 1 GB, less on small media). A pool grows to a larger value, never shrinks. One target's own: `record_targets[].size_gb`. |
 | `record.fragment_s` | integer 1..10 | 4 | Longest fragment: one starts at every keyframe and at least this often. |
 | `record.flush_s` | integer 0..60 | 0 | How often the recording is forced to the disk (at most this is lost in a power cut); 0: 2 s on disks and shares, 5 s on flash. |
 | `record.index_save_s` | integer 30..3600 | 300 | How often the chunk table is saved whole (and at every chunk closed); the journal covers what is between. |
 | `record.sub_share` | integer 0..90 | 0 | Set here or in the file only (no page has it). Percent of a full pool the recorded sub-streams keep; the main streams keep the rest, and each kind loses its own oldest video inside its part, so the sub-streams outlive the main ones. 0: no split, the oldest video goes first whichever stream it is ([recording.md](recording.md#sub-streams)). |
-| `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MiB, and the busiest get less when they do not fit). 0: from the event. |
+| `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MB, and the busiest get less when they do not fit). 0: from the event. |
 | `record.post_s` | integer 0..3600 | 10 | Motion-only hours: a recording goes on this long after the camera's last detection ends. An alarm rule's record action keeps its own `alarm_actions.record_post`; the later end counts. Events closer than `pre_s` + `post_s` are one recording. |
 | `record.images_pct` | integer 0..20 | 1 | The share of the recording disk kept for the pictures the cameras send with their AI detections (`vigil-images` beside the recording directory; [recording.md](recording.md#event-images)). A pool made or grown leaves it free; an older pool is not made smaller (the share is then what is free beside it). The oldest pictures go when they would take more. 0: none kept. |
 | `snapshot.path` | absolute path, no `.` or `..` | `""` | Where snapshots are kept, on a disk or a USB stick (judged like `record.path`). Empty: next to `record.path` (`/mnt/sda1/rec` → `/mnt/sda1/snapshots`; inside it when its parent is not on the disk). |
@@ -187,7 +187,7 @@ defaults, commented.
 | `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
-| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
+| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16, 100.64/10) that none of the recorder's addresses and no route but the default one reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
 | `ip_aliases[]` | array, up to 16 | `[]` | More IPv4 addresses for an interface, kept by vigild (`ip addr add`, labelled `<interface>:vg`) beside its static or DHCP address. |
 | `ip_aliases[].interface` | interface name, 12 characters at most | `eth0` | |
 | `ip_aliases[].address` | `a.b.c.d/prefix`, required | | Not 0/8, 127/8 or multicast; below /31 not the subnet's own or broadcast address. Listed twice (on any interface), or an address an interface has already (its own, its static one): `400` at this path. |
@@ -602,7 +602,7 @@ to the room the recorder is in.
 | `GET /console` | The zero channel alone in a page; `403` without `remote`. |
 | `GET /login`, `POST /login` | The login form; `user`, `password` → `303` to `/` with the cookie, or the form again with `401` (wrong), `403` (posted from another site), `429` (locked out, `Retry-After`). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user": "root", "permissions": [...], "console": true}`, or `401`: the page asks after its WebSocket closed. |
+| `GET /session` | `{"user": "root", "permissions": [...], "console": true, "formats": {"date": "YYYY-MM-DD", "time": "24h"}}`, or `401`: the page asks after its WebSocket closed. |
 | `GET /kvm.js` | The page's script (gzip-compressed, as every file of the web interface). |
 | WebSocket `/ws` | The pictures and the input. `401` without a session, `403` without `remote` or from another site's page, `503` with two viewers already or `web.enabled` off. |
 
@@ -1640,6 +1640,7 @@ For example:
   "uptime": 3605,
   "time": 1795700819,
   "video_aspect": "stretch",
+  "formats": { "date": "YYYY-MM-DD", "time": "24h" },
   "config": { "generation": 7, "applied": 7 },
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
@@ -1834,10 +1835,13 @@ and `GET /api/v1/jobs/7` says how it goes:
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/network/ethernet` | `{"managed", "config": {"dhcp", "address", "netmask", "gateway", "dns1", "dns2", "mtu"}, "status": {"interface", "present", "up", "link", "speed", "duplex", "mac", "mtu", "address", "netmask", "gateway", "dns": [...]}, "pending": {"interface", "seconds"} \| null}` |
-| `PUT /api/v1/network/ethernet` | Any of the `config` keys (the others stay) → `202` `{"job", "confirm_within": 60}`. Undone after 60 s unless confirmed; `"confirm": false` skips that. `400` with the field on a bad address, netmask, gateway, DNS or MTU. |
+| `GET /api/v1/network/ethernet` | `{"managed", "config": {"dhcp", "address", "netmask", "gateway", "dns1", "dns2", "mtu", "speed"}, "status": {"interface", "present", "up", "link", "speed", "duplex", "mac", "mtu", "address", "netmask", "gateway", "dns": [...]}, "speeds": [10, 100], "pending": {"interface", "seconds"} \| null}`. `config.speed`: 0 (all the port has), 10, 100 or 1000 Mbit/s; `speeds`: those the port has, empty when its driver does not say. |
+| `PUT /api/v1/network/ethernet` | Any of the `config` keys (the others stay) → `202` `{"job", "confirm_within": 120, "token"}`. Undone after 120 s unless vigild is reached at the new address: any request that is logged in, or the web's `/?net=<token>`, which needs no login ([management.md](management.md#an-interfaces-stanza)); `"confirm": false`: it stays whatever happens. A static address without a netmask is a /24's. `400` with the field on a bad address, netmask, gateway, DNS, MTU or speed. |
 | `POST /api/v1/network/ethernet/confirm` | Keep the change; `409` when none waits. |
 | `POST /api/v1/network/ethernet/revert` | Undo it now. |
+| `GET /api/v1/network/interfaces` | `{"managed", "vlans_supported" (the kernel has them), "vlans_max": 8, "pending", "interfaces": [{"interface", "kind", "config", "status"}]}`: every interface, each wired port (`kind` `ethernet`, with `speeds`) followed by its tagged VLANs (`vlan`, with `vlan` its number and `parent`), then Wi-Fi's (`wifi`) and LTE's (`lte`), which have no `config`: they are set on their own. `config`, `status`, `speeds` and `pending` as in `/network/ethernet`, which is the same for `eth0` alone. |
+| `PUT /api/v1/network/interfaces/<name>` | Set a wired port (`eth1`) or a VLAN (`eth0.10`, made when it is not there; no `speed`) as `/network/ethernet` sets eth0. A VLAN's change is not waited for: no `confirm_within`. `400` on a bad value, a subnet another interface is in, a port the recorder has not, a kernel without VLANs or a ninth one; `404` for any other name. |
+| `DELETE /api/v1/network/interfaces/<name>` | Remove a VLAN and its aliases → `202` with a job; `404` when there is none, `409` for a port. |
 | `GET /api/v1/network/aliases` | `{"managed", "vnic", "aliases": [{"interface", "address", "auto", "applied"}], "addresses": [{"interface", "address", "label", "alias", "auto"}] \| null}`: `ip_aliases` with whether the interface has each, and every IPv4 address as `ip -4 addr show` listed them at vigild's last look (every 10 s; `null` where vigild does not manage the system), vigild's aliases marked `alias`, VNIC's `auto`. `status.addresses` of `/network/ethernet` is the same for `eth0`. |
 | `PUT /api/v1/network/aliases` | `{"vnic", "aliases": [{"interface", "address"}]}`, each optional (what is left out stays) → `{"ok": true}`, applied within a second. The list is the user's aliases; VNIC's stay as they are (all gone with `"vnic": false`). `400` at `aliases[n]` with the reason: not `a.b.c.d/prefix`, listed already, an interface's own or static address. |
 | `GET /api/v1/network/wifi` | `{"present", "interface", "profile" (wlandev), "adapters": [{"usb_id", "name", "driver", "profile", "bound"}]}`, and with an adapter `ssid`, `password_set`, `can_scan`, and the interface's `status`. |

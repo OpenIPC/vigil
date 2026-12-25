@@ -22,6 +22,7 @@
 #include "secret.h"
 #include "log.h"
 #include "sys.h"
+#include "sys_net.h"
 #include "vg_thread.h"
 
 #ifndef VIGIL_VERSION
@@ -93,12 +94,12 @@ static int sysfs_has(const char *ifname, const char *leaf)
 }
 
 /* A wired Ethernet interface that is up: type 1 (ARPHRD_ETHER), neither
- * Wi-Fi nor a bridge (its ports are announced on), carrier. */
+ * Wi-Fi, a bridge (its ports are announced on) nor a VLAN (its port is), carrier. */
 static int wired_up(const char *ifname)
 {
     char p[128], b[32];
     snprintf(p, sizeof p, "/sys/class/net/%.31s/type", ifname);
-    if (sys_read_ll(p, -1) != 1 || !strcmp(ifname, "lo")) return 0;
+    if (sys_read_ll(p, -1) != 1 || !strcmp(ifname, "lo") || net_vlan_id(ifname, NULL, 0)) return 0;
     if (sysfs_has(ifname, "wireless") || sysfs_has(ifname, "phy80211") || sysfs_has(ifname, "bridge")) return 0;
     snprintf(p, sizeof p, "/sys/class/net/%.31s/operstate", ifname);
     if (!sys_read_line(p, b, sizeof b)) return 0;

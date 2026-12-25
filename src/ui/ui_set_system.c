@@ -49,12 +49,20 @@ static int offset_index(int east)
     return 14;                              /* UTC */
 }
 
+/* A rule's time: of the day, or past it (POSIX: up to 167 hours). */
+static void rule_time(int min, char *out, size_t cap)
+{
+    if (min >= 0 && min < 24 * 60) ui_format_min(min, out, cap);
+    else snprintf(out, cap, "%02d:%02d", min / 60, min % 60);
+}
+
 /* "the last Sunday of March 02:00" */
 static void rule_text(int month, int week, int wday, int min, char *out, size_t cap)
 {
-    snprintf(out, cap, _("the %s %s of %s %02d:%02d"), _(k_weeks[(week < 1 ? 1 : week > 5 ? 5 : week) - 1]),
-             _(k_wdays[wday < 0 || wday > 6 ? 0 : wday]), _(k_months[(month < 1 ? 1 : month > 12 ? 12 : month) - 1]),
-             min / 60, min % 60);
+    char t[24];
+    rule_time(min, t, sizeof t);
+    snprintf(out, cap, _("the %s %s of %s %s"), _(k_weeks[(week < 1 ? 1 : week > 5 ? 5 : week) - 1]),
+             _(k_wdays[wday < 0 || wday > 6 ? 0 : wday]), _(k_months[(month < 1 ? 1 : month > 12 ? 12 : month) - 1]), t);
 }
 
 static void zone_text(const ui_tz_rule_t *r, char *out, size_t cap)
@@ -105,7 +113,11 @@ static int dd_sel(lv_obj_t *d) { return (int)lv_dropdown_get_selected(d); }
 
 static int hhmm(const char *s, int *min)
 {
-    int h, m;
+    int h, m, t = ui_read_clock(s);
+    if (t >= 0) {
+        *min = t / 60;
+        return 0;
+    }
     if (sscanf(s, "%d:%d", &h, &m) != 2 || h < 0 || h > 167 || m < 0 || m > 59) return -1;
     *min = h * 60 + m;
     return 0;
@@ -152,7 +164,9 @@ static void zone_sync(gen_t *g)
     lv_obj_add_flag(g->zone_desc, LV_OBJ_FLAG_HIDDEN);
     char tz[96], err[160];
     if (custom_rule(g, &r) < 0) {
-        lv_label_set_text(g->preview, _(LV_SYMBOL_WARNING "  a time is HH:MM"));
+        char h[24];
+        ui_time_hint(0, h, sizeof h);
+        lv_label_set_text_fmt(g->preview, _(LV_SYMBOL_WARNING "  type a time as %s"), h);
         lv_obj_set_style_text_color(g->preview, UI_C(BAD), 0);
     } else if (MG()->tz_build(&r, tz, sizeof tz, err, sizeof err) < 0) {
         lv_label_set_text_fmt(g->preview, LV_SYMBOL_WARNING "  %s", ui_tm(err));
@@ -216,17 +230,15 @@ static void sync_cb(lv_event_t *e)
     ui_set_follow_job(g->s, id, g->ntp_job, sync_done, g);
 }
 
-/* "YYYY-MM-DD" and "HH:MM[:SS]", all of each, as a local time: a day
- * the month does not have (February 31) is refused, not taken as one in
- * the next month. 0, or -1. */
+/* A date and a time, all of each, as a local time: a day the month does
+ * not have (February 31) is refused, not taken as one in the next month.
+ * 0, or -1. */
 static int parse_clock(const char *date, const char *clock, time_t *t)
 {
-    int y, mo, d, h, mi, sec = 0, n = -1;
-    if (sscanf(date, "%4d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || n < 0 || date[n]) return -1;
-    n = -1;
-    if (sscanf(clock, "%2d:%2d%n:%2d%n", &h, &mi, &n, &sec, &n) < 2 || n < 0 || clock[n]) return -1;
-    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 59)
-        return -1;
+    int y, mo, d, sod = ui_read_clock(clock);
+    const char *e = ui_read_date(date, &y, &mo, &d);
+    if (!e || *e || sod < 0) return -1;
+    int h = sod / 3600, mi = sod / 60 % 60, sec = sod % 60;
     struct tm tm;
     memset(&tm, 0, sizeof tm);
     tm.tm_year = y - 1900;
@@ -245,7 +257,11 @@ static void set_clock_cb(lv_event_t *e)
     gen_t *g = lv_event_get_user_data(e);
     time_t t;
     if (parse_clock(lv_textarea_get_text(g->date_ta), lv_textarea_get_text(g->clock_ta), &t) < 0) {
-        ui_toast(UI_TOAST_BAD, _("The date is YYYY-MM-DD, the time HH:MM:SS"));
+        time_t now = ui_model()->now ? ui_model()->now() : time(NULL);
+        char dh[16], th[24];
+        ui_time_date(now, dh, sizeof dh);
+        ui_time_clock(now, 1, th, sizeof th);
+        ui_toast(UI_TOAST_BAD, _("Type the date as %s and the time as %s"), dh, th);
         return;
     }
     char err[160] = "";
@@ -327,8 +343,8 @@ static void load(gen_t *g)
         lv_dropdown_set_selected(g->rule_dd[k][0], (uint32_t)(rr[k][0] > 0 ? rr[k][0] - 1 : 0));
         lv_dropdown_set_selected(g->rule_dd[k][1], (uint32_t)(rr[k][1] > 0 ? rr[k][1] - 1 : 0));
         lv_dropdown_set_selected(g->rule_dd[k][2], (uint32_t)rr[k][2]);
-        char hm[8];
-        snprintf(hm, sizeof hm, "%02d:%02d", rr[k][3] / 60 % 100, rr[k][3] % 60);
+        char hm[24];
+        rule_time(rr[k][3], hm, sizeof hm);
         lv_textarea_set_text(g->rule_ta[k], hm);
     }
     /* Remember what the widgets show now: dirty compares against them. */
@@ -385,17 +401,16 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
     time_t now = ui_model()->now ? ui_model()->now() : time(NULL);
     struct tm tm;
     localtime_r(&now, &tm);
-    char d[16], t[16];
-    snprintf(d, sizeof d, "%04d-%02d-%02d", (tm.tm_year + 1900) % 10000, (tm.tm_mon + 1) % 100, tm.tm_mday % 100);
-    snprintf(t, sizeof t, "%02d:%02d:%02d", tm.tm_hour % 100, tm.tm_min % 100, tm.tm_sec % 100);
+    char d[16], t[24];
+    ui_format_date(&tm, d, sizeof d);
+    ui_format_time(&tm, 1, t, sizeof t);
     g->date_ta = ui_set_text(s, box, d, 10, 150);
-    g->clock_ta = ui_set_text(s, box, t, 8, 120);
+    g->clock_ta = ui_set_text(s, box, t, 14, ui_fmt_12h() ? 146 : 120);
     lv_obj_t *set = ui_set_button(s, box, LV_SYMBOL_OK, _("Set"));
     lv_obj_add_event_cb(set, set_clock_cb, LV_EVENT_CLICKED, g);
     ui_set_note(lv_obj_get_parent(box), _("Set at once, written to the RTC. With NTP on, the next synchronisation "
                                         "corrects it."), UI_C(TEXT2));
 
-    sec = ui_set_section(pane, TR(S_TIME_ZONE));
     char *zo = malloc(8192);
     if (zo) {
         zo[0] = 0;
@@ -446,7 +461,7 @@ static void *gen_open(ui_set_t *s, lv_obj_t *pane)
         ui_label(box, _("of"), VG_FONT_MD_LV, UI_C(TEXT2));
         g->rule_dd[k][0] = dd_of(s, box, k_months, 12, 0, 150);
         ui_label(box, _("at"), VG_FONT_MD_LV, UI_C(TEXT2));
-        g->rule_ta[k] = ui_set_text(s, box, "02:00", 5, 90);
+        g->rule_ta[k] = ui_set_text(s, box, "02:00", 12, ui_fmt_12h() ? 116 : 90);
         for (int j = 0; j < 3; ++j) lv_obj_add_event_cb(g->rule_dd[k][j], zone_cb, LV_EVENT_VALUE_CHANGED, g);
         lv_obj_add_event_cb(g->rule_ta[k], zone_cb, LV_EVENT_VALUE_CHANGED, g);
     }
@@ -575,7 +590,9 @@ static int gen_save(void *st)
             ui_tz_rule_t r;
             char tz[96];
             if (custom_rule(g, &r) < 0) {
-                snprintf(err, sizeof err, _("a time is HH:MM"));
+                char h[24];
+                ui_time_hint(0, h, sizeof h);
+                snprintf(err, sizeof err, _("type a time as %s"), h);
                 rc = UI_MGMT_EINVAL;
             } else if (MG()->tz_build(&r, tz, sizeof tz, err, sizeof err) < 0) {
                 rc = UI_MGMT_EINVAL;

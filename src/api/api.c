@@ -28,6 +28,7 @@
 #include "events.h"
 #include "hal.h"
 #include "log.h"
+#include "mgmt.h"
 #include "logs.h"
 #include "md5.h"
 #include "net.h"
@@ -444,6 +445,7 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
     char user[128];
     unsigned perms = 0;
     if (!api_http_login(conn, user, sizeof user, &perms)) return 0;
+    mgmt_net_reached(mg_get_request_info(conn)->server_addr, NULL);
     t_perms = perms;
     snprintf(t_user, sizeof t_user, "%s", user);
     return 1;
@@ -519,6 +521,10 @@ static cJSON *status_json(void)
     }
     cJSON_AddNumberToObject(doc, "uptime", (double)(mono() - g_t0));
     cJSON_AddNumberToObject(doc, "time", (double)time(NULL));
+    /* ui.date_format, ui.time_format: how the web's pages write dates and times */
+    cJSON *fmt = cJSON_AddObjectToObject(doc, "formats");
+    cJSON_AddStringToObject(fmt, "date", c->ui.date_format);
+    cJSON_AddStringToObject(fmt, "time", c->ui.time_format);
     cJSON *cfg = cJSON_AddObjectToObject(doc, "config");
     cJSON_AddNumberToObject(cfg, "generation", gen);
     cJSON_AddNumberToObject(cfg, "applied", config_applied());

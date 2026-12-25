@@ -614,7 +614,7 @@ asks first, as every page does. With a keyboard: Tab goes Back, the list
 (Up and Down move in it, Enter opens one), the sub-page's widgets, Cancel,
 Save; Ctrl+S saves.
 
-![Network, Ethernet](../tests/ui/network_keep.png)
+![Network, Ethernet](../tests/ui/network_ethernet.png)
 
 A sub-page is either a schema form placed in the pane (`ui_form_embed`:
 DDNS, UPnP, SMTP, Alarm center, HTTP API are sections of
@@ -626,26 +626,28 @@ What changes the system goes through the model's management calls
 `src/sys`); a slow one is a job the sub-page follows on a timer
 (`ui_set_follow_job`), so the screen never waits.
 
-**Network.** *Ethernet*: the link (speed, duplex), MAC and the addresses
-in use, refreshed every 2 s; DHCP, address, netmask, gateway, two DNS
-servers, MTU. A bad value is marked and named in a toast; an applied change
-asks "Keep these network settings?" with the seconds left before it is
-undone (Keep, Undo) — on whatever screen is open by then, since the
-recorder may have been cut off by the change. *Addresses in force* lists
-every IPv4 address `ip` showed at vigild's last look (every 10 s), each of
-vigild's aliases marked "alias", VNIC's "alias, auto (VNIC)". Under it,
-*IP aliases* (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
-the VNIC switch, the interface's aliases (each "in force", "not on the
-interface yet" or "new: added when you save", VNIC's marked "auto (VNIC)"
-and without Remove: VNIC removes them), and *Add an address*: the address
-and its prefix, checked at once, the reason in red under the field when
-refused (no prefix, listed already, VNIC's, the interface's own address).
-Save applies the aliases at once, without the countdown, which only an
-interface's own settings need; a change to both does both. *Wi-Fi* has
-the same list for its interface once it is up, without VNIC (which is
-eth0's).
+**Network.** *Ethernet*: every interface in one tree, each with its
+address, mode (DHCP, static, or VNIC) and speed (a wired port's, or "no
+cable"; the others say only what is wrong: "no lease", "down"), refreshed every 2 s: the wired ports, each with its aliases and
+its VLANs set in under it, then Wi-Fi's and LTE's. Under it is the form of
+the row chosen, with only what applies to it. A port: DHCP; the address,
+netmask and gateway under one another, two DNS servers beside them; the link speed, MTU,
+MAC and VNIC (eth0). A VLAN: the same without DNS, speed and VNIC. An
+alias (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
+its address and netmask; VNIC's are shown greyed, VNIC removes them.
+Wi-Fi's and LTE's: a button to their own page. *Add VLAN* and *Add alias*
+open the form empty, on the chosen row's port or interface, with *Add* and
+*Cancel* under its fields (an alias chosen: *Apply*); the page's Save does the
+same; *Remove* takes
+the chosen VLAN or alias away, asked first; a port has none. Choosing
+another row with unsaved changes asks first, as leaving the page does.
 
-![Network, Ethernet: IP aliases](../tests/ui/network_aliases_refused.png)
+DHCP switched off leaves the lease's values in the fields. A bad value is
+marked and named in a toast (an alias listed already, VNIC's, the
+interface's own address); a change is made at once and nothing is asked.
+An alias just added says "not in force yet" until the interface has it.
+
+![Network, Ethernet: an alias refused](../tests/ui/network_alias_refused.png)
 
 *Wi-Fi*: a USB adapter (its name and USB id,
 its driver and the firmware profile that loads it, `wlandev`), the
@@ -658,8 +660,9 @@ modems plugged in, each with its driver and profile and "Use this profile"
 or "No modem found". *Ports*: the web server's, the HTTP API's, the ONVIF
 server's, the RTSP server's and the NETIP server's ports (`web.listen`,
 `api.listen`, the address part kept; `onvif_server.port`,
-`rtsp_server.port`, `netip_server.port`), each with what it listens on
-now, refreshed every second, or why not, or the last move that failed.
+`rtsp_server.port`, `netip_server.port`), and under
+one that does not listen why not, or the last move that failed, looked at
+every second.
 Save refuses two on one
 port (the one changed is marked, both named in a toast) and saves one
 section at a time, those moving onto a port another one leaves last; the
@@ -788,7 +791,8 @@ it, what it is (model and filesystem; a share's protocol), capacity, used
 (by recordings where it is recorded onto, else by files), its mode, group,
 state (recording, ready, mounted, not mounted, unformatted, offline,
 scanning, ...) and its disk's SMART verdict, then Format and Mount /
-Unmount (never on a device that holds the system); a row that holds
+Unmount (never on a device that holds the system; under the row where the
+language's words or the UI's size leave no room beside it); a row that holds
 recordings has a line under it with the span of its video, oldest and
 newest ("Video 2026-11-11  12:26 ... 2026-11-26  14:25", the target's
 `oldest` and `newest` in `/api/v1/record/status`). The model is cut short
@@ -1013,7 +1017,8 @@ an editor in the pane (an empty password on Edit keeps it), Remove asks
 first; the list follows changes made through the API. Changes apply at
 once. *System account password* changes root's (the board's console and
 SSH login too, so it asks for the current one first), in the shadow file
-and sealed for RTSP, ONVIF and NETIP ([security.md](security.md)). *Groups*: a row per group with a toggle per permission (Live,
+and sealed for RTSP, ONVIF and NETIP ([security.md](security.md)). *Groups*: a row per group (its permissions named on their buttons,
+under it, where the table would be wider than the page) with a toggle per permission (Live,
 Playback, PTZ, Cameras, Storage, Network, System, Users, Remote: the zero
 channel, this screen from a browser), saved with Save;
 `admin` is read-only, `user` cannot be removed. The on-screen UI does not
@@ -1196,7 +1201,7 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 
 | Tile | Figures | Graph | From |
 |---|---|---|---|
-| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed) |
+| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed); else the platform's (`hal_soc_temp`: on Hi3536DV100 and Hi3536CV100 the die's sensor through its registers, as OpenIPC's ipctool reads it; not run on a board yet) |
 | Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
 | Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
 | Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |

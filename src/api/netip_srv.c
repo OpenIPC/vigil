@@ -460,7 +460,7 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     pthread_mutex_unlock(&c->qlock);
     if (wake && write(c->wake[1], "m", 1) < 0) { /* full: it is awake anyway */ }
     if (big)
-        vg_log("netip server: CAM%d %s: a %u KiB picture is larger than a client's queue (%u KiB)",
+        vg_log("netip server: CAM%d %s: a %u KB picture is larger than a client's queue (%u KB)",
                c->mon_ch + 1, c->mon_sub ? "sub" : "main", total >> 10,
                (unsigned)((c->mon_sub ? QUEUE_SUB : QUEUE_MAIN) >> 10));
 }

@@ -511,6 +511,7 @@ void hal_audio_in_close(void)
 }
 
 int hal_buzzer(int on) { (void)on; return -1; }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }

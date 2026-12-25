@@ -146,6 +146,10 @@ static void show(ui_set_t *s, int i)
     lv_obj_scroll_to_y(s->pane, 0, LV_ANIM_OFF);
     if (s->nav_btn[s->cur]) lv_obj_remove_state(s->nav_btn[s->cur], LV_STATE_CHECKED);
     s->cur = i;
+    /* A click leaves its frame on an entry when what had the focus went
+     * with the page: only the one shown has it. */
+    for (int k = 0; k < s->n; ++k)
+        if (k != i && s->nav_btn[k]) lv_obj_remove_state(s->nav_btn[k], LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
     lv_obj_add_state(s->nav_btn[i], LV_STATE_CHECKED);
     ui_gridnav_focus(s->nav, s->nav_btn[i]);
     char title[96];
@@ -688,7 +692,7 @@ void ui_set_size_text(unsigned long long b, char *out, size_t cap)
 void ui_set_time_text(long long t, char *out, size_t cap)
 {
     if (!t) {
-        snprintf(out, cap, "never");
+        snprintf(out, cap, "%s", _("never"));
         return;
     }
     time_t tt = (time_t)t;

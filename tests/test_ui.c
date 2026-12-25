@@ -191,6 +191,7 @@ void hal_dec_close(int ch)
     __atomic_store_n(&g_fdec[ch].open, 0, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_fdec[ch].closes, 1, __ATOMIC_SEQ_CST);
 }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 void hal_dec_stats(hal_dec_stats_t *out)
 {
     *out = (hal_dec_stats_t){ 0, 16, 96ll << 20, 160ll << 20 };
@@ -632,7 +633,7 @@ static int fake_info(ui_info_t *info, int max)
     static const ui_info_t k[] = {
         { "Version", "vigild 0.1.0" }, { "Platform", "test" },
         { "Decoder", "H.264 / H.265, up to 1920x1080" }, { "Channels", "4" },
-        { "Uptime", "0 d 01:02:03" }, { "Memory", "71 MiB available of 113 MiB; vigild uses 9 MiB" },
+        { "Uptime", "0 d 01:02:03" }, { "Memory", "71 MB available of 113 MB; vigild uses 9 MB" },
         { "Cameras", "3 configured, 1 live" }, { "Recording", "off" },
     };
     int n = (int)(sizeof k / sizeof k[0]);
@@ -1279,6 +1280,14 @@ static void run(int ms)
     }
 }
 
+/* The same with real time for a worker thread to get its turn in. */
+static void run_slept(int ms)
+{
+    struct timespec ts = { 0, 50 * 1000000L };
+    nanosleep(&ts, NULL);
+    run(ms);
+}
+
 static void ev(int type, int code, int value)
 {
     vg_input_event_t e = { .type = (unsigned short)type, .code = (unsigned short)code, .value = value };
@@ -1385,7 +1394,7 @@ static uint32_t video_at(int x, int y)
  * its bytes, which shows the texts nobody marked for translation and the
  * buffers too small for a longer language (docs/i18n.md). The tests' own
  * English texts then find the translated ones. */
-static const char *g_lang_opt;
+static const char *g_lang_opt, *g_fmt_opt;
 static int g_miss;
 static int         g_pseudo;
 
@@ -1629,6 +1638,26 @@ static lv_obj_t *g_lint_l[LINT_LABELS];
 static lv_area_t g_lint_a[LINT_LABELS];
 static int       g_lint_n;
 
+/* With --formats DD.MM.YYYY,12h: a text that still says a date as ISO's
+ * or a time in 24 hours. */
+static int stray_format(const char *t)
+{
+    for (const char *p = t; *p; ++p) {
+        int y, m, d, n = 0;
+        if (p > t && (isalnum((unsigned char)p[-1]) || p[-1] == ':')) continue;
+        if (sscanf(p, "%4d-%2d-%2d%n", &y, &m, &d, &n) == 3 && n == 10) return 1;
+        n = 0;
+        if (sscanf(p, "%2d:%2d%n", &y, &m, &n) == 2 && n >= 4 && p[n - 3] == ':') {
+            const char *e = p + n;
+            if (*e == ':' && isdigit((unsigned char)e[1])) e += 3;
+            if (*e == ':') continue;            /* a MAC address */
+            e += strspn(e, " ");
+            if (strncmp(e, _("AM"), strlen(_("AM"))) && strncmp(e, _("PM"), strlen(_("PM")))) return 1;
+        }
+    }
+    return 0;
+}
+
 static void lint_obj(const char *shot_name, lv_obj_t *o)
 {
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) lint_obj(shot_name, lv_obj_get_child(o, (int32_t)i));
@@ -1636,6 +1665,11 @@ static void lint_obj(const char *shot_name, lv_obj_t *o)
     char nm[96];
     lv_area_t a;
     lv_obj_get_coords(o, &a);
+    if (g_fmt_opt && !strcmp(g_fmt_opt, "DD.MM.YYYY,12h")) {
+        const char *t = lv_obj_check_type(o, &lv_label_class) ? lv_label_get_text(o)
+                        : lv_obj_check_type(o, &lv_textarea_class) ? lv_textarea_get_text(o) : "";
+        if (stray_format(t)) fprintf(stderr, "FORMAT %s: %.90s\n", shot_name, t);
+    }
     if (lv_obj_check_type(o, &lv_label_class)) {
         lv_area_t ta;
         int32_t tw, th;
@@ -1788,6 +1822,14 @@ static void gap_collect(lv_obj_t *o)
     lv_area_t whole = g->a;
     if (!gap_clip(o, &g->a)) return;
     g->cut = memcmp(&whole, &g->a, sizeof whole) != 0;
+    /* a field's text shows whole a little longer than the field does */
+    for (lv_obj_t *p = lv_obj_get_parent(o); p && g->text && !g->cut; p = lv_obj_get_parent(p)) {
+        if (!gap_control(p)) continue;
+        lv_area_t f;
+        lv_obj_get_coords(p, &f);
+        whole = f;
+        g->cut = !gap_clip(p, &f) || memcmp(&whole, &f, sizeof whole) != 0;
+    }
     /* The whole screen: a backdrop or a click catcher, under everything on purpose. */
     if (!g->text && g->a.x1 == 0 && g->a.y1 == 0 && g->a.x2 == W - 1 && g->a.y2 == H - 1) return;
     g->o = o;
@@ -2073,7 +2115,7 @@ static void shot(const char *name)
 /* What the pages show and do, without a system to change: an interface,
  * disks, a clock. Time zone parsing is the real one. */
 static ui_mgmt_t    g_mg;
-static int          g_mg_pending, g_mg_wifi, g_mg_jobs, g_mg_formatted;
+static int          g_mg_wifi, g_mg_jobs, g_mg_formatted;
 static ui_net_cfg_t g_mg_eth = { .dhcp = 0, .address = "192.168.1.20", .netmask = "255.255.255.0",
                                  .gateway = "192.168.1.1", .dns1 = "192.168.1.1", .dns2 = "8.8.8.8" };
 static char         g_mg_host[64] = "nvr-hall";
@@ -2156,26 +2198,82 @@ static void fm_addrs(ui_net_status_t *st, const char *ifname)
             a->is_auto = g_mg_al[i].is_auto;
         }
 }
-static void fm_eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
+static int  g_mg_vlan_n = 1, g_mg_vlan_ok = 1, g_mg_eth1, g_mg_radio;
+static struct { int id; ui_net_cfg_t cfg; } g_mg_vlan[UI_VLANS_MAX] = {
+    { 10, { .address = "10.0.10.2", .netmask = "255.255.255.0" } } };
+/* eth0 with its VLANs, a second port without a cable (g_mg_eth1), wlan0 (g_mg_radio). */
+static int  fm_ifaces_get(ui_iface_t *out, int max, int *vlans)
 {
-    *c = g_mg_eth;
-    fm_status(st, 0);
-    fm_addrs(st, "eth0");
+    int n = 0;
+    if (vlans) *vlans = g_mg_vlan_ok;
+    memset(out, 0, (size_t)max * sizeof *out);
+    ui_iface_t *f = &out[n++];
+    snprintf(f->name, sizeof f->name, "eth0");
+    f->cfg = g_mg_eth;
+    fm_status(&f->st, 0);
+    fm_addrs(&f->st, "eth0");
+    f->speeds[0] = 10;
+    f->speeds[1] = 100;
+    f->n_speeds = 2;
+    f->vnic = 1;
+    for (int i = 0; i < g_mg_vlan_n && n < max; ++i) {
+        f = &out[n++];
+        f->kind = UI_IF_VLAN;
+        f->vlan = g_mg_vlan[i].id;
+        snprintf(f->on, sizeof f->on, "eth0");
+        snprintf(f->name, sizeof f->name, "eth0.%d", f->vlan);
+        f->cfg = g_mg_vlan[i].cfg;
+        fm_status(&f->st, 0);
+        snprintf(f->st.address, sizeof f->st.address, "%s", f->cfg.address);
+        snprintf(f->st.netmask, sizeof f->st.netmask, "%s", f->cfg.netmask);
+        f->st.gateway[0] = 0;
+    }
+    if (g_mg_eth1 && n < max) {
+        f = &out[n++];
+        snprintf(f->name, sizeof f->name, "eth1");
+        f->cfg.dhcp = 1;
+        f->st.present = f->st.up = 1;
+        f->speeds[0] = 1000;
+        f->n_speeds = 1;
+    }
+    if (g_mg_radio && n < max) {
+        f = &out[n++];
+        f->kind = UI_IF_WIFI;
+        snprintf(f->name, sizeof f->name, "wlan0");
+        f->cfg.dhcp = 1;
+        fm_status(&f->st, 1);
+    }
+    return n;
 }
-static int  fm_eth_apply(const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
+static int  fm_iface_apply(const char *name, const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
+    if (!c->dhcp && !c->address[0]) {
+        snprintf(field, fcap, "address");
+        snprintf(err, cap, "not an IPv4 address");
+        return UI_MGMT_EINVAL;
+    }
     if (!c->dhcp && strcmp(c->netmask, "255.255.255.0") && strcmp(c->netmask, "255.255.0.0")) {
         snprintf(field, fcap, "netmask");
         snprintf(err, cap, "not a netmask (255.255.255.0, ...)");
         return UI_MGMT_EINVAL;
     }
+    if (strchr(name, '.')) {
+        int i = 0, id = atoi(strchr(name, '.') + 1);
+        while (i < g_mg_vlan_n && g_mg_vlan[i].id != id) ++i;
+        if (i == g_mg_vlan_n) ++g_mg_vlan_n;
+        g_mg_vlan[i].id = id;
+        g_mg_vlan[i].cfg = *c;
+        return ++g_mg_jobs;
+    }
     g_mg_eth = *c;
-    g_mg_pending = 1;
     return ++g_mg_jobs;
 }
-static int  fm_pending(int *secs) { if (secs) *secs = 57; return g_mg_pending; }
-static int  fm_confirm(void) { int p = g_mg_pending; g_mg_pending = 0; return p ? 0 : -1; }
-static int  fm_revert(void) { return fm_confirm(); }
+static int  fm_iface_remove(const char *name, char *err, size_t cap)
+{
+    (void)err; (void)cap;
+    if (g_mg_vlan_n && g_mg_vlan[g_mg_vlan_n - 1].id == atoi(strchr(name, '.') + 1)) --g_mg_vlan_n;
+    return ++g_mg_jobs;
+}
 /* g_mg_wifi: 0 none, 1 wlan0 up (wlandev set), 2 a USB adapter plugged in
  * whose driver is not loaded yet (no wlandev). */
 static char g_mg_wifi_profile[48];
@@ -2841,11 +2939,11 @@ static int  fm_host_set(const char *n, char *err, size_t cap)
 /* Accounts, in memory: the rules users.c enforces that the pages show. */
 static ui_user_t  g_fu[8];
 static int        g_nfu;
-static ui_group_t g_fg[8] = { { "admin", 0xff, 1, 0, 0 }, { "user", 0x3, 1, 1, 0 } };
+static ui_group_t g_fg[8] = { { "admin", 0x7ff, 1, 0, 0 }, { "user", 0x3, 1, 1, 0 } };
 static int        g_nfg = 2;
 static unsigned   g_fgen = 1;
 static const char *const k_fperms[] = { "live", "playback", "ptz", "cameras", "storage", "network", "system",
-                                        "users" };
+                                        "users", "remote", "backup", "talk" };
 
 static unsigned fa_gen(void) { return g_fgen; }
 static int fa_users(ui_user_t *o, int max)
@@ -2976,7 +3074,7 @@ static int fa_login(const char *name, const char *pass, unsigned *perms, char *w
     char want[48];
     snprintf(want, sizeof want, "%spw", name);
     if (!strcmp(name, "root")) {
-        *perms = 0xff;
+        *perms = 0x7ff;
         return !strcmp(pass, "rootpw");
     }
     for (int i = 0; i < g_nfu; ++i)
@@ -3494,11 +3592,9 @@ static void fake_mgmt(ui_model_t *m)
 {
     g_mg = *m->mgmt;                    /* real: time zone parsing */
     g_mg.managed = fm_managed;
-    g_mg.eth_get = fm_eth_get;
-    g_mg.eth_apply = fm_eth_apply;
-    g_mg.net_pending = fm_pending;
-    g_mg.net_confirm = fm_confirm;
-    g_mg.net_revert = fm_revert;
+    g_mg.ifaces_get = fm_ifaces_get;
+    g_mg.iface_apply = fm_iface_apply;
+    g_mg.iface_remove = fm_iface_remove;
     g_mg.wifi_get = fm_wifi_get;
     g_mg.wifi_scan_start = fm_wifi_scan_start;
     g_mg.wifi_scan = fm_wifi_scan;
@@ -3559,7 +3655,7 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.users = fa_users;
     g_mg.groups = fa_groups;
     g_mg.perm_names = k_fperms;
-    g_mg.n_perms = 8;
+    g_mg.n_perms = 11;
     g_mg.user_add = fa_user_add;
     g_mg.user_update = fa_user_update;
     g_mg.user_delete = fa_user_delete;
@@ -3674,6 +3770,16 @@ static int click_text(const char *text)
     center_of(l, &x, &y);
     click_at(x, y);
     return 0;
+}
+
+/* The same for one further down a page: scrolled to first. */
+static int click_far(const char *text)
+{
+    lv_obj_t *l = find(text, 0);
+    if (!l) l = find(text, 1);
+    if (l) lv_obj_scroll_to_view_recursive(l, LV_ANIM_OFF);
+    run(50);
+    return click_text(text);
 }
 
 static lv_obj_t *find_textarea(lv_obj_t *o, int nth, int *seen)
@@ -3957,6 +4063,48 @@ static void test_cam_url(void)
     CHECK(ui_manual_from_fields(&f, &m) == 0 && !strcmp(m.user, "a@b:c") &&
               !strcmp(m.pass, "p@ss:w/o?r#d \"x\" \\y %41 z"), "the login as it is: %s", m.pass);
     CHECK(from_url("capture:0", "", NULL, &m) < 0 && from_url("", "", NULL, &m) < 0, "capture, empty");
+}
+
+/* Dates and times in the chosen formats, written and read (ui_fmt.h). */
+static void test_formats(void)
+{
+    struct tm tm = { .tm_year = 126, .tm_mon = 10, .tm_mday = 6, .tm_hour = 14, .tm_min = 5, .tm_sec = 9 };
+    static const struct { const char *date, *time, *dt, *day, *mid, *noon, *h0, *h14; } F[] = {
+        { "YYYY-MM-DD", "24h", "2026-11-06  14:05:09", "11-06", "00:00", "12:00", "00", "14" },
+        { "DD.MM.YYYY", "24h", "06.11.2026  14:05:09", "06.11", "00:00", "12:00", "00", "14" },
+        { "MM/DD/YYYY", "12h", "11/06/2026  2:05:09 PM", "11/06", "12:00 AM", "12:00 PM", "12 AM", "2 PM" },
+    };
+    char b[64];
+    int y, m, d;
+    for (int i = 0; i < 3; ++i) {
+        ui_fmt_set(F[i].date, F[i].time);
+        ui_format_datetime(&tm, 1, b, sizeof b);
+        CHECK(!strcmp(b, F[i].dt), "%s, %s: %s", F[i].date, F[i].time, b);
+        const char *e = ui_read_date(b, &y, &m, &d);
+        CHECK(e && y == 2026 && m == 11 && d == 6 && ui_read_clock(e) == 14 * 3600 + 5 * 60 + 9, "read back: %s", b);
+        ui_format_day(&tm, b, sizeof b);
+        CHECK(!strcmp(b, F[i].day), "the day alone: %s", b);
+        ui_format_min(0, b, sizeof b);
+        CHECK(!strcmp(b, F[i].mid) && ui_read_clock(b) == 0, "midnight: %s", b);
+        ui_format_min(720, b, sizeof b);
+        CHECK(!strcmp(b, F[i].noon) && ui_read_clock(b) == 43200, "noon: %s", b);
+        ui_format_hour(0, b, sizeof b);
+        CHECK(!strcmp(b, F[i].h0), "an axis' first hour: %s", b);
+        ui_format_hour(14, b, sizeof b);
+        CHECK(!strcmp(b, F[i].h14), "an axis' hour: %s", b);
+        /* ISO whatever is chosen, and 24 hours without AM or PM */
+        CHECK(ui_read_date("2026-11-06", &y, &m, &d) && m == 11 && d == 6, "ISO taken");
+        CHECK(ui_read_clock("22:30") == 81000 && ui_read_clock("2230") == 81000 && ui_read_clock("10:30 pm") == 81000, "22:30");
+        CHECK(!ui_read_date("31.02.2026", &y, &m, &d) && !ui_read_date("2026-13-01", &y, &m, &d) && !ui_read_date("6.11.26", &y, &m, &d),
+              "not dates");
+        CHECK(ui_read_clock("24:00") < 0 && ui_read_clock("13:00 PM") < 0 && ui_read_clock("12:60") < 0 && ui_read_clock("") < 0 &&
+                  ui_read_clock("10:00 xx") < 0, "not times");
+    }
+    ui_fmt_set("DD.MM.YYYY", "24h");
+    CHECK(ui_read_date("06.11.2026", &y, &m, &d) && m == 11 && d == 6, "the day first");
+    ui_fmt_set("MM/DD/YYYY", "24h");
+    CHECK(ui_read_date("06/11/2026", &y, &m, &d) && m == 6 && d == 11, "the month first");
+    ui_fmt_set("YYYY-MM-DD", "24h");
 }
 
 static void test_layout_math(void)
@@ -4523,7 +4671,7 @@ static void test_cameras(void)
           "the camera's address only: no URL, no password");
     CHECK(find("Search settings", 1) && find("No devices yet", 1) && find("Empty", 0),
           "CAMERA: the Channels page, its two panes, channel 4 empty");
-    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream, against the chip's");
+    CHECK(find("4.6 / 64 Mbit/s", 0), "the bandwidth: every stream, against the chip's");
     CHECK(!find(LV_SYMBOL_EDIT "  Edit", 0) && disabled(LV_SYMBOL_CLOSE "  Delete") &&
           !disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
           "nothing checked: Clear and Title (every channel); no Edit button (each row's Op has one)");
@@ -4599,7 +4747,7 @@ static void test_cameras(void)
           "Title: every channel in one window");
     lv_obj_t *ta = NULL;
     for (int t = 0; t < 60 && !(ta && !lv_obj_has_state(ta, LV_STATE_DISABLED)); ++t) {
-        run(100);
+        run_slept(100);
         int seen = 0;
         ta = find_textarea(lv_layer_top(), 0, &seen);
     }
@@ -4624,7 +4772,7 @@ static void test_cameras(void)
     CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
           c.cameras[0].name);
-    for (int t = 0; t < 50 && g_fcs_writes == w0; ++t) run(100);
+    for (int t = 0; t < 50 && g_fcs_writes == w0; ++t) run_slept(100);
     CHECK(g_fcs_writes == w0 + 1 && (g_fcs_parts & CS_PART_OSD) && !strcmp(g_fcs_last.osd.name, "Gate 1"),
           "... and the camera's own title written (%s)", g_fcs_last.osd.name);
     CHECK(wait_text("Titles written to 1 camera", 5000), "... and said so");
@@ -4831,7 +4979,7 @@ static int bw_kbps(void)
 {
     for (int k = 10; k < 200; ++k) {
         char t[32];
-        snprintf(t, sizeof t, "%d.%d / 64 Mbps", k / 10, k % 10);
+        snprintf(t, sizeof t, "%d.%d / 64 Mbit/s", k / 10, k % 10);
         if (find(t, 0)) return k * 100;
     }
     return -1;
@@ -4897,7 +5045,7 @@ static void test_channels_diag(void)
           "the method, the average (%s) and the loss", t);
     ms_text_of(t, sizeof t, sum.max_us);
     CHECK(find_in(lv_layer_top(), t, 0), "the max (%s)", t);
-    CHECK(find_in(lv_layer_top(), "4.6 Mbps  (main 4.1, sub 0.5)", 0) &&
+    CHECK(find_in(lv_layer_top(), "4.6 Mbit/s  (main 4.1, sub 0.5)", 0) &&
           find_in(lv_layer_top(), "Live, H.265 1920x1080 25 fps", 0) && find_in(lv_layer_top(), "not running", 0),
           "its bitrate (the page's average) and its streams");
     shot("channels_diag");
@@ -5396,6 +5544,16 @@ static lv_obj_t *ta_near(const char *label)
     return ta;
 }
 
+/* The control of class `cls` in the row called `label`, under `root`. */
+static lv_obj_t *row_ctl_in(lv_obj_t *root, const char *label, const lv_obj_class_t *cls)
+{
+    lv_obj_t *o = find_in(root, label, 0), *c = NULL;
+    while (o && !(c = first_of(o, cls)) && o != root) o = lv_obj_get_parent(o);
+    return c;
+}
+
+static lv_obj_t *row_ctl(const char *label, const lv_obj_class_t *cls) { return row_ctl_in(lv_screen_active(), label, cls); }
+
 static lv_obj_t *dd_near(const char *label)
 {
     lv_obj_t *dd = NULL;
@@ -5543,8 +5701,8 @@ static void test_system(void)
     click_text("OPERATION");
     run(100);
     /* Status first: every tile's figures from the model's samples. */
-    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MiB", 0) &&
-              find("Heap free 42 / 160 MiB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
+    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MB", 0) &&
+              find("Heap free 42 / 160 MB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
           "Status: CPU, memory, decoders, shares");
     CHECK(find("eth0", 0) && find(LV_SYMBOL_DOWN " 18.4 Mbit/s", 0) && find(LV_SYMBOL_UP " 1.2 Mbit/s", 0),
           "Status: eth0 in and out");
@@ -5836,7 +5994,7 @@ static void upgrade_walk(const char *pre)
     g_fw_on.ok = 1;
     snprintf(g_fw_on.platform, sizeof g_fw_on.platform, "ssr621q_lite");
     run(1300);
-    CHECK(find("has no builds for ssr621q_lite yet", 1), "not in the index: said so");
+    CHECK(find("no builds for ssr621q_lite yet", 1), "not in the index: said so");
     SHOT("-not-listed");
     fw_reset();
 #undef SHOT
@@ -6143,10 +6301,6 @@ static void test_p2p_page(void);
 static void test_rtmp_page(void);
 static void test_webhooks_page(void);
 
-/* Network -> Ethernet's IP aliases and VNIC: the addresses in force with
- * the aliases marked, Add refused with the reason (a duplicate, VNIC's,
- * the interface's own, no prefix), added and removed, saved without the
- * interface's countdown; VNIC's alias shown as auto, without Remove. */
 static lv_obj_t *button_near(const char *text, int nth)
 {
     int seen = 0;
@@ -6178,26 +6332,58 @@ static int count_buttons(const char *text)
     return n;
 }
 
-static void alias_type(const char *addr, int prefix)
+
+/* The tree's row that has `text`. */
+static lv_obj_t *if_row_of(const char *text)
 {
-    lv_obj_t *a = textarea(6), *p = textarea(7);
+    lv_obj_t *l = find(text, 0);
+    return l ? lv_obj_get_parent(l) : NULL;
+}
+
+/* How many labels say just `text`, on the screen and in it. */
+static int count_in(lv_obj_t *o, const char *text)
+{
+    int n = lv_obj_check_type(o, &lv_label_class) && lv_obj_is_visible(o) && !strcmp(lv_label_get_text(o), text);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) n += count_in(lv_obj_get_child(o, (int32_t)i), text);
+    return n;
+}
+
+/* The form's VNIC switch: the tree says "VNIC" too, before it. */
+static lv_obj_t *vnic_ctl(void)
+{
+    lv_obj_t *mac = find("MAC address", 0);
+    while (mac && !first_of(mac, &lv_switch_class)) mac = lv_obj_get_parent(mac);
+    lv_obj_t *l = mac ? find_in(mac, "VNIC", 0) : NULL;
+    return l ? row_ctl_in(mac, "VNIC", &lv_switch_class) : NULL;
+}
+
+/* The form's own Add or Apply, by the Cancel beside it. */
+static lv_obj_t *ip_now(void)
+{
+    lv_obj_t *b = button_near("Add", 2);        /* after Add VLAN, Add alias */
+    if (!b) b = button_near("Apply", 0);
+    return b && visible(b) ? b : NULL;
+}
+
+/* The form's address and netmask, then its Add (Apply). */
+static void alias_type(const char *addr, const char *mask)
+{
+    lv_obj_t *a = row_ctl("IP address", &lv_textarea_class), *m = row_ctl("Netmask", &lv_textarea_class);
     if (a) lv_textarea_set_text(a, addr);
-    char t[8];
-    snprintf(t, sizeof t, "%d", prefix);
-    if (p) lv_textarea_set_text(p, t);
-    press_btn(button_near("Add", 0));
+    if (m) lv_textarea_set_text(m, mask);
+    press_btn(ip_now());
+    run(100);
 }
 
-/* The pane scrolled so that the IP aliases section starts at its top. */
-static void show_aliases(void)
+static int marked(const char *label)
 {
-    lv_obj_t *t = find("IP aliases", 0);
-    if (!t) return;
-    lv_obj_t *pane = lv_obj_get_parent(t);
-    lv_obj_scroll_to_y(pane, lv_obj_get_y(t) - VG_SPACE_SM, LV_ANIM_OFF);
-    run(50);
+    lv_obj_t *w = row_ctl(label, &lv_textarea_class);
+    return w && lv_obj_has_state(w, LV_STATE_USER_1);
 }
 
+/* Network -> Ethernet's aliases, rows of the tree: one added, refused with
+ * the reason (a duplicate, VNIC's, the interface's own), changed, removed;
+ * VNIC's shown, not to be changed. */
 static void test_network_aliases(void)
 {
     run(VG_DURATION_TOAST);
@@ -6206,51 +6392,64 @@ static void test_network_aliases(void)
     click_text("Main menu");
     click_text("NETWORK");
     run(200);
-    CHECK(find("Addresses in force", 0) && find("10.10.0.250/24   alias", 1) &&
-          find("192.168.0.250/24   alias, auto (VNIC)", 1), "Ethernet: the addresses in force, the aliases marked");
-    CHECK(find("IP aliases", 0) && find("auto (VNIC), in force", 1) && count_buttons("Remove") == 1,
-          "the list: VNIC's shown as auto, only the user's removable");
-    lv_obj_t *vsw = nth_of(&lv_switch_class, 1);
+    CHECK(count_in(lv_screen_active(), "Alias") == 2 && find("192.168.0.250/24", 0) && find("10.10.0.250/24", 0), "the aliases in the tree, under eth0");
+    lv_obj_t *vsw = vnic_ctl(), *rm = button_near("Remove", 0);
     CHECK(vsw && lv_obj_has_state(vsw, LV_STATE_CHECKED), "VNIC: on, as set");
-    show_aliases();
-    shot("network_aliases");
+    press_btn(if_row_of("192.168.0.250/24"));
+    CHECK(find("eth0, Alias", 0) && find("VNIC's: it goes", 1) && rm && lv_obj_has_state(rm, LV_STATE_DISABLED) &&
+              !ip_now() && lv_obj_has_state(row_ctl("IP address", &lv_textarea_class), LV_STATE_DISABLED), "VNIC's alias: shown, not to be changed");
+    press_btn(if_row_of("10.10.0.250/24"));
+    CHECK(!lv_obj_has_state(rm, LV_STATE_DISABLED) && !row_ctl("DHCP", &lv_switch_class) && !find("MTU", 0) && !find("Gateway", 0) &&
+              !strcmp(lv_textarea_get_text(row_ctl("Netmask", &lv_textarea_class)), "255.255.255.0"),
+          "the user's alias: its address and netmask, nothing else");
+    CHECK(!lv_obj_has_state(if_row_of("192.168.0.250/24"), LV_STATE_HOVERED), "the row left is not lit, though Remove was disabled under the mouse");
+    run(400);
+    shot("network_alias");
 
-    alias_type("10.10.0.250", 16);
-    CHECK(find("Not added: listed already", 1) && lv_obj_has_state(textarea(6), LV_STATE_USER_1) &&
-          g_mg_al_n == 2, "a duplicate (another prefix): refused, marked");
-    alias_type("192.168.0.250", 24);
+    click_text("Add alias");
+    run(100);
+    CHECK(find("New alias on eth0", 0) && ip_now(), "Add alias: the form, empty, on the selected row's interface");
+    alias_type("10.10.0.250", "255.255.0.0");
+    CHECK(find("listed already", 1) && marked("IP address") && g_mg_al_n == 2, "a duplicate (another netmask): refused, marked");
+    alias_type("192.168.0.250", "255.255.255.0");
     CHECK(find("listed already (VNIC's)", 1), "VNIC's address: refused");
-    alias_type("192.168.1.20", 24);
-    CHECK(find("192.168.1.20 is eth0's own address", 1), "the interface's own address: refused");
-    show_aliases();
-    shot("network_aliases_refused");
-    alias_type("172.16.0.250", 24);
-    CHECK(find("172.16.0.250/24", 0) && find("new: added when you save", 1) &&
-          !lv_obj_has_state(textarea(6), LV_STATE_USER_1) && g_mg_al_n == 2, "a free one: listed, not saved yet");
-    press_btn(button_near("Remove", 0));
-    CHECK(!find("10.10.0.250/24", 0) && g_mg_al_n == 2, "Remove: off the list, not saved yet");
-    show_aliases();
-    shot("network_aliases_edit");
-    click_text(SAVE);
+    alias_type("172.16.0.250", "255.0.255.0");
+    CHECK(find("not a netmask", 1) && marked("Netmask") && !marked("IP address"), "a bad netmask: refused, marked");
+    alias_type("192.168.1.20", "255.255.255.0");
+    CHECK(find("192.168.1.20 is eth0's own address", 1) && g_mg_al_saves == 0, "the interface's own address: refused");
+    shot("network_alias_refused");
+    press_btn(if_row_of("VLAN 10"));
+    CHECK(ui_popup_is_open() && find("Discard the changes", 1), "another row with unsaved changes: asks first");
+    click_text("Cancel");
+    CHECK(find("New alias on eth0", 0), "Cancel: the changes are still there");
+    alias_type("172.16.0.250", "255.255.255.0");
     run(300);
-    CHECK(g_mg_al_saves == 1 && g_mg_al_n == 2 && !strcmp(g_mg_al[1].address, "172.16.0.250/24") &&
-          g_mg_al[0].is_auto && !g_mg_pending && !ui_popup_is_open() && find("IP aliases saved", 1),
-          "Save: the user's list, VNIC's kept, no countdown (the interface's own unchanged)");
-    CHECK(find("not on the interface yet", 1), "the new one: not on the interface until vigild applies it");
-    g_mg_al[1].applied = 1;
+    CHECK(g_mg_al_saves == 1 && g_mg_al_n == 3 && !ui_popup_is_open() && find("Network settings changed", 1) && find("172.16.0.250/24", 0) &&
+              find("eth0, Alias", 0), "a free one: added at once, selected in the tree");
+    CHECK(find("not in force yet", 0), "not on the interface until vigild applies it");
+    for (int i = 0; i < g_mg_al_n; ++i) g_mg_al[i].applied = 1;
     run(2200);
-    CHECK(find("172.16.0.250/24   alias", 1) && find("in force", 1), "applied: in force, in the status");
+    CHECK(!find("not in force yet", 0) && !find("up", 0) && count_in(lv_screen_active(), "100 Mbit/s") == 1, "applied: nothing said; the speed is the port's alone");
+    alias_type("172.16.0.251", "255.255.0.0");
+    run(300);
+    CHECK(g_mg_al_saves == 2 && g_mg_al_n == 3 && find("172.16.0.251/16", 0) && !find("172.16.0.250/24", 0), "changed: the old one gone");
+    run(VG_DURATION_TOAST);
+    click_text("Remove");
+    CHECK(ui_popup_is_open() && find("Remove alias 172.16.0.251/16?", 0), "Remove asks");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Remove", 0);
+    press_btn(yes ? lv_obj_get_parent(yes) : NULL);
+    run(300);
+    CHECK(g_mg_al_n == 2 && !find("172.16.0.251/16", 0) && find("Link speed", 0), "removed, its interface selected");
 
-    /* VNIC off: a save says so; VNIC's alias goes */
-    lv_obj_t *sw = nth_of(&lv_switch_class, 1);
+    /* VNIC off: VNIC's alias goes */
+    lv_obj_t *sw = vnic_ctl();
     if (sw) {
         lv_obj_remove_state(sw, LV_STATE_CHECKED);
         lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);
     }
     click_text(SAVE);
     run(300);
-    CHECK(g_mg_al_saves == 2 && !g_mg_vnic && g_mg_al_n == 1, "VNIC off: saved, its alias dropped");
-    CHECK(!find("auto (VNIC)", 1), "no auto alias listed");
+    CHECK(g_mg_al_saves == 4 && !g_mg_vnic && g_mg_al_n == 1 && count_in(lv_screen_active(), "Alias") == 1, "VNIC off: saved, its alias dropped");
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
     button(BTN_RIGHT);
@@ -6268,26 +6467,100 @@ static void test_network_pages(void)
     run(300);
     click_text("Main menu");
     click_text("NETWORK");
-    CHECK(find("Network", 1) && find("Ethernet", 0) && find("up, 100 Mb/s full", 0) &&
-          find("00:12:31:a5:7c:02", 0), "Ethernet: status");
-    lv_obj_t *mask = textarea(1);
+    CHECK(find("Ethernet", 0) && find("192.168.1.20/24", 0) && find("100 Mbit/s", 0) && find("Static", 0) &&
+              find("VLAN 10", 0) && find("10.0.10.2/24", 0), "Ethernet: the interfaces, eth0 and its VLAN");
+    CHECK(find("00:12:31:a5:7c:02", 0) && find("Link speed", 0) && find("MTU", 0) && find("VNIC", 0) && !find("More", 1) &&
+              !row_ctl("VLAN number", &lv_textarea_class), "everything of eth0 shown, no VLAN number");
+    shot("network_ethernet");
+    lv_obj_t *mask = row_ctl("Netmask", &lv_textarea_class);
     CHECK(mask && !strcmp(lv_textarea_get_text(mask), "255.255.255.0"), "Ethernet: the stored netmask");
     lv_textarea_set_text(mask, "255.0.255.0");
     click_text(SAVE);
     run(100);
-    CHECK(find("not a netmask", 1) && lv_obj_has_state(mask, LV_STATE_USER_1) && !g_mg_pending,
+    CHECK(find("not a netmask", 1) && lv_obj_has_state(mask, LV_STATE_USER_1),
           "a bad netmask: refused, marked");
     shot("network_error");
     lv_textarea_set_text(mask, "255.255.0.0");
     click_text(SAVE);
     run(800);
-    CHECK(g_mg_pending && ui_popup_is_open() && find("Keep these network settings?", 1) &&
-          find("Undone in 57 s", 1), "applied: the countdown question");
-    shot("network_keep");
-    click_text(LV_SYMBOL_OK "  Keep");
-    run(100);
-    CHECK(!g_mg_pending && !ui_popup_is_open() && find("kept", 1), "Keep: confirmed");
+    CHECK(!ui_popup_is_open() && find("Network settings changed", 1), "applied: at once, nothing asked");
     CHECK(!strcmp(g_mg_eth.netmask, "255.255.0.0"), "the change went to the model");
+    run(VG_DURATION_TOAST);
+    lv_obj_t *spd = row_ctl("Link speed", &lv_dropdown_class);
+    CHECK(spd && !strcmp(lv_dropdown_get_options(spd), "Auto\n10 Mbit/s\n100 Mbit/s"), "the speeds this port has, no gigabit");
+    if (spd) lv_dropdown_set_selected(spd, 2);
+    click_text(SAVE);
+    run(800);
+    CHECK(g_mg_eth.speed == 100 && !ui_popup_is_open() && find("Network settings changed", 1), "the speed: applied, nothing asked");
+    run(VG_DURATION_TOAST);
+    /* DHCP off: what the lease gave stays in the fields. */
+    g_mg_eth = (ui_net_cfg_t){ .dhcp = 1 };
+    nav_to("DDNS");
+    nav_to("Ethernet");
+    lv_obj_t *dhcp = row_ctl("DHCP", &lv_switch_class), *ip = row_ctl("IP address", &lv_textarea_class);
+    lv_obj_t *gw = row_ctl("Gateway", &lv_textarea_class);
+    mask = row_ctl("Netmask", &lv_textarea_class);
+    CHECK(dhcp && ip && gw && mask && lv_obj_has_state(ip, LV_STATE_DISABLED) && lv_textarea_get_text(ip)[0], "DHCP: the lease, greyed");
+    if (dhcp) {
+        lv_obj_remove_state(dhcp, LV_STATE_CHECKED);
+        lv_obj_send_event(dhcp, LV_EVENT_VALUE_CHANGED, NULL);
+    }
+    CHECK(ip && !lv_obj_has_state(ip, LV_STATE_DISABLED) && lv_textarea_get_text(ip)[0] &&
+              !strcmp(lv_textarea_get_text(mask), "255.255.255.0") && lv_textarea_get_text(gw)[0],
+          "DHCP off: address, netmask and gateway stay to be changed");
+    if (dhcp) lv_obj_add_state(dhcp, LV_STATE_CHECKED);      /* nothing changed: no question on leaving */
+    g_mg_eth = (ui_net_cfg_t){ .address = "192.168.1.20", .netmask = "255.255.255.0", .gateway = "192.168.1.1",
+                                .dns1 = "192.168.1.1" };
+    g_mg_eth1 = g_mg_radio = 1;         /* a second port, and Wi-Fi */
+    nav_to("DDNS");
+    nav_to("Ethernet");
+    /* A VLAN's row: its settings in the form, only what it has. */
+    CHECK(find("eth1", 0) && find("no cable", 0) && find("wlan0  Wi-Fi", 0), "the second port and Wi-Fi in the list");
+    press_btn(find("VLAN 10", 0) ? lv_obj_get_parent(find("VLAN 10", 0)) : NULL);
+    ip = row_ctl("IP address", &lv_textarea_class);
+    CHECK(find("eth0, VLAN 10", 0) && ip && !strcmp(lv_textarea_get_text(ip), "10.0.10.2") && !find("DNS 1", 0) &&
+              find("Usually no gateway here", 1), "VLAN 10's settings, without DNS");
+    CHECK(!find("Link speed", 0) && !vnic_ctl() && find("MTU", 0), "a VLAN: no speed, no VNIC");
+    click_text("Add VLAN");
+    run(100);
+    CHECK(find("New VLAN on eth0", 0), "Add VLAN: the form, empty, on the VLAN's port");
+    lv_obj_t *vid = row_ctl("VLAN number", &lv_textarea_class);
+    if (vid) lv_textarea_set_text(vid, "10");
+    click_text(SAVE);
+    run(100);
+    CHECK(find("Listed already", 1) && vid && lv_obj_has_state(vid, LV_STATE_USER_1), "a second VLAN 10: refused");
+    run(VG_DURATION_TOAST);
+    if (vid) lv_textarea_set_text(vid, "20");
+    click_text(SAVE);
+    run(100);
+    CHECK(find("not an IPv4 address", 1) && g_mg_vlan_n == 1, "no address: refused");
+    ip = row_ctl("IP address", &lv_textarea_class);
+    if (ip) lv_textarea_set_text(ip, "10.0.20.2");
+    run(VG_DURATION_TOAST);
+    shot("network_vlan");
+    press_btn(ip_now());
+    run(800);
+    CHECK(g_mg_vlan_n == 2 && g_mg_vlan[1].id == 20 && !strcmp(g_mg_vlan[1].cfg.address, "10.0.20.2") &&
+              !strcmp(g_mg_vlan[1].cfg.netmask, "255.255.255.0") && find("eth0, VLAN 20", 0) &&
+              !row_ctl("VLAN number", &lv_textarea_class),
+          "VLAN 20 added, its netmask filled in, selected in the list");
+    run(VG_DURATION_TOAST);
+    click_text("Remove");
+    CHECK(ui_popup_is_open() && find("Remove VLAN 20?", 0), "Remove asks");
+    lv_obj_t *yes = find_in(lv_layer_top(), "Remove", 0);
+    press_btn(yes ? lv_obj_get_parent(yes) : NULL);
+    run(800);
+    CHECK(g_mg_vlan_n == 1 && !find("VLAN 20", 1) && find("eth0", 0), "VLAN 20 removed, its port selected");
+    lv_obj_t *rb = button_near("Remove", 0);
+    CHECK(rb && lv_obj_has_state(rb, LV_STATE_DISABLED), "a port cannot be removed");
+    press_btn(if_row_of("wlan0  Wi-Fi"));
+    CHECK(!row_ctl("DHCP", &lv_switch_class) && !lv_obj_has_state(button_near("Add alias", 0), LV_STATE_DISABLED) &&
+              lv_obj_has_state(button_near("Add VLAN", 0), LV_STATE_DISABLED), "Wi-Fi: an alias can be added, no VLAN");
+    press_btn(row_ctl("Settings", &lv_button_class));
+    run(200);
+    CHECK(find("No Wi-Fi adapter", 0), "Wi-Fi's settings open its page");
+    g_mg_eth1 = g_mg_radio = 0;
+    nav_to("DDNS");
 
     nav_to("Wi-Fi");
     CHECK(find("No Wi-Fi adapter", 0) && !find(SAVE, 0), "Wi-Fi: no adapter, nothing to save");
@@ -6329,10 +6602,8 @@ static void test_network_pages(void)
     CHECK(pw && pa && po && pr && pn && !strcmp(lv_textarea_get_text(pw), "80") &&
           !strcmp(lv_textarea_get_text(pa), "8080") && !strcmp(lv_textarea_get_text(po), "8899") &&
           !strcmp(lv_textarea_get_text(pr), "554") && !strcmp(lv_textarea_get_text(pn), "34567") &&
-          find("Listening on 0.0.0.0:80", 1) && find("Listening on 0.0.0.0:8899", 1) &&
-          find("Listening on 0.0.0.0:554", 1) && find("Listening on 0.0.0.0:34567", 1) &&
-          !find("Services not available yet", 0),
-          "Ports: web 80, API 8080, ONVIF 8899, RTSP 554, NETIP 34567, what each listens on");
+          !find("istening", 1) && !find("Services not available yet", 0),
+          "Ports: web 80, API 8080, ONVIF 8899, RTSP 554, NETIP 34567, nothing said of those that listen");
     if (po) lv_textarea_set_text(po, "80");
     click_text(SAVE);
     run(100);
@@ -6429,12 +6700,15 @@ static void shots_network(void)
                                          "Webhooks", "Alarm center", "QoS", "LLDP", "P2P" };
     shots_settings("NETWORK", "network", items, (int)(sizeof items / sizeof items[0]));
     g_mg_wifi = 1;
+    g_mg_eth1 = g_mg_radio = 1;
     click_text("NETWORK");
-    show_aliases();
-    shot("network-ethernet-aliases");
+    shot("network-ethernet-all");
+    press_btn(find("VLAN 10", 0) ? lv_obj_get_parent(find("VLAN 10", 0)) : NULL);
+    shot("network-ethernet-vlan-set");
+    click_text("Add VLAN");
+    shot("network-ethernet-vlan-new");
+    g_mg_eth1 = g_mg_radio = 0;
     nav_to("Wi-Fi");
-    show_aliases();
-    shot("network-wifi-aliases");
     nav_to("QoS");
     for (int t = 1; t <= 2; ++t) {
         lv_obj_t *qdd = nth_of(&lv_dropdown_class, 0);
@@ -6470,15 +6744,17 @@ static void shots_network(void)
     click_text("Scan");
     shot("network-wifi-scan");
     nav_to("Ethernet");
-    lv_obj_t *mask = textarea(1);
+    lv_obj_t *mask = row_ctl("Netmask", &lv_textarea_class);
     if (mask) lv_textarea_set_text(mask, "255.0.255.0");
     click_text(SAVE);
     shot("network-ethernet-error");
     if (mask) lv_textarea_set_text(mask, "255.255.255.0");
     click_text(SAVE);
     run(800);
-    shot("network-ethernet-keep");
-    click_text(LV_SYMBOL_OK "  Keep");
+    click_text("Add alias");
+    run(100);
+    shot("network-ethernet-alias");
+    click_text("Cancel");
     quiet();
     g_mg_wifi = 2;
     nav_to("Wi-Fi");
@@ -6646,7 +6922,11 @@ static lv_obj_t *disk_row(const char *name)
         lv_obj_t *l = find_nth(lv_screen_active(), name, k);
         if (!l) return NULL;
         lv_obj_t *box = lv_obj_get_parent(l);
-        if (lv_obj_get_index(l) == 0 && box && lv_obj_get_index(box) == 0) return lv_obj_get_parent(box);
+        if (lv_obj_get_index(l) != 0 || !box || lv_obj_get_index(box) != 0) continue;
+        /* the first line of a row of several (the table's own first is its
+         * head): the whole row, its buttons may be on another */
+        lv_obj_t *row = lv_obj_get_parent(box);
+        return lv_obj_get_index(row) == 0 ? lv_obj_get_parent(row) : row;
     }
 }
 
@@ -8406,7 +8686,7 @@ static void test_system_pages(void)
      * is refused, not set as another day. */
     lv_obj_t *set = find(LV_SYMBOL_OK "  Set", 0);
     static const char *const bad[][2] = { { "2026-02-31", "12:00:00" }, { "2026-04-31", "12:00" },
-                                          { "2026-2-28x", "12:00:00" }, { "2026-02-28", "12:00pm" },
+                                          { "2026-2-28x", "12:00:00" }, { "2026-02-28", "13:00pm" },
                                           { "2026-02-28", "-1:00" }, { "2026-13-01", "12:00" } };
     for (size_t i = 0; set && i < sizeof bad / sizeof bad[0]; ++i) {
         int n = g_mg_clock_n;
@@ -10124,7 +10404,7 @@ static void test_alarm_pages(void)
             nav_to("System alarms");
             setenv("VIGIL_FAKE_DETECT", "1,plate,noface,noroom", 1);
             nav_to("Recorder events");
-            CHECK(find("Too little video memory for plates: 52 of 64 MiB", 0) &&
+            CHECK(find("Too little video memory for plates: 52 of 64 MB", 0) &&
                       !find("No plate model: see Plate models below", 0),
                   "Recorder events: Plate read greyed for the memory, not for a model");
             CHECK(find("No face model: download it in Plate models (from master, unreleased)", 0),
@@ -12631,12 +12911,14 @@ static int setup(int channels, const char *json, char *path, size_t cap)
         memset(&e, 0, sizeof e);
         CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
     }
-    if (g_lang_opt && !g_pseudo) {
-        char js[48];
-        snprintf(js, sizeof js, "{\"language\":\"%s\"}", g_lang_opt);
+    if (g_fmt_opt || (g_lang_opt && !g_pseudo)) {
+        char js[96], d[16] = "YYYY-MM-DD", t[8] = "24h";
+        if (g_fmt_opt) sscanf(g_fmt_opt, "%15[^,],%7s", d, t);
+        snprintf(js, sizeof js, "{\"language\":\"%s\",\"date_format\":\"%s\",\"time_format\":\"%s\"}",
+                 g_lang_opt && !g_pseudo ? g_lang_opt : "en", d, t);
         schema_errors_t e;
         memset(&e, 0, sizeof e);
-        CHECK(config_put_json("ui", js, strlen(js), &e) == CONFIG_OK, "language %s", g_lang_opt);
+        CHECK(config_put_json("ui", js, strlen(js), &e) == CONFIG_OK, "language and formats %s", js);
     }
     lv_init();
     lv_tick_set_cb(fake_ms);
@@ -16459,7 +16741,7 @@ static void test_maintenance(void)
     CHECK(!strcmp(c->reboot.schedule, "weekly") && !strcmp(c->reboot.day, "sat") && !strcmp(c->reboot.time, "04:30") &&
           c->watchdog.enabled && c->watchdog.timeout == 60,
           "saved: %s %s %s", c->reboot.schedule, c->reboot.day, c->reboot.time);
-    lv_textarea_set_text(textarea(0), "4:30");
+    lv_textarea_set_text(textarea(0), "24:30");
     click_btn("Save");
     run(300);
     CHECK(find("must be HH:MM", 1) && find("Not saved", 1), "a bad time: refused, said at the field");
@@ -16904,6 +17186,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--lint")) g_lint = 1;
             else if (!strcmp(argv[i], "--miss")) g_miss = 1;
             else if (!strcmp(argv[i], "--lang") && i + 1 < argc) g_lang_opt = argv[++i];
+            else if (!strcmp(argv[i], "--formats") && i + 1 < argc) g_fmt_opt = argv[++i];   /* DD.MM.YYYY,12h */
         }
         g_pseudo = g_lang_opt && !strcmp(g_lang_opt, "pseudo");
         if (g_pseudo) ui_i18n_hook(pseudo);
@@ -16921,6 +17204,7 @@ int main(int argc, char **argv)
     g_out = argc > 1 ? argv[1] : ".";
     setenv("TZ", "UTC", 1);
     tzset();
+    test_formats();
     test_layout_math();
     test_zoom_math();
     test_cam_url();
@@ -17047,7 +17331,7 @@ int main(int argc, char **argv)
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);
-    printf("LVGL heap: %u KiB used at most of %u KiB\n", (unsigned)(mon.max_used >> 10),
+    printf("LVGL heap: %u KB used at most of %u KB\n", (unsigned)(mon.max_used >> 10),
            (unsigned)(mon.total_size >> 10));
     input_evdev_delete();
     close(g_mouse[1]);

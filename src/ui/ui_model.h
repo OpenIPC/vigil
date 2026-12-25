@@ -496,6 +496,7 @@ typedef struct {
     int  dhcp;
     char address[16], netmask[16], gateway[16], dns1[16], dns2[16];
     int  mtu;
+    int  speed;                     /* 10, 100, 1000 Mbit/s offered alone; 0 all the port has */
 } ui_net_cfg_t;
 
 /* An address of an interface as ip lists it: "a.b.c.d/p", vigild's alias
@@ -514,7 +515,22 @@ typedef struct {
     int  n_addrs;                   /* -1: not looked (a system vigild does not manage) */
 } ui_net_status_t;
 
-/* An extra address of an interface (ip_aliases). */
+/* A row of Network > Ethernet's list. */
+enum { UI_IF_PORT, UI_IF_VLAN, UI_IF_WIFI, UI_IF_LTE };
+typedef struct {
+    char            name[16];       /* "eth0", "eth0.10", "wlan0" */
+    int             kind;           /* UI_IF_* */
+    int             vlan;           /* a VLAN's number, and its port */
+    char            on[16];
+    ui_net_cfg_t    cfg;
+    ui_net_status_t st;
+    int             speeds[3], n_speeds;    /* a port's, Mbit/s (none: not to be set) */
+    int             vnic;           /* VNIC adds its addresses here */
+} ui_iface_t;
+#define UI_IFACES_MAX 14
+#define UI_VLANS_MAX  8
+
+/* An alias: one more address of an interface (ip_aliases). */
 typedef struct {
     char ifname[16];
     char address[20];               /* "a.b.c.d/p" */
@@ -943,12 +959,14 @@ enum {
 typedef struct {
     int (*managed)(void);           /* vigild may change this system */
 
-    /* Ethernet; eth_apply: the change waits for net_confirm (or is undone) */
-    void (*eth_get)(ui_net_cfg_t *cfg, ui_net_status_t *st);
-    int  (*eth_apply)(const ui_net_cfg_t *cfg, char *field, size_t fcap, char *err, size_t cap);
-    int  (*net_pending)(int *secs_left);    /* 1 while a change waits */
-    int  (*net_confirm)(void);
-    int  (*net_revert)(void);
+    /* The interfaces: each wired port with its VLANs after it, then
+     * Wi-Fi's and LTE's (which have pages of their own). `vlans`: this
+     * kernel has VLANs. iface_apply sets a port or a VLAN (one not there
+     * is made), whatever happens then. iface_remove: a VLAN, with its
+     * aliases. Both job ids. */
+    int  (*ifaces_get)(ui_iface_t *out, int max, int *vlans);
+    int  (*iface_apply)(const char *name, const ui_net_cfg_t *cfg, char *field, size_t fcap, char *err, size_t cap);
+    int  (*iface_remove)(const char *name, char *err, size_t cap);
     void (*wifi_get)(ui_wifi_t *w, ui_net_status_t *st);
     /* A scan runs in the background (iw takes up to 20 s): wifi_scan_start
      * starts one (0, or < 0 with err; one already running is joined), and

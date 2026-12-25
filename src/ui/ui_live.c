@@ -2245,13 +2245,8 @@ static void quick_show(cell_t *c)
     if (!c || !c->qbar) return;
     const ui_play_status_t *st = &L.q_st;
     long long at = L.q_drag ? L.q_drag_ms : st->pos_ms;
-    char hm[16] = "";
-    if (at > 0) {
-        time_t tt = (time_t)(at / 1000);
-        struct tm tm;
-        localtime_r(&tt, &tm);
-        strftime(hm, sizeof hm, "%H:%M:%S", &tm);
-    }
+    char hm[24] = "";
+    if (at > 0) ui_time_clock(at / 1000, 1, hm, sizeof hm);
     int ts = st->n ? st->t[0].state : UI_PLAY_T_READING;
     if (L.q_drag) lv_label_set_text(c->q_time, hm);
     else if (ts == UI_PLAY_T_NONE) lv_label_set_text_fmt(c->q_time, _("%s%sno recording"), c->tiny ? "" : hm, c->tiny ? "" : " ");

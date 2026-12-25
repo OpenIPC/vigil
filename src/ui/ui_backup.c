@@ -61,7 +61,7 @@ static struct {
     int          year, month;       /* the calendar's */
     long long    from_day, to_day;  /* local midnights */
     int          picking_to;        /* the next day clicked ends the range */
-    char         from_hm[8], to_hm[8];
+    int          from_s, to_s;      /* the times typed: seconds into the day; -1 not one */
     int          searched, found, n;
     ui_bak_row_t rows[FOUND_MAX];
     unsigned char sel[FOUND_MAX];
@@ -99,21 +99,12 @@ static void state_init(void)
     g.year = tm.tm_year + 1900;
     g.month = tm.tm_mon + 1;
     g.from_day = g.to_day = midnight(t);
-    snprintf(g.from_hm, sizeof g.from_hm, "00:00");
-    snprintf(g.to_hm, sizeof g.to_hm, "23:59");
+    g.from_s = 0;
+    g.to_s = 23 * 3600 + 59 * 60;
     for (int i = 0; i < ui_model()->channels && i < UI_REC_CAMS; ++i) {
         const ui_chan_t *c = ui_channel(i);
         if (c && c->configured) g.cams |= 1ull << i;
     }
-}
-
-/* "HH:MM" -> seconds into the day; -1 when it is not a time. */
-static int hm_parse(const char *s)
-{
-    int h, m;
-    char tail;
-    if (sscanf(s, "%d:%d%c", &h, &m, &tail) != 2 || h < 0 || h > 23 || m < 0 || m > 59) return -1;
-    return h * 3600 + m * 60;
 }
 
 static unsigned events_of(int type)
@@ -123,34 +114,13 @@ static unsigned events_of(int type)
     return 1u << (type - 1);
 }
 
-static void date_text(long long t, char *out, size_t cap)
-{
-    time_t tt = (time_t)t;
-    struct tm tm;
-    localtime_r(&tt, &tm);
-    char dt[48];
-    ui_format_datetime(&tm, 0, dt, sizeof dt);
-    char *sp = strstr(dt, "  ");
-    if (sp) *sp = 0;
-    snprintf(out, cap, "%s", dt);
-}
+static void date_text(long long t, char *out, size_t cap) { ui_time_date(t, out, cap); }
 
 /* The date and the time of `us`, apart ("2026-11-26", "14:32:05"). */
 static void when_text(unsigned long long us, char *date, size_t dcap, char *tod, size_t tcap)
 {
-    time_t t = (time_t)(us / 1000000);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    char dt[48];
-    ui_format_datetime(&tm, 1, dt, sizeof dt);
-    char *sp = strstr(dt, "  ");
-    if (sp) {
-        *sp = 0;
-        snprintf(tod, tcap, "%s", sp + 2);
-    } else {
-        snprintf(tod, tcap, "%s", dt);
-    }
-    snprintf(date, dcap, "%s", dt);
+    ui_time_date((long long)(us / 1000000), date, dcap);
+    ui_time_clock((long long)(us / 1000000), 1, tod, tcap);
 }
 
 static void dur_text(long long s, char *out, size_t cap)
@@ -318,16 +288,18 @@ static void day_cb(void *user, int y, int m, int d)
 static void search_cb(lv_event_t *e)
 {
     search_t *k = lv_event_get_user_data(e);
-    snprintf(g.from_hm, sizeof g.from_hm, "%s", lv_textarea_get_text(k->from_ta));
-    snprintf(g.to_hm, sizeof g.to_hm, "%s", lv_textarea_get_text(k->to_ta));
+    int a = ui_read_clock(lv_textarea_get_text(k->from_ta)), b = ui_read_clock(lv_textarea_get_text(k->to_ta));
     g.stream = (int)lv_dropdown_get_selected(k->stream_dd);
     g.type = (int)lv_dropdown_get_selected(k->type_dd);
     g.picking_to = 0;
-    int a = hm_parse(g.from_hm), b = hm_parse(g.to_hm);
     if (a < 0 || b < 0) {
-        ui_toast(UI_TOAST_WARN, _("A time is HH:MM, 00:00 to 23:59"));
+        char t[24];
+        ui_time_hint(0, t, sizeof t);
+        ui_toast(UI_TOAST_WARN, _("Type a time as %s"), t);
         return;
     }
+    g.from_s = a;
+    g.to_s = b;
     if (!g.cams) {
         ui_toast(UI_TOAST_WARN, _("Choose a camera first"));
         return;
@@ -681,14 +653,18 @@ static void *search_open(ui_set_t *s, lv_obj_t *pane)
     static const char *const span[] = { N_("From"), N_("To") }, *const dest[] = { N_("Copy to"), N_("Files") };
     int32_t span_w = ui_names_width(44, span, 2), dest_w = ui_names_width(70, dest, 2);
     lv_obj_set_width(small(fr, _("From"), UI_C(TEXT2)), span_w);
+    char hm[24];
+    int hm_w = ui_fmt_12h() ? 116 : 92;
+    ui_format_min(g.from_s / 60, hm, sizeof hm);
     k->from_lbl = ui_label(fr, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(k->from_lbl, UI_PX(130));
-    k->from_ta = ui_set_text(s, fr, g.from_hm, 5, 92);
+    k->from_ta = ui_set_text(s, fr, hm, 12, hm_w);
     lv_obj_t *tr = box(left, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(small(tr, _("To"), UI_C(TEXT2)), span_w);
+    ui_format_min(g.to_s / 60, hm, sizeof hm);
     k->to_lbl = ui_label(tr, "", VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(k->to_lbl, UI_PX(130));
-    k->to_ta = ui_set_text(s, tr, g.to_hm, 5, 92);
+    k->to_ta = ui_set_text(s, tr, hm, 12, hm_w);
     lv_obj_t *sb = ui_set_button(s, left, LV_SYMBOL_REFRESH, TR(S_SEARCH));
     ui_btn_accent(sb);
     lv_obj_set_width(sb, LV_PCT(100));
@@ -761,8 +737,9 @@ static void search_close(void *st)
     search_t *k = st;
     if (!k) return;
     /* What was typed stays for the next time. */
-    snprintf(g.from_hm, sizeof g.from_hm, "%s", lv_textarea_get_text(k->from_ta));
-    snprintf(g.to_hm, sizeof g.to_hm, "%s", lv_textarea_get_text(k->to_ta));
+    int a = ui_read_clock(lv_textarea_get_text(k->from_ta)), b = ui_read_clock(lv_textarea_get_text(k->to_ta));
+    if (a >= 0) g.from_s = a;
+    if (b >= 0) g.to_s = b;
     g.stream = (int)lv_dropdown_get_selected(k->stream_dd);
     g.type = (int)lv_dropdown_get_selected(k->type_dd);
     g.layout = (int)lv_dropdown_get_selected(k->layout_dd);
@@ -1130,14 +1107,10 @@ int ui_vbackup_quick(int ch, int minutes)
 int ui_vbackup_range(int ch, int stream, unsigned long long from_us, unsigned long long to_us, const char *what)
 {
     if (to_us <= from_us) return -1;
-    char t[96], a[16], b[16];
+    char t[96], a[24], b[24];
     if (!what) {
-        time_t fa = (time_t)(from_us / 1000000), tb = (time_t)(to_us / 1000000);
-        struct tm tm;
-        localtime_r(&fa, &tm);
-        strftime(a, sizeof a, "%H:%M:%S", &tm);
-        localtime_r(&tb, &tm);
-        strftime(b, sizeof b, "%H:%M:%S", &tm);
+        ui_time_clock((long long)(from_us / 1000000), 1, a, sizeof a);
+        ui_time_clock((long long)(to_us / 1000000), 1, b, sizeof b);
         snprintf(t, sizeof t, _("from %s to %s"), a, b);
         what = t;
     }

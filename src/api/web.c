@@ -56,6 +56,7 @@
 #include "hal.h"
 #include "kvm.h"
 #include "log.h"
+#include "mgmt.h"
 #include "secret.h"
 #include "logs.h"
 #include "net.h"
@@ -682,6 +683,15 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     char user[USERS_NAME_MAX], tok[65];
     unsigned perms = 0;
     int in = web_session(conn, user, sizeof user, &perms, tok);
+    /* Reached at the address just set: by who is logged in, or by the link
+     * the Ethernet page gave (its token; the login is another address's). */
+    if (in) {
+        mgmt_net_reached(ri->server_addr, NULL);
+    } else if (!strcmp(uri, "/") && ri->query_string) {
+        char nt[40];
+        if (mg_get_var(ri->query_string, strlen(ri->query_string), "net", nt, sizeof nt) == 32)
+            mgmt_net_reached(ri->server_addr, nt);
+    }
 
     /* majestic's still, for scripts and other recorders as much as pages:
      * the session's login, else the request's own (Basic or Digest, as
@@ -729,14 +739,22 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if (!strcmp(uri, "/session")) {
         /* For the pages: still logged in, as whom, allowed what? */
         if (!in) return send_body(conn, 401, "application/json", "{\"user\":null}", 13, NULL, NULL, NULL, NULL);
-        char j[384];
+        char j[448];
         int n = snprintf(j, sizeof j, "{\"user\":\"%s\",\"permissions\":[", user);
-        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 40; ++i)
+        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 104; ++i)
             if (perms & (1u << i)) {
                 n += snprintf(j + n, sizeof j - (size_t)n, "%s\"%s\"", first ? "" : ",", users_perm_names[i]);
                 first = 0;
             }
-        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s}", kvm_available() ? "true" : "false");
+        /* the dates' and times' formats, before the first status says them */
+        char fmt[64] = "";
+        vigil_config_t *c = malloc(sizeof *c);
+        if (c) {
+            config_get(c);
+            snprintf(fmt, sizeof fmt, ",\"formats\":{\"date\":\"%s\",\"time\":\"%s\"}", c->ui.date_format, c->ui.time_format);
+            free(c);
+        }
+        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s%s}", kvm_available() ? "true" : "false", fmt);
         return send_body(conn, 200, "application/json", j, (size_t)n, NULL, NULL, NULL, NULL);
     }
     if (!strcmp(uri, "/ws") || !strcmp(uri, "/live"))

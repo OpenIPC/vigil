@@ -825,7 +825,7 @@ int hal_det_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
     unsigned long long room = (unsigned long long)__atomic_load_n(&g_reserved_kb, __ATOMIC_RELAXED) << 10;
     if (shared_bytes() + pd_held_back() + g_chan_used + need > room) {
         pthread_mutex_unlock(&g_dlock);
-        fprintf(stderr, "novatek: CH%d detection decoder %ux%u: no room left in the %llu KiB set aside for "
+        fprintf(stderr, "novatek: CH%d detection decoder %ux%u: no room left in the %llu KB set aside for "
                         "detection\n", ch + 1, si->width, si->height, room >> 10);
         return -1;
     }
@@ -893,14 +893,14 @@ static int bs_grow(int ch, size_t len)
         if (blk != HD_COMMON_MEM_VB_INVALID_BLK) hd_common_mem_release_block(blk);
         if (!d->bs_refused) {
             d->bs_refused = 1;
-            fprintf(stderr, "novatek: CH%d detection: no room for a %zu-byte access unit (a block of %zu KiB): "
+            fprintf(stderr, "novatek: CH%d detection: no room for a %zu-byte access unit (a block of %zu KB): "
                             "pictures until the next keyframe are lost\n", ch + 1, len, want >> 10);
         }
         return -1;
     }
     hd_common_mem_munmap(d->bs_va, d->bs_size);
     hd_common_mem_release_block(d->bs_blk);
-    fprintf(stderr, "novatek: CH%d detection: bitstream block %zu KiB, for a %zu-byte access unit\n", ch + 1,
+    fprintf(stderr, "novatek: CH%d detection: bitstream block %zu KB, for a %zu-byte access unit\n", ch + 1,
             want >> 10, len);
     d->bs_blk = blk;
     d->bs_pa = pa;
@@ -1498,7 +1498,7 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
         }
         g_pd.said = 0;
         ++g_pd.opens;
-        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KiB%s\n", vg_codec_name(codec), w, h,
+        fprintf(stderr, "novatek: plates: keyframes' decoder %s %ux%u, %u + %zu KB%s\n", vg_codec_name(codec), w, h,
                 pic >> 10, bs >> 10, again);
     }
     pthread_mutex_unlock(&g_dlock);
@@ -1506,7 +1506,7 @@ static int pd_ready(vg_codec_t codec, unsigned w, unsigned h, int refs, size_t l
 none:
     if (!g_pd.said) {
         g_pd.said = 1;
-        fprintf(stderr, "novatek: plates: no room for a %s %ux%u keyframe's decoder in the %llu KiB set aside for "
+        fprintf(stderr, "novatek: plates: no room for a %s %ux%u keyframe's decoder in the %llu KB set aside for "
                         "detection\n", vg_codec_name(codec), w, h, room >> 10);
     }
     pthread_mutex_unlock(&g_dlock);
@@ -1668,7 +1668,7 @@ int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, 
         if (used + need > room) {
             pthread_mutex_unlock(&g_dlock);
             pthread_mutex_unlock(&g_still_lock);
-            snprintf(why, cap, "%ux%u needs %llu MiB of the HDAL user pool, %llu MiB free beside detection now", w,
+            snprintf(why, cap, "%ux%u needs %llu MB of the HDAL user pool, %llu MB free beside detection now", w,
                      h, (need + (1u << 20) - 1) >> 20, used < room ? (room - used) >> 20 : 0);
             return -1;
         }
@@ -1698,7 +1698,7 @@ int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, 
     bpa = bblk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(bblk) : 0;
     bva = bpa ? hd_common_mem_mmap(HD_COMMON_MEM_MEM_TYPE_CACHE, bpa, (UINT32)bs) : NULL;
     if (!bva) {
-        snprintf(why, cap, "no %llu MiB of the HDAL user pool free now", (need + (1u << 20) - 1) >> 20);
+        snprintf(why, cap, "no %llu MB of the HDAL user pool free now", (need + (1u << 20) - 1) >> 20);
         goto out;
     }
     if ((r = dec_path_open(p, codec, w, h, (int)si->refs, 1, &path)) != HD_OK) {
@@ -1745,7 +1745,7 @@ int nvt_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, 
         qblk = hd_common_mem_get_block(HD_COMMON_MEM_USER_BLK, qb, DDR_ID0);
         qpa = qblk != HD_COMMON_MEM_VB_INVALID_BLK ? hd_common_mem_blk2pa(qblk) : 0;
         if (!qpa) {
-            snprintf(why, cap, "no %u MiB of the HDAL user pool for the plain picture", (qb + (1u << 20) - 1) >> 20);
+            snprintf(why, cap, "no %u MB of the HDAL user pool for the plain picture", (qb + (1u << 20) - 1) >> 20);
             goto out;
         }
         if ((r = hd_videoproc_open(HD_VIDEOPROC_IN(DET_STILL_DEV, 0), HD_VIDEOPROC_OUT(DET_STILL_DEV, 0), &proc)) !=

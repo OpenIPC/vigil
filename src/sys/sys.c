@@ -18,7 +18,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <linux/ethtool.h>
 #include <linux/fs.h>
+#include <linux/sockios.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
@@ -411,6 +413,50 @@ static int real_ifaddr(const char *ifname, char *addr, char *mask, size_t cap)
     return rc;
 }
 
+/* ETHTOOL_GSET / SSET, not the newer LINKSETTINGS: every kernel here
+ * takes them, and the bits of 10 to 1000 Mb/s are all in them. */
+static int real_link_speed(const char *ifname, int want, unsigned *can)
+{
+    static const struct { int speed; unsigned bits, flag; } S[] = {
+        { 10, SUPPORTED_10baseT_Half | SUPPORTED_10baseT_Full, SYS_LINK_10 },
+        { 100, SUPPORTED_100baseT_Half | SUPPORTED_100baseT_Full, SYS_LINK_100 },
+        { 1000, SUPPORTED_1000baseT_Half | SUPPORTED_1000baseT_Full, SYS_LINK_1000 },
+    };
+    if (can) *can = 0;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct ethtool_cmd c;
+    struct ifreq ifr;
+    memset(&c, 0, sizeof c);
+    memset(&ifr, 0, sizeof ifr);
+    snprintf(ifr.ifr_name, sizeof ifr.ifr_name, "%s", ifname);
+    ifr.ifr_data = (void *)&c;
+    c.cmd = ETHTOOL_GSET;
+    int rc = -1;
+    if (ioctl(fd, SIOCETHTOOL, &ifr) < 0 || !(c.supported & SUPPORTED_Autoneg)) goto out;
+    unsigned all = 0, only = 0;
+    int now = 0;
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i) {
+        unsigned b = c.supported & S[i].bits;
+        if (b && can) *can |= S[i].flag;
+        all |= b;
+        if (S[i].speed == want) only = b;
+    }
+    for (size_t i = 0; i < sizeof S / sizeof S[0]; ++i)
+        if (c.autoneg && (c.advertising & all) && !(c.advertising & all & ~S[i].bits) && (all & ~S[i].bits)) now = S[i].speed;
+    rc = now;
+    if (want < 0 || (want == now && c.autoneg)) goto out;
+    rc = -1;
+    if (want && !only) goto out;
+    c.cmd = ETHTOOL_SSET;
+    c.autoneg = AUTONEG_ENABLE;
+    c.advertising = (c.supported & ~all) | (want ? only : all);
+    if (ioctl(fd, SIOCETHTOOL, &ifr) == 0) rc = want;
+out:
+    close(fd);
+    return rc;
+}
+
 static int real_klog(char *buf, size_t cap)
 {
     if (cap < 2) return -1;
@@ -497,7 +543,7 @@ static int real_reach(const char *host, int port, int timeout_ms)
 static const sys_ops_t REAL = {
     .run = real_run, .have = real_have, .sethostname = real_sethostname, .settime = real_settime,
     .mount = real_mount, .umount = real_umount, .reread_parts = real_reread_parts, .ifaddr = real_ifaddr, .klog = real_klog,
-    .spawn = real_spawn, .reach = real_reach,
+    .spawn = real_spawn, .reach = real_reach, .link_speed = real_link_speed,
 };
 
 static sys_ops_t g_ops = REAL;
@@ -509,6 +555,7 @@ void sys_set_ops(const sys_ops_t *ops)
 #define TAKE(m) if (ops->m) g_ops.m = ops->m
     TAKE(run); TAKE(have); TAKE(sethostname); TAKE(settime); TAKE(mount); TAKE(umount);
     TAKE(reread_parts); TAKE(ifaddr); TAKE(klog); TAKE(spawn); TAKE(reach);
+    TAKE(link_speed);
 #undef TAKE
 }
 

@@ -52,13 +52,29 @@ static void hover_cb(lv_event_t *e);
 static void scale_sync(void);
 static void scale_read(void);
 
+/* A widget being disabled makes LVGL reset the pointer, which then forgets
+ * what it hovers: that one is never told the pointer left, and stays lit.
+ * Told here, once the pointer is over something else. */
+static lv_obj_t *g_hovered;
+static void hover_left_cb(lv_event_t *ev)
+{
+    lv_obj_t *now = lv_event_get_param(ev), *was = g_hovered;
+    if (now == was) return;
+    g_hovered = now;
+    if (was && lv_obj_is_valid(was) && lv_obj_has_state(was, LV_STATE_HOVERED))
+        lv_obj_send_event(was, LV_EVENT_HOVER_LEAVE, lv_event_get_target(ev));
+}
+
 void ui_app_set_pointer(lv_indev_t *indev)
 {
     if (indev == g_pointer) return;
     g_pointer = indev;
     /* On the indev, not on each item: every pointer (a USB mouse, the zero
      * channel's) reaches LVGL through it. */
-    if (indev) lv_indev_add_event_cb(indev, hover_cb, LV_EVENT_HOVER_OVER, NULL);
+    if (!indev) return;
+    lv_indev_add_event_cb(indev, hover_cb, LV_EVENT_HOVER_OVER, NULL);
+    lv_indev_add_event_cb(indev, hover_left_cb, LV_EVENT_HOVER_OVER, NULL);
+    lv_indev_add_event_cb(indev, hover_left_cb, LV_EVENT_PRESSED, NULL);
 }
 int ui_keyboard_in_use(void) { return g_kbd_used; }
 
@@ -570,7 +586,6 @@ void ui_chan_multi_set(lv_obj_t *row, uint64_t on)
 
 /* ui.date_format, ui.time_format and ui.language, read again when the
  * configuration's generation moves. */
-static char     g_datefmt[16] = "YYYY-MM-DD", g_timefmt[8] = "24h";
 static unsigned g_fmt_gen;
 
 static void formats_sync(void)
@@ -578,6 +593,7 @@ static void formats_sync(void)
     unsigned gen = g_model->config_generation ? g_model->config_generation() : 0;
     if (gen == g_fmt_gen && gen) return;
     g_fmt_gen = gen;
+    char date[16] = "", clock[8] = "";
     int login = 0, idle = 0;
     for (int i = 0; i < g_model->n_sections; ++i) {
         const ui_section_t *sec = &g_model->sections[i];
@@ -585,32 +601,14 @@ static void formats_sync(void)
         for (int f = 0; f < sec->n_fields; ++f) {
             char v[32];
             g_model->get_value(i, -1, f, v, sizeof v);
-            if (!strcmp(sec->fields[f].key, "date_format")) snprintf(g_datefmt, sizeof g_datefmt, "%.15s", v);
-            else if (!strcmp(sec->fields[f].key, "time_format")) snprintf(g_timefmt, sizeof g_timefmt, "%.7s", v);
+            if (!strcmp(sec->fields[f].key, "date_format")) snprintf(date, sizeof date, "%.15s", v);
+            else if (!strcmp(sec->fields[f].key, "time_format")) snprintf(clock, sizeof clock, "%.7s", v);
             else if (!strcmp(sec->fields[f].key, "login")) login = !strcmp(v, "1");
             else if (!strcmp(sec->fields[f].key, "idle_logout")) idle = atoi(v);
         }
     }
+    ui_fmt_set(date, clock);
     ui_session_config(login, idle);
-}
-
-void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap)
-{
-    char d[48], t[48];
-    int y = (tm->tm_year + 1900) % 10000, m = (tm->tm_mon + 1) % 100, dd = tm->tm_mday % 100;
-    if (!strcmp(g_datefmt, "DD.MM.YYYY")) snprintf(d, sizeof d, "%02d.%02d.%04d", dd, m, y);
-    else if (!strcmp(g_datefmt, "MM/DD/YYYY")) snprintf(d, sizeof d, "%02d/%02d/%04d", m, dd, y);
-    else snprintf(d, sizeof d, "%04d-%02d-%02d", y, m, dd);
-    if (!strcmp(g_timefmt, "12h")) {
-        int h = tm->tm_hour % 12 ? tm->tm_hour % 12 : 12;
-        if (seconds) snprintf(t, sizeof t, "%d:%02d:%02d %s", h, tm->tm_min, tm->tm_sec, tm->tm_hour < 12 ? _("AM") : _("PM"));
-        else snprintf(t, sizeof t, "%d:%02d %s", h, tm->tm_min, tm->tm_hour < 12 ? _("AM") : _("PM"));
-    } else if (seconds) {
-        snprintf(t, sizeof t, "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
-    } else {
-        snprintf(t, sizeof t, "%02d:%02d", tm->tm_hour, tm->tm_min);
-    }
-    snprintf(buf, cap, "%s  %s", d, t);
 }
 
 static void clock_text(char *buf, size_t cap)

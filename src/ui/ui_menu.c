@@ -144,12 +144,25 @@ static lv_obj_t *surface(lv_obj_t *parent)
     return b;
 }
 
-static void card(lv_obj_t *grid, const card_t *c, int w, int h)
+/* Whether a card's title is wider than its text's room, in the language
+ * in use: the cards' spacing gives way then, on all of them alike. */
+static int cards_tight(int w)
+{
+    for (size_t i = 0; i < sizeof k_cards / sizeof k_cards[0]; ++i) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, _(k_cards[i].title), VG_FONT_LG_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x > w - 3 * VG_SPACE_XL - (int)k_cards[i].icon->header.w - 2) return 1;
+    }
+    return 0;
+}
+
+static void card(lv_obj_t *grid, const card_t *c, int w, int h, int tight)
 {
     lv_obj_t *b = surface(grid);
     lv_obj_set_size(b, w, h);
     lv_obj_set_style_pad_all(b, VG_SPACE_XL, 0);
-    lv_obj_set_style_pad_column(b, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_column(b, tight ? VG_SPACE_MD : VG_SPACE_XL, 0);
+    if (tight) lv_obj_set_style_pad_right(b, VG_SPACE_SM, 0);
     lv_obj_set_layout(b, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -222,15 +235,24 @@ static void top_bar(ui_page_t *p)
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(bar, VG_SPACE_MD, 0);
 
-    ui_label(bar, LV_SYMBOL_VIDEO, VG_FONT_LG_LV, UI_C(ACCENT));
-    ui_label(bar, _("vigil"), VG_FONT_XL_LV, UI_C(TEXT));
-    ui_label(bar, ui_model()->role ? ui_model()->role : "", VG_FONT_SM_LV, UI_C(TEXT2));
-    /* The device name (System > General): which recorder this is. */
+    /* OpenIPC's mark, what the recorder is (NVR, DVR) and which one: the
+     * device name (System > General). */
+    ui_icon(bar, &ui_icon_logo, VG_COLOR_TEXT);
+    ui_label(bar, ui_model()->role ? ui_model()->role : "", VG_FONT_MD_LV, UI_C(TEXT2));
     const ui_mgmt_t *mg = ui_model()->mgmt;
     if (mg && mg->hostname_get) {
         char host[64] = "";
         mg->hostname_get(host, sizeof host);
-        if (host[0]) ui_label(bar, host, VG_FONT_MD_LV, UI_C(TEXT));
+        if (host[0]) {
+            lv_obj_t *hl = ui_label(bar, host, VG_FONT_LG_LV, UI_C(TEXT));
+            /* Up to 63 characters: dots rather than the clock pushed out. */
+            lv_point_t sz;
+            lv_text_get_size(&sz, host, VG_FONT_LG_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (sz.x > UI_PX(420)) {
+                lv_obj_set_size(hl, UI_PX(420), sz.y);
+                lv_label_set_long_mode(hl, LV_LABEL_LONG_DOT);
+            }
+        }
     }
     lv_obj_t *title = ui_label(bar, _("Main menu"), VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_set_style_pad_left(title, VG_SPACE_LG, 0);
@@ -302,7 +324,8 @@ void ui_menu_open(void)
     lv_obj_set_style_pad_row(grid, GAP, 0);
     lv_obj_set_style_pad_column(grid, GAP, 0);
     /* Six cards: one page at 1280x720, so no page dots. */
-    for (size_t i = 0; i < sizeof k_cards / sizeof k_cards[0]; ++i) card(grid, &k_cards[i], card_w, card_h);
+    int tight = cards_tight(card_w);
+    for (size_t i = 0; i < sizeof k_cards / sizeof k_cards[0]; ++i) card(grid, &k_cards[i], card_w, card_h, tight);
     ui_gridnav(grid, LV_GRIDNAV_CTRL_ROLLOVER);
     lv_group_add_obj(p->group, grid);
 

@@ -228,7 +228,8 @@ static int vnic_plan(const vigil_config_t *c, unsigned gen, const net_addr_t *al
     uint32_t need[CHANNEL_MAX];
     int nn = 0, met[CHANNEL_MAX] = { 0 };
     for (int i = 0; c->network.vnic && i < nc; ++i) {
-        if (net_covers(base, nb, cams[i]) >= 0) continue;
+        /* an alias would take the camera off the route that reaches it */
+        if (net_covers(base, nb, cams[i]) >= 0 || net_routed(VNIC_IF, cams[i])) continue;
         int dup = 0;
         for (int k = 0; k < nn && !dup; ++k) dup = (need[k] & 0xffffff00u) == (cams[i] & 0xffffff00u);
         if (!dup) need[nn++] = cams[i];

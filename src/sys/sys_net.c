@@ -13,6 +13,7 @@
 #include <netinet/in.h>
 #include <sys/utsname.h>
 
+#include "log.h"
 #include "sys.h"
 #include "sys_net.h"
 
@@ -51,15 +52,44 @@ static const char *skip_ws(const char *p)
     return p;
 }
 
-/* Lines vigild writes: the managed options, the DNS and MTU pre-ups. */
-static int managed_line(const char *opt)
+int net_vlan_id(const char *ifname, char *parent, size_t cap)
 {
-    static const char *const keys[] = { "address", "netmask", "gateway", "mtu", "dns-nameservers", NULL };
+    const char *dot = strrchr(ifname, '.');
+    if (!ifname_ok(ifname) || !dot || !dot[1] || strlen(dot + 1) > 4 || dot[1] == '0' ||
+        strspn(dot + 1, "0123456789") != strlen(dot + 1))
+        return 0;
+    if (parent) snprintf(parent, cap, "%.*s", (int)(dot - ifname), ifname);
+    return atoi(dot + 1);
+}
+
+/* The number of a wired port, eth0's 0; -1 for any other interface. */
+static int port_no(const char *ifname)
+{
+    if (strncmp(ifname, "eth", 3) || ifname[3] < '0' || ifname[3] > '9' || ifname[4]) return -1;
+    return ifname[3] - '0';
+}
+
+/* The metric of its default route: 0 (none written) for eth0, whose is
+ * the way out, and one of its own for every other port and VLAN. */
+static int own_metric(const char *ifname)
+{
+    char on[16];
+    int vlan = net_vlan_id(ifname, on, sizeof on), no = port_no(vlan ? on : ifname);
+    return no < 0 || (!no && !vlan) ? 0 : 100 + 5000 * no + vlan;
+}
+
+/* Lines vigild writes: the managed options, the DNS and MTU pre-ups, and
+ * (`own`) those of a VLAN and of a port that is not the first. */
+static int managed_line(const char *opt, int own)
+{
+    static const char *const keys[] = { "address", "netmask", "gateway", "mtu", "dns-nameservers", "link-speed", NULL };
     for (int i = 0; keys[i]; ++i) {
         size_t n = strlen(keys[i]);
         if (!strncmp(opt, keys[i], n) && (opt[n] == ' ' || opt[n] == '\t' || !opt[n])) return 1;
     }
     if (!strncmp(opt, "pre-up", 6) && (strstr(opt, "resolv.conf") || strstr(opt, " mtu "))) return 1;
+    if (!strncmp(opt, "up ip link ", 11) && strstr(opt, " mtu ")) return 1;
+    if (own && (!strncmp(opt, "metric ", 7) || !strncmp(opt, "hw-mac-address ", 15))) return 1;
     return 0;
 }
 
@@ -109,9 +139,10 @@ static void parse_stanza(const char *text, const char *ifname, net_cfg_t *cfg)
         else if (sscanf(o, "netmask %63s", v) == 1) snprintf(cfg->netmask, sizeof cfg->netmask, "%.15s", v);
         else if (sscanf(o, "gateway %63s", v) == 1) snprintf(cfg->gateway, sizeof cfg->gateway, "%.15s", v);
         else if (sscanf(o, "mtu %63s", v) == 1) cfg->mtu = atoi(v);
+        else if (sscanf(o, "link-speed %63s", v) == 1) cfg->speed = atoi(v);
         else if (!strncmp(o, "pre-up", 6) && strstr(o, "resolv.conf"))
             quads(o, cfg->dns1, cfg->dns2, sizeof cfg->dns1);
-        else if (!strncmp(o, "pre-up", 6) && strstr(o, " mtu ")) cfg->mtu = atoi(strstr(o, " mtu ") + 5);
+        else if ((!strncmp(o, "pre-up", 6) || !strncmp(o, "up ip link ", 11)) && strstr(o, " mtu ")) cfg->mtu = atoi(strstr(o, " mtu ") + 5);
     }
     /* "address 192.168.1.10/24" is valid ifupdown too. */
     char *slash = strchr(cfg->address, '/');
@@ -157,6 +188,12 @@ int net_validate(const net_cfg_t *c, char *field, size_t fcap, char *err, size_t
 {
     if (!ifname_ok(c->ifname)) BAD("ifname", "not an interface name");
     if (c->mtu && (c->mtu < 576 || c->mtu > 9000)) BAD("mtu", "576..9000, or 0 for the default");
+    if (c->speed && c->speed != 10 && c->speed != 100 && c->speed != 1000) BAD("speed", "10, 100 or 1000, or 0 for all");
+    if (strchr(c->ifname, '.')) {
+        int id = net_vlan_id(c->ifname, NULL, 0);
+        if (id < 1 || id > 4094) BAD("vlan", "a VLAN is 1 to 4094");
+        if (c->speed) BAD("speed", "a VLAN has its port's speed");
+    }
     if (c->dhcp) return 0;
     uint32_t a, m, g = 0, d;
     if (ip4(c->address, &a) < 0) BAD("address", "not an IPv4 address");
@@ -183,7 +220,8 @@ char *net_stanza(const net_cfg_t *c, const char *old)
     out[0] = 0;
 #define PUT(...) do { int n_ = snprintf(out + len, cap - len, __VA_ARGS__); \
                       if (n_ > 0) len += (size_t)n_ < cap - len ? (size_t)n_ : cap - len - 1; } while (0)
-    int done = 0, in = 0;
+    char parent[16] = "";
+    int done = 0, in = 0, vlan = net_vlan_id(c->ifname, parent, sizeof parent), metric = own_metric(c->ifname);
     /* The lines of the old stanza vigild does not manage, written after
      * its own: hwaddress, metric, the Wi-Fi pre-ups, comments. */
     for (const char *line = old; line && *line;) {
@@ -198,6 +236,14 @@ char *net_stanza(const net_cfg_t *c, const char *old)
                  !strcmp(fam, "inet") && !done;
             if (in) {
                 PUT("iface %s inet %s\n", c->ifname, c->dhcp ? "dhcp" : "static");
+                if (vlan) {
+                    /* The firmware's if-pre-up.d/vlan makes and removes it,
+                     * and fails (its last test) without a MAC to give it. */
+                    char p[64], mac[32];
+                    snprintf(p, sizeof p, "/sys/class/net/%s/address", parent);
+                    if (sys_read_line(p, mac, sizeof mac)) PUT("    hw-mac-address %s\n", mac);
+                }
+                if (metric) PUT("    metric %d\n", metric);
                 if (!c->dhcp) {
                     PUT("    address %s\n    netmask %s\n", c->address, c->netmask);
                     if (c->gateway[0]) PUT("    gateway %s\n", c->gateway);
@@ -209,14 +255,16 @@ char *net_stanza(const net_cfg_t *c, const char *old)
                         PUT("\" >/tmp/resolv.conf\n");
                     }
                 }
-                if (c->mtu) PUT("    pre-up ip link set dev %s mtu %d\n", c->ifname, c->mtu);
+                /* A VLAN is there only after the pre-ups. */
+                if (c->mtu) PUT("    %s ip link set dev %s mtu %d\n", vlan ? "up" : "pre-up", c->ifname, c->mtu);
+                if (c->speed) PUT("    link-speed %d\n", c->speed);
                 done = 1;
                 continue;
             }
             PUT("%s\n", l);
             continue;
         }
-        if (in && managed_line(skip_ws(l))) continue;
+        if (in && managed_line(skip_ws(l), metric)) continue;
         PUT("%s\n", l);
     }
     if (!done) {
@@ -268,6 +316,23 @@ static int restart(const char *ifname, char *err, size_t cap)
     return if_up(ifname, err, cap);
 }
 
+int net_same(const net_cfg_t *a, const net_cfg_t *b)
+{
+    if (a->dhcp != b->dhcp || a->mtu != b->mtu || a->speed != b->speed) return 0;
+    if (a->dhcp) return 1;
+    return !strcmp(a->address, b->address) && !strcmp(a->netmask, b->netmask) && !strcmp(a->gateway, b->gateway) &&
+           !strcmp(a->dns1, b->dns1) && !strcmp(a->dns2, b->dns2);
+}
+
+int net_speed_set(const char *ifname, int speed, char *err, size_t cap)
+{
+    unsigned can = 0;
+    if (sys_ops()->link_speed(ifname, speed, &can) == speed || !speed) return 0;
+    if (can) snprintf(err, cap, "%s cannot do %d Mb/s", ifname, speed);
+    else snprintf(err, cap, "%s's driver does not let its speed be set", ifname);
+    return -1;
+}
+
 int net_apply(const net_cfg_t *cfg, char **old_text, char *err, size_t cap)
 {
     char field[32];
@@ -290,17 +355,24 @@ int net_apply(const net_cfg_t *cfg, char **old_text, char *err, size_t cap)
         free(old);
         return -1;
     }
-    if_down(cfg->ifname);
+    /* Only the speed: the address stays up, the cable negotiates again. */
+    net_cfg_t was;
+    parse_stanza(old ? old : "", cfg->ifname, &was);
+    int speed_only = was.speed != cfg->speed;
+    was.speed = cfg->speed;
+    speed_only = speed_only && net_same(&was, cfg);
+    if (!speed_only) if_down(cfg->ifname);
     if (sys_write(path, text, strlen(text), 0644, err, cap) < 0) {
         char e2[64];
-        if_up(cfg->ifname, e2, sizeof e2);      /* the old file is still there */
+        if (!speed_only) if_up(cfg->ifname, e2, sizeof e2);      /* the old file is still there */
         free(text);
         free(old);
         return -1;
     }
     free(text);
     *old_text = old;
-    return if_up(cfg->ifname, err, cap);
+    if (!speed_only && if_up(cfg->ifname, err, cap) < 0) return -1;
+    return net_vlan_id(cfg->ifname, NULL, 0) ? 0 : net_speed_set(cfg->ifname, cfg->speed, err, cap);
 }
 
 int net_restore(const char *ifname, const char *old_text, char *err, size_t cap)
@@ -324,7 +396,116 @@ int net_restore(const char *ifname, const char *old_text, char *err, size_t cap)
         if_up(ifname, e2, sizeof e2);
         return -1;
     }
-    return if_up(ifname, err, cap);
+    if (if_up(ifname, err, cap) < 0) return -1;
+    net_cfg_t c;
+    parse_stanza(old_text ? old_text : "", ifname, &c);
+    return net_vlan_id(ifname, NULL, 0) ? 0 : net_speed_set(ifname, c.speed, err, cap);
+}
+
+/* ---- VLANs ---------------------------------------------------------------------- */
+
+int net_vlans(const char *parent, net_cfg_t *out, int max)
+{
+    char p[512], err[64];
+    DIR *d = opendir(sys_path(p, sizeof p, "/etc/network/interfaces.d"));
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        char on[16];
+        int id = net_vlan_id(e->d_name, on, sizeof on);
+        if (!id || id > 4094 || strcmp(on, parent) || n >= max) continue;
+        int at = n;
+        while (at > 0 && net_vlan_id(out[at - 1].ifname, NULL, 0) > id) {
+            out[at] = out[at - 1];
+            --at;
+        }
+        if (net_read(e->d_name, &out[at], err, sizeof err) == 0) ++n;
+        else memmove(&out[at], &out[at + 1], (size_t)(n - at) * sizeof out[0]);
+    }
+    if (d) closedir(d);
+    return n;
+}
+
+int net_ports(char (*out)[16], int max)
+{
+    int n = 0;
+    if (max < 1) return 0;
+    snprintf(out[n++], 16, "eth0");
+    char lte[16] = "";
+    for (int i = 1; i < 10 && n < max; ++i) {
+        char name[16], p[64];
+        snprintf(name, sizeof name, "eth%d", i);
+        snprintf(p, sizeof p, "/sys/class/net/%s", name);
+        if (!sys_exists(p)) continue;
+        if (!lte[0]) {
+            char wifi[16];
+            net_radio_ifs(wifi, lte);
+            if (!lte[0]) snprintf(lte, sizeof lte, "-");
+        }
+        if (strcmp(lte, name)) snprintf(out[n++], 16, "%s", name);
+    }
+    return n;
+}
+
+int net_ifaces(net_cfg_t *out, int max)
+{
+    char port[NET_PORTS_MAX][16], err[64];
+    int n = 0, np = net_ports(port, NET_PORTS_MAX);
+    for (int i = 0; i < np && n < max; ++i) {
+        if (net_read(port[i], &out[n], err, sizeof err) < 0) continue;
+        n += 1 + net_vlans(port[i], out + n + 1, max - n - 1);
+    }
+    return n;
+}
+
+void net_port_up(const char *ifname)
+{
+    char path[64], text[STANZA_MAX], err[256];
+    net_cfg_t c;
+    net_status_t st;
+    if (net_read(ifname, &c, err, sizeof err) < 0) return;
+    net_status(ifname, &st);
+    stanza_path(ifname, path, sizeof path);
+    if (own_metric(ifname) && st.present && !st.address[0] && sys_read(path, text, sizeof text) > 0 &&
+        strstr(text, "\n    metric ") && restart(ifname, err, sizeof err) < 0)
+        vg_log("net: %s: %s", ifname, err);
+    if (c.speed && net_speed_set(ifname, c.speed, err, sizeof err) < 0) vg_log("net: %s", err);
+}
+
+int net_vlan_supported(void)
+{
+    return sys_exists("/proc/net/vlan") || sys_kmod_present("8021q");
+}
+
+void net_vlans_up(const char *parent, int force)
+{
+    net_cfg_t v[NET_VLANS_MAX];
+    int n = net_vlans(parent, v, NET_VLANS_MAX);
+    for (int i = 0; i < n; ++i) {
+        char p[64], err[256];
+        snprintf(p, sizeof p, "/sys/class/net/%s", v[i].ifname);
+        if (!force && sys_exists(p)) continue;
+        /* Written again: a flash moved to another board has its old MAC. */
+        if (net_write(&v[i], err, sizeof err) < 0) vg_log("net: %s: %s", v[i].ifname, err);
+        if (restart(v[i].ifname, err, sizeof err) < 0) vg_log("net: %s: %s", v[i].ifname, err);
+    }
+}
+
+int net_vlan_remove(const char *ifname, char *err, size_t cap)
+{
+    char path[64], p[512], out[256];
+    if (!net_vlan_id(ifname, NULL, 0)) {
+        snprintf(err, cap, "not a VLAN");
+        return -1;
+    }
+    stanza_path(ifname, path, sizeof path);
+    if_down(ifname);
+    snprintf(p, sizeof p, "/sys/class/net/%s", ifname);
+    if (sys_exists(p)) sys_run(out, sizeof out, IFDOWN_SECS, "vconfig", "rem", ifname, NULL);
+    if (unlink(sys_path(p, sizeof p, path)) < 0 && errno != ENOENT) {
+        snprintf(err, cap, "cannot remove %s: %s", path, strerror(errno));
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- status --------------------------------------------------------------------- */
@@ -775,23 +956,34 @@ static void driver_of(const char *ifname, char *out, size_t cap)
     snprintf(out, cap, "%.31s", b ? b + 1 : link);
 }
 
+static void modem_if(char *out, size_t cap, char *drv, size_t dcap)
+{
+    char p[512];
+    out[0] = drv[0] = 0;
+    DIR *d = opendir(sys_path(p, sizeof p, "/sys/class/net"));
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && !out[0]) {
+        if (e->d_name[0] == '.' || !ifname_ok(e->d_name)) continue;
+        driver_of(e->d_name, drv, dcap);
+        if (strncmp(e->d_name, "wwan", 4) && !is_modem_module(drv)) continue;
+        snprintf(out, cap, "%.15s", e->d_name);
+    }
+    closedir(d);
+    if (!out[0]) drv[0] = 0;
+}
+
+void net_radio_ifs(char wifi[16], char lte[16])
+{
+    char drv[32];
+    wireless_if(wifi, 16);
+    modem_if(lte, 16, drv, sizeof drv);
+}
+
 void lte_info(lte_info_t *l)
 {
     memset(l, 0, sizeof *l);
-    char p[512];
-    DIR *d = opendir(sys_path(p, sizeof p, "/sys/class/net"));
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d)) != NULL && !l->ifname[0]) {
-            if (e->d_name[0] == '.' || !ifname_ok(e->d_name)) continue;
-            char drv[32];
-            driver_of(e->d_name, drv, sizeof drv);
-            if (strncmp(e->d_name, "wwan", 4) && !is_modem_module(drv)) continue;
-            snprintf(l->ifname, sizeof l->ifname, "%.15s", e->d_name);
-            snprintf(l->driver, sizeof l->driver, "%s", drv);
-        }
-        closedir(d);
-    }
+    modem_if(l->ifname, sizeof l->ifname, l->driver, sizeof l->driver);
     l->n_modems = usb_radios(1, l->modems, USB_RADIOS_MAX);
     char cur[48];
     wlandev(cur, sizeof cur);
@@ -832,12 +1024,13 @@ int net_write(const net_cfg_t *cfg, char *err, size_t cap)
         old = NULL;
     }
     char *text = net_stanza(cfg, old);
+    int same = text && old && !strcmp(text, old);       /* the flash is not written for nothing */
     free(old);
     if (!text) {
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    int rc = sys_write(path, text, strlen(text), 0644, err, cap);
+    int rc = same ? 0 : sys_write(path, text, strlen(text), 0644, err, cap);
     free(text);
     return rc;
 }

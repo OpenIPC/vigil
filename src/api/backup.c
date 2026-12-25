@@ -150,6 +150,41 @@ static const char *jstr(const cJSON *o, const char *k)
     return cJSON_IsString(v) ? v->valuestring : "";
 }
 
+/* An interface's settings to and from system.json's "interfaces". */
+static void if_put(cJSON *ifs, const net_cfg_t *n)
+{
+    cJSON *o = cJSON_AddObjectToObject(ifs, n->ifname);
+    cJSON_AddBoolToObject(o, "dhcp", n->dhcp);
+    cJSON_AddStringToObject(o, "address", n->address);
+    cJSON_AddStringToObject(o, "netmask", n->netmask);
+    cJSON_AddStringToObject(o, "gateway", n->gateway);
+    cJSON_AddStringToObject(o, "dns1", n->dns1);
+    cJSON_AddStringToObject(o, "dns2", n->dns2);
+    cJSON_AddNumberToObject(o, "mtu", n->mtu);
+    if (n->speed) cJSON_AddNumberToObject(o, "speed", n->speed);
+}
+
+static int if_take(net_cfg_t *n, const char *ifname, const cJSON *o, char *err, size_t cap)
+{
+    memset(n, 0, sizeof *n);
+    snprintf(n->ifname, sizeof n->ifname, "%s", ifname);
+    n->dhcp = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "dhcp"));
+    snprintf(n->address, sizeof n->address, "%s", jstr(o, "address"));
+    snprintf(n->netmask, sizeof n->netmask, "%s", jstr(o, "netmask"));
+    snprintf(n->gateway, sizeof n->gateway, "%s", jstr(o, "gateway"));
+    snprintf(n->dns1, sizeof n->dns1, "%s", jstr(o, "dns1"));
+    snprintf(n->dns2, sizeof n->dns2, "%s", jstr(o, "dns2"));
+    const cJSON *mtu = cJSON_GetObjectItemCaseSensitive(o, "mtu"), *sp = cJSON_GetObjectItemCaseSensitive(o, "speed");
+    n->mtu = cJSON_IsNumber(mtu) ? mtu->valueint : 0;
+    n->speed = cJSON_IsNumber(sp) ? sp->valueint : 0;
+    char field[32], e[160];
+    if (net_validate(n, field, sizeof field, e, sizeof e) < 0) {
+        snprintf(err, cap, F_SYSTEM ": %s.%s: %s", ifname, field, e);
+        return -1;
+    }
+    return 0;
+}
+
 /* ---- the export's key, and its passwords ------------------------------------------- */
 
 typedef struct {
@@ -226,19 +261,10 @@ static cJSON *system_doc(xkey_t *x, int *wifi_pw, char *err, size_t cap)
     cJSON_AddStringToObject(tz, "tz", c.tz);
     cJSON *ntp = cJSON_AddArrayToObject(d, "ntp_servers");
     for (int i = 0; i < c.n_servers; ++i) cJSON_AddItemToArray(ntp, cJSON_CreateString(c.servers[i]));
-    net_cfg_t n;
-    char e[160];
-    if (net_read(ETH, &n, e, sizeof e) == 0) {
-        cJSON *ifs = cJSON_AddObjectToObject(d, "interfaces");
-        cJSON *o = cJSON_AddObjectToObject(ifs, ETH);
-        cJSON_AddBoolToObject(o, "dhcp", n.dhcp);
-        cJSON_AddStringToObject(o, "address", n.address);
-        cJSON_AddStringToObject(o, "netmask", n.netmask);
-        cJSON_AddStringToObject(o, "gateway", n.gateway);
-        cJSON_AddStringToObject(o, "dns1", n.dns1);
-        cJSON_AddStringToObject(o, "dns2", n.dns2);
-        cJSON_AddNumberToObject(o, "mtu", n.mtu);
-    }
+    net_cfg_t v[NET_IFACES_MAX];
+    int nv = net_ifaces(v, NET_IFACES_MAX);
+    cJSON *ifs = nv ? cJSON_AddObjectToObject(d, "interfaces") : NULL;
+    for (int i = 0; i < nv; ++i) if_put(ifs, &v[i]);
     wifi_env_t w;
     wifi_env_get(&w);
     cJSON *wo = cJSON_AddObjectToObject(d, "wifi");
@@ -572,7 +598,8 @@ typedef struct {
     char         ntp[4][64];
     int          n_ntp, has_ntp;
     int          has_eth;
-    net_cfg_t    eth;
+    net_cfg_t    eth, other[NET_IFACES_MAX];  /* eth0; further ports and VLANs */
+    int          n_other;
     int          has_wifi;
     wifi_env_t   wifi;
 } sysimp_t;
@@ -616,22 +643,18 @@ static int read_system(const char *text, size_t len, xkey_t *x, sysimp_t *si, ch
     const cJSON *ifs = cJSON_GetObjectItemCaseSensitive(d, "interfaces");
     const cJSON *eth = cJSON_GetObjectItemCaseSensitive(ifs, ETH);
     if (cJSON_IsObject(eth)) {
-        net_cfg_t *n = &si->eth;
-        snprintf(n->ifname, sizeof n->ifname, ETH);
-        n->dhcp = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(eth, "dhcp"));
-        snprintf(n->address, sizeof n->address, "%s", jstr(eth, "address"));
-        snprintf(n->netmask, sizeof n->netmask, "%s", jstr(eth, "netmask"));
-        snprintf(n->gateway, sizeof n->gateway, "%s", jstr(eth, "gateway"));
-        snprintf(n->dns1, sizeof n->dns1, "%s", jstr(eth, "dns1"));
-        snprintf(n->dns2, sizeof n->dns2, "%s", jstr(eth, "dns2"));
-        const cJSON *mtu = cJSON_GetObjectItemCaseSensitive(eth, "mtu");
-        n->mtu = cJSON_IsNumber(mtu) ? mtu->valueint : 0;
-        char field[32];
-        if (net_validate(n, field, sizeof field, e, sizeof e) < 0) {
-            snprintf(err, cap, F_SYSTEM ": " ETH ".%s: %s", field, e);
-            goto out;
-        }
+        if (if_take(&si->eth, ETH, eth, err, cap) < 0) goto out;
         si->has_eth = 1;
+    }
+    const cJSON *vl;
+    cJSON_ArrayForEach(vl, ifs) {
+        char on[16];
+        if (!vl->string || !strcmp(vl->string, ETH) || !cJSON_IsObject(vl)) continue;
+        if (!net_vlan_id(vl->string, on, sizeof on)) snprintf(on, sizeof on, "%.15s", vl->string);
+        if (strncmp(on, "eth", 3) || strlen(on) != 4 || on[3] < '0' || on[3] > '9') continue;
+        if (si->n_other >= NET_IFACES_MAX) break;
+        if (if_take(&si->other[si->n_other], vl->string, vl, err, cap) < 0) goto out;
+        ++si->n_other;
     }
     const cJSON *w = cJSON_GetObjectItemCaseSensitive(d, "wifi");
     if (cJSON_IsObject(w)) {
@@ -668,12 +691,14 @@ static void net_words(const net_cfg_t *n, char *out, size_t cap)
     else snprintf(out, cap, "static %s/%s%s%s", n->address, n->netmask, n->gateway[0] ? " via " : "", n->gateway);
 }
 
-static int net_same(const net_cfg_t *a, const net_cfg_t *b)
+/* A further port or a VLAN of the export: this recorder has the port, and
+ * the kernel VLANs. */
+static int other_fits(const net_cfg_t *n)
 {
-    if (a->dhcp != b->dhcp || a->mtu != b->mtu) return 0;
-    if (a->dhcp) return 1;
-    return !strcmp(a->address, b->address) && !strcmp(a->netmask, b->netmask) && !strcmp(a->gateway, b->gateway) &&
-           !strcmp(a->dns1, b->dns1) && !strcmp(a->dns2, b->dns2);
+    char on[16], port[NET_PORTS_MAX][16];
+    int vlan = net_vlan_id(n->ifname, on, sizeof on), np = net_ports(port, NET_PORTS_MAX), have = 0;
+    for (int i = 0; i < np; ++i) have |= !strcmp(port[i], vlan ? on : n->ifname);
+    return have && (!vlan || net_vlan_supported());
 }
 
 /* What the system part changes, into the summary. */
@@ -715,6 +740,20 @@ static void system_summary(const sysimp_t *si, const backup_import_opts_t *o, ba
             }
         }
     }
+    for (int i = 0; i < si->n_other; ++i) {
+        net_cfg_t cur;
+        net_status_t st;
+        char e[160], w[96];
+        net_status(si->other[i].ifname, &st);
+        if (net_read(si->other[i].ifname, &cur, e, sizeof e) == 0 && st.stanza && net_same(&cur, &si->other[i])) continue;
+        if (!other_fits(&si->other[i])) {
+            line(s, 1, "%s left out: this recorder has no such port, or its kernel no VLANs", si->other[i].ifname);
+            continue;
+        }
+        net_words(&si->other[i], w, sizeof w);
+        line(s, 0, "%s: %s, from the next boot", si->other[i].ifname, w);
+        s->vlan_change = 1;
+    }
     if (si->has_wifi) {
         wifi_env_t cur;
         wifi_env_get(&cur);
@@ -726,7 +765,7 @@ static void system_summary(const sysimp_t *si, const backup_import_opts_t *o, ba
                                                                           : "");
         secret_wipe(&cur, sizeof cur);
     }
-    s->reboot = s->net_change || s->wifi_change;
+    s->reboot = s->net_change || s->vlan_change || s->wifi_change;
 }
 
 typedef struct {
@@ -1056,6 +1095,10 @@ static int import_locked(const void *data, size_t len, const backup_import_opts_
         if (s->ntp_change &&
             mgmt_ntp_set(nc->time.ntp, si->ntp, si->n_ntp, nc->time.ntp_interval, e, sizeof e) != MGMT_OK)
             line(s, 1, "The NTP servers were not set: %s", e);
+        for (int i = 0; s->vlan_change && i < si->n_other; ++i) {
+            if (other_fits(&si->other[i]) && net_write(&si->other[i], e, sizeof e) < 0)
+                line(s, 1, "%s not changed: %s", si->other[i].ifname, e);
+        }
         if (s->net_change && net_write(&si->eth, e, sizeof e) < 0) {
             line(s, 1, "The Ethernet settings were not written: %s", e);
             s->net_change = s->net_cuts = 0;
@@ -1074,7 +1117,7 @@ static int import_locked(const void *data, size_t len, const backup_import_opts_
             }
             secret_wipe(&w, sizeof w);
         }
-        s->reboot = s->net_change || s->wifi_change;
+        s->reboot = s->net_change || s->vlan_change || s->wifi_change;
     }
     vg_log("configuration imported from %s (%s): %d camera(s), %d user(s)%s%s", s->from_host[0] ? s->from_host : "?",
            s->created, s->cameras_new, s->users_new, s->root_password ? ", root's password" : "",

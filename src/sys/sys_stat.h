@@ -36,6 +36,7 @@ int32_t stat_hist_last(const stat_hist_t *h);
 
 typedef struct {
     unsigned long long busy, total;     /* jiffies since boot, every CPU together */
+    unsigned long long v[10];           /* the line's fields: user, nice, system, idle, iowait, irq, ... */
 } sys_cpu_t;
 
 /* /proc/stat's "cpu" line. 0, or -1. */

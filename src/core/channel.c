@@ -639,7 +639,7 @@ static int dec_replay_all(channel_t *c, sess_t *s)
             return -1;
         }
     }
-    vg_log("CAM%d%s: decoding from the GOP so far: %u pictures, %zu KiB in %ld ms", c->idx + 1,
+    vg_log("CAM%d%s: decoding from the GOP so far: %u pictures, %zu KB in %ld ms", c->idx + 1,
            s->id == S_SUB ? " sub" : "", s->gop.n, s->gop.len >> 10, ms_since(&t0));
     return 0;
 }
@@ -795,10 +795,10 @@ static int gop_keep(sess_t *s, au_blk_share_t *sh, int dec)
     if (s->gop_told || (!need && tap != TAP_KEEP_MUST)) return 0;
     s->gop_told = 1;
     if (rc == GOP_OVER_CAP)
-        vg_log("CAM%d%s: its GOP is over %zu KiB, not kept: a switch to it waits for a keyframe",
+        vg_log("CAM%d%s: its GOP is over %zu KB, not kept: a switch to it waits for a keyframe",
                c->idx + 1, s->id == S_SUB ? " sub" : "", s->gop.limit >> 10);
     else
-        vg_log("CAM%d%s: the %zu KiB for every channel's GOP are taken: a switch to it waits for a keyframe",
+        vg_log("CAM%d%s: the %zu KB for every channel's GOP are taken: a switch to it waits for a keyframe",
                c->idx + 1, s->id == S_SUB ? " sub" : "", gop_cache_budget() >> 10);
     return 0;
 }

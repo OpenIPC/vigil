@@ -605,6 +605,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: file_config().get("ui", {}).get("time_format") == "12h" and
                        file_config().get("ui", {}).get("date_format") == "DD.MM.YYYY", 8),
               "browser: OSD's Date and Time saved to ui (12h, DD.MM.YYYY)")
+        # ... and every page in them at once: the bar's clock, the fields of
+        # General (a date typed as chosen, or as ISO's; its value ISO), a
+        # time typed either way; saved back there, the page drawn again
+        check(c.wait("/^\\d\\d\\.\\d\\d\\.\\d{4}\\s+\\d{1,2}:\\d\\d:\\d\\d\\s[AP]M$/.test(document.getElementById('clock').textContent)", 5),
+              "browser: the clock as 25.12.2026 2:32:05 PM (%s)" % c.js("document.getElementById('clock').textContent"))
+        c.js("location.hash = '#/settings/system/general'")
+        check(c.wait("!!document.querySelector('.dfield input[type=text]')", 8), "browser: General's date field")
+        typed = lambda v: c.js("(() => { const f = document.querySelector('.dfield'), i = f.querySelector('input[type=text]'); i.value = '%s';"
+                               " i.dispatchEvent(new Event('change', {bubbles: true})); return f.value + ' ' + i.value; })()" % v)
+        got = [typed("05.03.2026"), typed("2026-04-06"), typed("31.02.2026")]
+        check(got == ["2026-03-05 05.03.2026", "2026-04-06 06.04.2026", "2026-04-06 31.02.2026"], "browser: ... a date typed, one that is none refused (%s)" % got)
+        times = c.js("['2:30 PM', '14:30', '1430', '12:00 am', '12:00 pm', '24:00', '13:00 PM', 'x'].map((t) => String(VG.fmt.readTime(t))).join()")
+        check(times == "52200,52200,52200,0,43200,null,null,null", "browser: ... times typed (%s)" % times)
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"ui.time_format\"] select'); s.value = '24h';"
+             " const d = document.querySelector('.row[data-path=\"ui.date_format\"] select'); d.value = 'YYYY-MM-DD';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("/^\\d{4}-\\d\\d-\\d\\d$/.test((document.querySelector('.dfield input[type=text]') || {}).value)", 8),
+              "browser: ... back to 24h and YYYY-MM-DD: the page in them")
         # Output on the generic board: a made-up output of two modes
         # (VIGIL_GENERIC_OUTPUTS) and nothing else, so only Output and Menus,
         # as the screen shows them for it
@@ -700,24 +718,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.wait("!!document.querySelector('.ask button.danger')")
         c.js("document.querySelector('.ask button.danger').click()")
         check(wait_for(lambda: not file_config().get("hooks"), 8), "browser: the webhook removed after the question")
-        # Ethernet's IP aliases: the addresses in force, Add checked, the save refused on a host vigild does not manage
+        # Ethernet's IP aliases: Add alias opens the form; the save refused on a host vigild does not manage
         c.js("location.hash = '#/settings/network/ethernet'")
-        check(c.wait("[...document.querySelectorAll('h4')].some(x => x.textContent === 'IP aliases') &&"
-                     " !!document.querySelector('.row[data-path=\"vnic\"] input')"), "browser: Ethernet's IP aliases and VNIC")
-        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9';"
-             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
-        err = c.js("document.querySelector('.row[data-path=\"add\"] .err').textContent")
-        check(err and "prefix" in err, "browser: an alias without its prefix: refused at Add (%s)" % err)
-        c.js("(() => { const r = document.querySelector('.row[data-path=\"add\"]'); r.querySelector('input').value = '10.9.9.9/24';"
-             " [...r.querySelectorAll('button')].find(b => b.textContent === 'Add').click(); })()")
-        check(c.wait("[...document.querySelectorAll('.row label')].some(x => x.textContent === '10.9.9.9/24')"),
-              "browser: the alias listed, to be saved")
-        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")      # the page's Save, as on the screen
-        msg = c.wait("(() => { const d = [...document.querySelectorAll('#toast div')].find(d => /manage/.test(d.textContent));"
-                     " return d && d.textContent; })()", 10)
-        check(msg and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % msg)
-        if shots:
-            c.shot(os.path.join(shots, "webui-ethernet-aliases-1280x800.png"))
+        check(c.wait("!!document.querySelector('.iflist tr.on') && [...document.querySelectorAll('.iflist button')].some(b => b.textContent.trim() === 'Add alias')", 10),
+              "browser: Ethernet's tree with Add alias")
+        body = c.js("(async () => { const r = await VG.api('PUT', '/network/aliases', { vnic: false, aliases: [{ interface: 'eth0', address: '10.9.9.9/24' }] });"
+                    " return r.ok + ' ' + VG.why(r); })()")
+        check(body.startswith("false") and not file_config().get("ip_aliases"), "browser: saving aliases refused here, nothing saved (%s)" % body)
         # Storage > Disk groups: a second target in a group of its own; CAM2's
         # main stream put there takes its sub-stream and snapshots along
         rec = file_config()["record"]["path"]
@@ -1418,11 +1425,117 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("['SMART', 'Surface scan'].every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent === t)) ||"
                      " /No disk/.test(document.querySelector('.pane').textContent)", 10), "browser: Disk Maintenance, SMART and Surface scan")
         c.js("location.hash = '#/settings/network/ports'")
-        check(c.wait("[...document.querySelectorAll('.pane .help')].some(e => /^Listening on /.test(e.textContent))", 10),
-              "browser: Ports, each server's listening line")
+        check(c.wait("document.querySelectorAll('.pane input[type=number]').length === 5", 10) and
+              not c.wait("/Listening on/.test(document.querySelector('.pane').textContent)", 3),
+              "browser: Ports, the five servers' fields, no line for those that listen")
         c.js("location.hash = '#/settings/network/ethernet'")
-        check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
-              "browser: Ethernet's Status and Settings")
+        check(c.wait("!!document.querySelector('.iflist tr[data-if=eth0].on') &&"
+                     " [...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'eth0')", 10),
+              "browser: Ethernet's list, eth0 selected, its settings")
+        # The same page on a board (the answers made up here: a test must
+        # not touch the host's network): DHCP off keeps what the lease gave,
+        # the change is sent as it is, the way to the new address shown.
+        c.js(ETH_BOARD)
+        c.js("VG.route()")
+        inp = "document.querySelector('.pane [data-path=\"%s\"] input')"
+        check(c.wait("(%s || {}).disabled === true" % (inp % "address"), 10) and c.js(inp % "netmask" + ".value") == "255.255.254.0",
+              "browser: DHCP's lease shown, greyed")
+        c.js(inp % "dhcp" + ".click()")
+        got = c.js("['address', 'netmask', 'gateway', 'dns1'].map(k => { const i = document.querySelector('.pane [data-path=\"' + k + '\"] input');"
+                   " return i.disabled ? 'off' : i.value; }).join()")
+        check(got == "192.0.2.50,255.255.254.0,192.0.2.1,192.0.2.1", "browser: DHCP off: the lease's values stay to be changed (%s)" % got)
+        check(c.js("[...document.querySelector('.row[data-path=speed] select').options].map(o => o.textContent).join()") ==
+              "Auto,10 Mbit/s,100 Mbit/s", "browser: the speeds the port has")
+        check(c.js("!document.querySelector('.pane details, .pane [data-path=undo], .pane [data-path=aliases]') &&"
+                   " ['speed', 'mtu', 'vnic'].every(k => !!document.querySelector('.pane [data-path=' + k + ']'))"),
+              "browser: speed, MTU and VNIC in the form, nothing folded away")
+        c.js(inp % "address" + ".value = '192.0.2.60'")
+        c.js(SAVE_CLICK)
+        asked = c.wait("document.querySelector('.netapply') && [...document.querySelectorAll('.netapply button')].map(b => b.textContent).join()", 5)
+        check(asked == "Cancel,Apply without checking,Apply" and not c.js("window.__sent"), "browser: Save asks how, nothing sent yet (%s)" % asked)
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-apply-1280x800.png"))
+        c.js(APPLY % "Cancel")
+        time.sleep(0.5)
+        check(c.js("!window.__sent && !document.querySelector('.netapply') && %s.value === '192.0.2.60'" % (inp % "address")),
+              "browser: Cancel: nothing sent, what was typed is still there")
+        c.js(SAVE_CLICK)
+        c.wait("!!document.querySelector('.netapply')", 5)
+        c.js(APPLY % "Apply")
+        link = c.wait("(document.querySelector('.netmove a') || {}).href", 8)
+        sent = c.js("window.__sent")
+        check(link and link.startswith("http://192.0.2.60") and link.endswith("/?net=" + "ab" * 16) and sent["confirm"] is True and
+              sent["address"] == "192.0.2.60" and sent["netmask"] == "255.255.254.0" and sent["speed"] == 0 and
+              c.js("/Undone in 1?\\d+ s/.test(document.querySelector('.netmove').textContent)"),
+              "browser: saved: a link to the new address, undone unless opened (%s %s)" % (link, sent))
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-move-1280x800.png"))
+        c.js("window.__pending = null; window.__cfg = window.__sent")
+        check(c.wait("!document.querySelector('.netmove') && /Network settings changed/.test(document.querySelector('#toast').textContent)", 8),
+              "browser: reached there: said so, nothing asked")
+        c.wait("%s && !%s.disabled" % (inp % "address", inp % "address"), 8)
+        c.js("%s.value = '192.0.2.61'" % (inp % "address"))
+        c.js(SAVE_CLICK)
+        c.wait("!!document.querySelector('.netapply')", 5)
+        c.js(APPLY % "Apply without checking")
+        check(c.wait("window.__sent.address === '192.0.2.61' && window.__sent.confirm === false", 8) and
+              c.wait("!document.querySelector('.netmove')", 8) and
+              not c.js("/Not reached/.test(document.querySelector('#toast').textContent)"), "browser: Apply without checking: forced, no word of an undo")
+        c.js("document.querySelectorAll('.veil').forEach(x => x.remove())")
+        # A VLAN: its row opens its settings; one added with the netmask filled in
+        c.js("VG.route()")
+        check(c.wait("!!document.querySelector('.iflist tr[data-if=\"eth0.10\"]')", 8), "browser: VLAN 10 listed")
+        c.js("document.querySelector('.iflist tr[data-if=\"eth0.10\"]').click()")
+        check(c.wait(inp % "address" + ".value === '10.0.10.2'", 8) and not c.js("!!document.querySelector('.pane [data-path=dns1], .pane [data-path=speed]')"),
+              "browser: VLAN 10's settings, no DNS, no speed")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Add VLAN').click()")
+        check(c.wait("[...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'New VLAN on eth0')", 8), "browser: Add VLAN: the form, empty")
+        c.js("%s.value = 10" % (inp % "vlan"))
+        c.js(SAVE_CLICK)
+        check(c.wait("document.querySelector('.row[data-path=vlan] .err').textContent === 'Listed already'", 8), "browser: VLAN 10 again: refused")
+        c.js("%s.value = 20; %s.value = '10.0.20.2'" % (inp % "vlan", inp % "address"))
+        c.js(NOW % "Add")
+        check(c.wait("window.__vlan && window.__vlan.join() === '/network/interfaces/eth0.20,10.0.20.2,255.255.255.0'", 8),
+              "browser: VLAN 20 sent, nothing asked (%s)" % c.js("window.__vlan"))
+        # Aliases: rows of the tree
+        c.js("VG.route()")
+        al = ".iflist tr[data-if=\"eth0 10.10.0.250/24\"]"
+        check(c.wait("!!document.querySelector('%s')" % al, 8) and
+              c.js("[...document.querySelectorAll('.iflist tbody tr')].map(t => t.dataset.if).join()") ==
+              "eth0,eth0 10.10.0.250/24,eth0 192.168.0.250/24,eth0.10,eth1,wlan0", "browser: the aliases under their interface")
+        c.js("document.querySelector('.iflist tr[data-if=\"eth0 192.168.0.250/24\"]').click()")
+        check(c.wait(inp % "address" + ".disabled", 5) and c.js(IFBTN % "Remove" + ".disabled"), "browser: VNIC's alias: shown, not to be changed")
+        c.js("document.querySelector('%s').click()" % al)
+        check(c.wait(inp % "address" + ".value === '10.10.0.250'", 5) and c.js(inp % "netmask" + ".value") == "255.255.255.0" and
+              c.js("[...document.querySelectorAll('.acts.now button')].map(b => b.textContent).join()") == "Apply,Cancel" and
+              not c.js(IFBTN % "Remove" + ".disabled") and not c.js("!!document.querySelector('.pane [data-path=dhcp], .pane [data-path=mtu]')"),
+              "browser: an alias: its address and netmask, nothing else")
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-alias-1280x800.png"))
+        c.js(IFBTN % "Add alias" + ".click()")
+        c.wait("[...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'New alias on eth0')", 5)
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-alias-new-1280x800.png"))
+        c.js("%s.value = '172.16.0.9'; %s.value = '255.0.255.0'" % (inp % "address", inp % "netmask"))
+        c.js(NOW % "Add")
+        check(c.wait("/not a netmask/.test(document.querySelector('#toast').textContent)", 5) and not c.js("window.__al"), "browser: a bad netmask: refused")
+        c.js("%s.value = '255.255.0.0'" % (inp % "netmask"))
+        c.js(NOW % "Add")
+        check(c.wait("window.__al && JSON.stringify(window.__al)", 5) ==
+              '{"vnic":true,"aliases":[{"interface":"eth0","address":"10.10.0.250/24"},{"interface":"eth0","address":"172.16.0.9/16"}]}',
+              "browser: an alias added beside the user's others (%s)" % c.js("JSON.stringify(window.__al)"))
+        c.wait("!!document.querySelector('%s')" % al, 8)
+        c.js("window.__al = null; document.querySelector('%s').click()" % al)
+        c.js(IFBTN % "Remove" + ".click()")
+        c.wait("!!document.querySelector('.ask button.danger')", 5)
+        c.js("document.querySelector('.ask button.danger').click()")
+        check(c.wait("window.__al && window.__al.aliases.length === 0", 5), "browser: an alias removed after the question")
+        c.js("VG.route()")
+        c.wait("!!document.querySelector('.iflist tr[data-if=\"eth0.10\"]')", 8)
+        c.js("document.querySelector('.iflist tr[data-if=\"eth0.10\"]').click()")
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-vlan-1280x800.png"))
+        c.js("VG.api = window.__api; location.hash = '#/settings/network/ports'")
         # Playback of two cameras at once, the screen's 2x2 (up to four)
         c.js("location.hash = '#/playback'")
         c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
@@ -1925,6 +2038,39 @@ def foreign_disk(vigild, tmp, pw_hash, shots):
         print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
 
 
+# A board's network behind Network > Ethernet, answered in the page: a
+# lease from DHCP, 10 and 100 Mbit/s, VLAN 10. What is sent is kept in
+# window.__sent and window.__vlan; window.__pending is the change waiting.
+SAVE_CLICK = "[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()"
+APPLY = "[...document.querySelectorAll('.netapply button')].find(b => b.textContent === '%s').click()"
+NOW = "[...document.querySelectorAll('.acts.now button')].find(b => b.textContent === '%s').click()"
+IFBTN = "[...document.querySelectorAll('.iflist button')].find(b => b.textContent.trim() === '%s')"
+ETH_BOARD = """(() => {
+  window.__api = window.__api || VG.api;
+  window.__cfg = { dhcp: true, address: '', netmask: '', gateway: '', dns1: '', dns2: '', mtu: 0, speed: 0 };
+  window.__pending = window.__sent = window.__al = null;
+  const st = { interface: 'eth0', present: true, up: true, link: true, speed: 100, duplex: 'full', mac: '02:00:00:00:00:01', mtu: 1500,
+    address: '192.0.2.50', netmask: '255.255.254.0', gateway: '192.0.2.1', dns: ['192.0.2.1'], addresses: null };
+  const vl = { interface: 'eth0.10', kind: 'vlan', vlan: 10, parent: 'eth0', config: { dhcp: false, address: '10.0.10.2', netmask: '255.255.255.0', gateway: '', mtu: 0 },
+    status: { present: true, up: true, link: true, address: '10.0.10.2', netmask: '255.255.255.0', mac: '02:00:00:00:00:01' } };
+  const e1 = { interface: 'eth1', kind: 'ethernet', speeds: [10, 100, 1000], config: { dhcp: true, address: '', mtu: 0, speed: 0 }, status: { present: true, up: true, link: false } };
+  const w0 = { interface: 'wlan0', kind: 'wifi', status: { present: true, up: true, link: true, address: '192.0.2.70', netmask: '255.255.254.0' } };
+  const ok = (data, status) => ({ ok: true, status: status || 200, data });
+  VG.api = async (m, p, b) => {
+    if (p === '/network/interfaces') return ok({ managed: true, vlans_supported: true, vlans_max: 8, pending: window.__pending,
+      interfaces: [{ interface: 'eth0', kind: 'ethernet', speeds: [10, 100], config: window.__cfg, status: st }, vl, e1, w0].map((x) => Object.assign({}, x)) });
+    if (p === '/network/interfaces/eth0') { window.__sent = b; window.__pending = b.confirm ? { interface: 'eth0', seconds: 110 } : null;
+      return ok(b.confirm ? { job: 1, confirm_within: 120, token: 'ab'.repeat(16) } : { job: 1 }, 202); }
+    if (p.startsWith('/network/interfaces/')) { window.__vlan = [p, b.address, b.netmask]; return ok({ job: 1 }, 202); }
+    if (p === '/network/aliases' && m === 'PUT') { window.__al = b; return ok({ ok: true }); }
+    if (p === '/network/aliases') return ok({ managed: true, vnic: true, aliases: [{ interface: 'eth0', address: '10.10.0.250/24', auto: false, applied: true },
+      { interface: 'eth0', address: '192.168.0.250/24', auto: true, applied: true }], addresses: null });
+    if (p === '/jobs/1') return ok({ id: 1, state: 'done', message: '' });
+    return window.__api(m, p, b);
+  };
+})()"""
+
+
 def main():
     vigild, data = sys.argv[1], sys.argv[2]
     shots = sys.argv[4] if len(sys.argv) > 4 and sys.argv[3] == "--shots" else None
@@ -2095,7 +2241,9 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         check(ws.status == 401, "the status WebSocket without a session: 401 (%s)" % ws.status)
         ws.s.close()
         sws = viewer.ws("/api/v1/ws")
-        first = [json.loads(sws.recv()[1])["type"] for _ in range(2)] if sws.status == 101 else []
+        first = []
+        while sws.status == 101 and len(first) < 8 and not {"status", "config"} <= set(first):
+            first.append(json.loads(sws.recv()[1])["type"])     # a camera's event may come between them
         check("status" in first and "config" in first, "the status WebSocket on port 80: the status and the "
               "configuration's generation at once (%s)" % first)
 

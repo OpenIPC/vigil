@@ -344,6 +344,10 @@ if(Python3_FOUND)
     add_test(NAME webui_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_test.py
                                     $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(webui_e2e PROPERTIES SKIP_RETURN_CODE 77)
+    # Its texts fit their places in every language, on a desktop and a phone.
+    add_test(NAME webui_fit COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_fit.py
+                                    $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(webui_fit PROPERTIES SKIP_RETURN_CODE 77)
     # The RTSP server: logins, both codecs over TCP and UDP (ffprobe), and
     # a second vigild recording the first one's stream.
     add_test(NAME rtsp_server_e2e
