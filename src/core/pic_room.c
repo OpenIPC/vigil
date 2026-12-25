@@ -7,17 +7,18 @@
  * available was killed making a 2592x1944 picture, which takes 8.2 at its
  * most: 5 left were not enough. */
 #define PIC_KEEP (10ll << 20)
-/* A picture this small is made all the same: a tile's is about as large. */
-#define PIC_SMALL (1ll << 20)
+/* A picture this small is made in what there is, nothing kept: a tile's is
+ * about as large, and a part cut out of a 5 MP one at a quarter takes 1.02. */
+#define PIC_SMALL (5ll << 18)
 
-unsigned pic_room(unsigned w, unsigned h, long long more, long long avail)
+unsigned pic_room(unsigned w, unsigned h, const long long more[3], long long avail)
 {
     if (avail < 0) return 1;
-    for (unsigned by = 1; by <= 4; by *= 2) {
+    for (unsigned i = 0, by = 1; i < 3; ++i, by *= 2) {
         long long pic = (long long)(w / by) * (h / by) * 3 / 2;
         /* a quarter over for the JPEG: a 4K one took 15 MiB with it, 12 without */
-        long long need = pic + pic / 4 + more;
-        if (need <= PIC_SMALL || need + PIC_KEEP <= avail) return by;
+        long long need = pic + pic / 4 + (more ? more[i] : 0);
+        if (need + (need <= PIC_SMALL ? 0 : PIC_KEEP) <= avail) return by;
     }
     return 0;
 }

@@ -515,22 +515,23 @@ static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg
 static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* `key` decoded on the side at its own size, or smaller where the memory
- * left has no room for that (pic_room.h). `sz` (may be NULL): the size it is
- * scaled to next, a second picture beside this one. g_main_lock held; 0, or
- * -1 with `why`. */
-static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const snapshot_size_t *sz,
-                    hal_pic_t *pic, char *why, size_t cap)
+ * left has no room for that (pic_room.h, `more` as its). *fixed (may be
+ * NULL): how many times smaller each way it is to be, no picture where there
+ * is no room for it; 0: as the memory allows, set to what that was.
+ * g_main_lock held; 0, or -1 with `why`. */
+static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const long long more[3],
+                    unsigned *fixed, hal_pic_t *pic, char *why, size_t cap)
 {
-    unsigned w = si->width, h = si->height, sw = w, sh = h;
-    if (w && h) fit_size(w, h, sz, &sw, &sh);
-    long long more = sw != w || sh != h ? (long long)sw * sh * 3 / 2 : 0;
+    unsigned w = si->width, h = si->height;
     sys_mem_t mem;
     long long avail = sys_mem_read(&mem) == 0 ? (long long)mem.avail : -1;
-    unsigned by = pic_room(w, h, more, avail);
-    if (!by) {
+    unsigned by = pic_room(w, h, more, avail), want = fixed ? *fixed : 0;
+    if (!by || (want && by > want)) {
         snprintf(why, cap, "%lld MiB of memory left: no room for a %ux%u picture", avail >> 20, w, h);
         return -1;
     }
+    if (want) by = want;
+    else if (fixed) *fixed = by;
     int rc = hal_dec_still(codec, si, key, by, MAIN_DEC_MS, pic, why, cap);
     /* its decoder given back: a tile that could not get one tries again
      * now, not after its retry time */
@@ -585,8 +586,15 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
              * picture's memory), not the keyframe's wait above */
             hal_pic_t pic;
             char why[160];
+            /* what pic_encode scales it into, where it does */
+            long long more[3] = { 0 };
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned w = k.si.width >> i, h = k.si.height >> i, sw = w, sh = h;
+                if (w && h) fit_size(w, h, sz, &sw, &sh);
+                if (sw != w || sh != h) more[i] = (long long)sw * sh * 3 / 2;
+            }
             pthread_mutex_lock(&g_main_lock);
-            if (side_pic(k.codec, &k.si, &k.au, sz, &pic, why, sizeof why) < 0)
+            if (side_pic(k.codec, &k.si, &k.au, more, NULL, &pic, why, sizeof why) < 0)
                 snprintf(err, cap, "the main stream's picture: %s", why);
             else
                 rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
@@ -602,8 +610,8 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
 
 /* ---- a recording's picture, a part of it (the Day summary's tiles) ---------------------- */
 
-int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
-                     size_t cap)
+static int key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const long long more[3],
+                   unsigned *shrink, hal_pic_t *pic, char *err, size_t cap)
 {
     if (!hal_caps()->dec_still) {
         snprintf(err, cap, "this platform decodes no picture on the side");
@@ -612,12 +620,18 @@ int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t
     char why[160];
     /* the one decoder on the side, as the main stream's snapshots take it */
     pthread_mutex_lock(&g_main_lock);
-    if (side_pic(codec, si, key, NULL, pic, why, sizeof why) < 0) {
+    if (side_pic(codec, si, key, more, shrink, pic, why, sizeof why) < 0) {
         pthread_mutex_unlock(&g_main_lock);
         snprintf(err, cap, "%s", why);
         return -1;
     }
     return 0;                           /* locked until snapshot_key_pic_done */
+}
+
+int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned *shrink,
+                     hal_pic_t *pic, char *err, size_t cap)
+{
+    return key_pic(codec, si, key, NULL, shrink, pic, err, cap);
 }
 
 void snapshot_key_pic_done(hal_pic_t *pic)
@@ -636,7 +650,13 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
     *len = 0;
     pthread_once(&g_lut_once, lut_init);
     hal_pic_t pic;
-    if (snapshot_key_pic(codec, si, key, &pic, err, cap) < 0) return -1;
+    /* the part is a second picture while the whole one is still here */
+    long long more[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned pw = (unsigned)(cw * (si->width >> i)) + 2, ph = (unsigned)(ch * (si->height >> i)) + 2;
+        more[i] = (long long)(w < pw ? w : pw) * (h < ph ? h : ph) * 3 / 2;
+    }
+    if (key_pic(codec, si, key, more, NULL, &pic, err, cap) < 0) return -1;
     /* the part, on even pixels (4:2:0), at least the size made: never
      * scaled up past the picture */
     unsigned x0 = (unsigned)(cx * pic.w) & ~1u, y0 = (unsigned)(cy * pic.h) & ~1u;

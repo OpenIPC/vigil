@@ -210,7 +210,8 @@ int main(int argc, char **argv)
      * SSR621Q after a day: the picture took the recorder down), and with
      * next to none: smaller, and the size made said. */
     static const struct { int kib; unsigned shrink, w, h; } mem[] = {
-        { 34000, 1, 1280, 960 }, { 13500, 2, 1280, 960 }, { 9000, 4, 648, 486 }, { 1000, 4, 648, 486 },
+        { 34000, 1, 1280, 960 }, { 15000, 2, 1280, 960 }, { 13500, 4, 648, 486 }, { 9000, 4, 648, 486 },
+        { 1100, 4, 648, 486 },
     };
     snprintf(path, sizeof path, "%s/proc", out);
     mkdir(path, 0755);

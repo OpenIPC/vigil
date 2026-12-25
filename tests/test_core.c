@@ -1662,15 +1662,25 @@ static void test_sp420_shrink(void)
 static void test_pic_room(void)
 {
     const long long K = 1024;
-    CHECK(pic_room(3840, 2160, 0, -1) == 1, "pic_room: memory not known: as it is");
-    CHECK(pic_room(2592, 1944, 0, 34500 * K) == 1, "pic_room: 5 MP with 34 MiB (made on an SSR621Q)");
-    CHECK(pic_room(2592, 1944, 0, 13500 * K) == 2, "pic_room: 5 MP with 13 MiB (killed the recorder there): halved");
-    CHECK(pic_room(2592, 1944, 6 << 20, 22000 * K) == 2 && pic_room(2592, 1944, 0, 22000 * K) == 1,
+    /* the second pictures: a size asked, a part cut out whatever its size */
+    const long long big[3] = { 6 << 20 }, hd[3] = { 1920 * 1080 * 3 / 2, 0, 0 };
+    const long long part[3] = { 1280 * 720 * 3 / 2, 1280 * 720 * 3 / 2, 648 * 486 * 3 / 2 };
+    CHECK(pic_room(3840, 2160, NULL, -1) == 1, "pic_room: memory not known: as it is");
+    CHECK(pic_room(2592, 1944, NULL, 34500 * K) == 1, "pic_room: 5 MP with 34 MiB (made on an SSR621Q)");
+    CHECK(pic_room(2592, 1944, NULL, 13500 * K) == 2, "pic_room: 5 MP with 13 MiB (killed the recorder there): halved");
+    CHECK(pic_room(2592, 1944, big, 22000 * K) == 2 &&
+              pic_room(2592, 1944, NULL, 22000 * K) == 1,
           "pic_room: a second picture beside it counts");
-    CHECK(pic_room(3840, 2160, 0, 27000 * K) == 1 && pic_room(3840, 2160, 0, 15000 * K) == 2 &&
-              pic_room(3840, 2160, 0, 13500 * K) == 4, "pic_room: 4K, less and less");
-    CHECK(pic_room(640, 360, 0, 500 * K) == 1 && pic_room(3840, 2160, 0, 0) == 4, "pic_room: a small one always");
-    CHECK(pic_room(7680, 4320, 0, 5000 * K) == 0, "pic_room: 8K with 5 MiB: none");
+    CHECK(pic_room(3840, 2160, NULL, 27000 * K) == 1 &&
+              pic_room(3840, 2160, NULL, 15000 * K) == 2 &&
+              pic_room(3840, 2160, NULL, 13500 * K) == 4, "pic_room: 4K, less and less");
+    CHECK(pic_room(640, 360, NULL, 500 * K) == 1 && pic_room(3840, 2160, NULL, 1000 * K) == 4 &&
+              pic_room(3840, 2160, NULL, 900 * K) == 0, "pic_room: a small one in what there is");
+    CHECK(pic_room(7680, 4320, NULL, 5000 * K) == 0, "pic_room: 8K with 5 MiB: none");
+    CHECK(pic_room(3840, 2160, hd, 13 * 1024 * K) == 4,
+          "pic_room: made smaller than was asked for: no second picture, so none counted");
+    CHECK(pic_room(2592, 1944, NULL, 600 * K) == 4 && pic_room(2592, 1944, part, 600 * K) == 0,
+          "pic_room: a part of it cut out is a second picture whatever its size");
 }
 
 static void test_aspect_zoom(void)
