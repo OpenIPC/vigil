@@ -85,7 +85,7 @@ main { flex: 1; min-height: 0; overflow: auto; position: relative; }
         background: linear-gradient(var(--vg-color-menu-top), var(--vg-color-menu-bottom)); }
 .menu .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 20px;
                max-width: calc(3 * 300px + 2 * 20px); margin: 0 auto; }
-.menu .card { display: flex; align-items: center; gap: 24px; min-height: 165px; padding: 20px 26px;
+.menu .card { display: flex; align-items: center; gap: 16px; min-height: 165px; padding: 20px;
               background: var(--vg-color-card); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm);
               color: var(--vg-color-text); text-decoration: none; transition: background var(--vg-duration-fast); }
 .menu .card:hover { background: var(--vg-color-card-hover); }

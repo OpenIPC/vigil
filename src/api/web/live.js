@@ -986,7 +986,7 @@
         let m;
         try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
         const t = m.id != null ? tiles[m.id] : null;
-        if (m.type === 'hello') { hello = true; retry = 0; liveMsg = T('Starting…'); play(); tiles.forEach((x) => x.cam && paint(x)); }
+        if (m.type === 'hello') { hello = true; retry = 0; liveMsg = T('Connecting…'); play(); tiles.forEach((x) => x.cam && paint(x)); }
         else if (m.type === 'track' && t) {
           t.why = ''; t.playing = false;
           t.info.textContent = m.width + '×' + m.height + ' ' + (m.codec === 'h265' ? 'H.265' : 'H.264') + (m.stream === 'sub' ? T(', sub-stream') : '') + (t.note ? ' \u2014 ' + t.note : '');

@@ -280,7 +280,7 @@
       port[sec] = docs[sec] ? portOf(docs[sec][k], k) : 0;
       ins[sec] = h('input', { type: 'number', min: 1, max: 65535, value: port[sec] || '', style: { width: '7em' } });
       ins[sec].disabled = !VG.can(perm) || !docs[sec] || !port[sec];
-      stateL[sec] = h('div.help');
+      stateL[sec] = h('div.help.warn');
       panel.appendChild(row(label, h('div', ins[sec], stateL[sec], docs[sec] && !port[sec] && k === 'listen'
         ? h('div.help', sec === 'web' ? T('Off: web.listen is empty (System -> Zero channel).') : T('Off: api.listen is empty (System -> HTTP API).')) : null), help, sec + '.' + k));
     }
@@ -295,8 +295,8 @@
       for (const [sec, , , , key] of P) {
         const x = r.data[key];
         if (!x) continue;
-        stateL[sec].textContent = x.listening ? T('Listening on {0}', x.listen) : T('Not listening{0}', x.why ? ': ' + x.why : '');
-        stateL[sec].className = 'help' + (x.listening ? '' : ' st-warn');
+        // On its port it says nothing: the field has the port.
+        stateL[sec].textContent = !x.listening ? T('Not listening{0}', x.why ? ': ' + x.why : '') : x.why ? T('Listening on {0}; {1}', x.listen, x.why) : '';
       }
     };
     look();

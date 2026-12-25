@@ -462,7 +462,7 @@ static int system_info(ui_info_t *info, int max)
     }
     long total = meminfo_kib("MemTotal"), avail = meminfo_kib("MemAvailable"), rss = self_rss_kib();
     if (total > 0 && avail >= 0)
-        ADD(_("Memory"), _("%ld MiB available of %ld MiB; vigild uses %ld MiB"), avail >> 10, total >> 10,
+        ADD(_("Memory"), _("%ld MB available of %ld MB; vigild uses %ld MB"), avail >> 10, total >> 10,
             rss > 0 ? rss >> 10 : 0);
     const vigil_config_t *k = cfg();
     int cams = 0, live = 0;
@@ -476,7 +476,7 @@ static int system_info(ui_info_t *info, int max)
     if (k->record.path[0]) {
         struct statvfs fs;
         if (statvfs(k->record.path, &fs) == 0)
-            ADD(_("Recording"), _("%.48s: %llu MiB free of %llu MiB"), k->record.path,
+            ADD(_("Recording"), _("%.48s: %llu MB free of %llu MB"), k->record.path,
                 (unsigned long long)fs.f_bavail * fs.f_frsize >> 20,
                 (unsigned long long)fs.f_blocks * fs.f_frsize >> 20);
         else

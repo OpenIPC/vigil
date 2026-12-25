@@ -799,20 +799,20 @@ static int sec_field(int sec, const char *key)
     return -1;
 }
 
+/* A server on its port says nothing: the field has the port. */
 static void ports_state(ports_t *p)
 {
     for (int i = 0; i < SERVERS_N; ++i) {
         if (!p->state[i]) continue;
         ui_listen_t l;
-        if (!MG() || !MG()->listening) {
-            lv_label_set_text(p->state[i], "");
+        if (MG() && MG()->listening) MG()->listening(k_port_server[i], &l);
+        if (!MG() || !MG()->listening || (l.on && !l.why[0])) {
+            lv_obj_add_flag(p->state[i], LV_OBJ_FLAG_HIDDEN);
             continue;
         }
-        MG()->listening(k_port_server[i], &l);
-        if (l.on && l.why[0]) lv_label_set_text_fmt(p->state[i], _(LV_SYMBOL_WARNING "  Listening on %s; %s"), l.listen, ui_tm(l.why));
-        else if (l.on) lv_label_set_text_fmt(p->state[i], _(LV_SYMBOL_OK "  Listening on %s"), l.listen);
+        if (l.on) lv_label_set_text_fmt(p->state[i], _(LV_SYMBOL_WARNING "  Listening on %s; %s"), l.listen, ui_tm(l.why));
         else lv_label_set_text_fmt(p->state[i], _(LV_SYMBOL_WARNING "  Not listening: %s"), l.why[0] ? ui_tm(l.why) : _("not started"));
-        lv_obj_set_style_text_color(p->state[i], l.on && !l.why[0] ? UI_C(OK) : UI_C(WARN), 0);
+        lv_obj_remove_flag(p->state[i], LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -864,7 +864,7 @@ static void *ports_open(ui_set_t *s, lv_obj_t *pane)
     for (int i = 0; i < SERVERS_N; ++i) {
         lv_obj_t *box = ui_set_row(sec, _(k_port_name[i]), _(helps[i]));
         p->num[i] = ui_set_number(s, box, p->port[i], 1, 65535);
-        p->state[i] = ui_set_note(box, "", UI_C(TEXT2));
+        p->state[i] = ui_set_note(box, "", UI_C(WARN));
         if (i == P_ONVIF || i == P_NETIP) continue;     /* the network permission's, as the rest of this screen */
         if (!p->port[i] || !users) ports_enable(p->num[i], 0);
         if (!p->port[i])

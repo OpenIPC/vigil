@@ -1006,7 +1006,7 @@
     tweak: (f) => {
       const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
       if (!b || !rm || !rs) return;
-      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, T(' MiB'));
+      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, T(' MB'));
       b.el.after(min, mb);
       rm.remove();
       rs.remove();

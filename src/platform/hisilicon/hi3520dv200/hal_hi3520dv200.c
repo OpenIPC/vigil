@@ -130,7 +130,7 @@ static void caps_init(void)
 {
     unsigned load = mmz_load_kb();
     hi_dvr_mmz_load_set(load);
-    fprintf(stderr, "hi3520dv200: the modules hold %u KiB of the MMZ%s\n", hi_dvr_mmz_load_kb(),
+    fprintf(stderr, "hi3520dv200: the modules hold %u KB of the MMZ%s\n", hi_dvr_mmz_load_kb(),
             load ? "" : " (assumed: /proc/media-mem not read)");
     int n;
     const afe_dev_t *devs = hi_video_pipe_chips(&n);
@@ -275,7 +275,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         vb.astCommPool[i].u32BlkCnt = pools[i].count;
         total += (uint64_t)pools[i].size * pools[i].count;
     }
-    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KiB; the mode's MMZ %llu KiB\n",
+    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KB; the mode's MMZ %llu KB\n",
             g_run.analog, analog ? " at " : "", analog ? hi_dvr_class(g_run.afmt) : "", g_run.ip, np,
             (unsigned long long)(total >> 10), (unsigned long long)hi_dvr_mode_mmz_kb(&g_run));
     if (hi_display_sys_start(&vb) < 0) return -1;

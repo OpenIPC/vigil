@@ -77,7 +77,7 @@ static const struct { uint8_t id; const char *hdd, *ssd; } NAMES[] = {
     { 222, "Loaded hours", NULL },
     { 223, "Load retries", NULL },
     { 224, "Load friction", NULL },
-    { 225, "Load cycles", "Host writes (32 MiB)" },
+    { 225, "Load cycles", "Host writes (32 MB)" },
     { 226, "Load-in time", NULL },
     { 230, "Head amplitude", "Drive life protection" },
     { 231, "Life left", "SSD life left" },

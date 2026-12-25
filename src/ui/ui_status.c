@@ -189,7 +189,7 @@ static void kib_text(int32_t kib, char *out, size_t cap)
     else snprintf(out, cap, _("%d KB/s"), kib);
 }
 
-static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, _("%llu MiB"), b >> 20); }
+static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, _("%llu MB"), b >> 20); }
 
 /* "820 KB", "37 MB", "4.2 GB". */
 static void bytes_text(unsigned long long b, char *out, size_t cap)

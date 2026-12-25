@@ -1049,7 +1049,7 @@
   // its changes, surest first, the pictures before and after; Play plays
   // from just before, Show goes there here. #/ai/lost/<camera>/<time>: at
   // that moment.
-  const LO_KIND = { gone: T('Gone'), back: T('Back'), day_night: 'Day/night' };
+  const LO_KIND = { gone: T('Gone'), back: T('Returned'), day_night: T('Day/night') };
   async function lostPage(pane, args) {
     const cfg = await camList();
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);

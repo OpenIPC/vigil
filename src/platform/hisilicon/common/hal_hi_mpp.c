@@ -334,7 +334,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         vb.astCommPool[1 + i].u32BlkCnt = pools[i].count;
         kib += (unsigned long long)pools[i].size * pools[i].count;
     }
-    fprintf(stderr, HI_SOC ": mode %d analog%s%s + %d IP: %d common pools, %llu KiB\n", g_run.analog,
+    fprintf(stderr, HI_SOC ": mode %d analog%s%s + %d IP: %d common pools, %llu KB\n", g_run.analog,
             np ? " at " : "", np ? hi_cap_class(g_run.afmt) : "", g_run.ip, np + 1, kib >> 10);
 #endif
     if (hi_display_sys_start(&vb) < 0) return -1;
@@ -738,7 +738,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 
     HI_MPI_VDEC_SetChnVBCnt(ch, n_blk);
     if ((rc = HI_MPI_VDEC_CreateChn(ch, &a)) != HI_SUCCESS) {
-        fprintf(stderr, HI_SOC ": VDEC_CreateChn(%d) %ux%u: 0x%x (needs ~%u MiB of MMZ)\n",
+        fprintf(stderr, HI_SOC ": VDEC_CreateChn(%d) %ux%u: 0x%x (needs ~%u MB of MMZ)\n",
                 ch, si->width, si->height, rc, (blk * n_blk + a.u32BufSize) >> 20);
         goto fail;
     }
@@ -768,7 +768,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         goto fail;
     }
     vo_unlock();
-    fprintf(stderr, HI_SOC ": decoder %d: %ux%u, %u pictures, ~%u MiB\n",
+    fprintf(stderr, HI_SOC ": decoder %d: %ux%u, %u pictures, ~%u MB\n",
             ch, si->width, si->height, n_blk, (blk * n_blk + a.u32BufSize) >> 20);
     return 0;
 fail:
@@ -1241,7 +1241,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
     memset(&f, 0, sizeof f);
     HI_MPI_VDEC_SetChnVBCnt(STILL_CHN, n_blk);
     if ((rc = HI_MPI_VDEC_CreateChn(STILL_CHN, &a)) != HI_SUCCESS) {
-        snprintf(why, cap, "no decoder for %ux%u now (0x%x: needs ~%u MiB of MMZ)", si->width, si->height, rc,
+        snprintf(why, cap, "no decoder for %ux%u now (0x%x: needs ~%u MB of MMZ)", si->width, si->height, rc,
                  (blk * n_blk + a.u32BufSize) >> 20);
         goto done;
     }

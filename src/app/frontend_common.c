@@ -41,7 +41,7 @@ int frontend_run_quiet(int run_secs, volatile sig_atomic_t *stop, void (*tick)(v
                 channel_status_t st;
                 channels_status(i, &st);
                 if (!st.configured) continue;
-                vg_log("CAM%d %s: %s %s %ux%u %u fps, REC %s %llu KiB", i + 1, st.host,
+                vg_log("CAM%d %s: %s %s %ux%u %u fps, REC %s %llu KB", i + 1, st.host,
                        st.live ? "live" : st.state, vg_codec_name(st.codec), st.width, st.height,
                        st.fps, st.recording ? "on" : "off", (unsigned long long)(st.rec_bytes >> 10));
             }

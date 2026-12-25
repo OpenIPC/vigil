@@ -658,8 +658,9 @@ modems plugged in, each with its driver and profile and "Use this profile"
 or "No modem found". *Ports*: the web server's, the HTTP API's, the ONVIF
 server's, the RTSP server's and the NETIP server's ports (`web.listen`,
 `api.listen`, the address part kept; `onvif_server.port`,
-`rtsp_server.port`, `netip_server.port`), each with what it listens on
-now, refreshed every second, or why not, or the last move that failed.
+`rtsp_server.port`, `netip_server.port`), and under
+one that does not listen why not, or the last move that failed, looked at
+every second.
 Save refuses two on one
 port (the one changed is marked, both named in a toast) and saves one
 section at a time, those moving onto a port another one leaves last; the

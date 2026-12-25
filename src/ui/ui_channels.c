@@ -1214,9 +1214,9 @@ static void bw_sync(chans_t *c)
     mbps(a, sizeof a, now, 0);
     if (max) {
         mbps(b, sizeof b, max, 1);
-        snprintf(t, sizeof t, _("%s / %s Mbps"), a, b);
+        snprintf(t, sizeof t, _("%s / %s Mbit/s"), a, b);
     } else {
-        snprintf(t, sizeof t, _("%s Mbps"), a);
+        snprintf(t, sizeof t, _("%s Mbit/s"), a);
     }
     lv_color_t col = !max ? UI_C(TEXT)
                    : now > max ? UI_C(BAD)
@@ -2067,7 +2067,7 @@ static void diag_rate(void)
     mbps(m, sizeof m, mk + sk, 0);
     mbps(a, sizeof a, mk, 0);
     mbps(b, sizeof b, sk, 0);
-    snprintf(t, sizeof t, _("%s Mbps  (main %s, sub %s)"), m, a, b);
+    snprintf(t, sizeof t, _("%s Mbit/s  (main %s, sub %s)"), m, a, b);
     label_set(g_diag.rate, t, UI_C(TEXT));
     const ui_chan_t *st = ui_channel(ch);
     stream_text(st, 0, t, sizeof t);

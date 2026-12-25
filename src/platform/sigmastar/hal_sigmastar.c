@@ -901,13 +901,13 @@ static void mem_init(void)
         fprintf(stderr, "sigmastar: %s unreadable: decoders not counted against the heap\n", MMA_PROC);
         return;
     }
-    fprintf(stderr, "sigmastar: %llu MiB of the media heap for decoders\n", g_mem_budget >> 20);
+    fprintf(stderr, "sigmastar: %llu MB of the media heap for decoders\n", g_mem_budget >> 20);
     int learned = vdec_max_proc();
     pthread_mutex_lock(&g_lock);
     g_mem.video_kb = (unsigned)(g_mem_boot >> 10);
     g_mem.max_decoders = g_vdec_ids < VDEC_IDS ? g_vdec_ids : learned > 0 && learned < VDEC_IDS ? learned : g_vdec_ids;
     pthread_mutex_unlock(&g_lock);
-    fprintf(stderr, "sigmastar: the Mode's figures: %u KiB of the heap, %d decoders at once\n", g_mem.video_kb,
+    fprintf(stderr, "sigmastar: the Mode's figures: %u KB of the heap, %d decoders at once\n", g_mem.video_kb,
             g_mem.max_decoders);
 }
 
@@ -1464,8 +1464,8 @@ static int dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsign
             g_ch[ch].out_small = 0;
             g_ch[ch].lost = 0;
             g_ch[ch].refused = 0;
-            fprintf(stderr, "sigmastar: decoder %d (vdec %d): %s %ux%u -> %ux%u, %u KiB buffer, "
-                    "~%llu KiB of the heap, taking over from vdec %d\n", ch, id, vg_codec_name(codec),
+            fprintf(stderr, "sigmastar: decoder %d (vdec %d): %s %ux%u -> %ux%u, %u KB buffer, "
+                    "~%llu KB of the heap, taking over from vdec %d\n", ch, id, vg_codec_name(codec),
                     si->width, si->height, ow, oh, buf >> 10, need >> 10, g_ch[ch].vdec);
             return 0;
         }
@@ -1473,7 +1473,7 @@ static int dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsign
 
     unsigned long long others = g_mem_used - (own ? g_ch[ch].mem : 0);
     if (g_mem_known && others + need > g_mem_budget) {
-        refuse(ch, "%s %ux%u needs ~%llu MiB of the media heap, %llu MiB left of %llu",
+        refuse(ch, "%s %ux%u needs ~%llu MB of the media heap, %llu MB left of %llu",
                vg_codec_name(codec), si->width, si->height, need >> 20,
                g_mem_budget > others ? (g_mem_budget - others) >> 20 : 0, g_mem_budget >> 20);
         return -1;
@@ -1530,7 +1530,7 @@ static int dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si, unsign
     if (!g_ch[ch].tile.w)
         MI_DISP_HideInputPort(DISP_LAYER, ch);
     g_ch[ch].refused = 0;
-    fprintf(stderr, "sigmastar: decoder %d (vdec %d): %s %ux%u -> %ux%u, %u KiB buffer, ~%llu KiB of the heap\n",
+    fprintf(stderr, "sigmastar: decoder %d (vdec %d): %s %ux%u -> %ux%u, %u KB buffer, ~%llu KB of the heap\n",
             ch, id, vg_codec_name(codec), si->width, si->height, g_ch[ch].src_w, g_ch[ch].src_h,
             buf >> 10, need >> 10);
     return 0;
@@ -1588,7 +1588,7 @@ static int dec_regrow(int ch, size_t len)
     pthread_mutex_lock(&g_lock);
     int rc = -1;
     if (g_ch[ch].codec != VG_CODEC_NONE && (rc = dec_recreate(ch, buf)) == 0)
-        fprintf(stderr, "sigmastar: decoder %d: %zu-byte keyframe, buffer now %u KiB\n", ch, len, buf >> 10);
+        fprintf(stderr, "sigmastar: decoder %d: %zu-byte keyframe, buffer now %u KB\n", ch, len, buf >> 10);
     pthread_mutex_unlock(&g_lock);
     return rc;
 }
@@ -2046,7 +2046,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         unsigned long long left = g_mem_budget > g_mem_used ? g_mem_budget - g_mem_used : 0;
         pthread_mutex_unlock(&g_lock);
         pthread_mutex_unlock(&g_still_lock);
-        snprintf(why, cap, "%ux%u needs ~%llu MiB of the media heap, %llu MiB free now", si->width, si->height,
+        snprintf(why, cap, "%ux%u needs ~%llu MB of the media heap, %llu MB free now", si->width, si->height,
                  need >> 20, left >> 20);
         return -1;
     }

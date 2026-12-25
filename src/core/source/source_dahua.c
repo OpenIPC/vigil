@@ -705,7 +705,7 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
             whole = 1;
             if (d->data.hdr[0] != DH_CMD_LIVE || !d->data.body_len) continue;
             if (dhav_feed(&d->dhav, d->data.body, d->data.body_len, on_frame, s) < 0)
-                vg_log("dahua %s ch%d %s: a frame larger than %u MiB; dropped", d->ctl.host, d->ctl.channel,
+                vg_log("dahua %s ch%d %s: a frame larger than %u MB; dropped", d->ctl.host, d->ctl.channel,
                        stream_name(d), DH_PAYLOAD_MAX >> 20);
         }
     }

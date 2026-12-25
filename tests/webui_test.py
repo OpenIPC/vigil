@@ -1418,8 +1418,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("['SMART', 'Surface scan'].every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent === t)) ||"
                      " /No disk/.test(document.querySelector('.pane').textContent)", 10), "browser: Disk Maintenance, SMART and Surface scan")
         c.js("location.hash = '#/settings/network/ports'")
-        check(c.wait("[...document.querySelectorAll('.pane .help')].some(e => /^Listening on /.test(e.textContent))", 10),
-              "browser: Ports, each server's listening line")
+        check(c.wait("document.querySelectorAll('.pane input[type=number]').length === 5", 10) and
+              not c.wait("/Listening on/.test(document.querySelector('.pane').textContent)", 3),
+              "browser: Ports, the five servers' fields, no line for those that listen")
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("['Status', 'Settings'].every(t => [...document.querySelectorAll('.pane h4')].some(x => x.textContent === t))", 10),
               "browser: Ethernet's Status and Settings")
@@ -2095,7 +2096,9 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         check(ws.status == 401, "the status WebSocket without a session: 401 (%s)" % ws.status)
         ws.s.close()
         sws = viewer.ws("/api/v1/ws")
-        first = [json.loads(sws.recv()[1])["type"] for _ in range(2)] if sws.status == 101 else []
+        first = []
+        while sws.status == 101 and len(first) < 8 and not {"status", "config"} <= set(first):
+            first.append(json.loads(sws.recv()[1])["type"])     # a camera's event may come between them
         check("status" in first and "config" in first, "the status WebSocket on port 80: the status and the "
               "configuration's generation at once (%s)" % first)
 

@@ -632,7 +632,7 @@ static int fake_info(ui_info_t *info, int max)
     static const ui_info_t k[] = {
         { "Version", "vigild 0.1.0" }, { "Platform", "test" },
         { "Decoder", "H.264 / H.265, up to 1920x1080" }, { "Channels", "4" },
-        { "Uptime", "0 d 01:02:03" }, { "Memory", "71 MiB available of 113 MiB; vigild uses 9 MiB" },
+        { "Uptime", "0 d 01:02:03" }, { "Memory", "71 MB available of 113 MB; vigild uses 9 MB" },
         { "Cameras", "3 configured, 1 live" }, { "Recording", "off" },
     };
     int n = (int)(sizeof k / sizeof k[0]);
@@ -1277,6 +1277,14 @@ static void run(int ms)
         g_ms += 5;
         lv_timer_handler();
     }
+}
+
+/* The same with real time for a worker thread to get its turn in. */
+static void run_slept(int ms)
+{
+    struct timespec ts = { 0, 50 * 1000000L };
+    nanosleep(&ts, NULL);
+    run(ms);
 }
 
 static void ev(int type, int code, int value)
@@ -4523,7 +4531,7 @@ static void test_cameras(void)
           "the camera's address only: no URL, no password");
     CHECK(find("Search settings", 1) && find("No devices yet", 1) && find("Empty", 0),
           "CAMERA: the Channels page, its two panes, channel 4 empty");
-    CHECK(find("4.6 / 64 Mbps", 0), "the bandwidth: every stream, against the chip's");
+    CHECK(find("4.6 / 64 Mbit/s", 0), "the bandwidth: every stream, against the chip's");
     CHECK(!find(LV_SYMBOL_EDIT "  Edit", 0) && disabled(LV_SYMBOL_CLOSE "  Delete") &&
           !disabled(LV_SYMBOL_KEYBOARD "  Title") && !disabled(LV_SYMBOL_TRASH "  Clear"),
           "nothing checked: Clear and Title (every channel); no Edit button (each row's Op has one)");
@@ -4599,7 +4607,7 @@ static void test_cameras(void)
           "Title: every channel in one window");
     lv_obj_t *ta = NULL;
     for (int t = 0; t < 60 && !(ta && !lv_obj_has_state(ta, LV_STATE_DISABLED)); ++t) {
-        run(100);
+        run_slept(100);
         int seen = 0;
         ta = find_textarea(lv_layer_top(), 0, &seen);
     }
@@ -4624,7 +4632,7 @@ static void test_cameras(void)
     CHECK(!ui_popup_is_open() && !strcmp(c.cameras[0].name, "Gate 1") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1"), "renamed, password kept: %s",
           c.cameras[0].name);
-    for (int t = 0; t < 50 && g_fcs_writes == w0; ++t) run(100);
+    for (int t = 0; t < 50 && g_fcs_writes == w0; ++t) run_slept(100);
     CHECK(g_fcs_writes == w0 + 1 && (g_fcs_parts & CS_PART_OSD) && !strcmp(g_fcs_last.osd.name, "Gate 1"),
           "... and the camera's own title written (%s)", g_fcs_last.osd.name);
     CHECK(wait_text("Titles written to 1 camera", 5000), "... and said so");
@@ -4831,7 +4839,7 @@ static int bw_kbps(void)
 {
     for (int k = 10; k < 200; ++k) {
         char t[32];
-        snprintf(t, sizeof t, "%d.%d / 64 Mbps", k / 10, k % 10);
+        snprintf(t, sizeof t, "%d.%d / 64 Mbit/s", k / 10, k % 10);
         if (find(t, 0)) return k * 100;
     }
     return -1;
@@ -4897,7 +4905,7 @@ static void test_channels_diag(void)
           "the method, the average (%s) and the loss", t);
     ms_text_of(t, sizeof t, sum.max_us);
     CHECK(find_in(lv_layer_top(), t, 0), "the max (%s)", t);
-    CHECK(find_in(lv_layer_top(), "4.6 Mbps  (main 4.1, sub 0.5)", 0) &&
+    CHECK(find_in(lv_layer_top(), "4.6 Mbit/s  (main 4.1, sub 0.5)", 0) &&
           find_in(lv_layer_top(), "Live, H.265 1920x1080 25 fps", 0) && find_in(lv_layer_top(), "not running", 0),
           "its bitrate (the page's average) and its streams");
     shot("channels_diag");
@@ -5543,8 +5551,8 @@ static void test_system(void)
     click_text("OPERATION");
     run(100);
     /* Status first: every tile's figures from the model's samples. */
-    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MiB", 0) &&
-              find("Heap free 42 / 160 MiB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
+    CHECK(find("58 C", 0) && find("Load 23 %", 0) && find("73 %", 0) && find("61 / 84 MB", 0) &&
+              find("Heap free 42 / 160 MB", 0) && find("3 / 4", 0) && find("1 / 2", 0),
           "Status: CPU, memory, decoders, shares");
     CHECK(find("eth0", 0) && find(LV_SYMBOL_DOWN " 18.4 Mbit/s", 0) && find(LV_SYMBOL_UP " 1.2 Mbit/s", 0),
           "Status: eth0 in and out");
@@ -6329,10 +6337,8 @@ static void test_network_pages(void)
     CHECK(pw && pa && po && pr && pn && !strcmp(lv_textarea_get_text(pw), "80") &&
           !strcmp(lv_textarea_get_text(pa), "8080") && !strcmp(lv_textarea_get_text(po), "8899") &&
           !strcmp(lv_textarea_get_text(pr), "554") && !strcmp(lv_textarea_get_text(pn), "34567") &&
-          find("Listening on 0.0.0.0:80", 1) && find("Listening on 0.0.0.0:8899", 1) &&
-          find("Listening on 0.0.0.0:554", 1) && find("Listening on 0.0.0.0:34567", 1) &&
-          !find("Services not available yet", 0),
-          "Ports: web 80, API 8080, ONVIF 8899, RTSP 554, NETIP 34567, what each listens on");
+          !find("istening", 1) && !find("Services not available yet", 0),
+          "Ports: web 80, API 8080, ONVIF 8899, RTSP 554, NETIP 34567, nothing said of those that listen");
     if (po) lv_textarea_set_text(po, "80");
     click_text(SAVE);
     run(100);
@@ -10124,7 +10130,7 @@ static void test_alarm_pages(void)
             nav_to("System alarms");
             setenv("VIGIL_FAKE_DETECT", "1,plate,noface,noroom", 1);
             nav_to("Recorder events");
-            CHECK(find("Too little video memory for plates: 52 of 64 MiB", 0) &&
+            CHECK(find("Too little video memory for plates: 52 of 64 MB", 0) &&
                       !find("No plate model: see Plate models below", 0),
                   "Recorder events: Plate read greyed for the memory, not for a model");
             CHECK(find("No face model: download it in Plate models (from master, unreleased)", 0),
@@ -17047,7 +17053,7 @@ int main(int argc, char **argv)
 
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);
-    printf("LVGL heap: %u KiB used at most of %u KiB\n", (unsigned)(mon.max_used >> 10),
+    printf("LVGL heap: %u KB used at most of %u KB\n", (unsigned)(mon.max_used >> 10),
            (unsigned)(mon.total_size >> 10));
     input_evdev_delete();
     close(g_mouse[1]);

@@ -278,8 +278,8 @@ static int jpeg_setup(unsigned w, unsigned h)
      * margin stays free, else the Console encodes in software. */
     uint64_t need = (uint64_t)w * h * 3 / 2 + hi_dvr_jpeg_buf(w, h);
     if (!hi_mmz_room("/proc/media-mem", need, HI_DVR_MMZ_MARGIN_KB)) {
-        fprintf(stderr, "hi3520dv200: zero channel: a %ux%u JPEG channel (%llu KiB) would leave the MMZ less than "
-                "its %u KiB margin\n", w, h, (unsigned long long)(need + 1023) / 1024, HI_DVR_MMZ_MARGIN_KB);
+        fprintf(stderr, "hi3520dv200: zero channel: a %ux%u JPEG channel (%llu KB) would leave the MMZ less than "
+                "its %u KB margin\n", w, h, (unsigned long long)(need + 1023) / 1024, HI_DVR_MMZ_MARGIN_KB);
         return -1;
     }
     g_j.size = w * h * 3 / 2;

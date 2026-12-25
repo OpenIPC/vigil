@@ -875,22 +875,22 @@ static const schema_field_t record_fields[] = {
       .label = "Block size",
       .help = "How a continuous recording is cut into segments, the items playback, search and backup "
               "list (each backed up as a file of its own): time, every block_min minutes; size, every "
-              "block_mb MiB. A segment also ends where recording stops or its kind changes (continuous, "
+              "block_mb MB. A segment also ends where recording stops or its kind changes (continuous, "
               "event). Only a mark in the index: the pool's chunks are filled whole either way." },
     { .key = "block_min", INT(config_record_t, block_min), .def_int = 60, .min = 1, .max = 120, .live = 1,
       .label = "Block length (min)",
       .help = "With block time: a segment ends at the first keyframe this long after it began." },
     { .key = "block_mb", INT(config_record_t, block_mb), .def_int = 1024, .min = 16, .max = 8192, .live = 1,
-      .label = "Block size (MiB)",
+      .label = "Block size (MB)",
       .help = "With block size: a segment ends at the first keyframe once it holds this much." },
     /* docs/recording.md: the pool, its chunks and its index. */
     { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
-      .label = "Chunk size (MiB)",
-      .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
+      .label = "Chunk size (MB)",
+      .help = "The pool's files, all this size, each one camera's stream for a while (256 MB: about "
               "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
     { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
-      .label = "Pool size (MiB)",
-      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "
+      .label = "Pool size (MB)",
+      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GB, "
               "less on small media). A pool grows to a larger value, never shrinks." },
     { .key = "fragment_s", INT(config_record_t, fragment_s), .def_int = 4, .min = 1, .max = 10, .live = 1,
       .label = "Longest fragment (s)",
@@ -916,7 +916,7 @@ static const schema_field_t record_fields[] = {
       .label = "Pre-record (s)",
       .help = "Event half hours (schedule): a recording starts this long before the event (from the last "
               "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
-              "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
+              "the memory set aside for it (16 MB) shortens it for the busiest. 0: from the event." },
     { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
       .label = "Post-record (s)",
       .help = "Event half hours (schedule): a recording goes on this long after the camera's last event "
@@ -1731,7 +1731,7 @@ static const schema_field_t rtsp_server_fields[] = {
     { .key = "max_clients", INT(config_rtsp_server_t, max_clients), .def_int = 8, .min = 1, .max = 32,
       .live = 1, .label = "Clients at once, at most",
       .help = "Clients being sent a stream at the same time. Clients of one stream share its "
-              "buffer (2 to 4 MiB for a main stream, less for a sub-stream)." },
+              "buffer (2 to 4 MB for a main stream, less for a sub-stream)." },
 };
 
 /* ---- P2P: Camex networks (docs/p2p.md) ----------------------------------------------- */

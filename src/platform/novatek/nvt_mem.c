@@ -62,7 +62,7 @@ void nvt_mem_reclaim(void)
     fclose(f);
     unlink(BLOCKS_FILE);
     if (n)
-        fprintf(stderr, "novatek: %u block(s), %u KiB, of HDAL's user pool a vigild before this one left taken: "
+        fprintf(stderr, "novatek: %u block(s), %u KB, of HDAL's user pool a vigild before this one left taken: "
                         "given back\n", n, kb);
 }
 

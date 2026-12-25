@@ -146,7 +146,7 @@
   // The worse of several (the screen colours each figure on its own).
   const RANK = { '': 0, ok: 1, warn: 2, bad: 3 };
   const worst = (...l) => l.reduce((a, x) => (RANK[x || ''] > RANK[a] ? x : a), '');
-  const mib = (b) => (b >= 1 << 30 ? T('{0} GiB', (b / (1 << 30)).toFixed(1)) : T('{0} MiB', Math.round(b / (1 << 20))));
+  const mib = (b) => (b >= 1 << 30 ? T('{0} GB', (b / (1 << 30)).toFixed(1)) : T('{0} MB', Math.round(b / (1 << 20))));
   const kbit = (k) => (k >= 1000 ? T('{0} Mbit/s', (k / 1000).toFixed(1)) : T('{0} kbit/s', Math.round(k)));
   const dur = (sec) => { const d = Math.floor(sec / 86400), hh = Math.floor(sec / 3600) % 24, mm = Math.floor(sec / 60) % 60;
     return d ? T('{0} d {1} h {2} min', d, hh, mm) : T('{0} h {1} min', hh, mm); };

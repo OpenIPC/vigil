@@ -3659,7 +3659,7 @@ static void lo_show_cb(lv_event_t *e)
 
 static const char *lo_kind(int kind)
 {
-    return kind == UI_LOST_GONE ? _("Gone") : kind == UI_LOST_BACK ? _("Back") : "Day/night";
+    return kind == UI_LOST_GONE ? _("Gone") : kind == UI_LOST_BACK ? _("Returned") : _("Day/night");
 }
 
 static void lo_rows(lo_t *k)
