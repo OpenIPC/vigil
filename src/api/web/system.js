@@ -27,7 +27,11 @@
     ntp.checked = tm.ntp.enabled;
     const servers = h('input', { value: (tm.ntp.servers || []).join(', '), spellcheck: 'false', placeholder: T('the firmware\'s') });
     const interval = h('input', { type: 'number', value: tm.ntp.interval, min: '1' });
-    const now = h('input', { type: 'datetime-local', step: '1' });
+    // the clock now, in the recorder's zone: how far that is from UTC turns
+    // what is typed back into a time, wherever the browser is
+    const utc = (iso, sec) => { const v = iso.split('-').map(Number); return Date.UTC(v[0], v[1] - 1, v[2]) / 1000 + sec; };
+    const [lday, lclock] = tm.local.split(' '), zoneOff = utc(lday, VG.fmt.readTime(lclock)) - tm.time;
+    const nowD = VG.fmt.dateField(lday), nowT = VG.fmt.timeField(VG.fmt.readTime(lclock), true);
     if (!tm.managed) pane.appendChild(h('p.muted', T('vigild does not manage this system\'s time: shown, not changed.')));
 
     pane.appendChild(h('h4', T('Device')));
@@ -39,10 +43,10 @@
     pane.appendChild(fmt.el);
 
     pane.appendChild(h('h4', T('Date and time')));
-    pane.appendChild(h('div.panel', row(T('Now'), h('span', tm.local + ' (' + (tm.zone || tm.tz || '') + ')')),
-      row(T('Set the clock'), h('div.acts', now, h('button', { type: 'button', on: { click: async () => {
-        if (!now.value) return;
-        const r = await VG.api('PUT', '/system/time', { time: Math.floor(new Date(now.value).getTime() / 1000) });
+    pane.appendChild(h('div.panel', row(T('Now'), h('span', VG.fmt.local(tm.local) + ' (' + (tm.zone || tm.tz || '') + ')')),
+      row(T('Set the clock'), h('div.acts', nowD, nowT, h('button', { type: 'button', on: { click: async () => {
+        if (!nowD.value || nowT.seconds == null) { VG.toast(T('Type a time as {0}', VG.fmt.hint(true)), 'bad'); return; }
+        const r = await VG.api('PUT', '/system/time', { time: utc(nowD.value, nowT.seconds) - zoneOff });
         VG.toast(r.ok ? T('Clock set') : VG.why(r), r.ok ? 'ok' : 'bad');
       } } }, T('Set'))), null, 'time')));
 
@@ -85,6 +89,7 @@
       fmt.clear();
       login.clear();
       VG.toast(T('Saved'), 'ok');
+      if (VG.fmt.set({ date: uidoc.date_format, time: uidoc.time_format })) VG.route();     // the page, in them
     }, () => VG.route()));
   }
 
@@ -218,7 +223,7 @@
         d.shares.some((x) => !x.mounted) ? 'warn' : '', d.shares.map((x) => x.name + ': ' + (x.size ? mib(x.used) + ' / ' + mib(x.size) : x.mounted ? T('mounted') : T('not mounted')))));
       const rc = d.recording;
       grid.appendChild(tile(T('Recording'), 'rec', kbit(rc.rate * 8 / 1000), rc.targets.some((x) => x.fault) ? 'bad' : '',
-        rc.targets.map((x) => x.id + ': ' + T.m(x.state) + (x.oldest ? T(', since {0}', new Date(x.oldest * 1000).toLocaleDateString(T.loc)) : '')).concat(
+        rc.targets.map((x) => x.id + ': ' + T.m(x.state) + (x.oldest ? T(', since {0}', VG.fmt.date(x.oldest)) : '')).concat(
           rc.images.ready ? [T('Event images: {0}, {1}{2}', rc.images.count, mib(rc.images.used), rc.images.limit ? ' / ' + mib(rc.images.limit) : '')] : []),
         spark(rc.rate_hist)));
       grid.appendChild(tile(T('Alarms'), 'alarm', T('{0} active', d.alarms.active), d.alarms.active ? 'bad' : 'ok', [], spark(d.alarms.active_hist)));
@@ -288,7 +293,7 @@
   // also sends a file of its own (the screen's note: "an archive can also
   // be sent from a computer").
   const fwMB = (b) => (b >= 100 << 20 ? mib(b) : T('{0} MB', (b / (1 << 20)).toFixed(1)));
-  const fwDay = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '-');
+  const fwDay = (t) => (t ? VG.fmt.local(new Date(t * 1000).toISOString()).split('  ')[0] : '-');
   const fwFrom = (c) => (c && c.version ? (c.build || '?') + ' (' + c.version + ')' : (c && c.build) || T('unknown'));
   const fwTo = (u) => (u.to && u.to.text ? u.to.text : u.to && u.to.kernel ? T('not known before writing (kernel {0}, built {1})', u.to.kernel, fwDay(u.to.kernel_time))
     : T('not known before writing'));
@@ -396,7 +401,7 @@
         if (!r.ok) VG.toast(VG.why(r), 'bad');
         look(true);
       } } }, on.running ? T('Checking...') : T('Check online'));
-      const when = on.checked ? new Date(on.checked * 1000).toLocaleString(T.loc) : '';
+      const when = on.checked ? VG.fmt.dt(on.checked, false) : '';
       const builds = on.builds || [];
       if (!on.checked) body.appendChild(h('div.acts', chk, h('span.muted', T(' The OpenIPC build index: which builds exist for this recorder.'))));
       else if (!on.ok) body.appendChild(h('div', h('div.acts', chk), h('p.st-warn', T('⚠ The check at {0} failed: {1}', when, on.error || ''))));
@@ -424,7 +429,7 @@
       if (!files.length) body.appendChild(h('p.muted', T('No firmware archive found. Copy openipc.{0}-nor-lite-split.tgz (from the OpenIPC release for this board) to a USB stick, in its top folder, and plug it in.{1}', c.soc || '<soc>', fw.other_archives ? T(' (Other .tgz files are there, not named like a release archive.)') : '')));
       else body.appendChild(h('div.panel', files.map((f) => {
         const name = f.path.slice(f.path.lastIndexOf('/') + 1), dir = f.path.slice(0, Math.max(1, f.path.lastIndexOf('/')));
-        return row(name, h('div.acts', h('span.muted', T('{0}   {1}   in {2}', fwMB(f.size), new Date(f.mtime * 1000).toLocaleString(T.loc), dir)),
+        return row(name, h('div.acts', h('span.muted', T('{0}   {1}   in {2}', fwMB(f.size), VG.fmt.dt(f.mtime, false), dir)),
           f.ours ? h('button', { type: 'button', on: { click: () => start({ path: f.path }) } }, icon('download'), T(' Upgrade...')) : h('span.st-warn', T('for {0}', f.soc))));
       })));
       const pick = h('input', { type: 'file', accept: '.tgz,application/gzip' });

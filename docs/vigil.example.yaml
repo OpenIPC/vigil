@@ -974,9 +974,9 @@ reboot:
   # Day: weekly: the day of the week. One of: mon, tue, wed, thu, fri, sat,
   # sun. Default sun.
   day: sun
-  # Time: HH:MM, local time (System, General: the time zone). On the night the
-  # clocks go forward, a time they skip is the first minute after the jump; on
-  # the night they go back, the first of the two. Default 03:00.
+  # Time: Local time (System, General: the time zone). On the night the clocks
+  # go forward, a time they skip is the first minute after the jump; on the
+  # night they go back, the first of the two. Default 03:00.
   time: "03:00"
 
 # Watchdog: The board's hardware watchdog, fed while vigild is healthy

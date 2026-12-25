@@ -602,7 +602,7 @@ to the room the recorder is in.
 | `GET /console` | The zero channel alone in a page; `403` without `remote`. |
 | `GET /login`, `POST /login` | The login form; `user`, `password` → `303` to `/` with the cookie, or the form again with `401` (wrong), `403` (posted from another site), `429` (locked out, `Retry-After`). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user": "root", "permissions": [...], "console": true}`, or `401`: the page asks after its WebSocket closed. |
+| `GET /session` | `{"user": "root", "permissions": [...], "console": true, "formats": {"date": "YYYY-MM-DD", "time": "24h"}}`, or `401`: the page asks after its WebSocket closed. |
 | `GET /kvm.js` | The page's script (gzip-compressed, as every file of the web interface). |
 | WebSocket `/ws` | The pictures and the input. `401` without a session, `403` without `remote` or from another site's page, `503` with two viewers already or `web.enabled` off. |
 
@@ -1640,6 +1640,7 @@ For example:
   "uptime": 3605,
   "time": 1795700819,
   "video_aspect": "stretch",
+  "formats": { "date": "YYYY-MM-DD", "time": "24h" },
   "config": { "generation": 7, "applied": 7 },
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,

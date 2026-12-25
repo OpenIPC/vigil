@@ -14,7 +14,7 @@
   const countries = (s) => (s.fixed_names ? T('RU (fixed names)') : (s.countries || []).length ? s.countries.map((c) => c.toUpperCase()).join(' ') : '-');
   const WHERE = { custom: T('your directory'), disk: T('the disk'), firmware: 'firmware' };
   const STATE = { same: 'installed', differs: T('another release'), partial: 'incomplete', installed: T('installed (copied)'), no: '-' };
-  const when = (t) => new Date(t * 1000).toLocaleString(T.loc);
+  const when = (t) => VG.fmt.dt(t, false);
 
   // The section, appended to `pane`; returns what stops it.
   VG.models = function (pane) {

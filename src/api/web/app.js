@@ -470,19 +470,105 @@
     setTimeout(() => t.remove(), kind === 'bad' ? 6000 : 3000);
   };
 
+  // ---- dates and times --------------------------------------------------------------
+  // As chosen in System > General (ui.date_format, ui.time_format), on every
+  // page, written and typed (ui_fmt.c on the screen): /session says them
+  // first, then each status. `t`: a Date, or Unix seconds.
+  const p2 = (n) => String(n).padStart(2, '0');
+  const at = (t) => (t instanceof Date ? t : new Date(t * 1000));
+  const F = VG.fmt = {
+    order: 'YYYY-MM-DD', h12: false,
+    set(o) {
+      if (!o || !o.date || (o.date === F.order && (o.time === '12h') === F.h12)) return false;
+      F.order = o.date;
+      F.h12 = o.time === '12h';
+      document.body.classList.toggle('h12', F.h12);
+      return true;
+    },
+    ymd(y, m, d) {
+      const v = { YYYY: String(y).padStart(4, '0'), MM: p2(m), DD: p2(d) };
+      return (y == null ? F.order.replace(/^YYYY.|.YYYY$/, '') : F.order).replace(/YYYY|MM|DD/g, (k) => v[k]);
+    },
+    hms(h, m, s) {
+      const t = (F.h12 ? String(h % 12 || 12) : p2(h)) + ':' + p2(m) + (s == null ? '' : ':' + p2(s));
+      return F.h12 ? t + '\u00a0' + (h % 24 < 12 ? T('AM') : T('PM')) : t;
+    },
+    date(t) { const d = at(t); return F.ymd(d.getFullYear(), d.getMonth() + 1, d.getDate()); },
+    day(t) { const d = at(t); return F.ymd(null, d.getMonth() + 1, d.getDate()); },       // where the year is plain
+    time(t, secs = true) { const d = at(t); return F.hms(d.getHours(), d.getMinutes(), secs ? d.getSeconds() : null); },
+    dt(t, secs = true) { return F.date(t) + '  ' + F.time(t, secs); },
+    min(m) { return F.hms(Math.floor(m / 60), m % 60); },                                 // minutes into the day
+    hour(h) { return F.h12 ? (h % 12 || 12) + '\u00a0' + (h % 24 < 12 ? T('AM') : T('PM')) : p2(h); },
+    // the recorder's own local time, "YYYY-MM-DD HH:MM[:SS]", in its zone
+    local(s) { const v = String(s).match(/\d+/g).map(Number); return F.ymd(v[0], v[1], v[2]) + '  ' + F.hms(v[3], v[4], v[5]); },
+    iso(t) { const d = at(t); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); },
+    // A date typed, in the chosen order or ISO's: "YYYY-MM-DD", or null.
+    readDate(s) {
+      const m = /^\s*(\d{1,4})[-./](\d{1,2})[-./](\d{1,4})\s*$/.exec(s);
+      if (!m) return null;
+      const v = m[1].length === 4 ? [m[1], m[2], m[3]] : m[3].length !== 4 ? null : F.order[0] === 'M' ? [m[3], m[1], m[2]] : [m[3], m[2], m[1]];
+      if (!v) return null;
+      const d = new Date(+v[0], v[1] - 1, +v[2]);
+      return d.getMonth() === v[1] - 1 && d.getDate() === +v[2] ? F.iso(d) : null;
+    },
+    // A time typed, HH:MM[:SS] or HHMM[SS], with AM or PM or in 24 hours:
+    // seconds into the day, or null.
+    readTime(s) {
+      const m = /^\s*(\d{1,2})(?:[:.-](\d{1,2})(?:[:.-](\d{1,2}))?)?\s*(\D*?)\s*$/.exec(s) || /^\s*(\d\d)(\d\d)(\d\d)?\s*(\D*?)\s*$/.exec(s);
+      if (!m) return null;
+      const w = m[4].toLowerCase(), pm = w === 'pm' || m[4] === T('PM'), am = w === 'am' || m[4] === T('AM');
+      let h = Number(m[1]);
+      if (m[4] && !am && !pm) return null;
+      if (am || pm) { if (h < 1 || h > 12) return null; h = h % 12 + (pm ? 12 : 0); }
+      const mi = Number(m[2] || 0), sec = Number(m[3] || 0);
+      return h > 23 || mi > 59 || sec > 59 ? null : h * 3600 + mi * 60 + sec;
+    },
+    hint(secs) { return F.hms(14, 30, secs ? 0 : null); },
+    // A field for a time: .seconds, those into the day, or null.
+    timeField(sec, secs) {
+      const el = h('input.tfield', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: F.hint(secs) });
+      const show = (v) => F.hms(Math.floor(v / 3600), Math.floor(v / 60) % 60, secs ? v % 60 : null);
+      Object.defineProperty(el, 'seconds', { get: () => F.readTime(el.value), set: (v) => { el.value = v == null ? '' : show(v); } });
+      el.seconds = sec;
+      el.addEventListener('change', () => { if (el.seconds != null) el.seconds = el.seconds; el.classList.toggle('bad', el.seconds == null); });
+      return el;
+    },
+    // A field for a date, typed or picked in the browser's calendar (whose
+    // own field shows the browser's format, whatever is chosen here):
+    // .value is ISO, as <input type="date">'s; 'change' when it is another.
+    dateField(iso) {
+      const txt = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: F.date(new Date()) });
+      const nat = h('input', { type: 'date', tabindex: '-1', 'aria-hidden': 'true' });
+      const el = h('span.dfield', txt, h('button.icon-btn', { type: 'button', title: T('Calendar'), on: { click: () => {
+        try { nat.showPicker(); } catch (e) { nat.focus(); }
+      } } }, icon('calendar')), nat);
+      const show = () => { txt.value = nat.value ? F.date(new Date(nat.value + 'T00:00:00')) : ''; txt.classList.remove('bad'); };
+      const said = () => el.dispatchEvent(new Event('change'));
+      txt.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const v = F.readDate(txt.value);
+        if (!v) { txt.classList.add('bad'); VG.toast(T('Type a date as {0}', F.date(new Date())), 'bad'); return; }
+        nat.value = v;
+        show();
+        said();
+      });
+      nat.addEventListener('change', (e) => { e.stopPropagation(); show(); said(); });
+      Object.defineProperty(el, 'value', { get: () => nat.value, set: (v) => { nat.value = v; show(); } });
+      el.value = iso;
+      return el;
+    },
+  };
+
   // ---- the clock -------------------------------------------------------------------
   // The recorder's, as its screen shows it in every header: the status's
   // `time` and how far the browser's clock is from it.
   let skew = 0;
-  const p2 = (n) => String(n).padStart(2, '0');
   function clock() {
     const c = document.getElementById('clock');
     if (!c) return;
-    const d = new Date(Date.now() + skew);
-    c.textContent = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '  ' +
-      p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+    c.textContent = F.dt(new Date(Date.now() + skew));
   }
-  VG.on('status', (st) => { if (st && st.time) skew = st.time * 1000 - Date.now(); clock(); });
+  VG.on('status', (st) => { if (st && st.time) skew = st.time * 1000 - Date.now(); if (st) F.set(st.formats); clock(); });
 
   // ---- pushed status and events --------------------------------------------------
   let ws = null, wsRetry = 0;
@@ -648,6 +734,7 @@
     const r = await fetch('/session', { cache: 'no-store' });
     if (r.status === 401) { location.href = '/login'; return; }
     VG.me = await r.json();
+    F.set(VG.me.formats);
     document.getElementById('user').textContent = VG.me.user;
     document.getElementById('user').before(icon('user'));
     document.getElementById('exit').onclick = VG.exit;

@@ -688,7 +688,7 @@ void ui_set_size_text(unsigned long long b, char *out, size_t cap)
 void ui_set_time_text(long long t, char *out, size_t cap)
 {
     if (!t) {
-        snprintf(out, cap, "never");
+        snprintf(out, cap, "%s", _("never"));
         return;
     }
     time_t tt = (time_t)t;

@@ -22,6 +22,7 @@
 
 #include "lvgl.h"
 #include "ui_keys.h"
+#include "ui_fmt.h"
 #include "ui_model.h"
 
 /* ---- for the app --------------------------------------------------------------- */
@@ -364,11 +365,6 @@ extern const char *const ui_pos_keys[UI_N_POS];
 extern const char *const ui_size_keys[UI_N_SIZES];
 extern const char *const ui_bg_keys[UI_N_BGS];
 void ui_osd_get(ui_osd_t *o);
-
-/* `tm` in the UI's date and time format (ui.date_format, ui.time_format):
- * "2026-11-26  14:32:05", "26.11.2026  2:32 PM", ... */
-struct tm;
-void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap);
 
 /* "CAM 3" or the camera's name: its title, where the title is the thing
  * shown (the tile's name, the Channels page). */

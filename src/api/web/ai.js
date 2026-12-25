@@ -40,7 +40,7 @@
   const colorOf = (t) => 'var(' + (COLOR[t] || EVC('other')) + ')';
   const DIR = [['both', T('Both ways')], ['a_to_b', T('A to B')], ['b_to_a', T('B to A')]];
   const pad = (n) => String(n).padStart(2, '0');
-  const when = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); };
+  const when = (t) => VG.fmt.dt(t);
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length ? ': ' + r.data.errors.map((e) => e.message).join('; ') : '');
   // Event search's kind chips (ui_ai.c KIND_CHIPS): the detections, the rest as one.
   const KIND_CHIPS = [[T('Motion'), ['motion']], [T('People'), ['human', 'face']], [T('Vehicles'), ['vehicle', 'plate']], [T('Lines'), ['line_crossing']],
@@ -82,8 +82,8 @@
     return [ymdTime(a), ymdTime(b, 1)];
   }
   function daysText(d) {
-    const t = ymdOf(new Date()), a = d ? d[0] : t, b = d ? d[1] : a, dm = (y) => (y % 100) + '.' + pad(Math.floor(y / 100) % 100);
-    return a === b ? dm(a) : dm(a) + ' - ' + dm(b);
+    const t = ymdOf(new Date()), a = d ? d[0] : t, b = d ? d[1] : a, dm = (y) => VG.fmt.ymd(null, Math.floor(y / 100) % 100, y % 100);
+    return a === b ? dm(a) : dm(a) + ' – ' + dm(b);
   }
   // Midnights from the screen's own: 7 days are today and the 6 before.
   function range(sel) {
@@ -688,7 +688,7 @@
     if (!cams.length) { pane.appendChild(h('p.muted', T('No camera yet: add one under Camera.'))); return null; }
     const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
     const day = h('select', [['today', T('Today')], ['yesterday', T('Yesterday')], ['custom', T('Chosen day')]].map(([v, t]) => h('option', { value: v }, t)));
-    const dPick = h('input', { type: 'date', value: ymd(new Date()) });
+    const dPick = VG.fmt.dateField(ymd(new Date()));
     const gap = h('select', [['60', T('1 minute')], ['300', T('5 minutes')], ['900', T('15 minutes')], ['0', T('Every event')]].map(([v, t]) => h('option', { value: v }, t)));
     const count = h('span'), pageLbl = h('span'), grid = h('div.ai-sum'), wait = waitRow();
     const prev = h('button', { type: 'button' }, '‹'), next = h('button', { type: 'button' }, '›');
@@ -724,7 +724,7 @@
       pageLbl.textContent = (page + 1) + ' / ' + pages;
       if (!total) { grid.appendChild(h('p.muted', T('Nobody and nothing seen that day.'))); return; }
       for (const t of r.data.tiles || []) {
-        const d = new Date(t.time * 1000), hm = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+        const hm = VG.fmt.time(t.time);
         grid.appendChild(h('button.ai-sum-tile', { type: 'button', title: (EV_WORD[t.type] || t.type) + (t.plate ? ' ' + t.plate : '') + ', ' + when(t.time), on: { click: () => play(t.camera, t.time) } },
           sumPic(t), h('span.ai-sum-cap', h('i', { style: { color: colorOf(t.type) } }, icon(t.type === 'plate' ? 'vehicle' : t.type)),
             ' ' + hm + (t.plate ? ' ' + t.plate : t.count > 1 ? '  x' + t.count : ''))));
@@ -798,7 +798,7 @@
       head.textContent = T.n(d.total, '{0} face like it in the last 30 days, newest first{1}:', '{0} faces like it in the last 30 days, newest first{1}:', d.total, d.total > (d.faces || []).length ? T(' (the newest shown)') : '');
       for (const f of d.faces || []) {
         const t = new Date(f.time_ms);
-        grid.appendChild(tile(pic(f.image), Math.round(f.similarity * 100) + ' % CAM' + f.camera + ' ' + pad(t.getDate()) + '.' + pad(t.getMonth() + 1) + ' ' + pad(t.getHours()) + ':' + pad(t.getMinutes()),
+        grid.appendChild(tile(pic(f.image), Math.round(f.similarity * 100) + ' % CAM' + f.camera + ' ' + VG.fmt.day(t) + ' ' + VG.fmt.time(t, false),
           () => play(f.camera, f.time)));
       }
     }
@@ -870,7 +870,7 @@
     const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
     const per = h('select', [['today', T('Today')], ['yesterday', T('Yesterday')], ['week', T('Last 7 days')], ['custom', T('Custom')]].map(([v, t]) => h('option', { value: v }, t)));
     const today = new Date();
-    const dFrom = h('input', { type: 'date', value: ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)) }), dTo = h('input', { type: 'date', value: ymd(today) });
+    const dFrom = VG.fmt.dateField(ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6))), dTo = VG.fmt.dateField(ymd(today));
     const custom = h('span.acts', h('span.muted', T('From')), dFrom, h('span.muted', T('to')), dTo);
     const kind = h('select', HKINDS.map(([v, t]) => h('option', { value: v }, t)));
     kind.value = 'all';
@@ -1018,10 +1018,10 @@
       // under the bars: hours every third, days every one (every fifth past 10)
       const every = b === 'hour' ? 3 : bk.length > 10 ? 5 : 1;
       const top = Math.max(1, ...bk.map((x) => SERIES.reduce((n, s) => n + sum(x.counts, s[2]), 0)));
-      out.append(...bars(bk.map((x) => h('div.ai-col', { title: new Date(x.start * 1000).toLocaleString(T.loc) }, SERIES.map(([n, c, ty]) => {
+      out.append(...bars(bk.map((x) => h('div.ai-col', { title: VG.fmt.dt(x.start, false) }, SERIES.map(([n, c, ty]) => {
         const v = sum(x.counts, ty);
         return v ? h('i', { title: n + ': ' + v, style: { height: (v * 100 / top) + '%', background: 'var(' + c + ')' } }) : null;
-      }))), '', top, bk.map((x, i) => { if (i % every) return ''; const s = new Date(x.start * 1000); return b === 'hour' ? pad(s.getHours()) : s.getDate() + '.' + pad(s.getMonth() + 1); })));
+      }))), '', top, bk.map((x, i) => { if (i % every) return ''; const s = new Date(x.start * 1000); return b === 'hour' ? VG.fmt.hour(s.getHours()) : VG.fmt.day(s); })));
       const rows = (d.cameras || []).map((c) => [c.camera, SERIES.map((s) => sum(c.counts, s[2])), Object.values(c.counts || {}).reduce((a, v) => a + v, 0)]).filter((x) => x[2]);
       out.appendChild(rows.length ? h('div.scroll', h('table.t', h('thead', h('tr', [T('Camera')].concat(SERIES.map((s) => s[0]), [T('All')]).map((x) => h('th', x)))),
         h('tbody', rows.map(([c, v, all]) => h('tr', h('td', 'CAM' + c), v.map((n) => h('td', String(n))), h('td', String(all)))))))
@@ -1032,8 +1032,8 @@
       if (!lines) { out.appendChild(h('p.muted', T('No line crossings in this time.'))); return; }
       out.appendChild(h('p.muted', T.n(lines, '{0} line crossing in that time, by the hour of the day', '{0} line crossings in that time, by the hour of the day', lines)));
       const lt = Math.max(1, ...hours);
-      out.append(...bars(hours.map((v, i) => h('div.ai-col', { title: pad(i) + ':00 ' + v }, v ? h('i', { style: { height: (v * 100 / lt) + '%', background: 'var(' + EVC('line') + ')' } }) : null)),
-        '.ai-hours', lt, hours.map((_, i) => (i % 3 ? '' : pad(i)))));
+      out.append(...bars(hours.map((v, i) => h('div.ai-col', { title: VG.fmt.min(i * 60) + '  ' + v }, v ? h('i', { style: { height: (v * 100 / lt) + '%', background: 'var(' + EVC('line') + ')' } }) : null)),
+        '.ai-hours', lt, hours.map((_, i) => (i % 3 ? '' : VG.fmt.hour(i)))));
     }
     rng.onchange = draw;
     draw();
@@ -1104,7 +1104,7 @@
       for (const s of spans) x.fillRect(xs(s.from), ty, Math.max(1, xs(s.to) - xs(s.from)), H - ty);
       for (const e of events) { x.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(COLOR[e.type] || EVC('other')).trim() || '#888'; x.fillRect(xs(e.time), ty, 1, (H - ty) / 3); }
       x.fillStyle = '#9aa3af'; x.font = '11px sans-serif';
-      for (let hh = 0; hh < 24; hh += 3) { const px = xs(day0 + hh * 3600); if (hh) x.fillRect(px, ty, 1, 4); x.fillText(pad(hh), px + 2, 11); }
+      for (let hh = 0; hh < 24; hh += 3) { const px = xs(day0 + hh * 3600); if (hh) x.fillRect(px, ty, 1, 4); x.fillText(VG.fmt.hour(hh), px + 2, 11); }
       if (l && l.camera === cam) { x.fillStyle = warn(); for (const c of l.changes || []) if (c.after >= day0 && c.after < day0 + 86400) x.fillRect(xs(c.after) - 1, ty, 3, H - ty); }
       const [ra, rb] = range();
       x.fillStyle = accent();
@@ -1126,9 +1126,8 @@
       t = Math.max(0, Math.min(now, Math.floor(nt)));
       const d0 = midnight(t);
       if (d0 !== day0) { day0 = d0; loadDay(); }
-      const d = new Date(t * 1000);
-      timeLbl.textContent = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
-      dayLbl.textContent = new Date(day0 * 1000).toLocaleDateString(T.loc, { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+      timeLbl.textContent = VG.fmt.time(t);
+      dayLbl.textContent = [T('Mon'), T('Tue'), T('Wed'), T('Thu'), T('Fri'), T('Sat'), T('Sun')][(new Date(day0 * 1000).getDay() + 6) % 7] + ' ' + VG.fmt.date(day0);
       paintDay();
       clearTimeout(picTimer);
       picTimer = setTimeout(loadPic, 250);

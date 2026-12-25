@@ -47,6 +47,14 @@ FIT = r"""(() => {
       if (w > have + 1) add('placeholder', e, e.placeholder, w, have);
     }
   }
+  // the recorder says DD.MM.YYYY and 12h: a date or a time shown another way
+  // (a MAC address, a span of time and a file's name are neither)
+  const stray = (e, t) => { t = t.replace(/\S+\.(mp4|jpg|csv|txt|yaml)\b/g, '');
+    if (/(^|[^\d-])\d{4}-\d\d-\d\d(?!\d)/.test(t) || /(^|[^\w:.])\d\d?:\d\d(:\d\d)?(?![:\w])(?!\s*(AM|PM|上午|下午))/.test(t) || /\d\/\d\d?\/20\d\d/.test(t)) add('format', e, t, 0, 0); };
+  { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n;
+    while ((n = w.nextNode())) if (!/SCRIPT|STYLE|TEXTAREA|PRE/.test(n.parentElement.tagName)) stray(n.parentElement, n.data);
+    for (const e of document.querySelectorAll('[title]')) stray(e, e.title);
+    for (const e of document.querySelectorAll('input[type=text], input:not([type])')) stray(e, e.value + ' ' + e.placeholder); }
   // a field or button past the edge of the panel, dialog or window it is in
   for (const e of document.querySelectorAll('input, select, textarea, button')) {
     if (!vis(e)) continue;
@@ -246,6 +254,7 @@ def main():
     with open(tmp + "/vigil.yaml", "w") as f:
         f.write("cameras:\n" + "".join("  - url: \"netip://admin:@127.0.0.1:%d/?stream=main\"\n    name: Front %d\n" % (cam, i)
                                        for i in range(2)) +
+                "ui:\n  date_format: DD.MM.YYYY\n  time_format: 12h\n"
                 "record:\n  path: %s/rec\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 32\n"
                 "api:\n  listen: \"\"\n  shadow: %s/shadow\n  users: %s/users.yaml\nweb:\n  listen: \"127.0.0.1:%d\"\n"
                 "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"

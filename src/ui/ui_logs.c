@@ -69,24 +69,35 @@ static logs_t *g_open;              /* the page shown (one at a time) */
 
 /* ---- filters -------------------------------------------------------------------------------- */
 
-/* "YYYY-MM-DD[ HH:MM]" local; 0 when empty, -1 when not a time. */
+/* A date, with a time or without, local; 0 when empty, -1 when not one. */
 static long long parse_when(const char *s, int end)
 {
     while (*s == ' ') ++s;
     if (!*s) return 0;
-    int y, mo, d, h = 0, mi = 0;
-    int got = sscanf(s, "%d-%d-%d %d:%d", &y, &mo, &d, &h, &mi);
-    if (got < 3 || mo < 1 || mo > 12 || d < 1 || d > 31) return -1;
+    int y, mo, d, h = end ? 23 : 0, mi = end ? 59 : 0, sec;
+    s = ui_read_date(s, &y, &mo, &d);
+    if (s && *s) s = ui_read_time(s, &h, &mi, &sec);
+    if (!s || *s) return -1;
     struct tm tm;
     memset(&tm, 0, sizeof tm);
     tm.tm_year = y - 1900;
     tm.tm_mon = mo - 1;
     tm.tm_mday = d;
-    tm.tm_hour = got >= 4 ? h : end ? 23 : 0;
-    tm.tm_min = got >= 5 ? mi : end ? 59 : 0;
+    tm.tm_hour = h;
+    tm.tm_min = mi;
     tm.tm_sec = end ? 59 : 0;
     tm.tm_isdst = -1;
     return (long long)mktime(&tm);
+}
+
+/* What From and To take, as now: "26.11.2026 14:32". */
+static void when_hint(char *out, size_t cap)
+{
+    long long now = ui_model()->now ? ui_model()->now() : time(NULL);
+    char d[16], t[24];
+    ui_time_date(now, d, sizeof d);
+    ui_time_clock(now, 0, t, sizeof t);
+    snprintf(out, cap, "%s %s", d, t);
 }
 
 static int filter_of(logs_t *l, ui_log_filter_t *f)
@@ -196,7 +207,9 @@ static void fill(logs_t *l)
     int n = -1;
     l->more = 0;
     if (filter_of(l, &f) < 0) {
-        snprintf(why, sizeof why, _("From and to are dates: YYYY-MM-DD, with a time if you like (YYYY-MM-DD HH:MM)."));
+        char h[48];
+        when_hint(h, sizeof h);
+        snprintf(why, sizeof why, _("Type From and To as %s; the time may be left out."), h);
     } else if (src && src->query) {
         n = src->query(l->kind, &f, l->offset, PAGE, l->rows, &l->more, why, sizeof why);
     } else {
@@ -387,7 +400,9 @@ static void export_go_cb(lv_event_t *e)
     if (t < 0 || t >= l->ntargets) return;
     ui_log_filter_t f;
     if (filter_of(l, &f) < 0) {
-        ui_toast(UI_TOAST_BAD, _("From and to are not dates (YYYY-MM-DD)"));
+        char h[48];
+        when_hint(h, sizeof h);
+        ui_toast(UI_TOAST_BAD, _("Type From and To as %s; the time may be left out."), h);
         return;
     }
     char err[200] = "";
@@ -565,11 +580,13 @@ static void *logs_open(ui_set_t *s, lv_obj_t *pane, int kind)
     /* From ... to ..., shown with that range. */
     l->custom = ui_set_hbox(pane);
     ui_label(l->custom, _("From"), VG_FONT_SM_LV, UI_C(TEXT2));
-    l->from = ui_set_text(s, l->custom, "", 16, 190);
-    lv_textarea_set_placeholder_text(l->from, "YYYY-MM-DD HH:MM");
+    char hint[48];
+    when_hint(hint, sizeof hint);
+    l->from = ui_set_text(s, l->custom, "", 24, 210);
+    lv_textarea_set_placeholder_text(l->from, hint);
     ui_label(l->custom, _("to"), VG_FONT_SM_LV, UI_C(TEXT2));
-    l->to = ui_set_text(s, l->custom, "", 16, 190);
-    lv_textarea_set_placeholder_text(l->to, "YYYY-MM-DD HH:MM");
+    l->to = ui_set_text(s, l->custom, "", 24, 210);
+    lv_textarea_set_placeholder_text(l->to, hint);
     lv_obj_t *apply = ui_set_button(s, l->custom, LV_SYMBOL_OK, _("Show"));
     lv_obj_add_event_cb(apply, refresh_cb, LV_EVENT_CLICKED, l);
     lv_obj_add_flag(l->custom, LV_OBJ_FLAG_HIDDEN);

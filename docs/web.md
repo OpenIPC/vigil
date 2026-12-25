@@ -85,7 +85,7 @@ input; the Channels page lists one by its detected format ("1080P (AHD)") or "No
 | `GET /` | The web interface; without a session `302` to `/login`. |
 | `GET /login`, `POST /login` | The login form; `303` to `/` with the cookie, or the form again with `401`, `403` (posted from another site), `429` (locked out). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user", "permissions": [...], "console": true}`, or `401`. |
+| `GET /session` | `{"user", "permissions": [...], "console": true, "formats": {"date", "time"}}`, or `401`. |
 | `GET /app.js`, `/app.css`, ... | The pages' files: `Content-Encoding: gzip` (`406` for a client that takes no gzip), `ETag`, `Cache-Control: no-cache` (a `304` when unchanged). |
 | `GET /console` | The zero channel alone in a page (`remote`). |
 | `/api/v1/...` | The API as the session's user. |

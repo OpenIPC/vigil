@@ -605,6 +605,24 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(wait_for(lambda: file_config().get("ui", {}).get("time_format") == "12h" and
                        file_config().get("ui", {}).get("date_format") == "DD.MM.YYYY", 8),
               "browser: OSD's Date and Time saved to ui (12h, DD.MM.YYYY)")
+        # ... and every page in them at once: the bar's clock, the fields of
+        # General (a date typed as chosen, or as ISO's; its value ISO), a
+        # time typed either way; saved back there, the page drawn again
+        check(c.wait("/^\\d\\d\\.\\d\\d\\.\\d{4}\\s+\\d{1,2}:\\d\\d:\\d\\d\\s[AP]M$/.test(document.getElementById('clock').textContent)", 5),
+              "browser: the clock as 25.12.2026 2:32:05 PM (%s)" % c.js("document.getElementById('clock').textContent"))
+        c.js("location.hash = '#/settings/system/general'")
+        check(c.wait("!!document.querySelector('.dfield input[type=text]')", 8), "browser: General's date field")
+        typed = lambda v: c.js("(() => { const f = document.querySelector('.dfield'), i = f.querySelector('input[type=text]'); i.value = '%s';"
+                               " i.dispatchEvent(new Event('change', {bubbles: true})); return f.value + ' ' + i.value; })()" % v)
+        got = [typed("05.03.2026"), typed("2026-04-06"), typed("31.02.2026")]
+        check(got == ["2026-03-05 05.03.2026", "2026-04-06 06.04.2026", "2026-04-06 31.02.2026"], "browser: ... a date typed, one that is none refused (%s)" % got)
+        times = c.js("['2:30 PM', '14:30', '1430', '12:00 am', '12:00 pm', '24:00', '13:00 PM', 'x'].map((t) => String(VG.fmt.readTime(t))).join()")
+        check(times == "52200,52200,52200,0,43200,null,null,null", "browser: ... times typed (%s)" % times)
+        c.js("(() => { const s = document.querySelector('.row[data-path=\"ui.time_format\"] select'); s.value = '24h';"
+             " const d = document.querySelector('.row[data-path=\"ui.date_format\"] select'); d.value = 'YYYY-MM-DD';"
+             " [...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click(); })()")
+        check(c.wait("/^\\d{4}-\\d\\d-\\d\\d$/.test((document.querySelector('.dfield input[type=text]') || {}).value)", 8),
+              "browser: ... back to 24h and YYYY-MM-DD: the page in them")
         # Output on the generic board: a made-up output of two modes
         # (VIGIL_GENERIC_OUTPUTS) and nothing else, so only Output and Menus,
         # as the screen shows them for it

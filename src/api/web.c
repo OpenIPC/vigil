@@ -729,14 +729,22 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if (!strcmp(uri, "/session")) {
         /* For the pages: still logged in, as whom, allowed what? */
         if (!in) return send_body(conn, 401, "application/json", "{\"user\":null}", 13, NULL, NULL, NULL, NULL);
-        char j[384];
+        char j[448];
         int n = snprintf(j, sizeof j, "{\"user\":\"%s\",\"permissions\":[", user);
-        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 40; ++i)
+        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 104; ++i)
             if (perms & (1u << i)) {
                 n += snprintf(j + n, sizeof j - (size_t)n, "%s\"%s\"", first ? "" : ",", users_perm_names[i]);
                 first = 0;
             }
-        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s}", kvm_available() ? "true" : "false");
+        /* the dates' and times' formats, before the first status says them */
+        char fmt[64] = "";
+        vigil_config_t *c = malloc(sizeof *c);
+        if (c) {
+            config_get(c);
+            snprintf(fmt, sizeof fmt, ",\"formats\":{\"date\":\"%s\",\"time\":\"%s\"}", c->ui.date_format, c->ui.time_format);
+            free(c);
+        }
+        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s%s}", kvm_available() ? "true" : "false", fmt);
         return send_body(conn, 200, "application/json", j, (size_t)n, NULL, NULL, NULL, NULL);
     }
     if (!strcmp(uri, "/ws") || !strcmp(uri, "/live"))

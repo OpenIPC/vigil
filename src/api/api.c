@@ -519,6 +519,10 @@ static cJSON *status_json(void)
     }
     cJSON_AddNumberToObject(doc, "uptime", (double)(mono() - g_t0));
     cJSON_AddNumberToObject(doc, "time", (double)time(NULL));
+    /* ui.date_format, ui.time_format: how the web's pages write dates and times */
+    cJSON *fmt = cJSON_AddObjectToObject(doc, "formats");
+    cJSON_AddStringToObject(fmt, "date", c->ui.date_format);
+    cJSON_AddStringToObject(fmt, "time", c->ui.time_format);
     cJSON *cfg = cJSON_AddObjectToObject(doc, "config");
     cJSON_AddNumberToObject(cfg, "generation", gen);
     cJSON_AddNumberToObject(cfg, "applied", config_applied());

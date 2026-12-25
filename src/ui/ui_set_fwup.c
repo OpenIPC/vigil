@@ -51,7 +51,7 @@ static void day(long long t, char *out, size_t cap)
     time_t tt = (time_t)t;
     struct tm tm;
     gmtime_r(&tt, &tm);
-    strftime(out, cap, "%Y-%m-%d", &tm);
+    ui_format_date(&tm, out, cap);
 }
 
 /* "nightly-20261128-aaaaaaa (master+aaaaaaa, 2026-11-28)", or what can

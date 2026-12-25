@@ -13,7 +13,7 @@
   const REV_DAYS = 3;          // backwards: how far one start goes (their times are s since this long before it)
   const pad = (n) => String(n).padStart(2, '0');
   const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-  const hms = (d) => pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  const F = VG.fmt, hms = (d) => F.time(d);
   // ---- H.265 in software (live.js's SoftPlayer, OpenIPC's hevc-wasm) ----
   // The store's fragments are a GOP each (record.fragment_s), many
   // pictures in one moof+mdat. The decoder paints each picture as soon as
@@ -797,8 +797,8 @@
     const muteBtn = ib('mute', T('Sound (at 1x, the chosen tile\'s)'), () => { heard = !heard; soundSync(); });
     const vol = h('input', { type: 'range', min: 0, max: 100, value: VG.load('pb-vol', 80), title: T('Volume') });
     const scisBtn = ib('scissors', T('Clip: a start and an end to save'), () => scisShow(scis.classList.contains('hidden')));
-    const inF = h('input.tf', { placeholder: T('start'), title: T('Start: a click takes the clock; or type HH:MM:SS') });
-    const outF = h('input.tf', { placeholder: T('end'), title: T('End: a click takes the clock; or type HH:MM:SS') });
+    const inF = h('input.tf', { placeholder: T('start'), title: T('Start: a click takes the clock; or type a time as {0}', F.hint(true)) });
+    const outF = h('input.tf', { placeholder: T('end'), title: T('End: a click takes the clock; or type a time as {0}', F.hint(true)) });
     const scis = h('span.scis.hidden', inF, '-', outF, ib('floppy', T('Save the clip'), () => doSave()));
     const streamBtn = dd(T('Stream (the chosen tile\'s)'), streamDrop), filesBtn = dd(T('Files (the chosen tile\'s camera, this day)'), filesDrop);
     const filterBtn = dd(T('What the timeline shows'), filterDrop), zoomBtn = dd(T('The timeline\'s span (or the mouse wheel over it)'), zoomDrop);
@@ -1086,19 +1086,13 @@
       drawBar();
     }
     function mark(end) { clip[end ? 'b' : 'a'] = pos; scisShow(true); scisSync(); }
-    // "HH:MM[:SS]" (any separators) or "HHMM[SS]" of the day shown; null
-    function parseTime(s) {
-      let g = s.match(/\d+/g) || [];
-      if (g.length === 1 && (g[0].length === 4 || g[0].length === 6)) g = g[0].match(/../g);
-      const v = [0, 1, 2].map((i) => Number(g[i] || 0));
-      return !g.length || g.length > 3 || (g.length === 1 && g[0].length > 2) || v[0] > 23 || v[1] > 59 || v[2] > 59 ? null : dayStart + v[0] * 3600 + v[1] * 60 + v[2];
-    }
+    const parseTime = (s) => { const t = F.readTime(s); return t == null ? null : dayStart + t; };
     for (const [f, k] of [[inF, 'a'], [outF, 'b']]) {
       f.onclick = () => { mark(k === 'b'); f.select(); };
       f.onchange = () => {
         const t = parseTime(f.value);
         if (t != null) clip[k] = t;
-        else if (f.value.trim()) VG.toast(T('A time is HH:MM:SS'), 'bad');
+        else if (f.value.trim()) VG.toast(T('Type a time as {0}', F.hint(true)), 'bad');
         scisSync();
       };
       f.onkeydown = (e) => { if (e.key === 'Enter') f.blur(); };
@@ -1204,7 +1198,7 @@
         const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
         for (let d = 1; d <= n; ++d) {
           const v = ym + '-' + pad(d);
-          const b = h('button', { type: 'button', title: v + (has.has(d) ? T(': video') : T(': no video')), 'aria-pressed': String(v === day), on: { ...noFocus, click: () => dayPick(v) } }, String(d));
+          const b = h('button', { type: 'button', title: F.date(new Date(v + 'T00:00')) + (has.has(d) ? T(': video') : T(': no video')), 'aria-pressed': String(v === day), on: { ...noFocus, click: () => dayPick(v) } }, String(d));
           if (has.has(d)) b.classList.add('has');
           if (v === day) b.classList.add('sel');
           calDays.appendChild(b);
@@ -1354,13 +1348,13 @@
       // the axis (the screen's axis_steps), its labels wider apart where
       // the timeline is narrow (a phone's)
       hours.textContent = '';
-      const secs = view.len <= 1800, px = bar.clientWidth || 800, room = secs ? 66 : 48;
+      const secs = view.len <= 1800, px = bar.clientWidth || 800, room = F.h12 ? (secs ? 90 : 70) : secs ? 66 : 48;
       let [lab, tick] = view.len > 43200 ? [7200, 3600] : view.len > 7200 ? [3600, 900] : view.len > 1800 ? [600, 300] : [60, 30];
       for (const k of [2, 2, 1.5, 2, 2]) if (px * lab / view.len < room) { lab *= k; tick *= k; }
       for (let t = Math.ceil((view.v0 - dayStart) / tick) * tick; t <= view.v0 - dayStart + view.len; t += tick) {
-        const major = t % lab === 0, x = pctOf(dayStart + t) + '%', s = hms(new Date((dayStart + t) * 1000));
+        const major = t % lab === 0, x = pctOf(dayStart + t) + '%';
         hours.appendChild(h('i' + (major ? '.major' : ''), { style: { left: x } }));
-        if (major && t < view.v0 - dayStart + view.len) hours.appendChild(h('span', { style: { left: x } }, secs ? s : s.slice(0, 5)));
+        if (major && t < view.v0 - dayStart + view.len) hours.appendChild(h('span', { style: { left: x } }, F.time(dayStart + t, secs)));
       }
     }
     // The playhead, the clock and the play button, as they are now.
@@ -1368,7 +1362,7 @@
       const on = pos >= view.v0 && pos <= view.v0 + view.len;
       cursor.style.display = on && sel.length ? 'block' : 'none';
       cursor.style.left = pctOf(pos) + '%';
-      clock.textContent = ymd(new Date(pos * 1000)) + '  ' + hms(new Date(pos * 1000));
+      clock.textContent = F.dt(pos);
       const ic = pagePaused || !sel.length ? 'play' : 'pause';
       if (playBtn.dataset.ic !== ic) { playBtn.dataset.ic = ic; playBtn.textContent = ''; playBtn.appendChild(icon(ic)); }
     }

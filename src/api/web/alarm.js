@@ -46,7 +46,7 @@
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   const DAY_NAMES = [T('Monday'), T('Tuesday'), T('Wednesday'), T('Thursday'), T('Friday'), T('Saturday'), T('Sunday')];
 
-  const hms = (t) => new Date(t * 1000).toLocaleTimeString(T.loc, { hour12: false });
+  const D = VG.fmt, hms = (t) => D.time(t);
   const who = (cam) => (cam > 0 ? 'CAM' + cam : T('Recorder'));
   let labels = {}, outputs = 0;
   const label = (key) => T(labels[key] || key);
@@ -160,11 +160,11 @@
       if (!on && prev) to = s;
     }
     if (starts !== 1) return T('Custom');
-    const hm = (s) => String(Math.floor(s / 2)).padStart(2, '0') + ':' + (s % 2 ? '30' : '00');
-    return hm(from) + EN_DASH + hm(to);
+    return D.min(from * 30) + EN_DASH + D.min(to * 30);
   }
   // The schedule's presets, their half hours from-to (over midnight when from > to); Custom draws.
-  const PRESETS = [[T('Always'), 0, SLOTS], [T('Night 22{0}06', EN_DASH), 44, 12], [T('Day 06{0}22', EN_DASH), 12, 44]];
+  const hours = (a, b) => D.hour(a) + EN_DASH + D.hour(b);
+  const PRESETS = [[() => T('Always'), 0, SLOTS], [() => T('Night {0}', hours(22, 6)), 44, 12], [() => T('Day {0}', hours(6, 22)), 12, 44]];
   const presetWeek = (k) => {
     const [, f, t] = PRESETS[k];
     let d = '';
@@ -194,7 +194,7 @@
       DAYS.forEach((day, d) => {
         const tr = h('tr', h('th' + (d === state.day ? '.on' : ''), { on: { click: () => { state.day = d; draw(); } }, title: T('Copy picks this day') }, DAY_NAMES[d].slice(0, 3)));
         for (let s = 0; s < SLOTS; ++s) {
-          const td = h('td' + (rule[day][s] === 'A' ? '.arm' : ''), { title: DAY_NAMES[d] + ' ' + String(Math.floor(s / 2)).padStart(2, '0') + ':' + (s % 2 ? '30' : '00') });
+          const td = h('td' + (rule[day][s] === 'A' ? '.arm' : ''), { title: DAY_NAMES[d] + ' ' + D.min(s * 30) });
           td.onmousedown = (e) => { e.preventDefault(); if (ro) return; down = true; paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; };
           td.onmouseenter = () => { if (down && !ro) { paint(d, s); td.className = state.brush === 'A' ? 'arm' : ''; } };
           tr.appendChild(td);
@@ -205,7 +205,7 @@
     const up = () => { down = false; };
     document.addEventListener('mouseup', up);
     draw();
-    const hours = h('tr', h('th'), Array.from({ length: 24 }, (_, i) => h('td.hr', { colSpan: 2 }, i % 3 ? '' : String(i))));
+    const hours = h('tr', h('th'), Array.from({ length: 8 }, (_, i) => h('td.hr', { colSpan: 6 }, D.h12 ? D.hour(i * 3) : String(i * 3))));
     const el = h('div.scroll', h('table.wk.ev', h('thead', hours), tb));
     return { el, draw, done: () => document.removeEventListener('mouseup', up) };
   }
@@ -365,7 +365,7 @@
         capsLine.textContent = '';
         if (mode !== 'camera' || cam < 0 || !ch.has(cam)) return;
         const c = caps[cam] || { state: 'busy' };
-        const hm = c.when ? hms(c.when).slice(0, 5) : '';
+        const hm = c.when ? D.time(c.when, false) : '';
         let t;
         if (c.state === 'known') {
           t = T('Rows as the camera says over {0} (asked {1}); kinds it did not mention as its protocol can send them.', VIA[c.via] || c.via, hm);
@@ -682,11 +682,11 @@
       }
       function schedEditor(r, ro) {
         const state = { brush: 'A', day: 0 };
-        const pb = PRESETS.map(([t], k) => h('button', { type: 'button', on: { click: () => {
+        const pb = PRESETS.map(([name], k) => h('button', { type: 'button', on: { click: () => {
           for (const d of DAYS) r[d] = presetWeek(k);
           grid.draw();
           lit(false);
-        } } }, t));
+        } } }, name()));
         const custom = h('button', { type: 'button', on: { click: () => lit(true) } }, T('Custom'));
         const bA = h('button.on', { type: 'button' }, T('Armed')), bO = h('button', { type: 'button' }, T('Off'));
         const brush = (b) => { state.brush = b; bA.classList.toggle('on', b === 'A'); bO.classList.toggle('on', b === '-'); };

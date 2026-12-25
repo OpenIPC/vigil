@@ -510,13 +510,7 @@ static void who_text(int ch, char *out, size_t cap)
     else ui_chan_ref(ch, out, cap);
 }
 
-static void hm_text(long long t, char *out, size_t cap)
-{
-    time_t tt = (time_t)t;
-    struct tm tm;
-    localtime_r(&tt, &tm);
-    strftime(out, cap, "%H:%M:%S", &tm);
-}
+static void hm_text(long long t, char *out, size_t cap) { ui_time_clock(t, 1, out, cap); }
 
 /* "Full screen, Mail, PTZ CAM1 -> 3" */
 static void actions_text(const rule_t *r, int with_popup, char *out, size_t cap)
@@ -639,7 +633,7 @@ static void live_build(live_t *v)
         lv_color_t c;
         state_text(a, st, sizeof st, &c);
         acts_names(a->actions, acts, sizeof acts);
-        cell(r, t, 90, UI_C(TEXT));
+        cell(r, t, ui_fmt_12h() ? 110 : 90, UI_C(TEXT));
         cell(r, who, 140, UI_C(TEXT));
         cell(r, al, 230, UI_C(TEXT));
         cell(r, st, 170, c);
@@ -666,7 +660,7 @@ static void live_build(live_t *v)
         char t[32], who[48], what[160];
         hm_text(x->time, t, sizeof t);
         who_text(x->ch, who, sizeof who);
-        cell(r, t, 90, UI_C(TEXT2));
+        cell(r, t, ui_fmt_12h() ? 110 : 90, UI_C(TEXT2));
         cell(r, who, 140, UI_C(TEXT));
         cell(r, src_label(x->src), 230, UI_C(TEXT));
         if (x->what == UI_ALARM_ACK) {
@@ -691,7 +685,7 @@ static void when_text(long long t, char *out, size_t cap)
     struct tm tm, tn;
     localtime_r(&tt, &tm);
     localtime_r(&now, &tn);
-    if (tm.tm_year == tn.tm_year && tm.tm_yday == tn.tm_yday) strftime(out, cap, "%H:%M:%S", &tm);
+    if (tm.tm_year == tn.tm_year && tm.tm_yday == tn.tm_yday) ui_format_time(&tm, 1, out, cap);
     else ui_format_datetime(&tm, 0, out, cap);          /* another day: its date too */
 }
 
@@ -727,7 +721,7 @@ static void notes_build(live_t *v)
         ui_inert(dot);
         lv_obj_set_size(dot, col_w(16), UI_PX(8));
         if (!x->read) lv_obj_align(ui_disc(dot, UI_PX(8), VG_COLOR_ACCENT), LV_ALIGN_LEFT_MID, 0, 0);
-        cell(r, t, 150, UI_C(TEXT2));
+        cell(r, t, ui_fmt_12h() ? 180 : 150, UI_C(TEXT2));
         cell(r, x->who, 124, UI_C(TEXT));
         cell(r, x->text, 470, note_color(x->sev));
     }
@@ -1061,15 +1055,29 @@ static void sched_text(const rule_t *r, char *out, size_t cap)
         snprintf(out, cap, _("Custom"));
         return;
     }
-    snprintf(out, cap, "%02d:%02d" "\xe2\x80\x93" "%02d:%02d", from / 2, from % 2 * 30, to / 2, to % 2 * 30);
+    char a[24], b[24];
+    ui_format_min(from * 30, a, sizeof a);
+    ui_format_min(to * 30, b, sizeof b);
+    snprintf(out, cap, "%s\xe2\x80\x93%s", a, b);
 }
 
 /* The schedule's presets: Always, Night 22-06, Day 06-22 (their half
  * hours from-to, over midnight when from > to); Custom draws. */
 static const struct { const char *name; int from, to; } k_presets[] = {
-    { N_("Always"), 0, SLOTS }, { N_("Night 22" "\xe2\x80\x93" "06"), 44, 12 }, { N_("Day 06" "\xe2\x80\x93" "22"), 12, 44 },
+    { N_("Always"), 0, SLOTS }, { N_("Night %s"), 44, 12 }, { N_("Day %s"), 12, 44 },
 };
 #define N_PRESETS 3
+
+/* "Night 22-06", "Night 10 PM-6 AM". */
+static void preset_name(int k, char *out, size_t cap)
+{
+    char a[16], b[16], r[40];
+    ui_format_hour(k_presets[k].from / 2, a, sizeof a);
+    ui_format_hour(k_presets[k].to / 2, b, sizeof b);
+    snprintf(r, sizeof r, "%s\xe2\x80\x93%s", a, b);
+    if (k) snprintf(out, cap, _(k_presets[k].name), r);
+    else snprintf(out, cap, "%s", _(k_presets[k].name));
+}
 
 static void preset_fill(rule_t *r, int k)
 {
@@ -2042,7 +2050,9 @@ static void sched_editor(rules_t *p, rule_t *r)
     lv_obj_set_style_pad_row(sec, VG_SPACE_SM, 0);        /* the buttons off the week's grid */
     lv_obj_t *top = ui_set_hbox(sec);
     for (int k = 0; k <= N_PRESETS; ++k) {
-        p->preset_btn[k] = ui_set_button(s, top, NULL, k < N_PRESETS ? _(k_presets[k].name) : _("Custom"));
+        char name[96];
+        if (k < N_PRESETS) preset_name(k, name, sizeof name);
+        p->preset_btn[k] = ui_set_button(s, top, NULL, k < N_PRESETS ? name : _("Custom"));
         lv_obj_set_user_data(p->preset_btn[k], (void *)(intptr_t)k);
         lv_obj_add_event_cb(p->preset_btn[k], preset_cb, LV_EVENT_CLICKED, p);
     }

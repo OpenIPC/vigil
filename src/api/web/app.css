@@ -147,6 +147,13 @@ main { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .row .ctl { display: flex; flex-direction: column; gap: 4px; min-width: 0; align-items: flex-start; }
 .row .ctl > input:not([type=checkbox]):not([type=radio]) { width: 100%; max-width: 192px; }
 .row input, .row select, .row textarea, .row .ctl > div, .row .ctl > span { max-width: 100%; }
+/* A time or a date typed (VG.fmt): as wide as one; the browser's own date
+   field only opens its calendar. */
+input.tfield, .row .ctl input.tfield { width: 8em !important; } .h12 input.tfield, .h12 .row .ctl input.tfield { width: 9.5em !important; }
+.dfield { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.dfield input[type=text], .row .ctl .dfield input[type=text] { width: 7.5em; }
+.dfield input[type=date] { position: absolute; left: 0; bottom: 0; width: 100% !important; height: 0; min-height: 0 !important; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+input.bad { border-color: var(--vg-color-bad) !important; }
 /* A drop-down is as wide as its longest choice, in the language in use. */
 .row .ctl > select { min-width: min(192px, 100%); max-width: 100%; }
 /* !important: the rule above names more and would win. */
@@ -330,7 +337,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 .pb .ctl .speed { width: 100px; text-align: center; white-space: nowrap; } .pb .ctl .speed.keys { font-size: 12px; }
 .pb .ctl input[type=range] { width: 72px; min-height: 0; padding: 0; }
 .pb .ctl .scis { display: inline-flex; gap: 4px; align-items: center; } .pb .ctl .scis.hidden { display: none; }
-.pb .ctl input.tf { width: 5.6em; text-align: center; }
+.pb .ctl input.tf { width: 5.6em; text-align: center; } .h12 .pb .ctl input.tf { width: 7.4em; }
 .pb .tl { grid-column: 1 / -1; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm);
   padding: 2px 10px 5px 30px; cursor: pointer; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .pb .tl.grab { cursor: grabbing; }

@@ -18,6 +18,8 @@
 #define DAY_GAP (w->rows > 1 ? UI_PX(5) : 0)
 #define DAY_H   (w->rows * ROW_H + DAY_GAP)
 #define DOT     UI_PX(8)
+/* Room right of the last half hour for the "24" (the "12 AM") above it. */
+#define TAIL    UI_PX(ui_fmt_12h() ? 26 : 14)
 
 const char *const ui_week_day_names[7] = { N_("Mon"), N_("Tue"), N_("Wed"), N_("Thu"), N_("Fri"), N_("Sat"), N_("Sun") };
 
@@ -32,12 +34,15 @@ static void draw_cb(lv_event_t *e)
     lv_draw_label_dsc_init(&ld);
     ld.font = VG_FONT_SM_LV;
     ld.color = UI_C(TEXT2);
-    char t[8];
-    for (int h = 0; h <= 24; h += 2) {
-        snprintf(t, sizeof t, "%d", h);
+    /* 12-hour labels are wider: every third hour */
+    char t[16];
+    int step = ui_fmt_12h() ? 3 : 2;
+    for (int h = 0; h <= 24; h += step) {
+        if (ui_fmt_12h()) ui_format_hour(h, t, sizeof t);
+        else snprintf(t, sizeof t, "%d", h);
         ld.text = t;
         int x = a.x1 + DAY_W + h * 2 * CELL_W;
-        lv_area_t la = { x - UI_PX(12), a.y1, x + UI_PX(12), a.y1 + HEAD_H - UI_PX(4) };
+        lv_area_t la = { x - UI_PX(30), a.y1, x + UI_PX(30), a.y1 + HEAD_H - UI_PX(4) };
         ld.align = LV_TEXT_ALIGN_CENTER;
         lv_draw_label(layer, &ld, &la);
     }
@@ -159,15 +164,14 @@ ui_week_t *ui_week_create(lv_obj_t *parent, lv_group_t *group, char (*week)[UI_W
      * settings pane at 100 %), wider in the room a smaller UI size leaves;
      * never narrower than 18 px at the UI's size. */
     lv_obj_update_layout(parent);
-    int room = (lv_obj_get_content_width(parent) - DAY_W - UI_PX(14)) / SLOTS;
+    int room = (lv_obj_get_content_width(parent) - DAY_W - TAIL) / SLOTS;
     w->cell_w = room > UI_PX(18) ? room : UI_PX(18);
     w->obj = lv_obj_create(parent);
     ui_plain(w->obj);
     lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(w->obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(w->obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    /* Room right of the last half hour for the "24" above it. */
-    lv_obj_set_size(w->obj, DAY_W + SLOTS * CELL_W + UI_PX(14), HEAD_H + 7 * CELL_H);
+    lv_obj_set_size(w->obj, DAY_W + SLOTS * CELL_W + TAIL, HEAD_H + 7 * CELL_H);
     lv_obj_add_style(w->obj, &ui_st_focus, LV_STATE_FOCUSED);
     lv_obj_add_flag(w->obj, UI_FLAG_ARROWS);
     lv_obj_add_event_cb(w->obj, draw_cb, LV_EVENT_DRAW_MAIN, w);

@@ -1393,7 +1393,7 @@ static uint32_t video_at(int x, int y)
  * its bytes, which shows the texts nobody marked for translation and the
  * buffers too small for a longer language (docs/i18n.md). The tests' own
  * English texts then find the translated ones. */
-static const char *g_lang_opt;
+static const char *g_lang_opt, *g_fmt_opt;
 static int g_miss;
 static int         g_pseudo;
 
@@ -1637,6 +1637,26 @@ static lv_obj_t *g_lint_l[LINT_LABELS];
 static lv_area_t g_lint_a[LINT_LABELS];
 static int       g_lint_n;
 
+/* With --formats DD.MM.YYYY,12h: a text that still says a date as ISO's
+ * or a time in 24 hours. */
+static int stray_format(const char *t)
+{
+    for (const char *p = t; *p; ++p) {
+        int y, m, d, n = 0;
+        if (p > t && (isalnum((unsigned char)p[-1]) || p[-1] == ':')) continue;
+        if (sscanf(p, "%4d-%2d-%2d%n", &y, &m, &d, &n) == 3 && n == 10) return 1;
+        n = 0;
+        if (sscanf(p, "%2d:%2d%n", &y, &m, &n) == 2 && n >= 4 && p[n - 3] == ':') {
+            const char *e = p + n;
+            if (*e == ':' && isdigit((unsigned char)e[1])) e += 3;
+            if (*e == ':') continue;            /* a MAC address */
+            e += strspn(e, " ");
+            if (strncmp(e, _("AM"), strlen(_("AM"))) && strncmp(e, _("PM"), strlen(_("PM")))) return 1;
+        }
+    }
+    return 0;
+}
+
 static void lint_obj(const char *shot_name, lv_obj_t *o)
 {
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) lint_obj(shot_name, lv_obj_get_child(o, (int32_t)i));
@@ -1644,6 +1664,11 @@ static void lint_obj(const char *shot_name, lv_obj_t *o)
     char nm[96];
     lv_area_t a;
     lv_obj_get_coords(o, &a);
+    if (g_fmt_opt && !strcmp(g_fmt_opt, "DD.MM.YYYY,12h")) {
+        const char *t = lv_obj_check_type(o, &lv_label_class) ? lv_label_get_text(o)
+                        : lv_obj_check_type(o, &lv_textarea_class) ? lv_textarea_get_text(o) : "";
+        if (stray_format(t)) fprintf(stderr, "FORMAT %s: %.90s\n", shot_name, t);
+    }
     if (lv_obj_check_type(o, &lv_label_class)) {
         lv_area_t ta;
         int32_t tw, th;
@@ -3965,6 +3990,48 @@ static void test_cam_url(void)
     CHECK(ui_manual_from_fields(&f, &m) == 0 && !strcmp(m.user, "a@b:c") &&
               !strcmp(m.pass, "p@ss:w/o?r#d \"x\" \\y %41 z"), "the login as it is: %s", m.pass);
     CHECK(from_url("capture:0", "", NULL, &m) < 0 && from_url("", "", NULL, &m) < 0, "capture, empty");
+}
+
+/* Dates and times in the chosen formats, written and read (ui_fmt.h). */
+static void test_formats(void)
+{
+    struct tm tm = { .tm_year = 126, .tm_mon = 10, .tm_mday = 6, .tm_hour = 14, .tm_min = 5, .tm_sec = 9 };
+    static const struct { const char *date, *time, *dt, *day, *mid, *noon, *h0, *h14; } F[] = {
+        { "YYYY-MM-DD", "24h", "2026-11-06  14:05:09", "11-06", "00:00", "12:00", "00", "14" },
+        { "DD.MM.YYYY", "24h", "06.11.2026  14:05:09", "06.11", "00:00", "12:00", "00", "14" },
+        { "MM/DD/YYYY", "12h", "11/06/2026  2:05:09 PM", "11/06", "12:00 AM", "12:00 PM", "12 AM", "2 PM" },
+    };
+    char b[64];
+    int y, m, d;
+    for (int i = 0; i < 3; ++i) {
+        ui_fmt_set(F[i].date, F[i].time);
+        ui_format_datetime(&tm, 1, b, sizeof b);
+        CHECK(!strcmp(b, F[i].dt), "%s, %s: %s", F[i].date, F[i].time, b);
+        const char *e = ui_read_date(b, &y, &m, &d);
+        CHECK(e && y == 2026 && m == 11 && d == 6 && ui_read_clock(e) == 14 * 3600 + 5 * 60 + 9, "read back: %s", b);
+        ui_format_day(&tm, b, sizeof b);
+        CHECK(!strcmp(b, F[i].day), "the day alone: %s", b);
+        ui_format_min(0, b, sizeof b);
+        CHECK(!strcmp(b, F[i].mid) && ui_read_clock(b) == 0, "midnight: %s", b);
+        ui_format_min(720, b, sizeof b);
+        CHECK(!strcmp(b, F[i].noon) && ui_read_clock(b) == 43200, "noon: %s", b);
+        ui_format_hour(0, b, sizeof b);
+        CHECK(!strcmp(b, F[i].h0), "an axis' first hour: %s", b);
+        ui_format_hour(14, b, sizeof b);
+        CHECK(!strcmp(b, F[i].h14), "an axis' hour: %s", b);
+        /* ISO whatever is chosen, and 24 hours without AM or PM */
+        CHECK(ui_read_date("2026-11-06", &y, &m, &d) && m == 11 && d == 6, "ISO taken");
+        CHECK(ui_read_clock("22:30") == 81000 && ui_read_clock("2230") == 81000 && ui_read_clock("10:30 pm") == 81000, "22:30");
+        CHECK(!ui_read_date("31.02.2026", &y, &m, &d) && !ui_read_date("2026-13-01", &y, &m, &d) && !ui_read_date("6.11.26", &y, &m, &d),
+              "not dates");
+        CHECK(ui_read_clock("24:00") < 0 && ui_read_clock("13:00 PM") < 0 && ui_read_clock("12:60") < 0 && ui_read_clock("") < 0 &&
+                  ui_read_clock("10:00 xx") < 0, "not times");
+    }
+    ui_fmt_set("DD.MM.YYYY", "24h");
+    CHECK(ui_read_date("06.11.2026", &y, &m, &d) && m == 11 && d == 6, "the day first");
+    ui_fmt_set("MM/DD/YYYY", "24h");
+    CHECK(ui_read_date("06/11/2026", &y, &m, &d) && m == 6 && d == 11, "the month first");
+    ui_fmt_set("YYYY-MM-DD", "24h");
 }
 
 static void test_layout_math(void)
@@ -8412,7 +8479,7 @@ static void test_system_pages(void)
      * is refused, not set as another day. */
     lv_obj_t *set = find(LV_SYMBOL_OK "  Set", 0);
     static const char *const bad[][2] = { { "2026-02-31", "12:00:00" }, { "2026-04-31", "12:00" },
-                                          { "2026-2-28x", "12:00:00" }, { "2026-02-28", "12:00pm" },
+                                          { "2026-2-28x", "12:00:00" }, { "2026-02-28", "13:00pm" },
                                           { "2026-02-28", "-1:00" }, { "2026-13-01", "12:00" } };
     for (size_t i = 0; set && i < sizeof bad / sizeof bad[0]; ++i) {
         int n = g_mg_clock_n;
@@ -12637,12 +12704,14 @@ static int setup(int channels, const char *json, char *path, size_t cap)
         memset(&e, 0, sizeof e);
         CHECK(config_put_json("display", js, strlen(js), &e) == CONFIG_OK, "ui_scale %d", g_scale_opt);
     }
-    if (g_lang_opt && !g_pseudo) {
-        char js[48];
-        snprintf(js, sizeof js, "{\"language\":\"%s\"}", g_lang_opt);
+    if (g_fmt_opt || (g_lang_opt && !g_pseudo)) {
+        char js[96], d[16] = "YYYY-MM-DD", t[8] = "24h";
+        if (g_fmt_opt) sscanf(g_fmt_opt, "%15[^,],%7s", d, t);
+        snprintf(js, sizeof js, "{\"language\":\"%s\",\"date_format\":\"%s\",\"time_format\":\"%s\"}",
+                 g_lang_opt && !g_pseudo ? g_lang_opt : "en", d, t);
         schema_errors_t e;
         memset(&e, 0, sizeof e);
-        CHECK(config_put_json("ui", js, strlen(js), &e) == CONFIG_OK, "language %s", g_lang_opt);
+        CHECK(config_put_json("ui", js, strlen(js), &e) == CONFIG_OK, "language and formats %s", js);
     }
     lv_init();
     lv_tick_set_cb(fake_ms);
@@ -16465,7 +16534,7 @@ static void test_maintenance(void)
     CHECK(!strcmp(c->reboot.schedule, "weekly") && !strcmp(c->reboot.day, "sat") && !strcmp(c->reboot.time, "04:30") &&
           c->watchdog.enabled && c->watchdog.timeout == 60,
           "saved: %s %s %s", c->reboot.schedule, c->reboot.day, c->reboot.time);
-    lv_textarea_set_text(textarea(0), "4:30");
+    lv_textarea_set_text(textarea(0), "24:30");
     click_btn("Save");
     run(300);
     CHECK(find("must be HH:MM", 1) && find("Not saved", 1), "a bad time: refused, said at the field");
@@ -16910,6 +16979,7 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[i], "--lint")) g_lint = 1;
             else if (!strcmp(argv[i], "--miss")) g_miss = 1;
             else if (!strcmp(argv[i], "--lang") && i + 1 < argc) g_lang_opt = argv[++i];
+            else if (!strcmp(argv[i], "--formats") && i + 1 < argc) g_fmt_opt = argv[++i];   /* DD.MM.YYYY,12h */
         }
         g_pseudo = g_lang_opt && !strcmp(g_lang_opt, "pseudo");
         if (g_pseudo) ui_i18n_hook(pseudo);
@@ -16927,6 +16997,7 @@ int main(int argc, char **argv)
     g_out = argc > 1 ? argv[1] : ".";
     setenv("TZ", "UTC", 1);
     tzset();
+    test_formats();
     test_layout_math();
     test_zoom_math();
     test_cam_url();

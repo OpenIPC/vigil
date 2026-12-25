@@ -214,44 +214,13 @@ static void time_text(long long t_ms, int seconds, char *buf, size_t cap)
     ui_format_datetime(&tm, seconds, buf, cap);
 }
 
-static void hm_text(long long t_ms, int secs, char *buf, size_t cap)
-{
-    time_t t = (time_t)(t_ms / 1000);
-    struct tm tm;
-    localtime_r(&t, &tm);
-    if (secs) snprintf(buf, cap, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    else snprintf(buf, cap, "%02d:%02d", tm.tm_hour, tm.tm_min);
-}
+static void hm_text(long long t_ms, int secs, char *buf, size_t cap) { ui_time_clock(t_ms / 1000, secs, buf, cap); }
 
-/* "HH:MM[:SS]" (any separators), or "HHMM[SS]", on day `day0`: Unix ms,
- * or -1. */
+/* A time typed, on day `day0`: Unix ms, or -1. */
 static long long parse_hms(const char *s, long long day0)
 {
-    int v[3] = { 0, 0, 0 }, groups = 0, len[3] = { 0, 0, 0 }, in = 0;
-    for (; *s; ++s) {
-        if (*s < '0' || *s > '9') {
-            in = 0;
-            continue;
-        }
-        if (!in && groups++ == 3) return -1;
-        in = 1;
-        if (++len[groups - 1] > 6) return -1;
-        v[groups - 1] = v[groups - 1] * 10 + (*s - '0');
-    }
-    if (!groups) return -1;
-    if (groups == 1 && (len[0] == 4 || len[0] == 6)) {      /* HHMM, HHMMSS */
-        int x = v[0];
-        if (len[0] == 6) {
-            v[2] = x % 100;
-            x /= 100;
-        }
-        v[1] = x % 100;
-        v[0] = x / 100;
-    } else if (groups == 1 && len[0] > 2) {
-        return -1;
-    }
-    if (v[0] > 23 || v[1] > 59 || v[2] > 59) return -1;
-    return day0 + ((long long)v[0] * 3600 + v[1] * 60 + v[2]) * 1000;
+    int t = ui_read_clock(s);
+    return t < 0 ? -1 : day0 + t * 1000LL;
 }
 
 /* ---- speeds ------------------------------------------------------------------------------ */
@@ -673,9 +642,12 @@ static void tl_draw_cb(lv_event_t *e)
         int major = (t - g->day0) % lab == 0;
         rect(layer, x, a.y1 + TL_AXIS - UI_PX(major ? 6 : 3), x, a.y1 + TL_AXIS, UI_C(TEXT2), LV_OPA_COVER);
         if (major && x + UI_PX(40) < x1 + UI_PX(20)) {
-            char b[16];
+            char b[24];
             hm_text(t, g->view_len <= 1800000LL, b, sizeof b);
-            text(layer, x - UI_PX(30), a.y1, UI_PX(60), b, UI_C(TEXT2), LV_TEXT_ALIGN_CENTER);
+            /* at the bar's left end: from the edge on, not half of it cut */
+            int tw = lv_text_get_width(b, (uint32_t)strlen(b), VG_FONT_SM_LV, 0), tx = x - tw / 2;
+            if (tx < a.x1) tx = a.x1;
+            text(layer, tx, a.y1, tw + 2, b, UI_C(TEXT2), LV_TEXT_ALIGN_LEFT);
         }
     }
 
@@ -976,6 +948,16 @@ static void scis_show(pg_t *g, int on)
     on_off(g->b_scis, on);
     if (on) lv_obj_remove_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
+    /* Its fields need room: where the date would leave the screen, these
+     * give theirs up until the scissors close. */
+    lv_obj_t *give[] = { g->b_files, g->b_stream, g->vol };
+    for (int i = 0; i < 3; ++i) lv_obj_remove_flag(give[i], LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; on && i < 3; ++i) {
+        lv_obj_t *row = lv_obj_get_parent(g->date_lbl);
+        lv_obj_update_layout(row);
+        if (lv_obj_get_x2(g->date_lbl) <= lv_obj_get_content_width(row)) break;
+        lv_obj_add_flag(give[i], LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 /* The scissors' start (out 0) or end from the clock; the two in order. */
@@ -1116,7 +1098,9 @@ static void ta_done_cb(lv_event_t *e)
             g->out_ms = x;
         }
     } else if (lv_textarea_get_text(ta)[0]) {
-        ui_toast(UI_TOAST_WARN, _("A time is HH:MM:SS"));
+        char h[24];
+        ui_time_hint(1, h, sizeof h);
+        ui_toast(UI_TOAST_WARN, _("Type a time as %s"), h);
     }
     if (lv_event_get_code(e) == LV_EVENT_READY) lv_group_focus_next(g->page->group);
     scis_sync(g);
@@ -1840,10 +1824,9 @@ static lv_obj_t *time_field(lv_obj_t *row, lv_group_t *grp, const char *hint)
 {
     lv_obj_t *ta = lv_textarea_create(row);
     lv_textarea_set_one_line(ta, 1);
-    lv_textarea_set_accepted_chars(ta, "0123456789:");
-    lv_textarea_set_max_length(ta, 8);
+    lv_textarea_set_max_length(ta, 12);
     lv_textarea_set_placeholder_text(ta, hint);
-    lv_obj_set_size(ta, UI_PX(78), TR_H);
+    lv_obj_set_size(ta, UI_PX(ui_fmt_12h() ? 100 : 78), TR_H);
     lv_obj_set_style_pad_top(ta, (TR_H - lv_font_get_line_height(VG_FONT_SM_LV)) / 2 - 1, 0);
     lv_obj_set_style_pad_bottom(ta, 0, 0);
     lv_obj_set_style_pad_hor(ta, UI_PX(5), 0);

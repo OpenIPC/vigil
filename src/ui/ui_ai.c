@@ -37,6 +37,7 @@
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
+#include "ui_week.h"
 
 /* The picture to draw on, 16:9: 576 x 324 at 100 %, larger at a smaller
  * UI size, where the column beside it (KINDS_W) and the rows under it
@@ -394,8 +395,11 @@ static void days_text(const days_t *d, char *out, size_t cap)
 {
     long today = ymd_of(now_s());
     long a = d->from_ymd ? d->from_ymd : today, b = d->to_ymd ? d->to_ymd : a;
-    if (a == b) snprintf(out, cap, "%ld.%02ld", a % 100, a / 100 % 100);
-    else snprintf(out, cap, "%ld.%02ld - %ld.%02ld", a % 100, a / 100 % 100, b % 100, b / 100 % 100);
+    char from[16], to[16];
+    ui_ymd_text(a, 0, from, sizeof from);
+    ui_ymd_text(b, 0, to, sizeof to);
+    if (a == b) snprintf(out, cap, "%s", from);
+    else snprintf(out, cap, "%s \xe2\x80\x93 %s", from, to);
 }
 
 /* What the search had, kept while vigild runs (like Backup's). An area
@@ -1778,7 +1782,7 @@ static void sum_build(sum_t *k)
     lv_obj_clean(k->grid);
     memset(k->th, 0, sizeof k->th);
     char d[32] = "";
-    if (g_s.day == 2 && g_s.ymd) snprintf(d, sizeof d, "%ld.%02ld.%ld", g_s.ymd % 100, g_s.ymd / 100 % 100, g_s.ymd / 10000);
+    if (g_s.day == 2 && g_s.ymd) ui_ymd_text(g_s.ymd, 1, d, sizeof d);
     lv_label_set_text(k->day_lbl, d);
     if (!g_s.made) {
         lv_label_set_text(k->count, _("Choose a camera and a day."));
@@ -1830,11 +1834,8 @@ static void sum_build(sum_t *k)
         lv_obj_set_width(cap, SUM_TW);
         lv_obj_set_style_pad_column(cap, VG_SPACE_XS, 0);
         ui_icon(cap, type_icon(t->type), type_color(t->type));
-        char line[64], hm[16];
-        time_t tt = (time_t)t->time;
-        struct tm tm;
-        localtime_r(&tt, &tm);
-        strftime(hm, sizeof hm, "%H:%M:%S", &tm);
+        char line[64], hm[24];
+        ui_time_clock(t->time, 1, hm, sizeof hm);
         if (t->plate[0]) snprintf(line, sizeof line, "%s %.12s", hm, t->plate);
         else if (t->events > 1) snprintf(line, sizeof line, "%s  x%d", hm, t->events);
         else snprintf(line, sizeof line, "%s", hm);
@@ -2212,9 +2213,10 @@ static void face_build(face_t *k)
         time_t t = (time_t)(h->time_ms / 1000);
         struct tm tm;
         localtime_r(&t, &tm);
-        char hm[24];
-        strftime(hm, sizeof hm, "%d.%m %H:%M", &tm);
-        snprintf(line, sizeof line, "%d %% CAM%d %s", (h->sim + 5) / 10, h->cam, hm);
+        char d[16], hm[24];
+        ui_format_day(&tm, d, sizeof d);
+        ui_format_time(&tm, 0, hm, sizeof hm);
+        snprintf(line, sizeof line, "%d %% CAM%d %s %s", (h->sim + 5) / 10, h->cam, d, hm);
         face_tile(k, i, key, line, face_hit_cb, i);
     }
 }
@@ -3039,8 +3041,8 @@ static void stats_show(stats_t *k)
         struct tm tm;
         localtime_r(&t, &tm);
         char s[16];
-        if (st->bucket_s == 3600) snprintf(s, sizeof s, "%02d", tm.tm_hour);
-        else snprintf(s, sizeof s, "%d.%02d", tm.tm_mday, tm.tm_mon + 1);
+        if (st->bucket_s == 3600) ui_format_hour(tm.tm_hour, s, sizeof s);
+        else ui_format_day(&tm, s, sizeof s);
         lv_obj_t *l = ui_label(k->axis, s, VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_set_pos(l, b * slot, 0);
     }
@@ -3084,8 +3086,8 @@ static void stats_show(stats_t *k)
         lv_obj_remove_flag(k->lines_axis, LV_OBJ_FLAG_HIDDEN);
         int ls = k->chart_w / 24;
         for (int h = 0; h < 24; h += 3) {
-            char t[8];
-            snprintf(t, sizeof t, "%02d", h);
+            char t[16];
+            ui_format_hour(h, t, sizeof t);
             lv_obj_set_pos(ui_label(k->lines_axis, t, VG_FONT_SM_LV, UI_C(TEXT2)), h * ls, 0);
         }
     } else {
@@ -3305,16 +3307,14 @@ static void lo_load(lo_t *k)
 
 static void lo_time_text(lo_t *k)
 {
-    char b[48], d[32];
-    time_t t = (time_t)g_lq.t;
+    char b[48], d[16];
+    ui_time_clock(g_lq.t, 1, b, sizeof b);
+    lv_label_set_text(k->time_lbl, b);
+    time_t t = (time_t)k->day0;
     struct tm tm;
     localtime_r(&t, &tm);
-    strftime(b, sizeof b, "%H:%M:%S", &tm);
-    lv_label_set_text(k->time_lbl, b);
-    t = (time_t)k->day0;
-    localtime_r(&t, &tm);
-    strftime(d, sizeof d, "%a %d %b %Y", &tm);
-    lv_label_set_text(k->day_lbl, d);
+    ui_format_date(&tm, d, sizeof d);
+    lv_label_set_text_fmt(k->day_lbl, "%s %s", _(ui_week_day_names[(tm.tm_wday + 6) % 7]), d);
 }
 
 /* The moment shown: `t`, its day the slider's; the picture asked for a
@@ -3540,11 +3540,11 @@ static void lo_bar_draw_cb(lv_event_t *e)
     for (int h = 0; h < 24; h += 3) {
         int x = lo_x_of(&a, k->day0, k->day0 + h * 3600);
         if (h) lo_rect(layer, x, ty, x, ty + UI_PX(4), UI_C(TEXT2));
-        char b[8];
-        snprintf(b, sizeof b, "%02d", h);
+        char b[16];
+        ui_format_hour(h, b, sizeof b);
         ld.text = b;
         ld.text_local = 1;
-        lv_area_t la = { x + UI_PX(2), a.y1, x + UI_PX(30), a.y1 + LO_LBL_H };
+        lv_area_t la = { x + UI_PX(2), a.y1, x + UI_PX(60), a.y1 + LO_LBL_H };
         lv_draw_label(layer, &ld, &la);
     }
     int x = lo_x_of(&a, k->day0, g_lq.t);

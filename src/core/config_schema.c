@@ -1494,7 +1494,7 @@ static const schema_field_t reboot_fields[] = {
       .help = "weekly: the day of the week." },
     { .key = "time", STR(config_reboot_t, time), .def_str = "03:00", .live = 1, .check = check_hhmm,
       .label = "Time",
-      .help = "HH:MM, local time (System, General: the time zone). On the night the clocks go forward, a "
+      .help = "Local time (System, General: the time zone). On the night the clocks go forward, a "
               "time they skip is the first minute after the jump; on the night they go back, the first of "
               "the two." },
 };
