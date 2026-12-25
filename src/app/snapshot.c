@@ -642,8 +642,8 @@ void snapshot_key_pic_done(hal_pic_t *pic)
 }
 
 int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
-                      float ch, unsigned *ow, unsigned *oh, int quality, unsigned char **jpeg, size_t *len, char *err,
-                      size_t cap)
+                      float ch, unsigned *ow, unsigned *oh, int quality, unsigned char **jpeg, size_t *len, int *shrunk,
+                      char *err, size_t cap)
 {
     unsigned w = *ow, h = *oh;
     *jpeg = NULL;
@@ -656,7 +656,9 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
         unsigned pw = (unsigned)(cw * (si->width >> i)) + 2, ph = (unsigned)(ch * (si->height >> i)) + 2;
         more[i] = (long long)(w < pw ? w : pw) * (h < ph ? h : ph) * 3 / 2;
     }
-    if (key_pic(codec, si, key, more, NULL, &pic, err, cap) < 0) return -1;
+    unsigned by = 0;
+    if (key_pic(codec, si, key, more, &by, &pic, err, cap) < 0) return -1;
+    if (shrunk) *shrunk = by > 1;
     /* the part, on even pixels (4:2:0), at least the size made: never
      * scaled up past the picture */
     unsigned x0 = (unsigned)(cx * pic.w) & ~1u, y0 = (unsigned)(cy * pic.h) & ~1u;

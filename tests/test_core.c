@@ -1674,12 +1674,13 @@ static void test_pic_room(void)
     CHECK(pic_room(3840, 2160, NULL, 27000 * K) == 1 &&
               pic_room(3840, 2160, NULL, 15000 * K) == 2 &&
               pic_room(3840, 2160, NULL, 13500 * K) == 4, "pic_room: 4K, less and less");
-    CHECK(pic_room(640, 360, NULL, 500 * K) == 1 && pic_room(3840, 2160, NULL, 1000 * K) == 4 &&
-              pic_room(3840, 2160, NULL, 900 * K) == 0, "pic_room: a small one in what there is");
+    CHECK(pic_room(640, 360, NULL, 3600 * K) == 1 && pic_room(3840, 2160, NULL, 4200 * K) == 4 &&
+              pic_room(640, 360, NULL, 3000 * K) == 0 && pic_room(3840, 2160, NULL, 3900 * K) == 0,
+          "pic_room: a small one with less kept, never without");
     CHECK(pic_room(7680, 4320, NULL, 5000 * K) == 0, "pic_room: 8K with 5 MiB: none");
     CHECK(pic_room(3840, 2160, hd, 13 * 1024 * K) == 4,
           "pic_room: made smaller than was asked for: no second picture, so none counted");
-    CHECK(pic_room(2592, 1944, NULL, 600 * K) == 4 && pic_room(2592, 1944, part, 600 * K) == 0,
+    CHECK(pic_room(2592, 1944, NULL, 3700 * K) == 4 && pic_room(2592, 1944, part, 3700 * K) == 0,
           "pic_room: a part of it cut out is a second picture whatever its size");
 }
 

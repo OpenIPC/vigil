@@ -211,7 +211,7 @@ int main(int argc, char **argv)
      * next to none: smaller, and the size made said. */
     static const struct { int kib; unsigned shrink, w, h; } mem[] = {
         { 34000, 1, 1280, 960 }, { 15000, 2, 1280, 960 }, { 13500, 4, 648, 486 }, { 9000, 4, 648, 486 },
-        { 1100, 4, 648, 486 },
+        { 4300, 4, 648, 486 },
     };
     snprintf(path, sizeof path, "%s/proc", out);
     mkdir(path, 0755);
@@ -224,13 +224,15 @@ int main(int argc, char **argv)
         vg_stream_info_t si = { .width = 2592, .height = 1944 };
         vg_au_t key = { VG_CODEC_H265, (const uint8_t *)"k", 1, 0, 1, 0 };
         unsigned ow = 1280, oh = 960;
+        int small = -1;
         g_shrink = 0;
         jpeg = NULL;
-        int rc = snapshot_key_crop(VG_CODEC_H265, &si, &key, 0, 0, 1, 1, &ow, &oh, 80, &jpeg, &len, err, sizeof err);
+        int rc = snapshot_key_crop(VG_CODEC_H265, &si, &key, 0, 0, 1, 1, &ow, &oh, 80, &jpeg, &len, &small, err,
+                                   sizeof err);
         sys_set_root("");
         n = len;
         CHECK(rc == 0 && g_shrink == mem[i].shrink && snap_jpeg_check(jpeg, &n, &w, &h) == 0 && w == mem[i].w &&
-                  h == mem[i].h && ow == w && oh == h,
+                  h == mem[i].h && ow == w && oh == h && small == (mem[i].shrink > 1),
               "%d KiB left: a 2592x1944 keyframe decoded at 1/%u, a %ux%u JPEG", mem[i].kib, g_shrink, w, h);
         free(jpeg);
     }
