@@ -178,7 +178,7 @@ MSG = re.compile(r'(?:snprintf\(\s*[\w.>\-\[\]]*(?:err|why|msg|error|reason|resu
 ANSWER = re.compile(r'send(?:_json)?_error\(conn, (?:404|409|5\d\d), (?=")')
 TABLE = re.compile(r"/\* i18n:.*?\*/\s*[^={]*=\s*\{(.*?)\};", re.S)
 PHRASE = re.compile(r"[a-z]{3,}.*[ ].*[a-z]{2,}")
-NUMBER = re.compile(r"%\d*l{0,2}[ud]|\d+")
+NUMBER = re.compile(r"%\d*(?:hh?|ll?|z|j)?[ud]|\d+")
 
 
 def numbered(t):

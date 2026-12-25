@@ -3468,7 +3468,7 @@ to the browser instead, `GET /api/v1/record/export.mp4` (above,
 | `GET /api/v1/backup/jobs/<id>` | One job, with its `files` (`[{"name", "camera", "stream", "from", "to", "bytes", "estimate", "state"}]`, `state` `waiting`, `writing`, `done`, `failed`, `empty`). |
 | `DELETE /api/v1/backup/jobs/<id>` | Cancel it (queued or running: the file being written is removed, the done ones stay), or forget it once it ended (`{"id", "state": "forgotten"}`). |
 
-A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
+A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "eject_note" (only when the unmount asked for did not come off: why), "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
 A job is `done` when its files are written even if some could not be read
 (a chunk the ring reused meanwhile: `files_failed`, said in `message`), and
 `failed` when nothing was there, the destination had no room for the

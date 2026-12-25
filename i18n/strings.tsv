@@ -3115,6 +3115,7 @@ u	a disk	un disco	диск	硬盘
 uw	a disk cannot be added to it	no se le puede añadir un disco	диск к нему добавить нельзя	无法向其添加硬盘
 uw	a firmware upgrade (sysupgrade) is under way	hay una actualización de firmware (sysupgrade) en curso	идёт обновление прошивки (sysupgrade)	正在进行固件升级(sysupgrade)
 uw	a firmware upgrade is under way	hay una actualización de firmware en curso	идёт обновление прошивки	正在进行固件升级
+uw	a frame of {0} bytes is more than RTMP carries	un fotograma de {0} bytes supera lo que admite RTMP	кадр в {0} байт больше, чем допускает RTMP	{0}字节的帧超出RTMP的上限
 uw	a host name or address, nothing else	un nombre de host o una dirección, nada más	имя хоста или адрес, ничего больше	只填主机名或地址
 uw	a list of at most {0} [x, y]	una lista de {0} [x, y] como máximo	список не более чем из {0} точек [x, y]	最多{0}个[x, y]的列表
 uw	a list of cameras (1..36), or "all"	una lista de cámaras (1..36), o "all"	список камер (1..36) или «all»	摄像机列表(1..36)，或"all"
@@ -3122,6 +3123,7 @@ uw	a list of channels, not a stream: take one address out of it	una lista de can
 uw	a list of {camera, from, to}, 256 at most	una lista de {camera, from, to}, 256 como máximo	список {camera, from, to}, не более 256	{camera, from, to}列表，最多256项
 uw	a local input has no camera of its own to ask	una entrada local no tiene cámara propia a la que preguntar	у локального входа нет своей камеры для запроса	本地输入没有可查询的摄像机
 uw	a message of {0} bytes	un mensaje de {0} bytes	сообщение размером {0} байт	{0}字节的消息
+uw	a message of {0} bytes is too large	un mensaje de {0} bytes es demasiado grande	сообщение в {0} байт слишком велико	{0}字节的消息过大
 uw	a million detections that day	un millón de detecciones ese día	за этот день уже миллион обнаружений	当天一百万次侦测
 u	a mode is being applied already	ya se está aplicando un modo	режим уже применяется	已在应用某个模式
 uw	a mode's id: 4x720p, 4x960h+2xip1080p, 8xip	el id de un modo: 4x720p, 4x960h+2xip1080p, 8xip	id режима: 4x720p, 4x960h+2xip1080p, 8xip	模式ID：4x720p、4x960h+2xip1080p、8xip
@@ -3134,16 +3136,19 @@ w	a network of that name exists	ya hay una red con ese nombre	сеть с так
 u	a new user needs a password	un usuario nuevo necesita una contraseña	новому пользователю нужен пароль	新用户需要密码
 w	a newer build is out.	hay disponible una compilación más reciente.	вышла более новая сборка.	有更新的版本发布。
 w	a newer discovery job took this one's place; its results are gone	una búsqueda más reciente ocupó su lugar; sus resultados se perdieron	запущен более новый поиск; результатов этого больше нет	已被较新的搜索取代，结果已不存在
+uw	a parameter set of {0} bytes	un conjunto de parámetros de {0} bytes	набор параметров в {0} байт	{0}字节的参数集
 uw	a playback of {0} main streams sets it	lo determina la reproducción de {0} flujos principales	определяется воспроизведением основных потоков: {0}	由{0}路主码流的回放决定
 uw	a playlist too long	lista de reproducción demasiado larga	слишком длинный плейлист	播放列表过长
 uw	a playlist's address that does not read	dirección de una lista de reproducción ilegible	некорректный адрес плейлиста	播放列表地址无法解析
 uw	a position the camera does not offer	una posición que la cámara no ofrece	камера не поддерживает такое положение	摄像机不提供的位置
+uw	a realm of {0} bytes	un realm de {0} bytes	realm в {0} байт	{0}字节的realm
 uw	a redirection that leads nowhere	una redirección que no lleva a ninguna parte	слишком много перенаправлений или перенаправление в никуда	重定向无目标
 uw	a rule switched on with no line or field	una regla activada sin línea ni campo	правило включено без линии или поля	规则已开启但没有线或区域
 uw	a search runs already	ya hay una búsqueda en curso	поиск уже идёт	已有搜索在运行
 uw	a segment's address does not read	la dirección de un segmento es ilegible	некорректный адрес сегмента	分段地址无法解析
 uw	a sequence header that does not parse	una cabecera de secuencia que no se puede analizar	не удаётся разобрать заголовок последовательности	序列头无法解析
 w	a share of that name exists	ya hay un recurso de red con ese nombre	сетевая папка с таким именем уже есть	已有同名网络共享
+uw	a snapshot frame of {0} bytes	un fotograma de captura de {0} bytes	кадр снимка в {0} байт	{0}字节的抓图帧
 uw	a surface scan is under way	hay un examen de superficie en curso	идёт проверка поверхности	正在进行表面扫描
 uw	a test root with the host's commands: interfaces left alone	una raíz de prueba con los comandos del host: las interfaces no se tocan	тестовый корень с командами хоста: интерфейсы не трогаются	使用主机命令的测试根目录：不改动网络接口
 u	a time is HH:MM	una hora es HH:MM	время — ЧЧ:ММ	时间格式为HH:MM
@@ -3754,6 +3759,7 @@ u	not taken (the camera settings are busy)	no aceptado (los ajustes de la cámar
 u	not the current password	no es la contraseña actual	не текущий пароль	不是当前密码
 uw	not the release's sha256, left out	no coincide el sha256 de la versión, se omite	sha256 не совпадает с релизом, пропущено	与发布版本的sha256不符，已略过
 uw	not tried: too many wrong passwords, try again later	no se probó: demasiadas contraseñas erróneas, inténtelo más tarde	попытка не выполнена: слишком много неверных паролей, повторите позже	未尝试：密码错误次数过多，请稍后再试
+uwk	not unmounted	no desmontado	не размонтирован	未卸载
 w	not usable	no utilizable	непригодно	不可用
 uw	not written, try again	no se escribió, inténtelo de nuevo	не записано, повторите	未写入，请重试
 uw	nothing can be rebuilt onto a disk	no se puede reconstruir nada en un disco	восстановить на диск нечего	无法重建到硬盘
@@ -3825,6 +3831,7 @@ uw	post or put: the body below; get: no body, what it needs goes in the URL.	pos
 uw	preset	preajuste	предустановка	预置点
 uw	profile token too long	token de perfil demasiado largo	слишком длинный токен профиля	profile token过长
 uw	protocol error	error de protocolo	ошибка протокола	协议错误
+uw	protocol error (a packet of {0} bytes)	error de protocolo (un paquete de {0} bytes)	ошибка протокола (пакет в {0} байт)	协议错误（{0}字节的数据包）
 uw	protocol error (msg {0})	error de protocolo (mensaje {0})	ошибка протокола (сообщение {0})	协议错误（消息{0}）
 uw	protocols: netip, sadp, onvif, dhip, separated by commas	protocolos: netip, sadp, onvif, dhip, separados por comas	протоколы: netip, sadp, onvif, dhip через запятую	协议：netip、sadp、onvif、dhip，用逗号分隔
 uw	queued	en cola	в очереди	排队中
@@ -3844,6 +3851,7 @@ uw	recorded	grabado	записано	已录像
 uw	recorded onto	destino de grabación	идёт запись	录像目标
 uw	recorder events	eventos del grabador	события регистратора	录像机事件
 uw	recording	grabando	запись	录像中
+uwk	recording uses it now	la grabación lo está usando	сейчас используется для записи	录像正在使用
 u	refused	rechazado	отказано	已拒绝
 uw	refused (Ret {0})	rechazado (Ret {0})	отклонено (Ret {0})	被拒绝（Ret {0}）
 uw	relative to the disk (rec, nvr/rec)	relativa al disco (rec, nvr/rec)	относительно диска (rec, nvr/rec)	相对于硬盘的路径（rec、nvr/rec）
@@ -3924,6 +3932,7 @@ uw	that URL is for another address: give its host and port in their fields	esa U
 u	the %s %s of %s %02d:%02d	%s %s de %s, %02d:%02d	%s %s, %s, %02d:%02d	%s%s，%s %02d:%02d
 u	the MAC	la MAC	MAC	MAC
 u	the RTSP server is off	el servidor RTSP está desactivado	сервер RTSP выключен	RTSP服务器已关闭
+uw	the URL is over {0} bytes with the alarm put in	la URL supera {0} bytes con la alarma incluida	URL с подставленной тревогой длиннее {0} байт	填入报警后URL超过{0}字节
 uw	the URL is too long, or has a line break	la URL es demasiado larga, o tiene un salto de línea	URL слишком длинный или содержит перенос строки	URL过长，或含换行
 uw	the account is blocked	la cuenta está bloqueada	учётная запись заблокирована	账户被封禁
 uw	the account is locked	la cuenta está bloqueada	учётная запись заблокирована	账户已锁定
@@ -3974,6 +3983,7 @@ uw	the camera says it has no talk (SystemFunction)	la cámara indica que no tien
 uw	the camera sent what is not NETIP	la cámara envió algo que no es NETIP	ответ камеры — не NETIP	摄像机发送的不是NETIP数据
 uw	the camera takes {0} lines and fields together	la cámara admite {0} líneas y campos en total	камера принимает не более {0} линий и полей вместе	摄像机的线和区域最多共{0}个
 uw	the camera turns its picture 180 degrees only: mirror and flip together	la cámara solo gira su imagen 180 grados: espejo y volteo juntos	камера поворачивает изображение только на 180 градусов: отражение и переворот вместе	摄像机画面只能旋转180度：镜像和翻转需同时设置
+uw	the camera's JPEG is broken ({0} bytes)	el JPEG de la cámara está dañado ({0} bytes)	JPEG камеры повреждён ({0} байт)	摄像机的JPEG已损坏（{0}字节）
 uw	the camera's ONVIF offers none of its image, encoding or OSD settings	el ONVIF de la cámara no ofrece ninguno de sus ajustes de imagen, codificación u OSD	ONVIF камеры не предлагает настроек изображения, кодирования или OSD	摄像机的ONVIF不提供图像、编码或OSD设置
 uw	the camera's analytics have no rule vigil knows	la analítica de la cámara no tiene ninguna regla que vigil conozca	в аналитике камеры нет правила, известного vigil	摄像机分析功能中没有vigil认识的规则
 uw	the camera's answer is not JSON	la respuesta de la cámara no es JSON	ответ камеры — не JSON	摄像机应答不是JSON

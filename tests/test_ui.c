@@ -8289,6 +8289,10 @@ static void test_backup_page(void)
     CHECK(find("Backup 1 to SanDisk Ultra sdb1: done", 0) && find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
           find("2 files", 1), "done: Unmount");
     bshot("backup-done");
+    size_t ml = strlen(g_fb_jobs[0].msg);
+    snprintf(g_fb_jobs[0].msg + ml, sizeof g_fb_jobs[0].msg - ml, "; not unmounted: recording uses it now");
+    run(700);
+    CHECK(find("not unmounted: recording uses it now", 0), "done, but not unmounted: said why");
     click_text(LV_SYMBOL_EJECT "  Unmount sdb1");
     run(900);
     CHECK(g_fb_ejects == 1 && !find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&

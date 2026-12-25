@@ -241,6 +241,7 @@
           j.ejected ? T('unmounted: safe to remove') : ''].filter(Boolean).join(' · ')));
         if (run && j.current) card.appendChild(h('div.muted', T('Writing {0}', j.current)));
         if (j.message && j.state !== 'done') card.appendChild(h('div' + (j.state === 'failed' ? '.st-bad' : '.muted'), j.message));
+        if (j.eject_note) card.appendChild(h('div.st-warn', j.eject_note));
         if (!run && j.files_total) {
           const fl = h('div');
           const show = async () => {

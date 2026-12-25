@@ -795,7 +795,7 @@ static int face_ready(char *why, size_t cap)
     if (!st) return 0;
     recdet_status(st);
     int ok = st->face_embed;
-    snprintf(why, cap, "%s", ok ? "" : st->kinds ? ui_tm(st->why_embed) : _("This recorder has no neural-network engine"));
+    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : _("This recorder has no neural-network engine"));
     free(st);
     return ok;
 }

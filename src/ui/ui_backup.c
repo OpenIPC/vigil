@@ -893,14 +893,18 @@ static void card_sync(jobs_t *J, int i)
     }
     if (c->msg) {
         char m[240] = "";
+        /* the unmount asked for did not come off: mgmt_backup.c says why */
+        const char *left = NULL;
         if (j->state != UI_BAK_DONE) snprintf(m, sizeof m, "%s", ui_tm(j->msg));
         else if (j->ejected)
             snprintf(m, sizeof m, _("%s unmounted: safe to remove"), j->dest);
+        else if ((left = strstr(j->msg, "not unmounted: ")))
+            snprintf(m, sizeof m, "%s", ui_tm(left));
         lv_label_set_text(c->msg, m);
         if (m[0]) lv_obj_remove_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_text_color(c->msg, j->state == UI_BAK_DONE ? UI_C(OK) : j->state == UI_BAK_CANCELLED
-                                                                                 ? UI_C(WARN) : UI_C(BAD), 0);
+        lv_obj_set_style_text_color(c->msg, left || j->state == UI_BAK_CANCELLED ? UI_C(WARN)
+                                            : j->state == UI_BAK_DONE            ? UI_C(OK) : UI_C(BAD), 0);
     }
     if (c->files) {
         /* The files around the one being written. */
