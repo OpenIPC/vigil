@@ -2188,28 +2188,28 @@ uw	Refresh	Recargar	Обновить	刷新
 uw	Release	Versión	Релиз	版本
 u	Remote	Remoto	Удалённо	远程
 w	Remote (Console)	Remoto (consola)	Удалённый доступ (консоль)	远程（控制台）
-uw	Remove	Quitar	Убрать	移除
-u	Remove %.60s from %.200s? It can be downloaded again.	¿Quitar %.60s de %.200s? Se puede descargar otra vez.	Убрать %.60s из %.200s? Его можно скачать снова.	移除%.60s（来自%.200s）？可重新下载。
-u	Remove %s? %s; its files stay.	¿Quitar %s? %s; sus archivos se conservan.	Убрать %s? %s; его файлы останутся.	移除%s？%s；其文件保留。
-u	Remove %s? Its client stops.	¿Quitar %s? Su cliente se detiene.	Убрать %s? Его клиент остановится.	移除%s？其客户端停止。
-u	Remove %s? Its stream stops.	¿Quitar %s? Su flujo se detiene.	Убрать %s? Его поток остановится.	移除%s？其推流停止。
+uw	Remove	Quitar	Удалить	移除
+u	Remove %.60s from %.200s? It can be downloaded again.	¿Quitar %.60s de %.200s? Se puede descargar otra vez.	Удалить %.60s из %.200s? Его можно скачать снова.	移除%.60s（来自%.200s）？可重新下载。
+u	Remove %s? %s; its files stay.	¿Quitar %s? %s; sus archivos se conservan.	Удалить %s? %s; его файлы останутся.	移除%s？%s；其文件保留。
+u	Remove %s? Its client stops.	¿Quitar %s? Su cliente se detiene.	Удалить %s? Его клиент остановится.	移除%s？其客户端停止。
+u	Remove %s? Its stream stops.	¿Quitar %s? Su flujo se detiene.	Удалить %s? Его поток остановится.	移除%s？其推流停止。
 u	Remove VLAN %d?	¿Quitar la VLAN %d?	Удалить VLAN %d?	删除 VLAN %d？
 w	Remove VLAN {0}?	¿Quitar la VLAN {0}?	Удалить VLAN {0}?	删除 VLAN {0}？
 u	Remove alias %s?	¿Quitar el alias %s?	Удалить псевдоним %s?	删除别名 %s？
 w	Remove alias {0}?	¿Quitar el alias {0}?	Удалить псевдоним {0}?	删除别名 {0}？
-u	Remove item %d from %s? It is saved at once.	¿Quitar el elemento %d de %s? Se guarda de inmediato.	Убрать элемент %d из %s? Сохраняется сразу.	移除第%d项（来自%s）？立即保存。
-u	Remove the group %s?	¿Quitar el grupo %s?	Убрать группу %s?	移除组%s？
-w	Remove the group {0}?	¿Quitar el grupo {0}?	Убрать группу {0}?	移除组{0}？
-u	Remove the quota %s? Its channels are then limited only by the disk (once saved).	¿Quitar la cuota %s? Sus canales quedan entonces limitados solo por el disco (al guardar).	Убрать квоту %s? Тогда её каналы ограничены только диском (после сохранения).	移除配额%s？其通道随后仅受硬盘限制（保存后）。
-w	Remove the quota {0}?	¿Quitar la cuota {0}?	Убрать квоту {0}?	移除配额{0}？
-u	Remove the user %s?	¿Quitar el usuario %s?	Убрать пользователя %s?	移除用户%s？
-u	Remove the webhook %s? An alarm rule that sends to it must be changed first.	¿Quitar el webhook %s? Antes hay que cambiar una regla de alarma que envía a él.	Убрать webhook %s? Сначала нужно изменить правило тревоги, которое отправляет на него.	移除Webhook %s？须先更改发送到它的报警规则。
-w	Remove the webhook {0}?	¿Quitar el webhook {0}?	Убрать webhook {0}?	移除Webhook {0}？
-w	Remove {0} from {1}? It can be downloaded again.	¿Quitar {0} de {1}? Se puede descargar otra vez.	Убрать {0} из {1}? Его можно скачать снова.	移除{0}（来自{1}）？可重新下载。
-w	Remove {0}?	¿Quitar {0}?	Убрать {0}?	移除{0}？
-w	Remove {0}? Its client stops.	¿Quitar {0}? Su cliente se detiene.	Убрать {0}? Его клиент остановится.	移除{0}？其客户端停止。
-w	Remove {0}? Its stream stops.	¿Quitar {0}? Su flujo se detiene.	Убрать {0}? Его поток остановится.	移除{0}？其推流停止。
-w	Remove {0}? {1}; its files stay.	¿Quitar {0}? {1}; sus archivos se conservan.	Убрать {0}? {1}; его файлы останутся.	移除{0}？{1}；其文件保留。
+u	Remove item %d from %s? It is saved at once.	¿Quitar el elemento %d de %s? Se guarda de inmediato.	Удалить элемент %d из %s? Сохраняется сразу.	移除第%d项（来自%s）？立即保存。
+u	Remove the group %s?	¿Quitar el grupo %s?	Удалить группу %s?	移除组%s？
+w	Remove the group {0}?	¿Quitar el grupo {0}?	Удалить группу {0}?	移除组{0}？
+u	Remove the quota %s? Its channels are then limited only by the disk (once saved).	¿Quitar la cuota %s? Sus canales quedan entonces limitados solo por el disco (al guardar).	Удалить квоту %s? Тогда её каналы ограничены только диском (после сохранения).	移除配额%s？其通道随后仅受硬盘限制（保存后）。
+w	Remove the quota {0}?	¿Quitar la cuota {0}?	Удалить квоту {0}?	移除配额{0}？
+u	Remove the user %s?	¿Quitar el usuario %s?	Удалить пользователя %s?	移除用户%s？
+u	Remove the webhook %s? An alarm rule that sends to it must be changed first.	¿Quitar el webhook %s? Antes hay que cambiar una regla de alarma que envía a él.	Удалить webhook %s? Сначала нужно изменить правило тревоги, которое отправляет на него.	移除Webhook %s？须先更改发送到它的报警规则。
+w	Remove the webhook {0}?	¿Quitar el webhook {0}?	Удалить webhook {0}?	移除Webhook {0}？
+w	Remove {0} from {1}? It can be downloaded again.	¿Quitar {0} de {1}? Se puede descargar otra vez.	Удалить {0} из {1}? Его можно скачать снова.	移除{0}（来自{1}）？可重新下载。
+w	Remove {0}?	¿Quitar {0}?	Удалить {0}?	移除{0}？
+w	Remove {0}? Its client stops.	¿Quitar {0}? Su cliente se detiene.	Удалить {0}? Его клиент остановится.	移除{0}？其客户端停止。
+w	Remove {0}? Its stream stops.	¿Quitar {0}? Su flujo se detiene.	Удалить {0}? Его поток остановится.	移除{0}？其推流停止。
+w	Remove {0}? {1}; its files stay.	¿Quitar {0}? {1}; sus archivos se conservan.	Удалить {0}? {1}; его файлы останутся.	移除{0}？{1}；其文件保留。
 w	Removed	Quitado	Убрано	已移除
 u	Rename	Renombrar	Переименовать	重命名
 u	Rename preset %s	Renombrar preajuste %s	Переименовать предустановку %s	重命名预置点%s
