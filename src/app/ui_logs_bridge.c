@@ -217,8 +217,8 @@ static void *export_thread(void *arg)
     if (f) fclose(f);
     if (n < 0 && f) unlink(path);
     if (n >= 0)
-        oplog_pushf(user, "screen", "log_export", _("%s log, %s, %ld entries, to %s"),
-                    kind == UI_LOG_SYSTEM ? "system" : kind == UI_LOG_ALARMS ? "alarm" : "operation", csv ? _("CSV") : "text",
+        oplog_pushf(user, "screen", "log_export", "%s log, %s, %ld entries, to %s",
+                    kind == UI_LOG_SYSTEM ? "system" : kind == UI_LOG_ALARMS ? "alarm" : "operation", csv ? "CSV" : "text",
                     n, path);
     pthread_mutex_lock(&X.lock);
     X.count = n;

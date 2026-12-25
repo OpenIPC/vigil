@@ -2714,14 +2714,14 @@ static ui_set_item_t g_items[5];
 void ui_alarm_open(int first)
 {
     const ui_set_item_t items[] = {
-        { _("Live alarms"), &ui_icon_nav_alarm, live_open, NULL, NULL, NULL, live_close },
-        { _("Camera events"), &ui_icon_nav_cam_events, cam_rules_open, rules_dirty, rules_save_cb, rules_cancel,
+        { N_("Live alarms"), &ui_icon_nav_alarm, live_open, NULL, NULL, NULL, live_close },
+        { N_("Camera events"), &ui_icon_nav_cam_events, cam_rules_open, rules_dirty, rules_save_cb, rules_cancel,
           rules_close },
-        { _("Recorder events"), &ui_icon_nav_cam_events, rec_rules_open, rules_dirty, rules_save_cb, rules_cancel,
+        { N_("Recorder events"), &ui_icon_nav_cam_events, rec_rules_open, rules_dirty, rules_save_cb, rules_cancel,
           rules_close },
-        { _("System alarms"), &ui_icon_nav_sys_alarms, sys_rules_open, rules_dirty, rules_save_cb, rules_cancel,
+        { N_("System alarms"), &ui_icon_nav_sys_alarms, sys_rules_open, rules_dirty, rules_save_cb, rules_cancel,
           rules_close },
-        { _("Actions"), &ui_icon_nav_actions, acts_open, acts_dirty, acts_save, acts_cancel, acts_close },
+        { N_("Actions"), &ui_icon_nav_actions, acts_open, acts_dirty, acts_save, acts_cancel, acts_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(_("Events"), g_items, 5, first);

@@ -1059,8 +1059,8 @@ void ui_vbackup_open(void)
         return;
     }
     const ui_set_item_t items[] = {
-        { TR(S_SEARCH), &ui_icon_nav_search, search_open, NULL, NULL, NULL, search_close },
-        { TR(S_JOBS), &ui_icon_nav_export, jobs_open, NULL, NULL, NULL, jobs_close },
+        { N_("Search"), &ui_icon_nav_search, search_open, NULL, NULL, NULL, search_close },
+        { N_("Jobs"), &ui_icon_nav_export, jobs_open, NULL, NULL, NULL, jobs_close },
     };
     memcpy(g_items, items, sizeof items);
     /* A backup under way: the page shows it first. */

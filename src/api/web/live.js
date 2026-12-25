@@ -714,8 +714,8 @@
         if (cam > count()) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
         tiles.push(t);
         const [cx, cy, cw, chh] = lay.cells[i];
-        t.el.style.gridColumn = T('{0} / span {1}', cx + 1, cw);
-        t.el.style.gridRow = T('{0} / span {1}', cy + 1, chh);
+        t.el.style.gridColumn = `${cx + 1} / span ${cw}`;
+        t.el.style.gridRow = `${cy + 1} / span ${chh}`;
         grid.appendChild(t.el);
         if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
       }
@@ -743,7 +743,7 @@
         VG.toast(T('CAM{0}: no snapshot: {1}', cam, why), 'bad');
         return;
       }
-      VG.save(await r.blob(), T('CAM{0}_{1}', cam, VG.stamp()) + '.jpg');
+      VG.save(await r.blob(), `CAM${cam}_${VG.stamp()}.jpg`);
       VG.toast(T('CAM{0} snapshot ({1})', cam, r.headers.get('X-Vigil-Source') || T('saved')), 'ok');
     }
 

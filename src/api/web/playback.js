@@ -904,8 +904,8 @@
       sel.forEach((s, i) => {
         const holder = h('div.ptile' + (i === curI && sel.length > 1 ? '.cur' : ''), { title: sel.length > 1 ? 'CAM' + s.cam : '', dataset: { cam: String(s.cam) } });
         const [cx, cy, cw, chh] = cellOf(i);
-        holder.style.gridColumn = T('{0} / span {1}', cx + 1, cw);
-        holder.style.gridRow = T('{0} / span {1}', cy + 1, chh);
+        holder.style.gridColumn = `${cx + 1} / span ${cw}`;
+        holder.style.gridRow = `${cy + 1} / span ${chh}`;
         if (cw > 1 && side > 3) holder.classList.add('big');
         holder.addEventListener('click', () => chooseTile(i));
         // as the screen's: a double-click plays that camera's main stream
@@ -1072,7 +1072,7 @@
       c.width = w; c.height = hh;
       c.getContext('2d').drawImage(src, 0, 0, w, hh);
       // its name the picture's time, read with it (the encoding comes later)
-      const name = T('CAM{0}_{1}', t.cam, VG.stamp(new Date(t.recNow() * 1000))) + '.jpg';
+      const name = `CAM${t.cam}_${VG.stamp(new Date(t.recNow() * 1000))}.jpg`;
       c.toBlob((b) => VG.save(b, name), 'image/jpeg', 0.92);
     }
 

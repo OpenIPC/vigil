@@ -722,9 +722,9 @@ static ui_set_item_t g_items[3];
 void ui_sysset_open(int first)
 {
     const ui_set_item_t items[] = {
-        { TR(S_GENERAL), &ui_icon_nav_general, gen_open, gen_dirty, gen_save, gen_cancel, gen_close },
-        { _("HTTP API"), &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
-        { _("Zero channel"), &ui_icon_nav_output, zero_open, zero_dirty, zero_save, zero_cancel, zero_close },
+        { N_("General"), &ui_icon_nav_general, gen_open, gen_dirty, gen_save, gen_cancel, gen_close },
+        { N_("HTTP API"), &ui_icon_nav_ethernet, api_open, api_dirty, api_save, api_cancel, api_close },
+        { N_("Zero channel"), &ui_icon_nav_output, zero_open, zero_dirty, zero_save, zero_cancel, zero_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_SYSTEM), g_items, 3, first);

@@ -549,8 +549,8 @@ static ui_set_item_t g_items[2];
 void ui_account_open(int first)
 {
     const ui_set_item_t items[] = {
-        { TR(S_USERS), &ui_icon_nav_users, users_open, NULL, NULL, NULL, users_close },
-        { TR(S_GROUPS), &ui_icon_nav_groups, groups_open, groups_dirty, groups_save, groups_cancel, free },
+        { N_("Users"), &ui_icon_nav_users, users_open, NULL, NULL, NULL, users_close },
+        { N_("Groups"), &ui_icon_nav_groups, groups_open, groups_dirty, groups_save, groups_cancel, free },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_ACCOUNT), g_items, 2, first);

@@ -1011,8 +1011,8 @@ static void chan_pictures_drop_ui(void) { ui_ai_pictures_drop(UI_AI_PICS_CHANS);
 static int alarms_ack_ui(unsigned id, const char *who, long long now)
 {
     int n = alarm_ack_at(id, who, (time_t)now);
-    if (n && id) oplog_pushf(who, "screen", "alarm_ack", _("alarm %u"), id);
-    else if (n) oplog_pushf(who, "screen", "alarm_ack", _("all: %d"), n);
+    if (n && id) oplog_pushf(who, "screen", "alarm_ack", "alarm %u", id);
+    else if (n) oplog_pushf(who, "screen", "alarm_ack", "all: %d", n);
     return n;
 }
 

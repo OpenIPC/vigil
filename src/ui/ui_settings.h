@@ -29,7 +29,7 @@
 typedef struct ui_set ui_set_t;
 
 typedef struct {
-    const char           *label;
+    const char           *label;    /* English, marked N_(): translated where it is shown */
     const lv_image_dsc_t *icon;
     /* Build the sub-page into `pane`; returns its state (passed to the
      * others), or NULL. Widgets that take the keyboard join

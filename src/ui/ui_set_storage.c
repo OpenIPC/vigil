@@ -3918,16 +3918,16 @@ static ui_set_item_t g_items[9];
 void ui_storage_open(int first)
 {
     const ui_set_item_t items[] = {
-        { TR(S_BASIC), &ui_icon_nav_basic, basic_open, basic_dirty, basic_save, basic_cancel, basic_close },
-        { TR(S_SCHEDULE), &ui_icon_nav_schedule, sched_open, sched_dirty, sched_save, sched_cancel, free_st },
-        { TR(S_RECORD_MODE), &ui_icon_nav_rec_mode, rmode_open, rmode_dirty, rmode_save, rmode_cancel, free_st },
-        { TR(S_DISK_MANAGER), &ui_icon_nav_disks, disks_open, NULL, NULL, NULL, disks_close },
-        { TR(S_RAID), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
-        { TR(S_DISK_GROUPS), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
+        { N_("Basic"), &ui_icon_nav_basic, basic_open, basic_dirty, basic_save, basic_cancel, basic_close },
+        { N_("Schedule"), &ui_icon_nav_schedule, sched_open, sched_dirty, sched_save, sched_cancel, free_st },
+        { N_("Record Mode"), &ui_icon_nav_rec_mode, rmode_open, rmode_dirty, rmode_save, rmode_cancel, free_st },
+        { N_("Disk Manager"), &ui_icon_nav_disks, disks_open, NULL, NULL, NULL, disks_close },
+        { N_("RAID"), &ui_icon_nav_raid, ui_raid_open, NULL, NULL, NULL, ui_raid_close },
+        { N_("Disk Groups"), &ui_icon_nav_disk_groups, groups_open, groups_dirty, groups_save, groups_cancel,
           groups_close },
-        { TR(S_DISK_QUOTA), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, quota_close },
-        { TR(S_DISK_MAINT), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
-        { TR(S_NET_STORAGE), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
+        { N_("Disk Quota"), &ui_icon_nav_quota, quota_open, quota_dirty, quota_save, quota_cancel, quota_close },
+        { N_("Disk Maintenance"), &ui_icon_nav_maint, ui_maint_open, NULL, NULL, NULL, ui_maint_close },
+        { N_("Network Storage"), &ui_icon_nav_nas, nas_open, NULL, NULL, NULL, nas_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_STORAGE), g_items, 9, first);

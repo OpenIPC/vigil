@@ -172,6 +172,9 @@ def scan_schema(found):
 MSG = re.compile(r'(?:snprintf\(\s*[\w.>\-\[\]]*(?:err|why|msg|error|reason|result|note)\w*\s*,[^,]+,|events_pushk?f?\([^,]+,|'
                  r'\{ \d+, "[a-z][\w -]+",|(?:err|why|msg|error|result)\w* = |set_err\([^"]*|fail\([^"]*|refuse\([^"]*|return |'
                  r'set_state\([^"]*|set_listening\([^"]*"",\s*|\bstate\(|api_server_state\([^"]*"",\s*|"(?:note|why|error|message|reason)",\s*)\s*(?=")')
+# The API's answers about the recorder's state, which the web shows; a 400 or
+# a 405 is about the request itself, the pages' own doing.
+ANSWER = re.compile(r'send(?:_json)?_error\(conn, (?:404|409|5\d\d), (?=")')
 TABLE = re.compile(r"/\* i18n:.*?\*/\s*[^={]*=\s*\{(.*?)\};", re.S)
 PHRASE = re.compile(r"[a-z]{3,}.*[ ].*[a-z]{2,}")
 
@@ -186,6 +189,10 @@ def scan_core(found):
                     found(c_unescape(w[1:-1]), "uw", os.path.relpath(f, ROOT))
             s = no_comments(read(f))
             macros = c_macros(s, {})
+            for m in ANSWER.finditer(s) if d == "src/api" else ():
+                t, _ = group(s, m.end(), macros)
+                if t and PHRASE.search(t):
+                    found(t, "w", os.path.relpath(f, ROOT))
             for m in MSG.finditer(s):
                 t, _ = group(s, m.end(), macros)
                 # whole, or, "what: %s" and the like, its halves that are known (ui_tm, T.m)

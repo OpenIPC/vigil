@@ -314,7 +314,7 @@
   // "all", "1,3", "" and back, for `n` channels.
   const chansSet = (v, n) => new Set(v === 'all' ? Array.from({ length: n }, (_, i) => i)
     : String(v || '').split(/[ ,]+/).map(Number).filter((x) => x >= 1 && x <= n).map((x) => x - 1));
-  const chansText = (set, n) => (n && set.size === n ? T('all') : [...set].sort((a, b) => a - b).map((i) => i + 1).join(','));
+  const chansText = (set, n) => (n && set.size === n ? 'all' : [...set].sort((a, b) => a - b).map((i) => i + 1).join(','));
 
   function serviceAction(path, label) {
     return h('button', { type: 'button', on: { click: async (e) => {

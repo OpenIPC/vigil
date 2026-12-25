@@ -29,6 +29,8 @@
 #include "sys_nas.h"
 #include "sys_smart.h"
 #include "ui_bridge.h"
+#include "ui_i18n.h"
+#include "vg_thread.h"
 #include "wdog.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
@@ -38,8 +40,6 @@
 #include "rtsp_server.h"
 #include "users.h"
 #include "web.h"
-#include "vg_thread.h"
-#include "ui_i18n.h"
 #endif
 
 #define ETH "eth0"

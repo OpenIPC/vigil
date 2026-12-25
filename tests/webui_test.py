@@ -1707,9 +1707,35 @@ def browser(port, tmp, cfg_path, file_config, shots):
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
         check(n == 51 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        languages(c, base)
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
+
+
+def languages(c, base):
+    """In Spanish: the texts are, and what the recorder and the browser read is not."""
+    c.js("document.cookie = 'vigil_lang=es; Path=/'")
+    c.go(base + "/")
+    check(c.wait("window.VG && VG.me && T.lang === 'es' && T('Save') === 'Guardar'"), "browser: the pages in Spanish")
+    c.js("VG.store('layout', 4); location.hash = '#/live'")
+    cells = c.wait("(() => { const t = [...document.querySelectorAll('.tile')]; return t.length === 4 &&"
+                   " t.map((e) => [getComputedStyle(e).gridColumnStart, getComputedStyle(e).gridColumnEnd,"
+                   " getComputedStyle(e).gridRowStart, getComputedStyle(e).gridRowEnd].join('/')).join(' '); })()", 10)
+    check(cells == "1/span 1/1/span 1 2/span 1/1/span 1 1/span 1/2/span 1 2/span 1/2/span 1",
+          "browser: ... the live view's tiles in their cells (%s)" % cells)
+    all_ = c.js("[VG.set.chansText(new Set([0, 1, 2]), 3), VG.set.chansSet(VG.set.chansText(new Set([0, 1, 2]), 3), 3).size].join()")
+    check(all_ == "all,3", "browser: ... every channel is stored as `all` (%s)" % all_)
+    err = c.js("VG.api('PUT', '/config/nosuch', 1).then((r) => [r.ok, VG.why(r), VG.whyEn(r)])")
+    check(err and err[0] is False and err[1] == "no existe esa sección" and err[2] == "no such section",
+          "browser: ... a refused setting says why in Spanish (%s)" % err)
+    c.go(base + "/console")
+    out = c.wait("document.readyState === 'complete' && document.querySelector('form button').textContent", 10)
+    size = c.js("document.querySelector('#k-size').title")
+    key = c.js("[...document.querySelectorAll('[data-key]')].map((b) => b.dataset.key).join()")
+    check(out and out != "Log out" and size != "Picture size" and key == "Escape,F1,ContextMenu",
+          "browser: ... the Console page too, its keys as they are (%s, %s, %s)" % (out, size, key))
+    c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
 
 
 def sigmastar_mode(vigild, tmp, pw_hash, shots):

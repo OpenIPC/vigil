@@ -349,7 +349,7 @@ if (window.VG) {
       const root = h('div.console',
         h('div.bar', h('span.kdot#k-dot'), h('span#k-state', T('connecting')),
           h('span.num#k-fps'), h('span.num#k-rtt'), h('span.num#k-rate'), h('span.sp'),
-          K(T('Escape'), T('Esc'), T('Esc: back')), K('F1', 'F1', T('F1: help')), K('ContextMenu', T('Menu'), T('Menu key: the menu')),
+          K('Escape', T('Esc'), T('Esc: back')), K('F1', 'F1', T('F1: help')), K('ContextMenu', T('Menu'), T('Menu key: the menu')),
           sel('src', [['video', T('Video stream'), 1], ['pictures', T('Pictures')]]),
           sel('size', [['1', T('Full size')], ['2', T('Half size')]]),
           sel('quality', [['85', T('High')], ['70', T('Normal'), 1], ['45', T('Low')]]),
@@ -360,6 +360,7 @@ if (window.VG) {
     },
   });
 } else {
+  T.page(document.body);
   mount(document);
 }
 })();

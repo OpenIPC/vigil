@@ -919,7 +919,7 @@
         if (!r.ok && r.status !== 202) { VG.toast(T('Not started: {0}', VG.why(r)), 'bad'); return; }
         if (r.data && r.data.job) { VG.toast(T('Stopping recording onto {0}{1}...', disk, mode.value === 'write' && im.mounted ? T(' and unmounting it') : ''), 'ok');
           const j = await VG.job(r.data.job); VG.toast(j.message || (j.state === 'done' ? T('Started') : T('Not started')), j.state === 'done' ? 'ok' : 'bad'); }
-        else VG.toast(T('{0} scan of {1} started', mode.options[mode.selectedIndex].text.split(' ')[0], disk), 'ok');
+        else VG.toast(T('{0} scan of {1} started', { read: T('Read'), verify: T('Verify'), write: T('Write') }[mode.value], disk), 'ok');
         look();
       }
       go.onclick = async () => {

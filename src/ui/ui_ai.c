@@ -3943,13 +3943,13 @@ void ui_ai_open(int first)
         return;
     }
     const ui_set_item_t items[] = {
-        { _("Event search"), &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
-        { _("Day summary"), &ui_icon_nav_summary, sum_open, NULL, NULL, NULL, sum_close },
-        { _("Licence plates"), &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
-        { _("Heatmap"), &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
-        { _("Activity"), &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
-        { _("Face search"), &ui_icon_nav_faces, face_open, NULL, NULL, NULL, face_close },
-        { _("Lost things"), &ui_icon_nav_lost, lo_open, NULL, NULL, NULL, lo_close },
+        { N_("Event search"), &ui_icon_nav_search, srch_open, NULL, NULL, NULL, srch_close },
+        { N_("Day summary"), &ui_icon_nav_summary, sum_open, NULL, NULL, NULL, sum_close },
+        { N_("Licence plates"), &ui_icon_nav_plates, plates_open, NULL, NULL, NULL, plates_close },
+        { N_("Heatmap"), &ui_icon_nav_image, heat_open, NULL, NULL, NULL, heat_close },
+        { N_("Activity"), &ui_icon_nav_quota, stats_open, NULL, NULL, NULL, stats_close },
+        { N_("Face search"), &ui_icon_nav_faces, face_open, NULL, NULL, NULL, face_close },
+        { N_("Lost things"), &ui_icon_nav_lost, lo_open, NULL, NULL, NULL, lo_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(_("AI"), g_items, (int)(sizeof items / sizeof items[0]), first);

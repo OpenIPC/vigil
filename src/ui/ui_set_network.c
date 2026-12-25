@@ -1665,20 +1665,20 @@ static ui_set_item_t g_items[14];
 void ui_network_open(int first)
 {
     const ui_set_item_t items[] = {
-        { TR(S_ETHERNET), &ui_icon_nav_ethernet, eth_open, eth_dirty, eth_save, eth_cancel, eth_close },
-        { TR(S_WIFI), &ui_icon_nav_wifi, wifi_open, wifi_dirty, wifi_save, wifi_cancel, wifi_close },
-        { TR(S_LTE), &ui_icon_nav_lte, lte_open, NULL, NULL, NULL, NULL },
-        { TR(S_PORTS), &ui_icon_nav_ports, ports_open, ports_dirty, ports_save, ports_cancel, ports_close },
-        { TR(S_DDNS), &ui_icon_nav_ddns, ddns_open, svc_dirty, svc_save, svc_cancel, svc_close },
-        { TR(S_UPNP), &ui_icon_nav_upnp, upnp_open, svc_dirty, svc_save, svc_cancel, svc_close },
-        { TR(S_SMTP), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
-        { TR(S_TELEGRAM), &ui_icon_nav_telegram, telegram_open, svc_dirty, svc_save, svc_cancel, svc_close },
-        { TR(S_WEBHOOKS), &ui_icon_nav_webhook, hooks_open, NULL, NULL, NULL, hooks_close },
-        { TR(S_ALARM_CENTER), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
-        { TR(S_QOS), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
-        { TR(S_LLDP), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },
-        { TR(S_P2P), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
-        { TR(S_RTMP), &ui_icon_nav_rtmp, ui_rtmp_open, NULL, NULL, NULL, ui_rtmp_close },
+        { N_("Ethernet"), &ui_icon_nav_ethernet, eth_open, eth_dirty, eth_save, eth_cancel, eth_close },
+        { N_("Wi-Fi"), &ui_icon_nav_wifi, wifi_open, wifi_dirty, wifi_save, wifi_cancel, wifi_close },
+        { N_("LTE"), &ui_icon_nav_lte, lte_open, NULL, NULL, NULL, NULL },
+        { N_("Ports"), &ui_icon_nav_ports, ports_open, ports_dirty, ports_save, ports_cancel, ports_close },
+        { N_("DDNS"), &ui_icon_nav_ddns, ddns_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { N_("UPnP"), &ui_icon_nav_upnp, upnp_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { N_("SMTP"), &ui_icon_nav_smtp, smtp_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { N_("Telegram"), &ui_icon_nav_telegram, telegram_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { N_("Webhooks"), &ui_icon_nav_webhook, hooks_open, NULL, NULL, NULL, hooks_close },
+        { N_("Alarm center"), &ui_icon_nav_alarm, alarm_open, svc_dirty, svc_save, svc_cancel, svc_close },
+        { N_("QoS"), &ui_icon_nav_qos, qos_open, qos_dirty, qos_save, qos_cancel, free_st },
+        { N_("LLDP"), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },
+        { N_("P2P"), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
+        { N_("RTMP"), &ui_icon_nav_rtmp, ui_rtmp_open, NULL, NULL, NULL, ui_rtmp_close },
     };
     memcpy(g_items, items, sizeof items);
     ui_settings_open(TR(S_NETWORK), g_items, (int)(sizeof items / sizeof items[0]), first);

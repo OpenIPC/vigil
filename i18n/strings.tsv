@@ -155,7 +155,6 @@ u	%s is not in the settings any more	%s ya no está en los ajustes	%s больш
 u	%s is not in the settings: set its Mode first	%s no está en los ajustes: defina primero su Modo	%s нет в настройках: сначала задайте его «Режим»	%s不在设置中：请先设置其模式
 u	%s is recorded onto. Pause recording onto it during the %s?	Se graba en %s. ¿Pausar la grabación en él durante el %s?	На %s идёт запись. Приостановить запись на него на время: %s?	%s正在用于录像。%s期间暂停录制到该盘？
 u	%s is talking to this camera	%s está hablando con esta cámara	%s разговаривает с этой камерой	%s正在与该摄像机通话
-u	%s log, %s, %ld entries, to %s	Registro %s, %s, %ld entradas, en %s	Журнал %s, %s, записей: %ld, в %s	%s日志，%s，%ld条，到%s
 u	%s mode: CAM%d's %.0fMP main stream is shown from its sub-stream (Operation > Mode; or lower it in the camera's settings)	Modo %s: de CAM%d, el flujo principal de %.0fMP se muestra desde su subflujo (Operación > Modo; o redúzcalo en los ajustes de la cámara)	Режим %s: у камеры CAM%d основной поток %.0fМП показывается из доп. потока (Управление > Режим; или уменьшите его в настройках камеры)	%s模式：CAM%d的%.0fMP主码流以子码流显示（操作 > 模式；或在摄像机设置中调低）
 u	%s mode: its sub-stream	Modo %s: su subflujo	Режим %s: его доп. поток	%s模式：使用其子码流
 u	%s mode: its sub-stream, not recorded here	Modo %s: su subflujo, no grabado aquí	Режим %s: его доп. поток, здесь не записывается	%s模式：使用其子码流，不在此录制
@@ -691,7 +690,6 @@ w	CAM{0}: no snapshot: {1}	CAM{0}: sin captura: {1}	CAM{0}: нет снимка:
 w	CAM{0}: the recorder refused the talk (no talk permission?)	CAM{0}: el grabador rechazó la conversación (¿sin permiso de audio?)	CAM{0}: регистратор отклонил разговор (нет права разговора?)	CAM{0}：录像机拒绝对讲（无对讲权限？）
 w	CAM{0}: the talk connection closed	CAM{0}: la conexión de conversación se cerró	CAM{0}: соединение разговора закрыто	CAM{0}：对讲连接已关闭
 w	CAM{0}: {1} is talking to this camera.	CAM{0}: {1} está hablando con esta cámara.	CAM{0}: с этой камерой разговаривает {1}.	CAM{0}：{1}正在与该摄像机通话。
-w	CAM{0}_{1}	CAM{0}_{1}	CAM{0}_{1}	CAM{0}_{1}
 w	CAM{0}{1}: reading the day...	CAM{0}{1}: leyendo el día...	CAM{0}{1}: чтение дня...	CAM{0}{1}：正在读取当天数据...
 w	CAM{0}{1}: {2} file	CAM{0}{1}: {2} archivo	CAM{0}{1}: файлов: {2}	CAM{0}{1}：{2}个文件
 w	CAM{0}{1}: {2} files	CAM{0}{1}: {2} archivos	CAM{0}{1}: файлов: {2}	CAM{0}{1}：{2}个文件
@@ -1055,7 +1053,6 @@ uw	Error	Error	Ошибка	错误
 w	Errors	Errores	Ошибки	错误
 uw	Esc	Esc	Esc	Esc
 w	Esc: back	Esc: atrás	Esc: назад	Esc：返回
-w	Escape	Escape	Escape	Escape
 uw	Estimated depth	Profundidad estimada	Оценка глубины	估计深度
 w	Estimated, not measured.	Estimado, no medido.	Оценка, не измерено.	估计值，非实测。
 uw	Ethernet	Ethernet	Ethernet	以太网
@@ -1107,7 +1104,6 @@ uw	External RTSP port	Puerto RTSP externo	Внешний RTSP-порт	外部RTS
 uw	Extra large	Muy grande	Очень крупный	特大
 w	F1: help	F1: ayuda	F1: справка	F1：帮助
 u	FAILING	FALLANDO	СБОИТ	即将故障
-w	FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z	FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z	FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z	FM8 5.072a8 8 0 1 1 -3.995 7.213l-.005 -.285l.005 -.285a8 8 0 0 1 3.995 -6.643z
 u	FPS	FPS	FPS	FPS
 u	FTP	FTP	FTP	FTP
 uw	FTP upload	Subida FTP	Выгрузка по FTP	FTP上传
@@ -3073,8 +3069,10 @@ uw	a model set's name: letters, digits, '-', '_', '.'	nombre de un conjunto de m
 uw	a name this archive should not have	un nombre que este archivo no debería tener	имя, которого в этом архиве быть не должно	此归档中不应有的名称
 uw	a negative count	un recuento negativo	отрицательное число	数量为负
 uw	a network change waits for its confirmation	un cambio de red espera su confirmación	изменение сети ждёт подтверждения	有网络更改正在等待确认
+w	a network of that name exists	ya hay una red con ese nombre	сеть с таким именем уже есть	已有同名网络
 u	a new user needs a password	un usuario nuevo necesita una contraseña	новому пользователю нужен пароль	新用户需要密码
 w	a newer build is out.	hay disponible una compilación más reciente.	вышла более новая сборка.	有更新的版本发布。
+w	a newer discovery job took this one's place; its results are gone	una búsqueda más reciente ocupó su lugar; sus resultados se perdieron	её заменил более новый поиск; результатов больше нет	已被较新的搜索取代，结果已不存在
 uw	a playlist too long	lista de reproducción demasiado larga	слишком длинный плейлист	播放列表过长
 uw	a playlist's address that does not read	dirección de una lista de reproducción ilegible	адрес плейлиста не читается	播放列表地址无法解析
 uw	a position the camera does not offer	una posición que la cámara no ofrece	положения, которого у камеры нет	摄像机不提供的位置
@@ -3083,6 +3081,7 @@ uw	a rule switched on with no line or field	una regla activada sin línea ni cam
 uw	a search runs already	ya hay una búsqueda en curso	поиск уже идёт	已有搜索在运行
 uw	a segment's address does not read	la dirección de un segmento es ilegible	адрес сегмента не читается	分段地址无法解析
 uw	a sequence header that does not parse	una cabecera de secuencia que no se puede analizar	заголовок последовательности не разбирается	序列头无法解析
+w	a share of that name exists	ya hay un recurso de red con ese nombre	сетевая папка с таким именем уже есть	已有同名网络共享
 uw	a surface scan is under way	hay un examen de superficie en curso	идёт проверка поверхности	正在进行表面扫描
 uw	a test root with the host's commands: interfaces left alone	una raíz de prueba con los comandos del host: las interfaces no se tocan	тестовый корень с командами хоста: интерфейсы не трогаются	使用主机命令的测试根目录：不改动网络接口
 u	a time is HH:MM	una hora es HH:MM	время — ЧЧ:ММ	时间格式为HH:MM
@@ -3097,20 +3096,19 @@ uw	advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP cam
 u	after %d min without use	tras %d min sin uso	через %d мин бездействия	%d分钟无操作后
 u	again in %d s: %s	de nuevo en %d s: %s	снова через %d с: %s	%d秒后重试：%s
 w	again in {0} s:	de nuevo en {0} s:	снова через {0} с:	{0}秒后重试：
-u	alarm %u	alarma %u	тревога %u	报警%u
 uw	alarm center	central de alarmas	центр тревог	报警中心
 u	alarm in	entrada de alarma	тревожный вход	报警输入
 uw	alarm log only	solo registro de alarmas	только журнал тревог	仅记录报警日志
 uw	alarm output	salida de alarma	тревожный выход	报警输出
 uw	all	todos	все	全部
-u	all: %d	todos: %d	все: %d	全部：%d
 uw	an NFS share is the exported path (/export/nvr)	un recurso NFS es la ruta exportada (/export/nvr)	ресурс NFS — экспортируемый путь (/export/nvr)	NFS共享填导出路径(/export/nvr)
 w	an address	una dirección	адрес	一个地址
 uw	an address and its prefix: 192.168.1.250/24	una dirección y su prefijo: 192.168.1.250/24	адрес с префиксом: 192.168.1.250/24	地址及其前缀：192.168.1.250/24
 uw	an address that does not read	una dirección ilegible	адрес не читается	地址无法解析
 uw	an address too long	dirección demasiado larga	слишком длинный адрес	地址过长
+w	an alarm sounds the buzzer now: acknowledge it first	una alarma hace sonar el zumbador ahora: confírmela primero	зуммер сейчас включён тревогой: сначала подтвердите её	蜂鸣器正因报警鸣响：请先确认报警
 uw	an analog input has none	una entrada analógica no tiene	у аналогового входа их нет	模拟输入没有
-u	an analog input stays where the Mode puts it	una entrada analógica se queda donde la pone el Modo	аналоговый вход остаётся там, где его ставит режим	模拟输入固定在模式指定的位置
+uw	an analog input stays where the Mode puts it	una entrada analógica se queda donde la pone el Modo	аналоговый вход остаётся там, где его ставит режим	模拟输入固定在模式指定的位置
 uw	an answer's header too long	cabecera de respuesta demasiado larga	слишком длинный заголовок ответа	应答头过长
 uw	an archive is a .tgz file on a disk under /mnt	un archivo de actualización es un .tgz en un disco bajo /mnt	архив — файл .tgz на диске в /mnt	升级包为/mnt下磁盘上的.tgz文件
 uw	an interface name (eth0, wlan0), 12 characters at most	nombre de interfaz (eth0, wlan0), 12 caracteres como máximo	имя интерфейса (eth0, wlan0), не более 12 символов	接口名称(eth0、wlan0)，最多12个字符
@@ -3125,6 +3123,7 @@ w	and {0} more ranges	y {0} rangos más	и ещё диапазонов: {0}	另�
 u	animal	animal	животное	动物
 u	announced	anunciado	объявлено	已通告
 uw	another RAID change is under way	hay otro cambio de RAID en curso	идёт другое изменение RAID	另一个RAID更改正在进行
+w	another discovery job is running	ya hay otra búsqueda en curso	уже идёт другой поиск	另一项搜索正在进行
 uw	another export, import or reset is under way	hay otra exportación, importación o restablecimiento en curso	идёт другой экспорт, импорт или сброс	另一个导出、导入或重置正在进行
 uw	another recorder	otro grabador	другой регистратор	另一台录像机
 uw	another release	otra versión	другой релиз	另一个版本
@@ -3170,6 +3169,7 @@ uw	camera's output	salida de la cámara	выход камеры	摄像机输出
 uw	camera: the camera's sound, as AAC (a camera's AAC as it is; G.711 or Opus encoded to AAC 48 kHz), silence while it has none; silent: silence, for services that want a sound track; off: no sound track.	camera: el sonido de la cámara, como AAC (el AAC de la cámara tal cual; G.711 u Opus codificados a AAC 48 kHz), silencio mientras no lo haya; silent: silencio, para servicios que quieren pista de sonido; off: sin pista de sonido.	camera: звук камеры в AAC (AAC камеры как есть; G.711 или Opus перекодируются в AAC 48 кГц), тишина, пока его нет; silent: тишина для служб, требующих звуковую дорожку; off: без звуковой дорожки.	camera：摄像机声音，编码为AAC（摄像机的AAC原样；G.711或Opus转为AAC 48kHz），无声音时静音；silent：静音，用于要求带音轨的服务；off：无音轨。
 u	cancelled	cancelado	отменено	已取消
 uw	cancelled before it started	cancelado antes de empezar	отменено до начала	开始前已取消
+w	cannot ask now	ahora no se puede consultar	сейчас запросить нельзя	现在无法查询
 u	cannot check	no se puede comprobar	не удаётся проверить	无法检查
 uw	cannot derive a key from the password	no se puede derivar una clave de la contraseña	не удаётся получить ключ из пароля	无法从密码派生密钥
 uw	cannot derive the key	no se puede derivar la clave	не удаётся получить ключ	无法派生密钥
@@ -3181,9 +3181,11 @@ uw	cannot pack a frame	no se puede empaquetar un fotograma	не удаётся �
 uw	cannot read it	no se puede leer	не читается	无法读取
 uw	cannot read the manifest	no se puede leer el manifiesto	не удаётся прочитать манифест	无法读取清单
 uw	cannot read the recording	no se puede leer la grabación	не удаётся прочитать запись	无法读取录像
+w	cannot read the snapshot directory	no se puede leer la carpeta de capturas	не удаётся прочитать папку снимков	无法读取截图目录
 uw	cannot record	no se puede grabar	запись невозможна	无法录像
 uw	cannot run curl	no se puede ejecutar curl	не удаётся запустить curl	无法运行curl
 u	cannot save	no se puede guardar	не удаётся сохранить	无法保存
+w	cannot save the configuration	no se puede guardar la configuración	не удаётся сохранить настройки	无法保存配置
 uw	cannot seal the Wi-Fi passphrase for the export	no se puede sellar la frase de paso Wi-Fi para la exportación	не удаётся зашифровать пароль Wi-Fi для экспорта	无法为导出加密Wi-Fi密码
 uw	cannot seal the accounts' passwords for the export	no se pueden sellar las contraseñas de las cuentas para la exportación	не удаётся зашифровать пароли учётных записей для экспорта	无法为导出加密账户密码
 uw	cannot seal the manifest	no se puede sellar el manifiesto	не удаётся зашифровать манифест	无法加密清单
@@ -3200,6 +3202,7 @@ u	cannot start it (no thread)	no se puede iniciar (sin hilo)	не удаётся
 uw	cannot start its thread	no se puede iniciar su hilo	не удаётся запустить его поток выполнения	无法启动其线程
 uw	cannot start the check	no se puede iniciar la comprobación	не удаётся запустить проверку	无法启动检查
 uw	cannot start the download	no se puede iniciar la descarga	не удаётся начать загрузку	无法启动下载
+w	cannot start the job	no se puede iniciar la tarea	не удаётся запустить задание	无法启动任务
 u	cannot start the scan	no se puede iniciar el examen	не удаётся запустить проверку	无法启动扫描
 uw	cannot start the upgrade	no se puede iniciar la actualización	не удаётся запустить обновление	无法启动升级
 uw	cannot tell this recorder's SoC (no BUILD_PLATFORM, no U-Boot soc)	no se puede identificar el SoC de este grabador (sin BUILD_PLATFORM ni soc de U-Boot)	не удаётся определить SoC регистратора (нет BUILD_PLATFORM и soc в U-Boot)	无法判断本录像机的SoC（无BUILD_PLATFORM，无U-Boot soc）
@@ -3248,6 +3251,7 @@ uw	disabled	desactivado	отключено	已禁用
 u	disk	disco	диск	硬盘
 uw	disk full	disco lleno	диск заполнен	硬盘已满
 u	disk offline	disco sin conexión	диск не в сети	硬盘离线
+w	disk offline: the recordings there cannot be read now	disco desconectado: ahora no se pueden leer sus grabaciones	диск отключён: записи на нём сейчас прочитать нельзя	硬盘离线：现在无法读取其中的录像
 uw	disks are not looked up in this build	en esta compilación no se buscan discos	диски в этой сборке не ищутся	此版本不查找硬盘
 uw	does not fit	no cabe	не помещается	放不下
 u	done	hecho	готово	完成
@@ -3351,6 +3355,7 @@ uw	keep, remove or split	keep, remove o split	keep, remove или split	keep、r
 uw	kept (cameras, users, recordings)	se conservan (cámaras, usuarios, grabaciones)	сохраняются (камеры, пользователи, записи)	保留（摄像机、用户、录像）
 w	keyframes	fotogramas clave	ключевые кадры	关键帧
 u	last	último	последнее	最后一个
+w	layout faststart: not yet (frag only)	formato faststart: aún no (solo frag)	формат faststart: пока нет (только frag)	faststart 格式：尚不支持（仅 frag）
 u	let go to stop	suelte para parar	отпустите для остановки	松开即停止
 uw	letters, digits, '.', '_' and '-', at most 31	letras, dígitos, '.', '_' y '-', como máximo 31	буквы, цифры, '.', '_' и '-', не более 31	字母、数字、'.'、'_'和'-'，最多31个
 uw	letters, digits, - and _ only, at most 23	solo letras, dígitos, - y _, como máximo 23	только буквы, цифры, - и _, не более 23	仅限字母、数字、-和_，最多23个
@@ -3430,6 +3435,7 @@ u	no PTZ on this camera	sin PTZ en esta cámara	у этой камеры нет 
 uw	no PTZ on this channel	sin PTZ en este canal	на этом канале нет PTZ	该通道无PTZ
 uw	no PTZ or Imaging service	sin servicio PTZ ni Imaging	нет службы PTZ или Imaging	无PTZ或Imaging服务
 u	no UTC control	sin control UTC	нет управления UTC	无UTC控制
+w	no UTC control on this channel (not an analog input, or no chip for it)	este canal no tiene control UTC (no es una entrada analógica o no hay chip para ello)	на этом канале нет управления UTC (это не аналоговый вход или нет нужной микросхемы)	此通道没有 UTC 控制（不是模拟输入，或没有相应芯片）
 u	no Wi-Fi adapter	no hay adaptador Wi-Fi	нет адаптера Wi-Fi	无Wi-Fi网卡
 uw	no address to probe	no hay dirección que sondear	нет адреса для пробы	没有可探测的地址
 uw	no analog inputs here	aquí no hay entradas analógicas	аналоговых входов здесь нет	此处无模拟输入
@@ -3470,22 +3476,29 @@ uw	no free md device	no hay dispositivo md libre	нет свободного у�
 uw	no greeting from an FTP server	sin saludo de un servidor FTP	нет приветствия FTP-сервера	未收到FTP服务器问候
 uw	no host name to update	no hay nombre de host que actualizar	нет имени хоста для обновления	没有要更新的主机名
 w	no interface to announce on	no hay interfaz en la que anunciar	нет интерфейса для объявления	没有可通告的接口
+w	no likeness kept of that face (no face embedding model then)	no se guardó el parecido de ese rostro (entonces no había modelo de rostros)	для этого лица нет данных сходства (тогда не было модели лиц)	该人脸没有保存相似度数据（当时没有人脸模型）
 uw	no limit	sin límite	без ограничения	不限制
 u	no local display	sin pantalla local	нет локального дисплея	无本地显示
 uw	no local display (Operation > Mode)	sin pantalla local (Operación > Modo)	нет локального дисплея (Управление > Режим)	无本地显示（操作 > 模式）
 uw	no local display (Operation > Mode): no screen to encode	sin pantalla local (Operación > Modo): no hay pantalla que codificar	нет локального дисплея (Управление > Режим): нечего кодировать	无本地显示（操作 > 模式）：没有可编码的屏幕
 uw	no login challenge (not a Dahua device, or an older login)	sin desafío de inicio de sesión (no es un dispositivo Dahua, o un inicio de sesión antiguo)	нет запроса входа (не устройство Dahua или старый вход)	无登录质询（非Dahua设备，或旧版登录方式）
 uw	no name for it	no hay nombre para él	без имени	没有对应名称
+w	no network change is waiting for a confirmation	ningún cambio de red espera confirmación	нет изменений сети, ожидающих подтверждения	没有等待确认的网络更改
 uw	no network storage type set	no se definió el tipo de almacenamiento en red	тип сетевого хранилища не задан	未设置网络存储类型
 uw	no path, or a line break in it	sin ruta, o hay un salto de línea en ella	нет пути или в нём перенос строки	没有路径，或路径含换行
 u	no permission for this	sin permiso para esto	нет права на это	无此权限
 uw	no picture adjustments	sin ajustes de imagen	нет настроек изображения	无图像调节项
+w	no picture adjustments on this channel (not an analog input)	este canal no tiene ajustes de imagen (no es una entrada analógica)	на этом канале нет настроек изображения (это не аналоговый вход)	此通道没有图像调节（不是模拟输入）
+w	no picture yet	aún no hay imagen	изображения пока нет	还没有图像
 uw	no picture: the channel is not being decoded (not on the screen, or no decoder free)	sin imagen: el canal no se está decodificando (no está en pantalla, o no hay decodificador libre)	нет картинки: канал не декодируется (не на экране или нет свободного декодера)	无画面：该通道未在解码（不在屏幕上，或没有空闲解码器）
 uw	no picture: the channel's decoder is playing a recording	sin imagen: el decodificador del canal está reproduciendo una grabación	нет картинки: декодер канала воспроизводит запись	无画面：该通道解码器正在播放录像
 uw	no pictures came	no llegaron imágenes	картинки не пришли	未收到图片
+w	no pictures of recordings in this build	esta versión no hace imágenes de las grabaciones	в этой сборке нет изображений из записей	此版本不支持录像图片
+w	no pool of another recorder to take over	no hay reserva de otro grabador que adoptar	нет пула другого регистратора, который можно принять	没有可接管的其他录像机的录像池
 uw	no protocol to change it with	no hay protocolo con el que cambiarlo	нет протокола для изменения	没有可用于修改它的协议
 uw	no random numbers yet (the system has just started): try again in a moment	aún no hay números aleatorios (el sistema acaba de arrancar): inténtelo en un momento	случайных чисел пока нет (система только запущена): повторите чуть позже	暂无随机数（系统刚启动）：请稍后重试
 uw	no recording disk	sin disco de grabación	нет диска записи	没有录像硬盘
+w	no recording disk: no faces kept	sin disco de grabación: no se guardan rostros	нет диска для записи: лица не сохраняются	没有录像硬盘：不保存人脸
 uw	no recording disk: set a models directory of your own (models.path)	sin disco de grabación: defina un directorio de modelos propio (models.path)	нет диска записи: задайте свою папку моделей (models.path)	没有录像硬盘：请自行设置模型目录(models.path)
 uw	no recording pool there	ahí no hay reserva de grabación	там нет пула записи	该处没有录像池
 u	no recordings	sin grabaciones	нет записей	无录像
@@ -3493,9 +3506,13 @@ uw	no recordings here	aquí no hay grabaciones	здесь нет записей	
 uw	no recordings in that range	no hay grabaciones en ese intervalo	в этом диапазоне нет записей	该范围内无录像
 uw	no recordings there	ahí no hay grabaciones	там нет записей	该处没有录像
 uw	no recordings to read clips from	no hay grabaciones de las que leer clips	нет записей для фрагментов	没有可读取短片的录像
+w	no resolution is being tried	no se está probando ninguna resolución	разрешение сейчас не проверяется	没有正在试用的分辨率
+w	no resolution is being tried: it went back already	no se está probando ninguna resolución: ya se volvió a la anterior	разрешение сейчас не проверяется: прежнее уже возвращено	没有正在试用的分辨率：已恢复原来的
 uw	no room for a picture	no hay sitio para una imagen	нет места для картинки	没有图片空间
 uw	no room for a pool of two chunks	sin espacio para una reserva de dos fragmentos	нет места для пула из двух фрагментов	空间不足以建立两个分块的录像池
 w	no rtmps://	sin rtmps://	без rtmps://	不支持rtmps://
+w	no samples yet	aún no hay muestras	замеров пока нет	还没有采样数据
+w	no scan is running	no hay ninguna búsqueda en curso	поиск не идёт	没有正在进行的搜索
 uw	no screen (vigild runs without its UI)	sin pantalla (vigild se ejecuta sin su interfaz)	нет экрана (vigild работает без интерфейса)	无屏幕（vigild运行时不带界面）
 uw	no screen on this platform	no hay pantalla en esta plataforma	на этой платформе нет экрана	本平台无屏幕
 uw	no screen yet	aún no hay pantalla	экрана пока нет	屏幕尚未就绪
@@ -3506,25 +3523,39 @@ uw	no share given	no se indicó recurso	ресурс не указан	未给出
 uw	no share to ask	no hay recurso al que preguntar	нет ресурса для запроса	没有可查询的共享
 uw	no signal	sin señal	нет сигнала	无信号
 uw	no signal kind to choose	no hay tipo de señal que elegir	тип сигнала не выбирается	无可选信号类型
+w	no signal kind to choose on this channel (not an analog input, or no chip for it)	en este canal no se puede elegir el tipo de señal (no es una entrada analógica o no hay chip para ello)	на этом канале нельзя выбрать тип сигнала (это не аналоговый вход или нет нужной микросхемы)	此通道不能选择信号类型（不是模拟输入，或没有相应芯片）
 uw	no snapshot directory: neither snapshot.path nor record.path is set	sin directorio de capturas: no están definidos snapshot.path ni record.path	нет папки снимков: не задан ни snapshot.path, ни record.path	没有抓图目录：snapshot.path和record.path均未设置
 uw	no sound output on this board	esta placa no tiene salida de sonido	на этой плате нет звукового выхода	本主板无声音输出
 uw	no spaces or control characters	sin espacios ni caracteres de control	без пробелов и управляющих символов	不能含空格或控制字符
 uw	no stream yet	aún no hay flujo	потока пока нет	尚无码流
 uw	no stream: the address needs an application and a stream (rtmp://host/live/name)	sin flujo: la dirección necesita una aplicación y un flujo (rtmp://host/live/name)	нет потока: адресу нужны приложение и поток (rtmp://host/live/name)	无码流：地址需要包含应用和流名（rtmp://host/live/name）
+w	no such alarm waiting to be acknowledged	no hay tal alarma por confirmar	нет такой тревоги, ожидающей подтверждения	没有这个待确认的报警
+w	no such backup	no existe esa copia	нет такой резервной копии	没有该备份
 uw	no such channel	no existe ese canal	нет такого канала	无此通道
+w	no such detection	no existe esa detección	нет такого обнаружения	没有该检测
 uw	no such directory	no existe ese directorio	нет такой папки	没有该目录
 uw	no such disk	no existe ese disco	нет такого диска	无此硬盘
+w	no such face picture	no existe esa imagen de rostro	нет такого изображения лица	没有该人脸图片
+w	no such group	no existe ese grupo	нет такой группы	没有该组
 uw	no such interface	no existe esa interfaz	нет такого интерфейса	无此接口
+w	no such job	no existe esa tarea	нет такого задания	没有该任务
 uw	no such mode	no existe ese modo	нет такого режима	无此模式
 u	no such name	no existe ese nombre	нет такого имени	无此名称
+w	no such network	no existe esa red	нет такой сети	没有该网络
+w	no such section	no existe esa sección	нет такого раздела	没有该部分
 uw	no such self-test	no existe esa autoprueba	нет такого самотеста	无此自检
 uw	no such setting	no existe ese ajuste	нет такой настройки	没有该设置
+w	no such share	no existe ese recurso de red	нет такой сетевой папки	没有该网络共享
+w	no such snapshot	no existe esa captura	нет такого снимка	没有该截图
 uw	no such user	no existe ese usuario	нет такого пользователя	无此用户
+w	no such webhook	no existe ese webhook	нет такого webhook	没有该Webhook
+w	no surface scan is running	no hay ningún examen de superficie en curso	проверка поверхности не идёт	没有正在进行的表面扫描
 uw	no talk	sin intercomunicación	нет разговора	不支持对讲
 uw	no update key: the user name and password, or the host's key as the password	sin clave de actualización: el usuario y la contraseña, o la clave del host como contraseña	нет ключа обновления: имя и пароль пользователя или ключ хоста вместо пароля	没有更新密钥：填用户名和密码，或以主机密钥作密码
 uw	no upgrade waits for a confirmation	no hay actualización esperando confirmación	нет обновления, ждущего подтверждения	没有等待确认的升级
 uw	no video	sin vídeo	нет видео	无视频
 uw	no video analytics configuration in the camera's media profile	no hay configuración de analítica de vídeo en el perfil multimedia de la cámara	в медиапрофиле камеры нет настройки видеоаналитики	摄像机媒体配置文件中无视频分析配置
+w	no video at or after that time	no hay vídeo en ese momento ni después	нет видео в это время и позже	该时间及之后没有录像
 uw	no video encoder in the camera's media profiles	no hay codificador de vídeo en los perfiles multimedia de la cámara	в медиапрофилях камеры нет видеокодера	摄像机媒体配置文件中无视频编码器
 uw	none	ninguno	нет	无
 uw	none for it	ninguno para él	для этого нет	无对应项
@@ -3547,6 +3578,7 @@ uw	not a port	no es un puerto	не порт	不是端口号
 uw	not a protocol to log in with	no es un protocolo con el que iniciar sesión	не протокол для входа	不是可登录的协议
 uw	not a sealed value	no es un valor sellado	не зашифрованное значение	不是加密值
 uw	not a snapshot's name	no es el nombre de una captura	не имя снимка	不是抓图名称
+w	not a system vigild manages	vigild no administra este sistema	vigild не управляет этой системой	vigild 不管理此系统
 uw	not a tar archive (a header's checksum is wrong)	no es un archivo tar (la suma de comprobación de una cabecera es errónea)	не tar-архив (неверная контрольная сумма заголовка)	不是tar归档（文件头校验和错误）
 uw	not a usable address	no es una dirección utilizable	непригодный адрес	地址不可用
 uw	not a usable camera address	no es una dirección de cámara utilizable	непригодный адрес камеры	摄像机地址不可用
@@ -3570,6 +3602,7 @@ u	not decoded	sin decodificar	не декодируется	未解码
 uw	not enough free memory to look inside before writing	no hay memoria libre suficiente para revisar el interior antes de escribir	недостаточно памяти для проверки перед записью	可用内存不足，无法在写入前检查内容
 uw	not enough memory	memoria insuficiente	не хватает памяти	内存不足
 uw	not fed	sin alimentar	не сбрасывается	未喂狗
+w	not found	no encontrado	не найдено	未找到
 uw	not found (scan again)	no encontrado (vuelva a explorar)	не найдено (просканируйте снова)	未找到（请重新扫描）
 uw	not found (search again)	no encontrado (vuelva a buscar)	не найдено (повторите поиск)	未找到（请重新搜索）
 w	not here	aquí no	не здесь	此处没有
@@ -3730,6 +3763,7 @@ uw	set; channel	definido; canal	задано; канал	已设置；通道
 uw	setConfig: no answer (the device may have changed already)	setConfig: sin respuesta (el dispositivo puede haber cambiado ya)	setConfig: нет ответа (устройство, возможно, уже изменилось)	setConfig：无应答（设备可能已经更改）
 uw	settings: an object	settings: un objeto	settings: объект	settings：对象
 uw	smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP server, not mounted: snapshots and recordings are uploaded to it. cifs is read as smb.	smb: SMB/CIFS (un recurso de Windows, Samba); nfs: NFS; ftp: un servidor FTP, sin montar: las capturas y grabaciones se suben a él. cifs se lee como smb.	smb: SMB/CIFS (общая папка Windows, Samba); nfs: NFS; ftp: FTP-сервер, не подключается: снимки и записи загружаются на него. cifs читается как smb.	smb：SMB/CIFS（Windows共享、Samba）；nfs：NFS；ftp：FTP服务器，不挂载：抓图和录像上传到它。cifs按smb读取。
+w	snapshots are not available in this vigild	este vigild no hace capturas	в этом vigild снимки недоступны	此 vigild 不支持截图
 uw	someone else is talking to this camera	otra persona está hablando con esta cámara	с этой камерой уже говорит кто-то другой	其他人正在与该摄像机对讲
 uw	something is already mounted there	ya hay algo montado ahí	там уже что-то подключено	该位置已挂载其他内容
 uw	start	inicio	старт	开始
@@ -3770,6 +3804,7 @@ uw	the archive is damaged	el archivo está dañado	архив повреждён
 uw	the audio input failed	la entrada de audio falló	сбой аудиовхода	音频输入故障
 uw	the audio input gives no sound	la entrada de audio no da sonido	аудиовход не даёт звука	音频输入无声音
 uw	the body is too long with the alarm put in	el cuerpo queda demasiado largo al insertar la alarma	с подставленной тревогой тело слишком длинное	填入报警后正文过长
+w	the buzzer is being tested	se está probando el zumbador	зуммер сейчас проверяется	正在测试蜂鸣器
 uw	the camera	la cámara	камера	摄像机
 uw	the camera answers none of its image, encoding or OSD settings over NETIP	la cámara no responde a ninguno de sus ajustes de imagen, codificación u OSD por NETIP	камера не отвечает ни на одну настройку изображения, кодирования или OSD по NETIP	摄像机经NETIP对其图像、编码或OSD设置均无应答
 uw	the camera cannot do that	la cámara no puede hacer eso	камера так не умеет	摄像机无法执行该操作
@@ -3809,7 +3844,10 @@ uw	the cameras cannot be placed	las cámaras no se pueden colocar	камеры �
 u	the channels changed meanwhile	los canales cambiaron entretanto	каналы тем временем изменились	期间通道已更改
 uw	the channels do not fit	los canales no caben	каналы не помещаются	通道无法容纳
 uw	the clip is over 16 MB: a shorter telegram.clip, or record the sub-stream	el clip supera los 16 MB: use un telegram.clip más corto, o grabe el subflujo	фрагмент больше 16 МБ: укоротите telegram.clip или записывайте доп. поток	短片超过16MB：请缩短telegram.clip，或录制子码流
+w	the configuration changed meanwhile: ask again	la configuración cambió mientras tanto: vuelva a consultar	настройки тем временем изменились: запросите снова	配置已在此期间更改：请重新查询
 uw	the configuration changed meanwhile; try again	la configuración cambió entretanto; inténtelo de nuevo	конфигурация тем временем изменилась; повторите	期间配置已更改；请重试
+w	the configuration is in force, but saving it is not confirmed	la configuración está en vigor, pero no se confirmó que se guardara	настройки действуют, но их сохранение не подтверждено	配置已生效，但未确认已保存
+w	the configuration keeps changing; try again	la configuración sigue cambiando; inténtelo de nuevo	настройки всё время меняются; повторите попытку	配置不断变化，请重试
 uw	the decoder cannot take it	el decodificador no lo admite	декодер его не принимает	解码器无法处理
 uw	the device does not take this login	el dispositivo no admite este inicio de sesión	устройство не принимает этот вход	设备不接受该登录信息
 uw	the device gave no stream connection	el dispositivo no dio conexión de flujo	устройство не дало соединения потока	设备未给出码流连接
@@ -3821,6 +3859,7 @@ uw	the disk is being worked on	se está trabajando en el disco	с диском �
 u	the disk is not ready	el disco no está listo	диск не готов	硬盘未就绪
 uw	the disk is short of files (inodes), all today's pictures kept	al disco le faltan archivos (inodos), se conservan todas las imágenes de hoy	на диске мало файлов (inode), все сегодняшние картинки сохранены	硬盘文件数(inode)不足，当天图片全部保留
 uw	the display did not answer	la pantalla no respondió	дисплей не ответил	显示器无应答
+w	the display settings cannot be read	no se pueden leer los ajustes de pantalla	не удаётся прочитать настройки экрана	无法读取显示设置
 uw	the drive does not support SMART	la unidad no admite SMART	диск не поддерживает SMART	硬盘不支持SMART
 uw	the drive gave an empty attribute table	la unidad dio una tabla de atributos vacía	диск вернул пустую таблицу атрибутов	硬盘给出的属性表为空
 uw	the encoder did not start	el codificador no arrancó	кодер не запустился	编码器未启动
@@ -3836,6 +3875,7 @@ uw	the fields are not all on or all off	los campos no están todos activados ni 
 uw	the file is empty	el archivo está vacío	файл пуст	文件为空
 w	the firmware's	los del firmware	из прошивки	固件的
 u	the group still has users	el grupo aún tiene usuarios	в группе ещё есть пользователи	该用户组仍有用户
+w	the group went away	el grupo ya no existe	группы больше нет	该组已不存在
 uw	the image carries no build ID	la imagen no lleva ID de compilación	в образе нет ID сборки	镜像不含构建ID
 u	the job is no longer known	la tarea ya no se conoce	задача больше не известна	该任务已不存在
 uw	the kernel cannot mount this kind of share	el núcleo no puede montar este tipo de recurso	ядро не может подключить такой ресурс	内核无法挂载此类共享
@@ -3864,9 +3904,11 @@ uw	the offset is UTC-12:00 .. UTC+14:00	el desfase es UTC-12:00 .. UTC+14:00	с�
 w	the old resolution	la resolución anterior	старое разрешение	原分辨率
 uw	the password is too long	la contraseña es demasiado larga	пароль слишком длинный	密码过长
 uw	the path is too long	la ruta es demasiado larga	путь слишком длинный	路径过长
+w	the picture is gone	la imagen ya no existe	изображения больше нет	图片已不存在
 w	the player refused the video stream	el reproductor rechazó el flujo de vídeo	плеер отклонил видеопоток	播放器拒绝了视频流
 uw	the playlist does not go on	la lista de reproducción no avanza	плейлист не продолжается	播放列表不再更新
 uw	the playlist turned into something else	la lista de reproducción se convirtió en otra cosa	плейлист превратился в что-то другое	播放列表变成了别的内容
+w	the pool is not writable here	aquí no se puede escribir en la reserva	в этот пул здесь писать нельзя	此处无法写入录像池
 uw	the port is not a number 1..65535	el puerto no es un número 1..65535	порт — не число 1..65535	端口不是1..65535的数字
 w	the reboot.	el reinicio.	перезагрузка.	重启。
 uw	the recorder	el grabador	регистратор	录像机
@@ -3928,7 +3970,9 @@ uw	the user is too long	el usuario es demasiado largo	имя пользоват�
 uw	the user name is too long	el nombre de usuario es demasiado largo	имя пользователя слишком длинное	用户名过长
 uw	the user name must not contain a comma	el nombre de usuario no debe contener comas	в имени пользователя не должно быть запятой	用户名不能包含逗号
 uw	the user or the password is too long	el usuario o la contraseña es demasiado largo	имя пользователя или пароль слишком длинные	用户名或密码过长
+w	the user went away	el usuario ya no existe	пользователя больше нет	该用户已不存在
 w	the video stream ended	el flujo de vídeo terminó	видеопоток закончился	视频流已结束
+w	the web interface is turned off (web.enabled)	la interfaz web está desactivada (web.enabled)	веб-интерфейс выключен (web.enabled)	网页界面已关闭 (web.enabled)
 uw	the web server library could not start there	la biblioteca del servidor web no pudo arrancar ahí	библиотека веб-сервера не смогла там запуститься	Web服务器库无法在该处启动
 uw	the web server library could not start there; trying again every 30 s	la biblioteca del servidor web no pudo arrancar ahí; se reintenta cada 30 s	библиотека веб-сервера не смогла там запуститься; повтор каждые 30 с	Web服务器库无法在该处启动；每30秒重试
 w	these IP cameras	estas cámaras IP	эти IP-камеры	这些网络摄像机
@@ -3962,6 +4006,10 @@ uw	this kernel has no md (CONFIG_BLK_DEV_MD)	este núcleo no tiene md (CONFIG_BL
 uw	this platform decodes no picture on the side	esta plataforma no decodifica imágenes aparte	эта платформа не декодирует картинку параллельно	本平台不支持旁路解码图片
 uw	this recorder does not trade its video memory: no picture size or local display to choose	este grabador no reparte su memoria de vídeo: no hay tamaño de imagen ni pantalla local que elegir	регистратор не меняет свою видеопамять: размер картинки и локальный дисплей не выбираются	本录像机不能调配视频内存：无画面尺寸或本地显示可选
 uw	this recorder has no engine for it	este grabador no tiene motor para ello	у этого регистратора нет для этого движка	本录像机没有相应的引擎
+w	this vigild has no buzzer	este vigild no tiene zumbador	в этом vigild нет зуммера	此 vigild 没有蜂鸣器
+w	this vigild has no display output	este vigild no tiene salida de vídeo	в этом vigild нет видеовыхода	此 vigild 没有显示输出
+w	this vigild has no link probe	este vigild no puede comprobar la conexión	в этом vigild нет проверки соединения	此 vigild 不支持连接检测
+w	this vigild has no preview	este vigild no tiene vista previa	в этом vigild нет предпросмотра	此 vigild 没有预览
 uw	this vigild is built without the API	este vigild está compilado sin la API	этот vigild собран без API	此vigild编译时未包含API
 uw	this vigild is built without the RTSP server	este vigild está compilado sin el servidor RTSP	этот vigild собран без сервера RTSP	此vigild编译时未包含RTSP服务器
 uw	this vigild is built without the web server	este vigild está compilado sin el servidor web	этот vigild собран без веб-сервера	此vigild编译时未包含Web服务器
@@ -4025,7 +4073,7 @@ u	vigild %s	vigild %s	vigild %s	vigild %s
 w	vigild closes the recordings, syncs the disks, then the board starts again. This page goes with it.	vigild cierra las grabaciones, sincroniza los discos y la placa se reinicia. Esta página se cierra con ella.	vigild закроет записи, сбросит данные на диски, и плата перезагрузится. Эта страница перестанет отвечать.	vigild会关闭录像、同步硬盘，然后设备重启。此页面也会断开。
 w	vigild closes the recordings, syncs the disks, then the board turns off. This page goes with it.	vigild cierra las grabaciones, sincroniza los discos y la placa se apaga. Esta página se cierra con ella.	vigild закроет записи, сбросит данные на диски, и плата выключится. Эта страница перестанет отвечать.	vigild会关闭录像、同步硬盘，然后设备关机。此页面也会断开。
 uw	vigild does not manage this system	vigild no gestiona este sistema	vigild не управляет этой системой	vigild不管理本系统
-u	vigild does not manage this system (it is not OpenIPC firmware)	vigild no gestiona este sistema (no es firmware OpenIPC)	vigild не управляет этой системой (это не прошивка OpenIPC)	vigild不管理本系统（不是OpenIPC固件）
+uw	vigild does not manage this system (it is not OpenIPC firmware)	vigild no gestiona este sistema (no es firmware OpenIPC)	vigild не управляет этой системой (это не прошивка OpenIPC)	vigild不管理本系统（不是OpenIPC固件）
 u	vigild does not manage this system (it is not OpenIPC firmware): shown, not changed.	vigild no gestiona este sistema (no es firmware OpenIPC): se muestra, no se cambia.	vigild не управляет этой системой (это не прошивка OpenIPC): показывается, не меняется.	vigild不管理本系统（不是OpenIPC固件）：仅显示，不更改。
 w	vigild does not manage this system (it is not OpenIPC firmware): there is no firmware to upgrade here.	vigild no gestiona este sistema (no es firmware OpenIPC): aquí no hay firmware que actualizar.	vigild не управляет этой системой (это не прошивка OpenIPC): обновлять здесь нечего.	vigild不管理本系统（不是OpenIPC固件）：此处没有可升级的固件。
 u	vigild does not manage this system's disks	vigild no gestiona los discos de este sistema	vigild не управляет дисками этой системы	vigild不管理本系统的硬盘
@@ -4066,7 +4114,6 @@ uw	your directory	su directorio	ваша папка	您的目录
 w	youtube	youtube	youtube	youtube
 w	{0}   {1}   in {2}	{0}   {1}   en {2}	{0}   {1}   в {2}	{0}   {1}   位于{2}
 w	{0}  this camera	{0}  esta cámara	{0}  эта камера	{0}  本机摄像机
-w	{0} / span {1}	{0} / tramo {1}	{0} / отрезок {1}	{0} / 跨度{1}
 w	{0} / {1} live	{0} / {1} en vivo	{0} / {1} в эфире	{0} / {1} 在线
 w	{0} A size smaller in small tiles.	{0} Un tamaño menor en celdas pequeñas.	{0} В мелких ячейках на размер меньше.	{0}小画面中缩小一号。
 w	{0} GB, {1} days	{0} GB, {1} días	{0} ГБ, дней: {1}	{0}GB，{1}天
