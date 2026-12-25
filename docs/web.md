@@ -31,7 +31,7 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `system.js` | System's, Operation's and Account's pages. |
 | `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
 | `login.html`, `login.js` | The login form (sent as it is: vigild puts its message in), and its few texts in the other languages. |
-| `logo.svg` | OpenIPC's mark: the login form's, the bar's (over NVR or DVR, beside the host name) and, through `scripts/gen-icons.py`, the screen's main menu's. |
+| `logo.svg` | OpenIPC's mark: the login form's, the bar's (before NVR or DVR and the host name) and, through `scripts/gen-icons.py`, the screen's main menu's. |
 
 Size: about 32 KB gzip-compressed in all (app.js 6, live.js 5, settings.js
 13, kvm.js 4, the styles 4). With the server code (`web.c`, `web_live.c`)

@@ -60,9 +60,8 @@ input.switch:checked::after { left: 18px; background: #fff; }
        border-bottom: 1px solid var(--vg-color-line); flex-wrap: wrap; }
 #brand { font-size: var(--vg-font-lg); color: var(--vg-color-text); text-decoration: none; display: flex; align-items: center;
          gap: 12px; margin-right: var(--vg-space-sm); min-width: 0; }
-#brand .mark { display: flex; flex-direction: column; align-items: center; gap: 1px; flex: none; }
-#brand .mark img { height: 18px; width: 65px; display: block; }
-#brand .mark small { color: var(--vg-color-text2); font-size: 10px; line-height: 12px; min-height: 12px; letter-spacing: .12em; }
+#brand img { height: 22px; width: 80px; flex: none; }
+#brand small { color: var(--vg-color-text2); font-size: var(--vg-font-sm); }
 #host { max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #nav { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 #nav a { display: flex; align-items: center; gap: 6px; padding: 10px 10px; color: var(--vg-color-text2);
@@ -379,7 +378,11 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
 @media (max-width: 720px) {
   #top { padding: 0 var(--vg-space-sm); }
   #clock, #user, #who .icon { display: none; }
-  #host { max-width: 28vw; }
+  /* One line: the host name has what the rest leaves. */
+  #top { gap: 6px; } #top > .sp { display: none; }
+  #brand { flex: 1 1 0; gap: 6px; margin-right: 0; font-size: var(--vg-font-md); }
+  #brand img { height: 16px; width: 58px; }
+  #host { flex: 0 1 auto; min-width: 0; max-width: none; }
   #nav { order: 3; width: 100%; }
   #nav a { padding: 8px 8px; }
   #nav a span { display: none; }

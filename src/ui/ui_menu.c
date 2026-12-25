@@ -235,17 +235,10 @@ static void top_bar(ui_page_t *p)
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(bar, VG_SPACE_MD, 0);
 
-    /* OpenIPC's mark over what the recorder is (NVR, DVR), then which one
-     * it is: the device name (System > General). */
-    lv_obj_t *mark = lv_obj_create(bar);
-    ui_plain(mark);
-    ui_inert(mark);
-    lv_obj_set_size(mark, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_layout(mark, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(mark, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(mark, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ui_icon(mark, &ui_icon_logo, VG_COLOR_TEXT);
-    ui_label(mark, ui_model()->role ? ui_model()->role : "", VG_FONT_SM_LV, UI_C(TEXT2));
+    /* OpenIPC's mark, what the recorder is (NVR, DVR) and which one: the
+     * device name (System > General). */
+    ui_icon(bar, &ui_icon_logo, VG_COLOR_TEXT);
+    ui_label(bar, ui_model()->role ? ui_model()->role : "", VG_FONT_MD_LV, UI_C(TEXT2));
     const ui_mgmt_t *mg = ui_model()->mgmt;
     if (mg && mg->hostname_get) {
         char host[64] = "";

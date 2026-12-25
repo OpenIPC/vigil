@@ -487,7 +487,7 @@
   // ---- pushed status and events --------------------------------------------------
   let ws = null, wsRetry = 0;
   // The bar's left end, a link to the menu, as the screen's main menu has
-  // it: OpenIPC's mark over what the recorder is, and which one it is
+  // it: OpenIPC's mark, what the recorder is and which one it is
   // (System > General). A long name ends in dots, whole in its tooltip.
   function brand(s) {
     const n = document.getElementById('host');
