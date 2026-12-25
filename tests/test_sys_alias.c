@@ -52,6 +52,19 @@ void test_sys_alias(void)
     CHECK(net_private(0x0a000001u) && net_private(0xac100001u) && net_private(0xac1fffffu) &&
           !net_private(0xac200001u) && net_private(0xc0a80101u) && !net_private(0x08080808u),
           "10/8, 172.16/12, 192.168/16");
+    CHECK(net_private(0x64400001u) && net_private(0x647fffffu) && !net_private(0x643fffffu) && !net_private(0x64800000u) &&
+          !net_private(0x0b000001u) && !net_private(0x09ffffffu) && !net_private(0xc0a70101u) && !net_private(0xc0a90101u) &&
+          !net_private(0xac0fffffu) && !net_private(0xa9fe0101u) && !net_private(0xcb007101u), "100.64/10; nothing public");
+    /* routes: a tunnel's and a router's count, the default one and eth0's own subnets do not */
+    fake_file("/proc/net/route", "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+                                 "eth0\t00000000\t0102000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+                                 "eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+                                 "tun0\t00004064\t00000000\t0001\t0\t0\t0\t0000C0FF\t0\t0\t0\n"
+                                 "eth0\t0009A8C0\t0102000A\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0\n"
+                                 "eth0\t0008A8C0\t00000000\t0201\t0\t0\t0\t00FFFFFF\t0\t0\t0\n");
+    CHECK(net_routed("eth0", 0x64410203u) && net_routed("eth0", 0xc0a8090au), "a tunnel's route, a router's");
+    CHECK(!net_routed("eth0", 0xc0a8010au) && !net_routed("eth0", 0x0a000205u) && !net_routed("eth0", 0xc0a80805u),
+          "the default route, eth0's own subnet, an unreachable one: no");
     fake_answer("ip", 0, IP_OUT);
     n = net_addrs(NULL, a, NET_ADDRS_MAX);
     CHECK(net_covers(a, n, 0xc0a8000au) == 1, "192.168.0.10: eth0's subnet");
@@ -284,6 +297,16 @@ void test_sys_vnic(void)
     CHECK(wait_cfg("192.168.1.249/24", 0, 1, 4) && wait_net("192.168.1.249/24", 0, 4),
           "removed from ip_aliases and from eth0");
     CHECK(fake_net_has("eth0", "10.0.3.250/24") == 2, "the user's alias stays");
+
+    /* one a tunnel reaches already is left on it; without the tunnel, an alias */
+    fake_file("/proc/net/route", "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+                                 "tun0\t00504064\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n");
+    CHECK(put("cameras", "[{\"url\":\"rtsp://100.64.80.10/x\"}]"), "a camera in 100.64/10");
+    usleep(1300 * 1000);
+    CHECK(wait_cfg("100.64.80.250/24", 0, 1, 1), "reached through a tunnel: no alias");
+    fake_file("/proc/net/route", "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n");
+    CHECK(put("cameras", "[{\"url\":\"rtsp://100.64.80.11/x\"}]"), "the tunnel gone");
+    CHECK(wait_cfg("100.64.80.250/24", 1, 1, 4) && wait_net("100.64.80.250/24", 2, 4), "100.64/10: its alias");
 
     /* a disabled camera needs none; VNIC off takes its aliases along */
     CHECK(put("cameras", "[{\"url\":\"rtsp://192.168.5.10/x\",\"enabled\":false}]"), "a disabled camera");

@@ -175,15 +175,16 @@ listed twice, is refused when it is saved.
 **VNIC** (`network.vnic`, off by default). The classic recorder's
 "virtual NIC": cameras ship at a fixed private address (XM's
 192.168.1.10) that the recorder's own subnet does not reach. With VNIC on,
-an enabled camera at an address in 10/8, 172.16/12 or 192.168/16 that none
-of the recorder's addresses covers (VNIC's own aside) gets an alias in its
+an enabled camera at an address in 10/8, 172.16/12, 192.168/16 or 100.64/10
+that none of the recorder's addresses covers (VNIC's own aside) and no route
+but the default one reaches (a VPN's, a router's) gets an alias in its
 /24 on `eth0`, however it was added (the Channels page, the API, a search's
 auto-add). The address is the first from .250 down that is not a
 camera's and that no device answers for: each is asked with
 `arping -D` (duplicate address detection, sent from 0.0.0.0, so it needs
 no address in that subnet), eight at most. Without `arping` none is taken.
 It is written to `ip_aliases` with `auto: true` (the pages show it as
-"auto") and removed when no enabled camera is left in its subnet, when an
+"VNIC") and removed when no enabled camera is left in its subnet, when an
 address of the recorder's own comes to cover that subnet, or when VNIC is
 turned off. VNIC waits 30 s after vigild starts, so that a DHCP lease that
 covers the camera comes first; a subnet where every address asked answers

@@ -2008,10 +2008,7 @@ static int check_alias_if(const char *v, char *msg, size_t cap)
 
 static const schema_field_t network_fields[] = {
     { .key = "vnic", BOOL(config_network_t, vnic), .def_int = 0, .live = 1, .label = "VNIC",
-      .help = "A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the "
-              "recorder's addresses reaches gives the recorder one in its /24 on eth0: an automatic alias, the "
-              "highest free one from .250 down (asked by ARP first). It goes again when no camera is left "
-              "in that subnet. XM cameras come at 192.168.1.10." },
+      .help = "Automatically adds an alias for cameras in a different subnet." },
 };
 
 static const schema_field_t ip_alias_fields[] = {

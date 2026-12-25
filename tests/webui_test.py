@@ -1494,7 +1494,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js(SAVE_CLICK)
         check(c.wait("document.querySelector('.row[data-path=vlan] .err').textContent === 'Listed already'", 8), "browser: VLAN 10 again: refused")
         c.js("%s.value = 20; %s.value = '10.0.20.2'" % (inp % "vlan", inp % "address"))
-        c.js(SAVE_CLICK)
+        c.js(NOW % "Add")
         check(c.wait("window.__vlan && window.__vlan.join() === '/network/interfaces/eth0.20,10.0.20.2,255.255.255.0'", 8),
               "browser: VLAN 20 sent, nothing asked (%s)" % c.js("window.__vlan"))
         # Aliases: rows of the tree
@@ -1507,17 +1507,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait(inp % "address" + ".disabled", 5) and c.js(IFBTN % "Remove" + ".disabled"), "browser: VNIC's alias: shown, not to be changed")
         c.js("document.querySelector('%s').click()" % al)
         check(c.wait(inp % "address" + ".value === '10.10.0.250'", 5) and c.js(inp % "netmask" + ".value") == "255.255.255.0" and
+              c.js("[...document.querySelectorAll('.acts.now button')].map(b => b.textContent).join()") == "Apply,Cancel" and
               not c.js(IFBTN % "Remove" + ".disabled") and not c.js("!!document.querySelector('.pane [data-path=dhcp], .pane [data-path=mtu]')"),
               "browser: an alias: its address and netmask, nothing else")
         if shots:
             c.shot(os.path.join(shots, "webui-ethernet-alias-1280x800.png"))
         c.js(IFBTN % "Add alias" + ".click()")
         c.wait("[...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'New alias on eth0')", 5)
+        if shots:
+            c.shot(os.path.join(shots, "webui-ethernet-alias-new-1280x800.png"))
         c.js("%s.value = '172.16.0.9'; %s.value = '255.0.255.0'" % (inp % "address", inp % "netmask"))
-        c.js(SAVE_CLICK)
+        c.js(NOW % "Add")
         check(c.wait("/not a netmask/.test(document.querySelector('#toast').textContent)", 5) and not c.js("window.__al"), "browser: a bad netmask: refused")
         c.js("%s.value = '255.255.0.0'" % (inp % "netmask"))
-        c.js(SAVE_CLICK)
+        c.js(NOW % "Add")
         check(c.wait("window.__al && JSON.stringify(window.__al)", 5) ==
               '{"vnic":true,"aliases":[{"interface":"eth0","address":"10.10.0.250/24"},{"interface":"eth0","address":"172.16.0.9/16"}]}',
               "browser: an alias added beside the user's others (%s)" % c.js("JSON.stringify(window.__al)"))
@@ -2040,6 +2043,7 @@ def foreign_disk(vigild, tmp, pw_hash, shots):
 # window.__sent and window.__vlan; window.__pending is the change waiting.
 SAVE_CLICK = "[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()"
 APPLY = "[...document.querySelectorAll('.netapply button')].find(b => b.textContent === '%s').click()"
+NOW = "[...document.querySelectorAll('.acts.now button')].find(b => b.textContent === '%s').click()"
 IFBTN = "[...document.querySelectorAll('.iflist button')].find(b => b.textContent.trim() === '%s')"
 ETH_BOARD = """(() => {
   window.__api = window.__api || VG.api;

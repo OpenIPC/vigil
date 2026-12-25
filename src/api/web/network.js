@@ -75,7 +75,7 @@
     if (!st.present || !st.up) return [T('down'), false];
     if (st.link === false) return [T('no cable'), false];
     if (f.config && f.config.dhcp && !st.address) return [T('no lease'), false];
-    return [st.speed && f.kind === 'ethernet' ? T('{0} Mbit/s', st.speed) + (st.duplex === 'half' ? ', ' + T.m('half') : '') : T('up'), true];
+    return [st.speed && wired(f) ? T('{0} Mbit/s', st.speed) + (st.duplex === 'half' ? ', ' + T.m('half') : '') : T('up'), true];
   }
   function ifCells(x) {
     if (x.al) return [x.f ? T('Alias') : x.al.interface + ', ' + T('Alias'), x.al.address, x.al.auto ? 'VNIC' : T('Static'),
@@ -121,7 +121,7 @@
     const addV = h('button', { type: 'button', on: { click: () => go(null, 'vlan') } }, icon('plus'), T('Add VLAN'));
     const addA = h('button', { type: 'button', on: { click: () => go(null, 'alias') } }, icon('plus'), T('Add alias'));
     const del = h('button', { type: 'button', on: { click: remove } }, icon('trash'), T('Remove'));
-    pane.appendChild(h('div.panel.iflist', h('div.scroll', h('table.t', h('thead', h('tr', [T('Interface'), T('Address'), T('Mode'), T('Link')].map((x) => h('th', x)))), body)),
+    pane.appendChild(h('div.panel.iflist', h('div.scroll', h('table.t', h('thead', h('tr', [T('Interface'), T('Address'), T('Mode'), T('Speed')].map((x) => h('th', x)))), body)),
       h('div.acts', addV, addA, del, d.vlans_supported ? null : h('span.muted', T('This firmware\'s kernel has no VLANs.')))));
     pane.appendChild(form);
     let sel = rows.find((x) => x.key === ifSel) || rows.find((x) => x.key === ifSel.split(' ')[0]) || rows[0];
@@ -183,10 +183,23 @@
     }, 5000);
   }
 
-  // Fields under their names, side by side in one row.
-  const fcells = (names, F, keys) => h('div.fcells', keys.map((k) => h('label.fcell', { dataset: { path: k } }, h('small', names[k]), F[k])));
+  // The address, netmask and gateway under one another, the DNS servers
+  // the same beside them.
+  const fcells = (names, F, keys) => h('div.fcells', [/^(address|netmask|gateway)$/, /^dns/].map((re) => {
+    const col = keys.filter((k) => re.test(k));
+    return col.length ? h('div.fcol', col.map((k) => h('label.fcell', { dataset: { path: k } }, h('small', names[k]), F[k]))) : null;
+  }));
   const addrNames = () => ({ address: T('IP address'), netmask: T('Netmask'), gateway: T('Gateway'), dns1: 'DNS 1', dns2: 'DNS 2' });
   const ifName = (f) => (f.kind === 'vlan' ? f.parent + ', VLAN ' + f.vlan : f.interface);
+
+  // The form's own buttons, beside what they are of: as the page's Save,
+  // which reads as saving all of the page. Enter in a field does it too.
+  function nowRow(panel, bar, text, again) {
+    const go = () => bar.querySelector('button.primary').click();
+    panel.appendChild(row('', h('div.acts.now', h('button.primary', { type: 'button', on: { click: go } }, icon('check'), text),
+      h('button', { type: 'button', on: { click: again } }, icon('x'), T('Cancel')))));
+    panel.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])')) { e.preventDefault(); go(); } });
+  }
 
   // Alias `al`, or a new one (null) of interface `f`, into `el`.
   function aliasForm(el, d, al, f, done, again) {
@@ -195,8 +208,9 @@
     F.address = h('input', { value: ip, inputmode: 'decimal', spellcheck: 'false', maxlength: 15, disabled: !!(al && al.auto) });
     F.netmask = h('input', { value: maskOf(Number(p)), inputmode: 'decimal', spellcheck: 'false', maxlength: 15, disabled: !!(al && al.auto) });
     el.appendChild(h('h4', al ? name + ', ' + T('Alias') : T('New alias on {0}', name)));
-    el.appendChild(h('div.panel', row(T('Address'), fcells(addrNames(), F, ['address', 'netmask']),
-      al && al.auto ? T('VNIC\'s: it goes with the last camera in this subnet.') : null, 'addr')));
+    const panel = h('div.panel', row(T('Address'), fcells(addrNames(), F, ['address', 'netmask']),
+      al && al.auto ? T('VNIC\'s: it goes with the last camera in this subnet.') : null, 'addr'));
+    el.appendChild(panel);
     const value = () => F.address.value.trim() + '/' + F.netmask.value.trim(), was = value();
     const bad = (k, on) => el.querySelector('.fcell[data-path=' + k + ']').classList.toggle('bad', on);
     async function save() {
@@ -209,7 +223,9 @@
       if (await aliasesPut(d, al, a, d.vnic)) done(ifname + ' ' + a.address);
       else bad('address', true);
     }
-    el.appendChild(saveBar(save, again));
+    const bar = saveBar(save, again);
+    el.appendChild(bar);
+    if (!al || !al.auto) nowRow(panel, bar, al ? T('Apply') : T('Add'), again);
     if (!al) F.address.focus();
     return { dirty: () => (al ? value() !== was : !!F.address.value) };
   }
@@ -259,7 +275,7 @@
     if (f) panel.appendChild(row(T('MAC address'), h('span', st.mac || '-')));
     const vnic = h('input', { type: 'checkbox' });
     vnic.checked = d.vnic;
-    if (first) panel.appendChild(row('VNIC', vnic, T('A camera added at a private address that none of the recorder\'s addresses reaches (XM\'s 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down, an alias marked VNIC. It goes when no camera is left in that subnet.'), 'vnic'));
+    if (first) panel.appendChild(row('VNIC', vnic, T('Automatically adds an alias for cameras in a different subnet.'), 'vnic'));
     el.appendChild(panel);
     const value = () => {
       const b = { dhcp: dhcp.checked, mtu: Number(F.mtu.value || 0) };
@@ -306,7 +322,9 @@
       moveShow({ job: r.data.job, within: r.data.confirm_within, token: r.data.token, want: b, ifname: name, dhcp: b.dhcp && !c.dhcp, port: web,
         to: !b.dhcp && b.address !== st.address ? b.address : null }, again);
     }
-    el.appendChild(saveBar(save, again));
+    const bar = saveBar(save, again);
+    el.appendChild(bar);
+    if (!f) nowRow(panel, bar, T('Add'), again);
     if (!f) id.focus();
     return { dirty: () => ifDirty() || vnicDirty() };
   }

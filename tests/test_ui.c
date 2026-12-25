@@ -6348,13 +6348,21 @@ static lv_obj_t *vnic_ctl(void)
     return l ? row_ctl_in(mac, "VNIC", &lv_switch_class) : NULL;
 }
 
-/* The form's address and netmask, then Save. */
+/* The form's own Add or Apply, by the Cancel beside it. */
+static lv_obj_t *ip_now(void)
+{
+    lv_obj_t *b = button_near("Add", 2);        /* after Add VLAN, Add alias */
+    if (!b) b = button_near("Apply", 0);
+    return b && visible(b) ? b : NULL;
+}
+
+/* The form's address and netmask, then its Add (Apply). */
 static void alias_type(const char *addr, const char *mask)
 {
     lv_obj_t *a = row_ctl("IP address", &lv_textarea_class), *m = row_ctl("Netmask", &lv_textarea_class);
     if (a) lv_textarea_set_text(a, addr);
     if (m) lv_textarea_set_text(m, mask);
-    click_text(SAVE);
+    press_btn(ip_now());
     run(100);
 }
 
@@ -6380,7 +6388,7 @@ static void test_network_aliases(void)
     CHECK(vsw && lv_obj_has_state(vsw, LV_STATE_CHECKED), "VNIC: on, as set");
     press_btn(if_row_of("192.168.0.250/24"));
     CHECK(find("eth0, Alias", 0) && find("VNIC's: it goes", 1) && rm && lv_obj_has_state(rm, LV_STATE_DISABLED) &&
-              lv_obj_has_state(row_ctl("IP address", &lv_textarea_class), LV_STATE_DISABLED), "VNIC's alias: shown, not to be changed");
+              !ip_now() && lv_obj_has_state(row_ctl("IP address", &lv_textarea_class), LV_STATE_DISABLED), "VNIC's alias: shown, not to be changed");
     press_btn(if_row_of("10.10.0.250/24"));
     CHECK(!lv_obj_has_state(rm, LV_STATE_DISABLED) && !row_ctl("DHCP", &lv_switch_class) && !find("MTU", 0) && !find("Gateway", 0) &&
               !strcmp(lv_textarea_get_text(row_ctl("Netmask", &lv_textarea_class)), "255.255.255.0"),
@@ -6391,7 +6399,7 @@ static void test_network_aliases(void)
 
     click_text("Add alias");
     run(100);
-    CHECK(find("New alias on eth0", 0), "Add alias: the form, empty, on the selected row's interface");
+    CHECK(find("New alias on eth0", 0) && ip_now(), "Add alias: the form, empty, on the selected row's interface");
     alias_type("10.10.0.250", "255.255.0.0");
     CHECK(find("listed already", 1) && marked("IP address") && g_mg_al_n == 2, "a duplicate (another netmask): refused, marked");
     alias_type("192.168.0.250", "255.255.255.0");
@@ -6521,7 +6529,7 @@ static void test_network_pages(void)
     if (ip) lv_textarea_set_text(ip, "10.0.20.2");
     run(VG_DURATION_TOAST);
     shot("network_vlan");
-    click_text(SAVE);
+    press_btn(ip_now());
     run(800);
     CHECK(g_mg_vlan_n == 2 && g_mg_vlan[1].id == 20 && !strcmp(g_mg_vlan[1].cfg.address, "10.0.20.2") &&
               !strcmp(g_mg_vlan[1].cfg.netmask, "255.255.255.0") && find("eth0, VLAN 20", 0) &&

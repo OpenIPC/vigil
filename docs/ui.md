@@ -631,12 +631,14 @@ address, mode (DHCP, static, or VNIC) and link (the speed, "no cable", "no
 lease"), refreshed every 2 s: the wired ports, each with its aliases and
 its VLANs set in under it, then Wi-Fi's and LTE's. Under it is the form of
 the row chosen, with only what applies to it. A port: DHCP; the address,
-netmask, gateway and two DNS servers side by side; the link speed, MTU,
+netmask and gateway under one another, two DNS servers beside them; the link speed, MTU,
 MAC and VNIC (eth0). A VLAN: the same without DNS, speed and VNIC. An
 alias (`ip_aliases`, [management.md](management.md#ip-aliases-and-vnic)):
 its address and netmask; VNIC's are shown greyed, VNIC removes them.
 Wi-Fi's and LTE's: a button to their own page. *Add VLAN* and *Add alias*
-open the form empty, on the chosen row's port or interface; *Remove* takes
+open the form empty, on the chosen row's port or interface, with *Add* and
+*Cancel* under its fields (an alias chosen: *Apply*); the page's Save does the
+same; *Remove* takes
 the chosen VLAN or alias away, asked first; a port has none. Choosing
 another row with unsaved changes asks first, as leaving the page does.
 

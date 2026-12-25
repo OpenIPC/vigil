@@ -187,7 +187,7 @@ defaults, commented.
 | `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
-| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
+| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16, 100.64/10) that none of the recorder's addresses and no route but the default one reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
 | `ip_aliases[]` | array, up to 16 | `[]` | More IPv4 addresses for an interface, kept by vigild (`ip addr add`, labelled `<interface>:vg`) beside its static or DHCP address. |
 | `ip_aliases[].interface` | interface name, 12 characters at most | `eth0` | |
 | `ip_aliases[].address` | `a.b.c.d/prefix`, required | | Not 0/8, 127/8 or multicast; below /31 not the subnet's own or broadcast address. Listed twice (on any interface), or an address an interface has already (its own, its static one): `400` at this path. |

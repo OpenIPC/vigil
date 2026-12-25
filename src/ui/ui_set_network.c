@@ -103,6 +103,7 @@ typedef struct {
     lv_obj_t     *job, *table, *add, *add_al, *remove, *no_vlan, *title, *form;
     lv_obj_t     *id, *dhcp, *addr, *mask, *gw, *dns1, *dns2, *addr_note;
     lv_obj_t     *speed, *speed_note, *mtu, *mac, *vnic_sw, *page, *page_btn;
+    lv_obj_t     *now, *now_no;             /* Add (an alias: Apply) and Cancel, beside what they are of */
     int           speeds[5], n_speeds;      /* [0] 0: Auto */
     lv_timer_t   *timer;
 } eth_t;
@@ -225,7 +226,7 @@ static void row_fill(eth_t *e, int k)
     else if (f->cfg.dhcp && !f->st.address[0]) w = _("no lease");
     else {
         ok = 1;
-        if (f->st.speed && f->kind == UI_IF_PORT) {
+        if (f->st.speed && (f->kind == UI_IF_PORT || f->kind == UI_IF_VLAN)) {
             snprintf(t, sizeof t, _("%d Mbit/s"), f->st.speed);
             if (!strcmp(f->st.duplex, "half")) {
                 size_t l = strlen(t);
@@ -306,7 +307,7 @@ static void nodes_build(eth_t *e)
 
 static void rows_build(eth_t *e)
 {
-    static const char *const head[] = { N_("Interface"), N_("Address"), N_("Mode"), N_("Link") };
+    static const char *const head[] = { N_("Interface"), N_("Address"), N_("Mode"), N_("Speed") };
     static const int pct[] = { 22, 30, 18, 0 };
     lv_group_t *g = ui_set_group(e->s);
     lv_obj_clean(e->table);
@@ -402,6 +403,8 @@ static void form_fill(eth_t *e)
     show_obj(row_of(e->mac), !alias && !e->sel.add);
     if (e->vnic_sw) show_obj(row_of(e->vnic_sw), f->vnic);
     show_obj(row_of(e->page), radio);
+    show_obj(row_of(e->now), e->sel.add || (x && !x->is_auto));
+    lv_label_set_text_fmt(lv_obj_get_child(e->now, -1), "%s  %s", LV_SYMBOL_OK, e->sel.add ? _("Add") : _("Apply"));
     /* no line over the first one shown */
     int seen = 0;
     for (uint32_t i = 0; i < lv_obj_get_child_count(e->form); ++i) {
@@ -451,7 +454,7 @@ static void form_fill(eth_t *e)
     }
     lv_label_set_text(e->mac, or_dash(f->st.mac));
     if (e->vnic_sw) lv_obj_set_state(e->vnic_sw, LV_STATE_CHECKED, e->vnic);
-    if (radio) lv_label_set_text(lv_obj_get_child(e->page_btn, -1), f->kind == UI_IF_WIFI ? "Wi-Fi" : "LTE");
+    if (radio) lv_label_set_text_fmt(lv_obj_get_child(e->page_btn, -1), "%s  %s", LV_SYMBOL_RIGHT, f->kind == UI_IF_WIFI ? "Wi-Fi" : "LTE");
     int m = managed(), wired = on && (on->kind == UI_IF_PORT || on->kind == UI_IF_VLAN);
     lv_obj_set_state(e->add, LV_STATE_DISABLED, !m || !e->vlans || !wired || kind_vlans(e) >= UI_VLANS_MAX);
     lv_obj_set_state(e->add_al, LV_STATE_DISABLED, !m || !(wired || (on && on->kind == UI_IF_WIFI)) || e->n_al >= ALIASES_MAX);
@@ -684,19 +687,42 @@ static void eth_remove_cb(lv_event_t *ev)
     ui_confirm(q, TR(S_REMOVE), eth_remove_yes, NULL);
 }
 
-/* A field under its own name, several beside each other in one row. */
-static lv_obj_t *addr_cell(eth_t *e, lv_obj_t *box, const char *name)
+/* `n` fields under one another, each after its name, the names as wide as
+ * the widest. */
+static void addr_col(eth_t *e, lv_obj_t *box, const char *const *names, lv_obj_t **const *out, int n)
 {
-    lv_obj_t *c = lv_obj_create(box);
-    ui_plain(c);
-    ui_ring_room(c);
-    lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_layout(c, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(c, VG_SPACE_XS, 0);
-    ui_label(c, name, VG_FONT_SM_LV, UI_C(TEXT2));
-    return ui_set_text(e->s, c, "", 15, 176);
+    lv_obj_t *col = lv_obj_create(box), *l[3];
+    int32_t w = 0;
+    ui_plain(col);
+    ui_ring_room(col);
+    lv_obj_set_size(col, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(col, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, VG_SPACE_SM, 0);
+    lv_obj_set_style_margin_right(col, VG_SPACE_XL, 0);
+    for (int i = 0; i < n && i < 3; ++i) {
+        lv_obj_t *c = ui_set_hbox(col);
+        lv_obj_set_width(c, LV_SIZE_CONTENT);
+        l[i] = ui_label(c, names[i], VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_point_t sz;
+        lv_text_get_size(&sz, names[i], lv_obj_get_style_text_font(l[i], 0), lv_obj_get_style_text_letter_space(l[i], 0), 0,
+                         LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x > w) w = sz.x;
+        *out[i] = ui_set_text(e->s, c, "", 15, 176);
+    }
+    for (int i = 0; i < n && i < 3; ++i) lv_obj_set_width(l[i], w + 1);
 }
+
+/* The form's own button: as the page's Save, which reads as saving all of
+ * the page. */
+static void eth_now_cb(lv_event_t *ev)
+{
+    eth_t *e = lv_event_get_user_data(ev);
+    lv_obj_send_event(ui_set_save_btn(e->s), LV_EVENT_CLICKED, NULL);
+}
+
+static void eth_cancel(void *st);
+static void eth_now_no_cb(lv_event_t *ev) { eth_cancel(lv_event_get_user_data(ev)); }
 
 static void *eth_open(ui_set_t *s, lv_obj_t *pane)
 {
@@ -734,11 +760,10 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(e->dhcp, eth_dhcp_cb, LV_EVENT_VALUE_CHANGED, e);
     box = ui_set_row(sec, _("Address"), " ");
     e->addr_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
-    e->addr = addr_cell(e, box, _("IP address"));
-    e->mask = addr_cell(e, box, _("Netmask"));
-    e->gw = addr_cell(e, box, _("Gateway"));
-    e->dns1 = addr_cell(e, box, "DNS 1");
-    e->dns2 = addr_cell(e, box, "DNS 2");
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    addr_col(e, box, (const char *const[]){ _("IP address"), _("Netmask"), _("Gateway") },
+             (lv_obj_t **const[]){ &e->addr, &e->mask, &e->gw }, 3);
+    addr_col(e, box, (const char *const[]){ "DNS 1", "DNS 2" }, (lv_obj_t **const[]){ &e->dns1, &e->dns2 }, 2);
     box = ui_set_row(sec, _("Link speed"), " ");
     e->speed_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
     e->speed = ui_set_dropdown(s, box, _("Auto"), 0, 160);
@@ -746,13 +771,15 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     e->mac = ui_set_info(sec, _("MAC address"), "");
     if (MG()->aliases_get)
         e->vnic_sw = ui_set_switch(s, ui_set_row(sec, _("VNIC"),
-                                                 _("A camera added at a private address that none of the "
-                                                 "recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from "
-                                                 ".250 down, an alias marked VNIC. It goes when no camera is left in "
-                                                 "that subnet.")), 0);
+                                                 _("Automatically adds an alias for cameras in a different subnet.")), 0);
     e->page = ui_set_row(sec, _("Settings"), NULL);
     e->page_btn = ui_set_button(s, e->page, LV_SYMBOL_RIGHT, "Wi-Fi");
     lv_obj_add_event_cb(e->page_btn, eth_page_cb, LV_EVENT_CLICKED, e);
+    box = ui_set_row(sec, "", NULL);
+    e->now = ui_set_button(s, box, LV_SYMBOL_OK, _("Add"));
+    lv_obj_add_event_cb(e->now, eth_now_cb, LV_EVENT_CLICKED, e);
+    e->now_no = ui_set_button(s, box, LV_SYMBOL_CLOSE, _("Cancel"));
+    lv_obj_add_event_cb(e->now_no, eth_now_no_cb, LV_EVENT_CLICKED, e);
     g_eth = e;
     eth_look(e, 1);
     e->timer = lv_timer_create(eth_tick, STATUS_MS, e);
@@ -830,7 +857,7 @@ static int eth_save(void *st)
     if (rc <= 0) {
         lv_obj_t *bad = eth_field(e, field);
         if (bad) lv_obj_add_state(bad, LV_STATE_USER_1);
-        ui_toast(UI_TOAST_BAD, _("Not applied: %s%s%s"), bad == e->id ? "" : field, field[0] && bad != e->id ? ": " : "", ui_tm(err));
+        ui_toast(UI_TOAST_BAD, _("Not applied: %s%s%s"), bad ? "" : field, field[0] && !bad ? ": " : "", ui_tm(err));
         return -1;
     }
     eth_follow(e, rc, name);

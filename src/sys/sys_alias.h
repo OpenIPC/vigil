@@ -60,8 +60,13 @@ typedef struct {
  * one is counted in r->failed. */
 int net_alias_sync(const char *ifname, const char *const *want, int n, net_sync_t *r);
 
-/* 10/8, 172.16/12 or 192.168/16 (host order). */
+/* 10/8, 172.16/12, 192.168/16 or 100.64/10 (host order). */
 int net_private(uint32_t ip);
+
+/* Whether a route other than the default one takes `ip` somewhere: through
+ * a gateway, or out of another interface than `ifname` (a VPN's tunnel).
+ * `ifname`'s own subnets do not count, its addresses say those. */
+int net_routed(const char *ifname, uint32_t ip);
 
 /* The address among `a` whose subnet holds `ip`: its index, or -1. */
 int net_covers(const net_addr_t *a, int n, uint32_t ip);
