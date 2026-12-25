@@ -183,6 +183,14 @@ void test_sys_mgmt(void)
     mgmt_ntp_status_t ns;
     mgmt_ntp_status(&ns);
     CHECK(ns.last_ok && ns.last_try == ns.last_ok, "last sync recorded");
+    /* Many within a second: how one ended is still known ten jobs later. */
+    int ids[40], lost = 0;
+    for (int i = 0; i < 40; ++i) {
+        ids[i] = mgmt_ntp_sync();
+        for (int k = 0; k < 5000 && (mgmt_job(ids[i], &j) < 0 || j.state < JOB_DONE); ++k) usleep(1000);
+        lost += mgmt_job(ids[i >= 10 ? i - 10 : 0], &j) < 0;
+    }
+    CHECK(!lost, "%d jobs forgotten before older ones", lost);
     CHECK(mgmt_ntp_set(0, srv, 1, 5, err, sizeof err) == MGMT_EINVAL, "interval 5 min refused: %s", err);
     /* Off is applied by the once-a-second tick through the slow queue,
      * behind whatever job is still running there: a loaded CI machine

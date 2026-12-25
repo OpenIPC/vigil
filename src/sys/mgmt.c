@@ -79,12 +79,14 @@ typedef struct {
     char      *payload;             /* mail text, alarm JSON (malloc'd) */
     config_nas_t nas;               /* the share a test mounts (its password wiped after) */
     struct timespec queued_at;      /* VIGIL_DEBUG: how long it waited for its worker */
+    unsigned   done_seq;             /* the order they finished in */
 } slot_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_wake = PTHREAD_COND_INITIALIZER;
 static slot_t          g_jobs[JOBS];
 static int             g_next_id = 1;
+static unsigned        g_done_seq;
 static int             g_stop, g_up;
 static pthread_t       g_workers[Q_N], g_timer;
 
@@ -145,14 +147,15 @@ static const char *kind_name(jkind_t k)
 }
 
 /* A slot for a new job (caller holds g_lock): a free one, else the
- * oldest finished. NULL when all are queued or running. */
+ * oldest finished, by their order: many finish within one second, and the
+ * clock is set. NULL when all are queued or running. */
 static slot_t *new_slot(void)
 {
     slot_t *best = NULL;
     for (int i = 0; i < JOBS; ++i) {
         slot_t *s = &g_jobs[i];
         if (!s->pub.id) return s;
-        if (s->pub.state >= JOB_DONE && (!best || s->pub.finished < best->pub.finished)) best = s;
+        if (s->pub.state >= JOB_DONE && (!best || s->done_seq < best->done_seq)) best = s;
     }
     return best;
 }
@@ -788,6 +791,7 @@ static void *worker(void *arg)
         if (s->pub.id == id) {
             s->pub.state = rc == 0 ? JOB_DONE : JOB_FAILED;
             s->pub.finished = time(NULL);
+            s->done_seq = ++g_done_seq;
             snprintf(s->pub.msg, sizeof s->pub.msg, "%s", msg);
             if (s->payload) {
                 memset(s->payload, 0, strlen(s->payload));
