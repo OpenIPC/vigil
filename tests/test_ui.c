@@ -1821,6 +1821,14 @@ static void gap_collect(lv_obj_t *o)
     lv_area_t whole = g->a;
     if (!gap_clip(o, &g->a)) return;
     g->cut = memcmp(&whole, &g->a, sizeof whole) != 0;
+    /* a field's text shows whole a little longer than the field does */
+    for (lv_obj_t *p = lv_obj_get_parent(o); p && g->text && !g->cut; p = lv_obj_get_parent(p)) {
+        if (!gap_control(p)) continue;
+        lv_area_t f;
+        lv_obj_get_coords(p, &f);
+        whole = f;
+        g->cut = !gap_clip(p, &f) || memcmp(&whole, &f, sizeof whole) != 0;
+    }
     /* The whole screen: a backdrop or a click catcher, under everything on purpose. */
     if (!g->text && g->a.x1 == 0 && g->a.y1 == 0 && g->a.x2 == W - 1 && g->a.y2 == H - 1) return;
     g->o = o;
