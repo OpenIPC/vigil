@@ -38,6 +38,12 @@ static void test_cpu(void)
     CHECK(sys_cpu_load(&a, &b) == 300, "300 busy of 1000: 30.0 %%: %d", sys_cpu_load(&a, &b));
     CHECK(sys_cpu_load(&b, &b) == -1, "no time between: unknown");
     CHECK(sys_cpu_load(&b, &a) == -1, "counters back: unknown");
+    /* A Hi3536DV100 whose kernel broke its softirq count, 5 s apart: the
+     * tile said 100 % all day. */
+    CHECK(sys_cpu_parse("cpu  262688 1139 552712 1866432 151193 144538 192925636193851 0 0 0\n", &a) == 0 &&
+              sys_cpu_parse("cpu  262737 1139 552811 1866635 151236 144571 193020125474401 0 0 0\n", &b) == 0 &&
+              sys_cpu_load(&a, &b) == 471,
+          "a softirq count with 2^32 added over and over: 47.1 %% (%d)", sys_cpu_load(&a, &b));
     CHECK(sys_cpu_parse("cpu  1 2 3\n", &a) == -1 && sys_cpu_parse("intr 1 2 3 4 5\n", &a) == -1, "malformed");
     CHECK(sys_cpu_parse("cpu  10 0 10 80\n", &a) == 0 && a.total == 100 && a.busy == 20, "an old kernel's four");
     /* guest time is in user already. */
