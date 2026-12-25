@@ -100,10 +100,10 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     return -1;
 }
 void hal_zero_jpeg_release(void) {}
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
+    (void)codec, (void)si, (void)key, (void)shrink, (void)timeout_ms, (void)pic;
     snprintf(why, cap, "no decoder on the side here");
     return -1;
 }
@@ -14285,9 +14285,11 @@ static void lost_cells(lost_sample_t *o, int busy)
     lost_sample_finish(o);
 }
 static int fake_lost_sampler(int cam1, int stream, uint64_t at, uint64_t within, const lost_box_t *box, lost_sample_t *out,
-                             uint64_t *key_us, unsigned *w, unsigned *h, char *err, size_t cap)
+                             uint64_t *key_us, unsigned *w, unsigned *h, unsigned *shrink, char *err,
+                             size_t cap)
 {
     (void)stream;
+    (void)shrink;
     __atomic_add_fetch(&g_lost_asked, 1, __ATOMIC_SEQ_CST);
     g_lost_cam = cam1;
     if (!box || box->w <= 0) {

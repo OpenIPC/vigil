@@ -26,8 +26,8 @@ void hi_pic_draw(const hal_pic_t *dst, const vg_rect_t *r, const hi_sp420_t *src
     sp420_draw(dst, r, &s, row);
 }
 
-int hi_pic_copy(const hi_sp420_t *src, hal_pic_t *out)
+int hi_pic_copy(const hi_sp420_t *src, unsigned shrink, hal_pic_t *out)
 {
     sp420_t s = { src->y, src->c, src->w, src->h, src->ys, src->cs, 1 };
-    return sp420_copy(&s, NULL, out);
+    return sp420_shrink(&s, shrink, out);
 }

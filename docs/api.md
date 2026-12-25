@@ -1445,10 +1445,11 @@ size, where the platform can (`hal_dec_still`: SigmaStar, Novatek, HiSilicon,
 Rockchip, Intel; `docs/platforms/*.md` say which ran on a board): a
 decoder and its share of the media memory taken for a moment and given
 back. It waits for the next keyframe when the session keeps none (up to 5
-s). Elsewhere, or without room for that decoder now, it is the picture the
-channel's tile decodes (the sub-stream in a grid). XM's cameras give
-their sub-stream's size as their own snapshot: a NETIP camera added by a
-search gets `snapshot_source: nvr`.
+s). A recorder short of memory makes it 2 or 4 times smaller each way
+rather than run out. Elsewhere, or without room for that decoder now, it is
+the picture the channel's tile decodes (the sub-stream in a grid). XM's
+cameras give their sub-stream's size as their own snapshot: a NETIP camera
+added by a search gets `snapshot_source: nvr`.
 
 **At a size**, as OpenIPC majestic's `image.jpg` (and the web port's
 [`/image.jpg`](web.md#snapshots-ptz)): `width`, `height` (pixels; one alone

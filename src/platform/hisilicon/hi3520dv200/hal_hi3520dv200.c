@@ -1007,8 +1007,8 @@ static void vo_unmap(vo_map_t *m)
  * out without the next one. Not run on a board yet. */
 #define STILL_CHN MAX_CH
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     if (codec != VG_CODEC_H264) {
         snprintf(why, cap, "%s is not decoded here", vg_codec_name(codec));
@@ -1077,7 +1077,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "the decoder's picture is format %d: not SP420", f.stVFrame.enPixelFormat);
         goto done;
     }
-    out = hi_pic_copy(&m.p, pic);
+    out = hi_pic_copy(&m.p, shrink, pic);
     vo_unmap(&m);
     if (out < 0) snprintf(why, cap, "out of memory");
 done:
@@ -1147,7 +1147,7 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
             vo_map_t m;
             int rc = -1;
             if (vo_map(&fi.stVFrame, &m) == 0) {
-                rc = hi_pic_copy(&m.p, pic);
+                rc = hi_pic_copy(&m.p, 1, pic);
                 vo_unmap(&m);
             }
             HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);

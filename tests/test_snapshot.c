@@ -26,6 +26,7 @@
 #include "snap_cam.h"
 #include "snap_store.h"
 #include "snapshot.h"
+#include "sys.h"
 
 /* No JPEG encoder of the platform's: snapshots in software (hw_jpeg.c). */
 void hal_zero_caps(hal_zero_caps_t *c) { memset(c, 0, sizeof *c); }
@@ -36,12 +37,24 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     return -1;
 }
 void hal_zero_jpeg_release(void) {}
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+/* A keyframe decoded on the side: none, or (g_side) a black one, `shrink`
+ * times smaller as asked. */
+static int g_side;
+static unsigned g_shrink;
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
-    (void)codec, (void)si, (void)key, (void)timeout_ms, (void)pic;
-    snprintf(why, cap, "no decoder on the side here");
-    return -1;
+    (void)codec, (void)key, (void)timeout_ms;
+    g_shrink = shrink;
+    if (!g_side) {
+        snprintf(why, cap, "no decoder on the side here");
+        return -1;
+    }
+    unsigned w = si->width / shrink & ~1u, h = si->height / shrink & ~1u;
+    unsigned char *y = calloc(1, (size_t)w * h * 3 / 2);
+    if (!y) return -1;
+    *pic = (hal_pic_t){ y, y + (size_t)w * h, y + (size_t)w * h * 5 / 4, w, h, w, w / 2 };
+    return 0;
 }
 
 static int g_fail, g_checks;
@@ -62,7 +75,7 @@ static int g_fail, g_checks;
 
 /* ---- the platform, faked ----------------------------------------------------------- */
 
-static const hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .max_channels = 4 };
+static hal_caps_t g_caps = { .name = "test", .display = 1, .decoder = 1, .max_channels = 4 };
 const hal_caps_t *hal_caps(void) { return &g_caps; }
 const hal_mem_budget_t *hal_mem_budget(void) { return NULL; }
 int  hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si) { (void)ch; (void)c; (void)si; return -1; }
@@ -192,6 +205,38 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/nvr.jpg", out);
     write_file(path, jpeg, len);
     free(jpeg);
+
+    /* A recording's 5 MP keyframe with memory for it, short of it (an
+     * SSR621Q after a day: the picture took the recorder down), and with
+     * next to none: smaller, and the size made said. */
+    static const struct { int kib; unsigned shrink, w, h; } mem[] = {
+        { 34000, 1, 1280, 960 }, { 15000, 2, 1280, 960 }, { 13500, 4, 648, 486 }, { 9000, 4, 648, 486 },
+        { 4300, 4, 648, 486 },
+    };
+    snprintf(path, sizeof path, "%s/proc", out);
+    mkdir(path, 0755);
+    snprintf(path, sizeof path, "%s/proc/meminfo", out);
+    g_side = g_caps.dec_still = 1;
+    for (size_t i = 0; i < sizeof mem / sizeof mem[0]; ++i) {
+        snprintf(text, sizeof text, "MemTotal: 82740 kB\nMemFree: 900 kB\nMemAvailable: %d kB\n", mem[i].kib);
+        write_file(path, text, strlen(text));
+        sys_set_root(out);
+        vg_stream_info_t si = { .width = 2592, .height = 1944 };
+        vg_au_t key = { VG_CODEC_H265, (const uint8_t *)"k", 1, 0, 1, 0 };
+        unsigned ow = 1280, oh = 960;
+        int small = -1;
+        g_shrink = 0;
+        jpeg = NULL;
+        int rc = snapshot_key_crop(VG_CODEC_H265, &si, &key, 0, 0, 1, 1, &ow, &oh, 80, &jpeg, &len, &small, err,
+                                   sizeof err);
+        sys_set_root("");
+        n = len;
+        CHECK(rc == 0 && g_shrink == mem[i].shrink && snap_jpeg_check(jpeg, &n, &w, &h) == 0 && w == mem[i].w &&
+                  h == mem[i].h && ow == w && oh == h && small == (mem[i].shrink > 1),
+              "%d KiB left: a 2592x1944 keyframe decoded at 1/%u, a %ux%u JPEG", mem[i].kib, g_shrink, w, h);
+        free(jpeg);
+    }
+    g_side = g_caps.dec_still = 0;
 
     /* At a size (majestic's image.jpg): scaled down, never up. */
     static const struct { unsigned w, h, ew, eh; const char *what; } sz[] = {

@@ -170,7 +170,7 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
     vg_stream_info_t si;
     memset(&si, 0, sizeof si);
     uint64_t at = (uint64_t)t * 1000000ull, key_us = 0;
-    int rc = -1;
+    int rc = -1, shrunk = 0;
     /* the sub-stream first: cheaper to decode, and big enough for a tile */
     for (int s = 1; s >= 0 && rc < 0; --s)
         rc = rec_q_keyframe(pool, cam1, s, at, REC_THUMB_WITHIN_S * 1000000ull, &au, &alen, &codec, &si, &key_us);
@@ -181,7 +181,8 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
         float aspect = si.width && si.height ? (float)REC_THUMB_W / REC_THUMB_H * si.height / si.width : 1;
         if (box) day_sum_crop(box, aspect, 0.2f, &c);
         vg_au_t k = { codec, au, alen, key_us, 1, 0 };
-        rc = snapshot_key_crop(codec, &si, &k, c.x, c.y, c.w, c.h, REC_THUMB_W, REC_THUMB_H, REC_THUMB_Q, jpeg, len, err,
+        unsigned w = REC_THUMB_W, h = REC_THUMB_H;
+        rc = snapshot_key_crop(codec, &si, &k, c.x, c.y, c.w, c.h, &w, &h, REC_THUMB_Q, jpeg, len, &shrunk, err,
                                cap);
     }
     free(au);
@@ -189,7 +190,8 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
     --g_making;
     pthread_cond_signal(&g_make_cv);
     pthread_mutex_unlock(&g_make_mu);
-    if (rc == 0 && cached) {
+    /* one made small for want of memory is not kept: better the next time */
+    if (rc == 0 && cached && !shrunk) {
         /* written aside, under a name of its own, and renamed: a reader
          * never sees half of one, nor two makers each other's */
         static unsigned seq;
@@ -248,7 +250,7 @@ int rec_thumb_frame(int cam1, time_t t, int within_s, unsigned max_w, unsigned m
     ++g_making;
     pthread_mutex_unlock(&g_make_mu);
     vg_au_t k = { codec, au, alen, key_us, 1, 0 };
-    rc = snapshot_key_crop(codec, &si, &k, 0, 0, 1, 1, ow, oh, REC_THUMB_Q, jpeg, len, err, cap);
+    rc = snapshot_key_crop(codec, &si, &k, 0, 0, 1, 1, &ow, &oh, REC_THUMB_Q, jpeg, len, NULL, err, cap);
     pthread_mutex_lock(&g_make_mu);
     --g_making;
     pthread_cond_signal(&g_make_cv);

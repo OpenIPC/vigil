@@ -91,6 +91,7 @@
 #include "hi_mmz.h"
 #include "hi_pic.h"
 #include "sp420.h"
+#include "pic_room.h"
 #include "px_scale.h"
 #include "nvt_gs.h"
 #include "blkq.h"
@@ -1583,7 +1584,7 @@ static void test_hi_pic(void)
           dy[0], dy[1], dy[2], dy[3], dy[DW], dy[DW + 1], du[0], dv[0], dv[1]);
     /* The still: whole, planar, packed rows. */
     hal_pic_t st;
-    CHECK(hi_pic_copy(&src, &st) == 0 && st.w == SW && st.h == SH && st.ys == SW && st.cs == SW / 2 &&
+    CHECK(hi_pic_copy(&src, 1, &st) == 0 && st.w == SW && st.h == SH && st.ys == SW && st.cs == SW / 2 &&
           st.y[1 * SW + 3] == 31 && st.u[1 * (SW / 2) + 2] == 201 && st.v[2] == 102 && st.u == st.y + SW * SH &&
           st.v == st.u + SW * SH / 4, "hi_pic_copy");
     free(st.y);
@@ -1608,6 +1609,79 @@ static void test_hi_pic(void)
     r = (vg_rect_t){ 0, 0, 8, 4 };
     sp420_draw(&dst, &r, &nv12, row);
     CHECK(du[0] == 100 && dv[0] == 200 && du[1] == 101, "sp420_draw NV12: U %u V %u", du[0], dv[0]);
+}
+
+/* A picture made smaller as it is copied out: each pixel the mean of those
+ * it covers, the chroma's planes by the layout, the padding never read. */
+static void test_sp420_shrink(void)
+{
+    enum { W = 20, H = 12, S = 32 };
+    unsigned char y[S * H], c[S * H / 2];
+    memset(y, 0xee, sizeof y);
+    memset(c, 0xee, sizeof c);
+    for (int r = 0; r < H; ++r)
+        for (int x = 0; x < W; ++x) y[r * S + x] = (unsigned char)(x + 10 * r);
+    for (int r = 0; r < H / 2; ++r)
+        for (int x = 0; x < W / 2; ++x) {
+            c[r * S + 2 * x] = (unsigned char)(100 + x);        /* NV12: U first */
+            c[r * S + 2 * x + 1] = (unsigned char)(200 + r);
+        }
+    for (int vu = 0; vu < 2; ++vu) {
+        sp420_t s = { y, c, W, H, S, S, vu };
+        hal_pic_t p;
+        CHECK(sp420_shrink(&s, 1, &p) == 0 && p.w == W && p.h == H && p.y[W + 3] == 13, "sp420_shrink by 1: a copy");
+        free(p.y);
+        for (int by = 2; by <= 4; by += 2) {
+            int w = W / by & ~1, h = H / by & ~1, bad = 0;
+            if (sp420_shrink(&s, (unsigned)by, &p) != 0) {
+                CHECK(0, "sp420_shrink by %d", by);
+                continue;
+            }
+            const unsigned char *a = vu ? p.v : p.u, *b = vu ? p.u : p.v;
+            for (int r = 0; r < h; ++r)
+                for (int x = 0; x < w; ++x) {
+                    /* the mean of a ramp: its middle, .5 rounded up */
+                    int twice = 2 * (x * by + 10 * r * by) + 11 * (by - 1);
+                    bad += p.y[r * w + x] != (twice + 1) / 2;
+                }
+            for (int r = 0; r < h / 2; ++r)
+                for (int x = 0; x < w / 2; ++x) {
+                    bad += a[r * (w / 2) + x] != 100 + (2 * x * by + by) / 2;
+                    bad += b[r * (w / 2) + x] != 200 + (2 * r * by + by) / 2;
+                }
+            CHECK((int)p.w == w && (int)p.h == h && (int)p.ys == w && (int)p.cs == w / 2 && !bad,
+                  "sp420_shrink by %d, %s: %ux%u, %d wrong", by, vu ? "NV21" : "NV12", p.w, p.h, bad);
+            free(p.y);
+        }
+        CHECK(sp420_shrink(&s, 3, &p) < 0, "sp420_shrink by 3 refused");
+        s.w = 6;
+        CHECK(sp420_shrink(&s, 4, &p) < 0, "sp420_shrink: nothing left of 6 pixels by 4");
+    }
+}
+
+static void test_pic_room(void)
+{
+    const long long K = 1024;
+    /* the second pictures: a size asked, a part cut out whatever its size */
+    const long long big[3] = { 6 << 20 }, hd[3] = { 1920 * 1080 * 3 / 2, 0, 0 };
+    const long long part[3] = { 1280 * 720 * 3 / 2, 1280 * 720 * 3 / 2, 648 * 486 * 3 / 2 };
+    CHECK(pic_room(3840, 2160, NULL, -1) == 1, "pic_room: memory not known: as it is");
+    CHECK(pic_room(2592, 1944, NULL, 34500 * K) == 1, "pic_room: 5 MP with 34 MiB (made on an SSR621Q)");
+    CHECK(pic_room(2592, 1944, NULL, 13500 * K) == 2, "pic_room: 5 MP with 13 MiB (killed the recorder there): halved");
+    CHECK(pic_room(2592, 1944, big, 22000 * K) == 2 &&
+              pic_room(2592, 1944, NULL, 22000 * K) == 1,
+          "pic_room: a second picture beside it counts");
+    CHECK(pic_room(3840, 2160, NULL, 27000 * K) == 1 &&
+              pic_room(3840, 2160, NULL, 15000 * K) == 2 &&
+              pic_room(3840, 2160, NULL, 13500 * K) == 4, "pic_room: 4K, less and less");
+    CHECK(pic_room(640, 360, NULL, 3600 * K) == 1 && pic_room(3840, 2160, NULL, 4200 * K) == 4 &&
+              pic_room(640, 360, NULL, 3000 * K) == 0 && pic_room(3840, 2160, NULL, 3900 * K) == 0,
+          "pic_room: a small one with less kept, never without");
+    CHECK(pic_room(7680, 4320, NULL, 5000 * K) == 0, "pic_room: 8K with 5 MiB: none");
+    CHECK(pic_room(3840, 2160, hd, 13 * 1024 * K) == 4,
+          "pic_room: made smaller than was asked for: no second picture, so none counted");
+    CHECK(pic_room(2592, 1944, NULL, 3700 * K) == 4 && pic_room(2592, 1944, part, 3700 * K) == 0,
+          "pic_room: a part of it cut out is a second picture whatever its size");
 }
 
 static void test_aspect_zoom(void)
@@ -11267,6 +11341,8 @@ int main(int argc, char **argv)
     test_picture();
     test_output_adj_config();
     test_aspect_fill();
+    test_sp420_shrink();
+    test_pic_room();
     test_aspect_zoom();
     test_hi_pic();
     test_hi_mmz();
