@@ -16,6 +16,7 @@
 #ifndef UI_MODEL_H
 #define UI_MODEL_H
 
+#include "ui_layout.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
@@ -1607,7 +1608,7 @@ typedef struct {
 #define UI_STAT_MS       2000
 #define UI_STAT_NONE     INT32_MIN
 #define UI_STAT_DISKS    6
-#define UI_STAT_IFS      4
+#define UI_STAT_IFS      8
 #define UI_STAT_TARGETS  4
 #define UI_STAT_SHARES   8
 
@@ -1886,6 +1887,12 @@ typedef struct ui_model {
      * same way. */
     ui_save_rc_t (*save)(int sec, int n_items, const char *const *values, const int *origin,
                          unsigned gen, ui_errors_t *errs);
+
+    /* The user's own split views (views[]). views_save replaces them all;
+     * origin[i]: the stored view that view i was read as (-1 new), so the
+     * live view stays on one that was renamed. 0, or -1 with why. */
+    int (*views_get)(ui_view_t *v, int max);
+    int (*views_save)(const ui_view_t *v, int n, const int *origin, char *err, size_t cap);
 
     /* system page */
     int (*system_info)(ui_info_t *info, int max);

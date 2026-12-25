@@ -112,8 +112,14 @@ void  ui_det_close(void *st);
 int   ui_det_picture_area(lv_area_t *out);
 
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
-enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
+enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD, UI_DISPLAY_VIEWS };
 void ui_display_open_at(int first);
+/* Its Views (ui_set_views.c): splits of the user's own. ui_views_new: that
+ * page with a new one. ui_views_canvas: where its small screen is (the
+ * tests'), 0, or -1 when it is not shown. */
+extern const ui_set_item_t ui_views_item;
+void ui_views_new(void);
+int  ui_views_canvas(lv_area_t *a);
 
 /* Storage's sub-pages, for the context menu's Record. */
 enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_REC_MODE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS,

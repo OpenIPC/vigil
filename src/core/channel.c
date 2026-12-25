@@ -1535,9 +1535,29 @@ void channels_set_dec_cap(unsigned w, unsigned h)
     g_cap_px = (uint64_t)w * h;
 }
 
+/* The largest tile, the first of equal ones. Only a view of the user's own
+ * (views[]) has more than one over a quarter of the screen, and the Mode
+ * lays the decoders' memory out for one main stream beside the sub-streams
+ * (hal_mode.h): the largest shows it. */
+static int largest_tile(void)
+{
+    int best = -1;
+    unsigned long long most = 0;
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        const vg_rect_t *t = &g_tiles[i];
+        unsigned long long a = t->w > 0 && t->h > 0 ? (unsigned long long)t->w * (unsigned)t->h : 0;
+        if (a > most) {
+            most = a;
+            best = i;
+        }
+    }
+    return best;
+}
+
 /* The session whose picture tile i wants: the sub-stream in a tile of a
- * quarter of the screen or less, if the camera has one; the main stream
- * in a larger one; none off screen where decoders are scarce. */
+ * quarter of the screen or less, or one that is not the largest, if the
+ * camera has one; the main stream in a larger one; none off screen where
+ * decoders are scarce. */
 static int view_for(const channel_t *c, int i)
 {
     if (!g_can_decode || c->self_displayed) return VIEW_NONE;
@@ -1547,7 +1567,7 @@ static int view_for(const channel_t *c, int i)
     int has_sub = c->has_sub && !atomic_load(&c->sub_absent);
     if (has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
-    if (has_sub && atomic_load(&c->main_big)) return S_SUB;
+    if (has_sub && (atomic_load(&c->main_big) || largest_tile() != i)) return S_SUB;
     return S_MAIN;
 }
 

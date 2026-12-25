@@ -434,7 +434,7 @@ td.bad input, td.bad select { border-color: var(--vg-color-bad); }
 @media (max-width: 720px) {
   /* tiles at the cameras' usual shape, one under the other as the page scrolls */
   .grid { grid-template-rows: none !important; align-content: start; overflow-y: auto; }
-  .tile { aspect-ratio: 16 / 9; }
+  .tile { aspect-ratio: var(--shape, 16 / 9); }
 }
 p.warn { color: var(--vg-color-warn); } p.bad { color: var(--vg-color-bad); }
 .help.warn { color: var(--vg-color-warn); }
@@ -453,6 +453,9 @@ table.t.modes td.bad { color: var(--vg-color-bad); }
 .stile .sbig { font-size: 1.3em; color: var(--vg-color-text); }
 .stile .sline { color: var(--vg-color-text2); font-size: .9em; overflow-wrap: anywhere; }
 .stile .spark { width: 100%; height: 32px; }
+.stile.net .shead b { margin-left: auto; color: var(--vg-color-text); font-weight: normal; }
+.stile.net .sbig { font-size: 1.1em; display: flex; gap: 12px; } .stile.net .in { color: var(--vg-color-accent); } .stile.net .out { color: var(--vg-color-icon-ai); }
+.stile .spark2 .spark { display: block; height: 20px; } .stile .spark2 .down { transform: scaleY(-1); } .stile .spark2 .down path { stroke: var(--vg-color-icon-ai); }
 .stile .spark path { fill: none; stroke: var(--vg-color-accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .st-ok { color: var(--vg-color-ok); }
 .st-warn { color: var(--vg-color-warn); }
@@ -614,3 +617,26 @@ button.evfield .go { color: var(--vg-color-accent); }
 .ai-mark { display: inline-block; width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--vg-color-line);
   border-top-color: var(--vg-color-accent); animation: ai-turn 0.9s linear infinite; }
 @keyframes ai-turn { to { transform: rotate(360deg); } }
+/* Display > Views (views.js; the screen's ui_set_views.c): the small screen,
+   its windows and the shapes */
+.views-ed .ed { display: flex; gap: var(--vg-space-lg); flex-wrap: wrap; align-items: flex-start; }
+.views-ed .screen { position: relative; flex: 1 1 480px; max-width: 860px; aspect-ratio: 16 / 9; background: #000; touch-action: none; user-select: none; }
+.views-ed .screen.busy { background-image: linear-gradient(to right, var(--vg-color-line) 1px, transparent 1px), linear-gradient(to bottom, var(--vg-color-line) 1px, transparent 1px);
+  background-size: calc(100% / 24) calc(100% / 24); }
+.views-ed .win, .views-ed .ghost { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  overflow: hidden; font-size: 13px; line-height: 1.2; }
+.views-ed .win { background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); cursor: move; color: var(--vg-color-text2); }
+.views-ed .win b { font-weight: normal; } .views-ed .win.own b { color: var(--vg-color-text); font-weight: 600; }
+.views-ed .win.on { border: 2px solid var(--vg-color-accent); background: color-mix(in srgb, var(--vg-color-accent) 35%, #000); }
+.views-ed .win .corner { display: none; position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; background: var(--vg-color-accent); cursor: nwse-resize; }
+.views-ed .win.on .corner { display: block; }
+.views-ed .screen.busy .win { opacity: .6; }
+.views-ed .ghost { pointer-events: none; border: 2px solid var(--vg-color-ok); background: color-mix(in srgb, var(--vg-color-ok) 40%, transparent); }
+.views-ed .ghost.bad { border-color: var(--vg-color-bad); background: color-mix(in srgb, var(--vg-color-bad) 40%, transparent); }
+.view-fly { position: fixed; z-index: 50; box-sizing: border-box; border: 2px solid var(--vg-color-accent); pointer-events: none; }
+.views-ed .pal { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.views-ed .shapes { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 6px; }
+.views-ed button.shape { padding: 0; min-width: 0; min-height: 0; border: 2px solid var(--vg-color-text2); border-radius: 0; background: var(--vg-color-panel); cursor: grab; touch-action: none; }
+.views-ed button.shape:hover { border-color: var(--vg-color-accent); }
+.live .tools .views { display: contents; }
+.grid.view { background: #000; } .grid.view .tile { box-shadow: 0 0 0 1px var(--vg-color-line); }

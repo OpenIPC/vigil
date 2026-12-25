@@ -580,6 +580,16 @@ snapshot:
 #   sun: Sunday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 schedule: []
 
+# Views: Split views of your own, in the live view's Split menu after the
+# ready ones (Display > Views). At most 12. Each one:
+#   name: Name. What the Split menu calls it; unique. Required.
+#   tiles: Windows. Each window as x,y,w,h on a grid of 24 x 24 over the
+#     screen, spaces between them; x,y,w,h,N keeps CAMn in it on every page,
+#     the others take the remaining cameras in order. "0,0,24,12,1 0,12,12,12
+#     12,12,12,12": a panoramic CAM1 across the top, two cameras under it. 36
+#     at most, none over another; what none covers stays black. Required.
+views: []
+
 # Disk quota: Limits on what channels keep, each shared by its channels; a
 # channel in none is limited only by the disk. An entry of an older file,
 # {camera: N, ...}, is read as a quota of that channel alone, named CAMN. One
@@ -1136,6 +1146,9 @@ live:
   # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default
   # 1.
   page: 1
+  # View: A view of your own (views[].name) shown instead of the layout;
+  # empty, or one that is not there: the layout.
+  view: ""
 
 # HTTP API
 api:

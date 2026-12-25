@@ -21,6 +21,7 @@
 
 #include <pthread.h>
 
+#include "view_tiles.h"
 #include "activity.h"
 #include "ai_events.h"
 #include "ai_img.h"
@@ -5621,6 +5622,20 @@ static void test_channel_substream(void)
     CHECK(view_is(0, "sub", 640), "2x2 again: the sub-stream");
     CHECK(atomic_load(&g_cam.streaming[1]) == 1, "the sub-stream's connection was kept");
 
+    /* Two windows over a quarter of the screen (a view of the user's own):
+     * the largest has the main stream, the other its sub-stream. */
+    vg_rect_t two[CHANNEL_MAX] = { { 0, 0, 480, 720 }, { 480, 0, 800, 720 } };
+    channels_set_tiles(two);
+    usleep(300 * 1000);
+    CHECK(view_is(0, "sub", 640), "not the largest: the sub-stream");
+    two[0].w = 800;
+    two[1] = (vg_rect_t){ 800, 0, 480, 720 };
+    channels_set_tiles(two);
+    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    CHECK(view_is(0, "main", 1920), "the largest: the main stream");
+    channels_set_tiles(quad);
+    WAIT_FOR(view_is(0, "sub", 640), 5000);
+
     /* Off screen: no decoder; both streams stay connected, the main one
      * recording. */
     channels_set_tiles(none);
@@ -9134,6 +9149,52 @@ static void test_secrets(void)
     fs_rm_rf(dir);
 }
 
+/* A split view's windows (view_tiles.h) read, refused and written back, and
+ * views[] in the store: names unique, and no layout's. */
+static void test_views(void)
+{
+    view_tile_t t[VIEW_TILES_MAX];
+    char msg[80] = "", out[sizeof((config_view_t *)0)->tiles];
+    const char *pano = "0,0,24,12,3 0,12,12,12 12,12,4,12";
+    CHECK(view_tiles_parse(pano, t, msg, sizeof msg) == 3 && t[0].w == 24 && t[0].h == 12 && t[0].cam == 3 &&
+              t[1].cam == 0 && t[2].x == 12 && t[2].w == 4, "a panoramic, a usual and a corridor window: %s", msg);
+    view_tiles_text(t, 3, out, sizeof out);
+    CHECK(!strcmp(out, pano), "written back: %s", out);
+    static const char *const bad[] = { "", " ", "0,0,24", "0,0,24,24,1,2", "0,0,25,12", "20,0,6,6", "0,0,2,12", "a,0,6,6",
+                                       "0,0,12,12 11,0,6,6", "0,0,6,6,1 6,0,6,6,1", "0,0,6,6,0", "0,0,6,6,37", "0,0,6,6,",
+                                       "-1,0,6,6", "0,0,6,6;6,0,6,6", "0,0,6,0006" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        CHECK(view_tiles_parse(bad[i], t, msg, sizeof msg) < 0 && msg[0], "refused: '%s'", bad[i]);
+    /* the most there can be, each with a camera: read, and it fits its setting */
+    for (int i = 0; i < VIEW_TILES_MAX; ++i)
+        t[i] = (view_tile_t){ (unsigned char)(i % 6 * 4), (unsigned char)(i / 6 * 4), 4, 4, (unsigned char)(i + 1) };
+    view_tiles_text(t, VIEW_TILES_MAX, out, sizeof out);
+    CHECK(view_tiles_parse(out, t, msg, sizeof msg) == VIEW_TILES_MAX && t[35].cam == 36, "36 windows: %s", msg);
+    strcat(out, " 0,0,3,3");
+    CHECK(view_tiles_parse(out, t, msg, sizeof msg) < 0, "37 refused");
+
+    char dir[] = "/tmp/vigil-views-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "live:\n  view: Двор\nviews:\n  - name: Двор\n    tiles: \"0,0,24,12,3 0,12,12,12\"\n");
+    CHECK(config_init(path) == 0, "a view loads");
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_views == 1 && !strcmp(c.views[0].name, "Двор") && !strcmp(c.live.view, "Двор"), "its name in Russian");
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"name\":\"a\",\"tiles\":\"0,0,24,24\"},{\"name\":\"a\",\"tiles\":\"0,0,12,12\"}]";
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "views[1].name"),
+          "a name twice refused");
+    body = "[{\"name\":\"2x2\",\"tiles\":\"0,0,24,24\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL, "a layout's name refused");
+    body = "[{\"name\":\"a\",\"tiles\":\"0,0,12,12 6,6,12,12\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "views[0].tiles") &&
+              strstr(e.e[0].msg, "overlap"), "one window over another refused: %s", e.e[0].msg);
+    fs_rm_rf(dir);
+}
+
 /* Quotas: an older file's per-camera entries become quotas of one
  * channel each, named after it, in the file too; a list in that shape
  * PUT through the API the same; a channel in two quotas, a name twice
@@ -11390,6 +11451,7 @@ int main(int argc, char **argv)
     test_ai_img_retell();
     test_rec_policies();
     test_secrets();
+    test_views();
     test_config_quota();
     test_rec_block_depth();
     test_config_rec_mode();

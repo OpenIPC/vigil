@@ -20,6 +20,10 @@
     auth: T('The camera refused the user or the password'), codec: T('Neither H.264 nor H.265'), live: '',
   };
   const LAYOUTS = [1, 4, 9, 10, 16];
+  // The user's own views (views[], VG.views) are layouts too, by name:
+  // 'view:Front'.
+  const VIEW = 'view:';
+  const isView = (l) => typeof l === 'string';
   // An analog input's format, a moment in the middle of its tile when its
   // signal comes or its format changes (the status' signal_seq moves), as
   // on the recorder's screen; per camera, kept across visits to the page.
@@ -425,6 +429,10 @@
   // row, columns, rows] each; 10 is 2+8, two 2 x 2 across the top of a
   // 4 x 4 grid and two rows of four under them, the others n x n.
   function cellsOf(layout) {
+    if (isView(layout)) {
+      const v = VG.views.find(layout.slice(VIEW.length));
+      return { side: VG.views.GRID, cells: v.t.map((t) => t.slice(0, 4)) };
+    }
     if (layout === 10) {
       const c = [[0, 0, 2, 2], [2, 0, 2, 2]];
       for (let i = 0; i < 8; ++i) c.push([i % 4, 2 + Math.floor(i / 4), 1, 1]);
@@ -439,6 +447,7 @@
     const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg');
     s.setAttribute('viewBox', '0 0 24 24');
     s.setAttribute('class', 'icon');
+    if (isView(layout)) return VG.views.icon(VG.views.find(layout.slice(VIEW.length)));
     const { side, cells } = cellsOf(layout), gap = 1.5, w = (20 - gap * (side - 1)) / side;
     for (const [x, y, cw, ch] of cells) {
       const r = document.createElementNS(NS, 'rect');
@@ -456,7 +465,12 @@
 
   function render(el) {
     let layout = VG.load('layout', 4), page = VG.load('page', 0), big = null;
-    if (LAYOUTS.indexOf(layout) < 0) layout = 4;
+    if (LAYOUTS.indexOf(layout) < 0 && !(isView(layout) && VG.views.find(layout.slice(VIEW.length)))) {
+      if (!isView(layout)) layout = 4;
+    }
+    // a view chosen before is read anew first: it may have changed
+    const later = isView(layout) ? layout : null;
+    if (later) layout = 4;
     const codecs = playable();
     let soft = false;          // H.265 decoded in software here (hevcAvailable)
     const ev = {};             // camera -> Set of events held now
@@ -468,8 +482,18 @@
 
     const grid = h('div.grid');
     // the screen's bar (ui_live.c): the layouts, each drawn as its grid, the pages
-    const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? T('One camera') : T('{0} cameras', n), on: { click: () => setLayout(n) } },
+    const lbtn = LAYOUTS.map((n) => h('button.split', { title: n === 1 ? T('One camera') : T('{0} cameras', n), dataset: { layout: String(n) }, on: { click: () => setLayout(n) } },
       splitIcon(n)));
+    const vbtn = h('span.views');
+    function viewButtons() {
+      vbtn.textContent = '';
+      for (const v of VG.views.list) {
+        const l = VIEW + v.name;
+        vbtn.appendChild(h('button.split', { title: v.name, dataset: { layout: l }, on: { click: () => setLayout(l) } }, splitIcon(l)));
+      }
+      mark();
+    }
+    function mark() { for (const b of tools.querySelectorAll('button.split')) b.classList.toggle('on', !big && b.dataset.layout === String(layout)); }
     const prev = h('button', { title: T('Previous cameras'), on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: T('Next cameras'), on: { click: () => setPage(page + 1) } }, icon('next'));
     const which = h('span.which');
@@ -487,7 +511,7 @@
         note.title = r && r.powerEfficient ? T('H.265 decoded by this computer\'s hardware') : T('H.265 decoded by the browser in software (uses its CPU)');
       }).catch(() => { note.textContent = T('H.265 SW'); });
     }
-    const tools = h('div.tools', backBtn, lbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
+    const tools = h('div.tools', backBtn, lbtn, vbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
     const root = h('div.live', tools, grid);
     el.appendChild(root);
 
@@ -496,7 +520,15 @@
       const s = VG.status;
       return Math.max(channels().length, s && s.platform ? s.platform.max_channels || 0 : 0, 1);
     }
-    function pages() { return Math.max(1, Math.ceil(count() / layout)); }
+    // The cameras on page p, a window's own on every one (ui_view_channels).
+    function onPage(p) {
+      if (big) return [big];
+      if (isView(layout)) return VG.views.cameras(VG.views.find(layout.slice(VIEW.length)), p, count());
+      return Array.from({ length: layout }, (x, i) => (p * layout + i < count() ? p * layout + i + 1 : 0));
+    }
+    function pages() {
+      return isView(layout) ? VG.views.pages(VG.views.find(layout.slice(VIEW.length)), count()) : Math.max(1, Math.ceil(count() / layout));
+    }
     function setLayout(n) { layout = n; page = 0; VG.store('layout', n); big = null; build(); }
     function setPage(p) { page = (p + pages()) % pages(); VG.store('page', page); build(); }
     function enlarge(cam) {
@@ -702,28 +734,29 @@
       tiles.length = 0;
       grid.textContent = '';
       builtCount = count();
-      const n = big ? 1 : layout, lay = cellsOf(n);
+      if (page >= pages()) page = 0;
+      const cams = onPage(page), n = cams.length, lay = cellsOf(big ? 1 : layout);
+      grid.classList.toggle('view', !big && isView(layout));        // what no window covers is black
       grid.classList.toggle('one', n === 1);        // one camera: a touch shows its tools (app.css)
       grid.style.gridTemplateColumns = 'repeat(' + lay.side + ', minmax(0, 1fr))';
       grid.style.gridTemplateRows = 'repeat(' + lay.side + ', minmax(0, 1fr))';
-      if (page >= pages()) page = 0;
-      const first = big ? big : page * layout + 1;
       for (let i = 0; i < n; ++i) {
-        const cam = first + i;
+        const cam = cams[i];
         const t = makeTile(cam);
-        if (cam > count()) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
+        if (!cam) { t.el.classList.add('empty'); t.cam = 0; t.el.textContent = ''; }
         tiles.push(t);
         const [cx, cy, cw, chh] = lay.cells[i];
         t.el.style.gridColumn = `${cx + 1} / span ${cw}`;
         t.el.style.gridRow = `${cy + 1} / span ${chh}`;
+        t.el.style.setProperty('--shape', `${cw * 16} / ${chh * 9}`);        // a phone's column of tiles (app.css)
         grid.appendChild(t.el);
         if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
       }
-      lbtn.forEach((b, i) => b.classList.toggle('on', !big && LAYOUTS[i] === layout));
+      mark();
       backBtn.classList.toggle('hidden', !big);
-      const last = Math.min(count(), first + n - 1);
+      const shown = cams.filter(Boolean), first = shown[0] || 1, last = shown[shown.length - 1] || 1;
       which.textContent = big ? T('CAM{0}, main stream', big) : (page + 1) + ' / ' + pages();
-      which.title = big ? '' : T('Cameras {0}{1}', first, last > first ? '–' + last : '');
+      which.title = big ? '' : T('Cameras {0}{1}', isView(layout) ? shown.join(', ') : first, !isView(layout) && last > first ? '–' + last : '');
       prev.disabled = next.disabled = !!big || pages() < 2;
       // the sound goes on in its camera's new tile, if it is still shown
       if (listen) {
@@ -794,7 +827,9 @@
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
       items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));
-      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))));
+      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))),
+        VG.views.list.map((v) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(VIEW + v.name); } } }, splitIcon(VIEW + v.name), ' ' + v.name)),
+        VG.can('system') ? h('button', { type: 'button', on: { click: () => { menuClose(); VG.go('#/settings/display/views/new'); } } }, icon('plus'), ' ' + T('New view...')) : null);
       items.push(h('div.split', h('button', { type: 'button' }, splitIcon(4), T(' Split ▸')), split));
       items.push(item('x', T('Exit'), () => VG.exit()));
       menuEl = h('div.ctxmenu', items);
@@ -1023,7 +1058,7 @@
         if (t.wanted !== wanted(c)) { changed = t.wanted !== undefined; t.wanted = wanted(c); }
         paint(t);
       }
-      if (count() !== builtCount) { build(); return; }
+      if (builtCount && count() !== builtCount) { build(); return; }
       if (changed) play();
     });
     const offEvent = VG.on('event', (d) => {
@@ -1051,8 +1086,15 @@
     document.addEventListener('keydown', onKey);
     document.addEventListener('keyup', onKeyUp);
 
-    build();
-    connect();
+    const start = () => { build(); connect(); };
+    // the views: their buttons, and the one this browser showed before
+    const views = VG.views.load().catch(() => []).then(() => { if (!closed) viewButtons(); });
+    if (later) views.then(() => {
+      if (closed) return;
+      if (VG.views.find(later.slice(VIEW.length))) layout = later;
+      start();
+    });
+    else start();
     // The software decoder failed (it would not start, or stopped): not
     // offered again on this page; the tiles are asked for again without
     // H.265, so the server gives the other stream where there is one.

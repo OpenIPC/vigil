@@ -174,6 +174,13 @@
     svg.appendChild(pl);
     return svg;
   }
+  // what comes in upward from the middle, what goes out downward, one scale
+  function spark2(up, down) {
+    const top = Math.max(1000, ...(up || []).concat(down || []).filter((x) => x != null));
+    const a = spark(up, top), b = spark(down, top);
+    b.classList.add('down');
+    return h('div.spark2', a, b);
+  }
   function tile(name, ic, main, level, lines, graph) {
     return h('div.stile' + (level ? '.' + level : ''), h('div.shead', icon(ic), name), h('div.sbig', main),
       (lines || []).filter(Boolean).map((x) => h('div.sline', x)), graph || null);
@@ -210,8 +217,13 @@
       grid.appendChild(tile(T('Decoders'), 'film', T('{0} open', d.decoders.open + (d.decoders.max ? ' / ' + d.decoders.max : '')), '',
         [d.decoders.detection_pct != null ? T('Detection engine: {0} % used', d.decoders.detection_pct) : null],
         spark(d.decoders.open_hist, d.decoders.max || null)));
-      grid.appendChild(tile(T('Network'), 'network', d.network.interfaces.length ? '' : '—', '',
-        d.network.interfaces.map((x) => T('{0}: {1} in, {2} out', x.name, kbit(x.rx * 8 / 1000), kbit(x.tx * 8 / 1000)))));
+      if (!d.network.interfaces.length) grid.appendChild(tile(T('Network'), 'network', '—'));
+      for (const x of d.network.interfaces) {
+        const t = tile(T('Network'), 'network', [h('span.in', '↓ ' + kbit(x.rx * 8 / 1000)), ' ', h('span.out', '↑ ' + kbit(x.tx * 8 / 1000))], '', [], spark2(x.rx_hist, x.tx_hist));
+        t.classList.add('net');
+        t.querySelector('.shead').appendChild(h('b', x.name));
+        grid.appendChild(t);
+      }
       grid.appendChild(tile(T('Disks'), 'storage', d.disks.length ? d.disks.length + '' : T('None'),
         worst(...d.disks.map((x) => worst(x.fault || x.health === 'failing' ? 'bad' : x.health === 'warning' ? 'warn' : '', lvl(x.temperature, LIM.dtemp),
           x.size && !x.pool ? lvl(Math.round(x.used * 1000 / x.size), LIM.full) : ''))),

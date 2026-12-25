@@ -19,7 +19,8 @@
 #include "ui_theme.h"
 
 #define POLL_MS   UI_STAT_MS
-#define ROWS_MAX  3                     /* a list tile's rows (disks, interfaces, targets) */
+#define ROWS_MAX  3                     /* a list tile's rows (disks, targets) */
+#define COLS      12                    /* the grid's: a row of one to four tiles divides them */
 #define C_A       VG_COLOR_ACCENT       /* a graph's first series */
 #define C_B       VG_COLOR_ICON_AI      /* its second */
 
@@ -227,7 +228,7 @@ static void set_color(lv_obj_t *l, int lvl)
 
 /* ---- tiles -------------------------------------------------------------------------------- */
 
-enum { T_CPU, T_MEM, T_CAM, T_DEC, T_NET, T_DISK, T_SHARE, T_REC, T_ALARM, T_SYS, T_N };
+enum { T_CPU, T_MEM, T_CAM, T_DEC, T_DISK, T_SHARE, T_REC, T_ALARM, T_SYS, T_N };
 
 typedef struct {
     lv_obj_t *box, *head, *fig, *fig2, *line1, *line2, *rows, *graph;
@@ -246,9 +247,12 @@ typedef struct {
     lv_timer_t  *timer;
     lv_obj_t    *grid;
     tile_t       t[T_N];
-    row_t        disk[ROWS_MAX], net[ROWS_MAX], rec[ROWS_MAX];
-    int          n_disk, n_net, n_rec;
-    lv_obj_t    *none_disk, *none_net, *none_rec;
+    tile_t       net[UI_STAT_IFS];      /* one per interface; at least one */
+    int          n_net;
+    int32_t      grid_rows[8];
+    row_t        disk[ROWS_MAX], rec[ROWS_MAX];
+    int          n_disk, n_rec;
+    lv_obj_t    *none_disk, *none_rec;
 } stat_t;
 
 /* A small square in a series' colour before a figure: the graph's legend. */
@@ -285,14 +289,12 @@ static lv_obj_t *line_label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
 
 /* A tile: its title (and `head`, a figure on the title's right), then
  * what the caller adds. */
-static tile_t *tile(stat_t *s, int i, const char *title, int row, int col, int span)
+static tile_t *tile(stat_t *s, tile_t *t, const char *title)
 {
-    tile_t *t = &s->t[i];
     t->box = lv_obj_create(s->grid);
     ui_plain(t->box);
     ui_inert(t->box);
     lv_obj_add_style(t->box, &ui_st_panel, 0);
-    lv_obj_set_grid_cell(t->box, LV_GRID_ALIGN_STRETCH, col, span, LV_GRID_ALIGN_STRETCH, row, 1);
     lv_obj_set_style_pad_all(t->box, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_row(t->box, UI_PX(3), 0);
     lv_obj_set_layout(t->box, LV_LAYOUT_FLEX);
@@ -477,44 +479,38 @@ static void fill_cam(stat_t *s)
                       .scale = max ? NULL : kbit_text };
 }
 
+static void nets_place(stat_t *s, int n);
+
+/* A tile per interface: its name on the right, what comes in (upward in
+ * the graph) and goes out. */
 static void fill_net(stat_t *s)
 {
-    tile_t *t = &s->t[T_NET];
     const ui_status_t *st = s->st;
-    const char *keys[UI_STAT_IFS];
     int n = s->ok ? st->n_ifs : 0;
-    for (int i = 0; i < n; ++i) keys[i] = st->ifs[i].name;
-    n = rows_sync(t, s->net, &s->n_net, &s->none_net, n, keys, s->ok ? _("No interface") : _("Collecting..."));
+    if (n > UI_STAT_IFS) n = UI_STAT_IFS;
+    if ((n ? n : 1) != s->n_net) nets_place(s, n ? n : 1);
+    if (!n) {
+        tile_t *t = &s->net[0];
+        set_text(t->head, "");
+        set_text(t->fig, s->ok ? _("No interface") : _("Collecting..."));
+        set_text(t->fig2, "");
+        set_color(t->fig, L_DIM);
+        t->g.n = 0;
+    }
     for (int i = 0; i < n; ++i) {
-        row_t *r = &s->net[i];
+        tile_t *t = &s->net[i];
         const ui_stat_if_t *f = &st->ifs[i];
         char a[48], v[24];
-        set_text(r->name, f->name);
+        set_text(t->head, f->name);
         kbit_text((int32_t)(f->rx * 8 / 1000), v, sizeof v);
         snprintf(a, sizeof a, LV_SYMBOL_DOWN " %s", v);
-        set_text(r->l1, a);
-        lv_obj_set_style_text_color(r->l1, lv_color_hex(C_A), 0);
+        set_text(t->fig, a);
+        lv_obj_set_style_text_color(t->fig, lv_color_hex(C_A), 0);
         kbit_text((int32_t)(f->tx * 8 / 1000), v, sizeof v);
         snprintf(a, sizeof a, LV_SYMBOL_UP " %s", v);
-        set_text(r->l2, a);
-        lv_obj_set_style_text_color(r->l2, lv_color_hex(C_B), 0);
-        r->g = (graph_t){ .h = { &f->rx_h, &f->tx_h }, .color = { C_A, C_B }, .floor = 1000, .n = 2, .mirror = 1,
+        set_text(t->fig2, a);
+        t->g = (graph_t){ .h = { &f->rx_h, &f->tx_h }, .color = { C_A, C_B }, .floor = 1000, .n = 2, .mirror = 1,
                           .scale = kbit_text };
-    }
-    if (n < (s->ok ? st->n_ifs : 0)) {
-        char h[32];
-        snprintf(h, sizeof h, _("%d of %d"), n, st->n_ifs);
-        set_text(t->head, h);
-    }
-    /* The P2P networks (Network > P2P): connected of set, when any is. */
-    if (s->ok && st->p2p_set) {
-        char p[64];
-        snprintf(p, sizeof p, _("P2P: %d / %d connected"), st->p2p_up, st->p2p_set);
-        set_text(t->line1, p);
-        set_color(t->line1, st->p2p_up < st->p2p_set ? L_WARN : L_OK);
-        lv_obj_remove_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -688,6 +684,11 @@ static void fill_sys(stat_t *s)
     uptime_text(st->running, v, sizeof v);
     snprintf(a, sizeof a, _("vigild running %s"), v);
     set_text(t->line1, a);
+    /* The P2P networks (Network > P2P): connected of set, when any is. */
+    a[0] = 0;
+    if (s->ok && st->p2p_set) snprintf(a, sizeof a, _("P2P: %d / %d connected"), st->p2p_up, st->p2p_set);
+    set_text(t->line2, a);
+    set_color(t->line2, st->p2p_up < st->p2p_set ? L_WARN : L_DIM);
 }
 
 /* The network shares: mounted of set; their room matters (backups,
@@ -759,6 +760,53 @@ static void fill(stat_t *s)
     for (int i = 0; i < s->n_rec; ++i) lv_obj_invalidate(s->rec[i].graph);
 }
 
+/* The tiles' places with `n` interfaces. One sits beside the disks; more
+ * have a row of their own (from five, two) under the first. */
+static void nets_place(stat_t *s, int n)
+{
+    while (s->n_net > n) {
+        tile_t *t = &s->net[--s->n_net];
+        lv_obj_delete(t->box);
+        memset(t, 0, sizeof *t);
+    }
+    for (; s->n_net < n; ++s->n_net) {
+        tile_t *t = tile(s, &s->net[s->n_net], _("Network"));
+        lv_obj_set_style_text_color(t->head, UI_C(TEXT), 0);
+        lv_obj_set_style_text_font(t->head, VG_FONT_MD_LV, 0);
+        lv_obj_t *b = hbox(t->box);
+        t->fig = line_label(b, VG_FONT_MD_LV, lv_color_hex(C_A));
+        t->fig2 = line_label(b, VG_FONT_MD_LV, lv_color_hex(C_B));
+        lv_obj_set_width(t->fig, 0);
+        lv_obj_set_width(t->fig2, 0);
+        lv_obj_set_flex_grow(t->fig, 1);
+        lv_obj_set_flex_grow(t->fig2, 1);
+        tile_graph(t);
+    }
+    int own = n < 2 ? 0 : n > 4 ? 2 : 1, first = own == 2 ? (n + 1) / 2 : n, r = 0;
+    /* the interfaces' rows lower: two figures and a graph */
+    s->grid_rows[r++] = LV_GRID_FR(4);
+    for (int i = 0; i < own; ++i) s->grid_rows[r++] = LV_GRID_FR(3);
+    s->grid_rows[r++] = LV_GRID_FR(4);
+    s->grid_rows[r++] = LV_GRID_FR(4);
+    s->grid_rows[r] = LV_GRID_TEMPLATE_LAST;
+    lv_obj_set_style_grid_row_dsc_array(s->grid, s->grid_rows, 0);
+    lv_obj_set_style_min_height(s->grid, own ? UI_PX(155 * 3 + 110 * own) : 0, 0);
+#define AT(o, row, col, span) lv_obj_set_grid_cell(o, LV_GRID_ALIGN_STRETCH, col, span, LV_GRID_ALIGN_STRETCH, row, 1)
+    for (int i = 0; i < 4; ++i) AT(s->t[T_CPU + i].box, 0, i * 3, 3);
+    for (int i = 0; i < n; ++i) {
+        int low = i >= first, k = low ? n - first : first;
+        AT(s->net[i].box, 1 + low, (low ? i - first : i) * (COLS / k), own ? COLS / k : 3);
+    }
+    int d = 1 + own;
+    AT(s->t[T_DISK].box, d, own ? 0 : 3, 6);
+    AT(s->t[T_SHARE].box, d, own ? 6 : 9, 3);
+    AT(s->t[T_ALARM].box, own ? d : d + 1, own ? 9 : 6, 3);
+    AT(s->t[T_REC].box, d + 1, 0, own ? 9 : 6);
+    AT(s->t[T_SYS].box, d + 1, 9, 3);
+#undef AT
+    lv_obj_invalidate(s->grid);
+}
+
 static void tick_cb(lv_timer_t *tm)
 {
     stat_t *s = lv_timer_get_user_data(tm);
@@ -777,23 +825,26 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
         if (s) free(s);
         return NULL;
     }
-    /* Four by three, filling the pane at any UI size; the disks and the
-     * recording targets two wide, for their rows. */
-    static int32_t cols[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
-    static int32_t rows[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
+    /* Four by three (a row or two more with several interfaces, nets_place),
+     * filling the pane at any UI size; the disks and the recording targets
+     * wider, for their rows. */
+    static int32_t cols[COLS + 1];
+    for (int i = 0; i < COLS; ++i) cols[i] = LV_GRID_FR(1);
+    cols[COLS] = LV_GRID_TEMPLATE_LAST;
     s->grid = lv_obj_create(pane);
     ui_plain(s->grid);
     lv_obj_set_width(s->grid, LV_PCT(100));
     lv_obj_set_flex_grow(s->grid, 1);
-    lv_obj_set_grid_dsc_array(s->grid, cols, rows);
+    s->grid_rows[0] = LV_GRID_TEMPLATE_LAST;
+    lv_obj_set_grid_dsc_array(s->grid, cols, s->grid_rows);
     lv_obj_set_layout(s->grid, LV_LAYOUT_GRID);
     lv_obj_set_style_pad_column(s->grid, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_row(s->grid, VG_SPACE_MD, 0);
 
-    tile_t *t = tile(s, T_CPU, _("CPU"), 0, 0, 1);
+    tile_t *t = tile(s, &s->t[T_CPU], _("CPU"));
     figures(t, C_B, C_A);
     tile_graph(t);
-    t = tile(s, T_MEM, _("Memory"), 0, 1, 1);
+    t = tile(s, &s->t[T_MEM], _("Memory"));
     figures(t, C_A, 0);
     /* The heap's line, with its swatch. */
     lv_obj_t *hb = hbox(t->box);
@@ -803,37 +854,34 @@ void *ui_status_open(ui_set_t *set, lv_obj_t *pane)
     lv_obj_set_height(t->line1, lv_font_get_line_height(VG_FONT_SM_LV));
     lv_label_set_long_mode(t->line1, LV_LABEL_LONG_DOT);
     tile_graph(t);
-    t = tile(s, T_CAM, _("Cameras"), 0, 2, 1);
+    t = tile(s, &s->t[T_CAM], _("Cameras"));
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT));
     t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
     tile_graph(t);
-    t = tile(s, T_DEC, _("Decoders"), 0, 3, 1);
+    t = tile(s, &s->t[T_DEC], _("Decoders"));
     figures(t, 0, 0);
     /* the recorder's detection engine (Events > Recorder events), where there is one */
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
     tile_graph(t);
-    t = tile(s, T_NET, _("Network"), 1, 0, 1);
+    t = tile(s, &s->t[T_DISK], _("Disks"));
     tile_rows(t);
-    t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_add_flag(t->line1, LV_OBJ_FLAG_HIDDEN);
-    t = tile(s, T_DISK, _("Disks"), 1, 1, 2);
-    tile_rows(t);
-    t = tile(s, T_SHARE, _("Network shares"), 1, 3, 1);
+    t = tile(s, &s->t[T_SHARE], _("Network shares"));
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(WARN));
     t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
     tile_graph(t);
-    t = tile(s, T_REC, _("Recording"), 2, 0, 2);
+    t = tile(s, &s->t[T_REC], _("Recording"));
     tile_rows(t);
-    t = tile(s, T_ALARM, _("Alarms"), 2, 2, 1);
+    t = tile(s, &s->t[T_ALARM], _("Alarms"));
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(BAD));
     tile_graph(t);
-    t = tile(s, T_SYS, _("System"), 2, 3, 1);
+    t = tile(s, &s->t[T_SYS], _("System"));
     figures(t, 0, 0);
     t->line1 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
+    t->line2 = line_label(t->box, VG_FONT_SM_LV, UI_C(TEXT2));
 
     s->ok = ui_model()->status && ui_model()->status(s->st) == 0;
     fill(s);

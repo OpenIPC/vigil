@@ -236,6 +236,8 @@ static struct {
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
     /* An alarm's popup: the camera full screen until the timer, then
      * the view it came from (pop_*); pop_ch -1: none. */
+    ui_view_t *views;               /* UI_VIEWS_MAX of them, the user's own (ui_layout_views) */
+    int        n_views;
     int        pop_ch, pop_layout, pop_page, pop_fs, pop_fs_layout, pop_fs_page;
     lv_timer_t *pop_timer;
     /* An alarm's tour: the cameras still to show after pop_ch, each
@@ -267,6 +269,7 @@ static int n_channels(void)
 static int layout_offered(int layout)
 {
     if (ui_model()->fixed_tiles) return layout == 4;
+    if (layout >= UI_LAYOUT_VIEW) return ui_layout_valid(layout);
     if (!ui_layout_valid(layout)) return 0;
     int n = n_channels();
     /* the two 6 x 6 splits, one at a time: 32 windows (4 cells spare) on a
@@ -920,7 +923,13 @@ static void toggle_full_screen(int ch)
     if (ui_model()->fixed_tiles || ch < 0) return;
     if (L.fs) {
         L.fs = 0;
-        set_layout(L.fs_layout, ui_layout_page_of(L.fs_layout, ch));
+        /* the page it was opened from, when the camera is on it (a view's
+         * window may keep one on every page) */
+        ui_cell_t g[UI_LAYOUT_MAX];
+        int page = ui_layout_page_of(L.fs_layout, ch), n = ui_layout_cells(L.sw, L.sh, L.fs_layout, L.fs_page, n_channels(), g);
+        for (int i = 0; i < n; ++i)
+            if (g[i].ch == ch) page = L.fs_page;
+        set_layout(L.fs_layout, page);
     } else if (L.layout == 1) {
         int back = layout_offered(4) ? 4 : 1;
         set_layout(back, ui_layout_page_of(back, ch));
@@ -1425,21 +1434,39 @@ void ui_live_tiles_again(void)
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */
 
-/* live.layout as windows (0: none stored) and live.page from 0. */
+/* The user's views, `v` of UI_VIEWS_MAX: how many. */
+static int views_read(ui_view_t *v)
+{
+    return ui_model()->views_get && !ui_model()->fixed_tiles ? ui_model()->views_get(v, UI_VIEWS_MAX) : 0;
+}
+
+/* View `name`'s layout, 0 none. */
+static int view_named(const char *name)
+{
+    for (int i = 0; name[0] && i < L.n_views; ++i)
+        if (!strcmp(L.views[i].name, name)) return UI_LAYOUT_VIEW + i;
+    return 0;
+}
+
+/* live.layout as windows, or live.view's layout (0: none stored), and
+ * live.page from 0. */
 static void live_stored(int *layout, int *page)
 {
     *layout = *page = 0;
+    int view = 0;
     int s = section_of("live");
     if (s < 0) return;
     const ui_section_t *u = &ui_model()->sections[s];
     for (int f = 0; f < u->n_fields; ++f) {
-        char v[16];
+        char v[sizeof((ui_view_t *)0)->name];
         ui_model()->get_value(s, -1, f, v, sizeof v);
-        if (!strcmp(u->fields[f].key, "page")) *page = atoi(v) > 1 ? atoi(v) - 1 : 0;
+        if (!strcmp(u->fields[f].key, "view")) view = view_named(v);
+        else if (!strcmp(u->fields[f].key, "page")) *page = atoi(v) > 1 ? atoi(v) - 1 : 0;
         else if (!strcmp(u->fields[f].key, "layout"))
             for (int i = 0; i < ui_n_layouts; ++i)
                 if (!strcmp(ui_layout_name(ui_layouts[i]), v)) *layout = ui_layouts[i];
     }
+    if (view) *layout = view;
 }
 
 static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ? 4 : 1; }
@@ -1448,6 +1475,7 @@ static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ?
  * that is not larger (a file from a board with more channels). */
 static int layout_fit(int layout)
 {
+    if (layout >= UI_LAYOUT_VIEW) return layout_offered(layout) ? layout : default_layout();
     /* the 32 windows of a file from a smaller board are this board's 6x6:
      * 36, not the 25 that are fewer */
     if (layout == 32 && !layout_offered(32) && layout_offered(36)) return 36;
@@ -1473,10 +1501,14 @@ static void live_save(void)
     live_stored(&layout, &page);
     if (layout == L.want_layout && page == L.want_page) return;
     const ui_section_t *u = &ui_model()->sections[s];
-    char buf[4][16];
+    char buf[4][sizeof((ui_view_t *)0)->name];
+    int view = L.want_layout >= UI_LAYOUT_VIEW;
     const char *v[4];
     for (int f = 0; f < u->n_fields && f < 4; ++f) {
-        if (!strcmp(u->fields[f].key, "layout")) snprintf(buf[f], sizeof buf[f], "%s", ui_layout_name(L.want_layout));
+        /* a view's own field; `layout` keeps the split from before it */
+        if (!strcmp(u->fields[f].key, "view")) snprintf(buf[f], sizeof buf[f], "%s", view ? ui_layout_name(L.want_layout) : "");
+        else if (!strcmp(u->fields[f].key, "layout") && !view)
+            snprintf(buf[f], sizeof buf[f], "%s", ui_layout_name(L.want_layout));
         else if (!strcmp(u->fields[f].key, "page")) snprintf(buf[f], sizeof buf[f], "%d", L.want_page + 1);
         else ui_model()->get_value(s, -1, f, buf[f], sizeof buf[f]);
         v[f] = buf[f];
@@ -1520,6 +1552,46 @@ void ui_live_flush(void)
     if (L.save_timer) live_save();
 }
 
+static void show_layout(int layout, int page);
+
+/* The views as they are now. What is shown, or gone back to, follows its
+ * view by name; one that is gone gives way to what live.* says. 1 when the
+ * tiles were laid out anew for it. */
+static int views_changed(void)
+{
+    ui_view_t *v = L.views ? calloc(UI_VIEWS_MAX, sizeof *v) : NULL;
+    if (!v) return 0;
+    int n = views_read(v);
+    if (n == L.n_views && !memcmp(v, L.views, sizeof *v * UI_VIEWS_MAX)) {
+        free(v);
+        return 0;
+    }
+    ui_view_t *was = L.views;
+    int shown = L.fs ? L.fs_layout : L.layout, touched = shown >= UI_LAYOUT_VIEW;
+    L.views = v;
+    L.n_views = n;
+    int layout, page;
+    int *at[] = { &L.layout, &L.want_layout, &L.cfg_layout, &L.fs_layout, &L.pop_layout, &L.pop_fs_layout };
+    ui_layout_views(v, n);
+    live_stored(&layout, &page);
+    layout = layout ? layout_fit(layout) : default_layout();
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; ++i) {
+        if (*at[i] < UI_LAYOUT_VIEW) continue;
+        int now = view_named(was[*at[i] - UI_LAYOUT_VIEW].name);
+        *at[i] = now ? now : layout;
+        if (!now && layout < UI_LAYOUT_VIEW && at[i] == &L.layout) L.page = ui_layout_page_of(layout, L.sel_ch < 0 ? 0 : L.sel_ch);
+    }
+    free(was);
+    if (!touched) return 0;
+    if (L.fs) {
+        L.fs_page = page_fit(L.fs_layout, L.fs_page);
+        return 0;
+    }
+    if (ui_ptz_is_open()) ui_ptz_close();       /* the picture it was over goes */
+    show_layout(L.layout, page_fit(L.layout, L.page));
+    return 1;
+}
+
 /* live.* changed (the API; or our own save coming back): shown at once,
  * over a change of ours still waiting to be saved. */
 static void live_cfg_cb(lv_observer_t *o, lv_subject_t *s)
@@ -1527,6 +1599,7 @@ static void live_cfg_cb(lv_observer_t *o, lv_subject_t *s)
     (void)o;
     (void)s;
     int layout, page;
+    if (views_changed()) return;
     live_stored(&layout, &page);
     if (!layout || (layout == L.cfg_layout && page == L.cfg_page)) return;
     if (ui_ptz_is_open()) ui_ptz_close();       /* the picture it was over goes */
@@ -1781,7 +1854,10 @@ static void do_action(int act, int ch)
         if (act >= ACT_LAYOUT) {
             int layout = act - ACT_LAYOUT;
             /* keep the first channel of the page in view */
-            set_layout(layout, ui_layout_page_of(layout, L.page * L.layout));
+            int first = 0;
+            for (int i = L.n_cells; i-- > 0;)
+                if (L.cells[i].ch >= 0) first = L.cells[i].ch;
+            set_layout(layout, ui_layout_page_of(layout, first));
         }
     }
 }
@@ -2015,6 +2091,19 @@ static void split_pick_cb(lv_event_t *e)
     set_layout(layout, ui_layout_page_of(layout, L.sel_ch < 0 ? 0 : L.sel_ch));
 }
 
+static void view_new_now(void *u)
+{
+    (void)u;
+    ui_views_new();
+}
+
+static void view_new_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+    ui_with_perm(UI_PERM_SYSTEM, view_new_now, NULL);
+}
+
 static void split_open(lv_obj_t *item)
 {
     lv_obj_t *sub = ui_popup_sub(item, 220), *cur = NULL;
@@ -2031,6 +2120,25 @@ static void split_open(lv_obj_t *item)
         } else {
             lv_obj_set_style_pad_left(b, VG_SPACE_MD + UI_PX(22), 0);  /* aligned with the checked one */
         }
+    }
+    /* the user's own, by name, and where another is made */
+    if (L.n_views) menu_sep(sub);
+    for (int i = 0; i < L.n_views; ++i) {
+        int n = UI_LAYOUT_VIEW + i;
+        lv_obj_t *b = menu_item(sub, n == L.layout ? LV_SYMBOL_OK : NULL, L.views[i].name, 0, -1);
+        lv_obj_set_flex_grow(ui_btn_label(b), 1);
+        lv_label_set_long_mode(ui_btn_label(b), LV_LABEL_LONG_DOT);
+        lv_obj_add_event_cb(b, split_pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)n);
+        if (n == L.layout) {
+            lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
+            cur = b;
+        } else {
+            lv_obj_set_style_pad_left(b, VG_SPACE_MD + UI_PX(22), 0);
+        }
+    }
+    if (ui_model()->views_save) {
+        menu_sep(sub);
+        lv_obj_add_event_cb(menu_item(sub, LV_SYMBOL_PLUS, _("New view..."), 0, -1), view_new_cb, LV_EVENT_CLICKED, NULL);
     }
     ui_popup_sub_place(cur);
 }
@@ -3088,6 +3196,10 @@ void ui_live_destroy(void)
     if (g_snap_fb_timer) lv_timer_delete(g_snap_fb_timer);
     g_snap_fb_timer = NULL;
     memset(g_snap_fb, 0, sizeof g_snap_fb);
+    ui_layout_views(NULL, 0);
+    free(L.views);
+    L.views = NULL;
+    L.n_views = 0;
     lv_obj_delete(L.scr);               /* the cells' own timers go with them */
     lv_group_delete(L.group);
     L.scr = NULL;
@@ -3150,6 +3262,9 @@ lv_obj_t *ui_live_create(void)
     make_arrows();
     make_nav();
     make_corner_bell();
+    L.views = calloc(UI_VIEWS_MAX, sizeof *L.views);
+    L.n_views = L.views ? views_read(L.views) : 0;
+    ui_layout_views(L.views, L.n_views);
     /* As it was left (live.*), on this board's layouts. */
     live_stored(&L.cfg_layout, &L.cfg_page);
     L.want_layout = L.cfg_layout ? layout_fit(L.cfg_layout) : default_layout();

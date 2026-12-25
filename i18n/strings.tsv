@@ -121,8 +121,10 @@ u	%d seen, from %d event	%d vistos, de %d evento	Замечено: %d, собы�
 u	%d seen, from %d events	%d vistos, de %d eventos	Замечено: %d, событий: %d	出现%d次，来自%d个事件
 u	%d title saved; writing to the camera	%d título guardado; escribiendo en la cámara	Сохранено названий: %d; запись в камеру	已保存%d个标题；正在写入摄像机
 u	%d titles saved; writing to the cameras	%d títulos guardados; escribiendo en las cámaras	Сохранено названий: %d; запись в камеры	已保存%d个标题；正在写入摄像机
+u	%d views at most	%d vistas como máximo	Не больше видов: %d	最多 %d 个视图
 u	%d window  (%s)	%d ventana  (%s)	Окон: %d  (%s)	%d个窗口  (%s)
 u	%d windows  (%s)	%d ventanas  (%s)	Окон: %d  (%s)	%d个窗口  (%s)
+u	%d windows at most	%d ventanas como máximo	Не больше окон: %d	最多 %d 个窗口
 u	%d x %d, %d Hz	%d x %d, %d Hz	%d x %d, %d Гц	%d x %d, %d Hz
 u	%d, %d new	%d, %d nuevos	%d, новых: %d	%d个，%d个新
 u	%d.%02d ms	%d.%02d ms	%d.%02d мс	%d.%02d 毫秒
@@ -167,6 +169,7 @@ u	%s camera settings	%s: ajustes de la cámara	%s: настройки камер
 u	%s cameras do not report animals	Las cámaras %s no informan de animales	Камеры %s не сообщают о животных	%s摄像机不上报动物
 u	%s copied to every day	%s copiado a todos los días	%s скопировано на все дни	%s已复制到每一天
 u	%s free, about %s needed%s	%s libres, se necesitan unos %s%s	Свободно %s, требуется около %s%s	%s可用，约需%s%s
+u	%s has no windows yet	%s aún no tiene ventanas	%s: пока нет окон	%s 还没有窗口
 u	%s holds no pool of another recorder	%s no contiene el pool de otro grabador	На %s нет пула другого регистратора	%s中没有其他录像机的录像池
 u	%s holds the system: it is never written	%s contiene el sistema: nunca se escribe en él	На %s находится система: запись на этот диск не выполняется	%s存放系统：永远不会写入
 u	%s is a member of a RAID array that is not running: format it first if that array is no longer wanted	%s es miembro de una matriz RAID que no está en marcha: formatéelo antes si ya no quiere esa matriz	%s входит в незапущенный массив RAID: если массив больше не нужен, сначала отформатируйте его	%s是未运行的RAID阵列的成员：如不再需要该阵列，请先格式化
@@ -405,6 +408,7 @@ uw	A thin line around each tile of the live view. Off: the pictures touch.	Una l
 uw	A thin line around each tile. Off: the pictures touch.	Una línea fina alrededor de cada celda. No: las imágenes se tocan.	Тонкая линия вокруг каждой ячейки. Выкл.: изображения вплотную.	各画面周围的细线。关：画面相接。
 w	A tile plays from a few seconds before it.	Una celda reproduce desde unos segundos antes.	Ячейка воспроизводит запись, начиная за несколько секунд до события.	画面从其前几秒开始播放。
 uw	A to B	A a B	От A до B	A到B
+uw	A view of your own (views[].name) shown instead of the layout; empty, or one that is not there: the layout.	Una vista propia (views[].name) en lugar de la división; vacío, o una que no existe: la división.	Свой вид (views[].name) вместо раскладки; пусто или такого вида нет: раскладка.	用自定义视图（views[].name）代替分屏；留空或该视图不存在时用分屏。
 u	A123BC	A123BC	A123BC	A123BC
 uw	AAC: the encoder will not start	AAC: el codificador no arranca	AAC: кодер не запускается	AAC：编码器无法启动
 w	ACCOUNT	CUENTA	УЧЁТНАЯ ЗАПИСЬ	账户
@@ -716,6 +720,7 @@ uw	CAMn: the camera's channel.	CAMn: el canal de la cámara.	CAMn: канал к
 w	CAM{0} answered, but reads back otherwise: {1}	CAM{0} respondió, pero la lectura da otra cosa: {1}	CAM{0} ответила, но прочитанные значения отличаются: {1}	CAM{0}已应答，但回读结果不同：{1}
 w	CAM{0} becomes CAM{1}	CAM{0} pasa a ser CAM{1}	CAM{0} становится CAM{1}	CAM{0}变为CAM{1}
 w	CAM{0} camera settings	Ajustes de cámara de CAM{0}	Настройки камеры CAM{0}	CAM{0}摄像机设置
+uw	CAM{0} is in two windows	CAM{0} está en dos ventanas	CAM{0} в двух окнах	CAM{0} 在两个窗口中
 w	CAM{0} moved to {1}	CAM{0} movida a {1}	CAM{0} перемещена на {1}	CAM{0}已移到{1}
 w	CAM{0} snapshot ({1})	Captura de CAM{0} ({1})	Снимок CAM{0} ({1})	CAM{0}抓图（{1}）
 w	CAM{0}'s events are every camera's now; Save writes them	Los eventos de CAM{0} son ahora los de todas las cámaras; Guardar los escribe	События CAM{0} теперь общие для всех камер; «Сохранить» запишет их	CAM{0}的事件现为所有摄像机共用；保存后写入
@@ -924,6 +929,7 @@ uw	Copy the day to all days	Copiar el día a todos los días	Копироват�
 uw	Copy to	Destino	Куда	复制到
 u	Copy to every day	Copiar a todos los días	Копировать на все дни	复制到每一天
 uw	Copy to...	Copiar a...	Копировать в...	复制到...
+uw	Corridor 9:16	Pasillo 9:16	Коридор 9:16	走廊 9:16
 u	Could not go back to %s	No se pudo volver a %s	Не удалось вернуться к %s	无法退回到%s
 w	Could not go back: {0}	No se pudo volver: {0}	Не удалось вернуться: {0}	无法退回：{0}
 uw	Countries	Países	Страны	国家/地区
@@ -1043,6 +1049,7 @@ uw	Drag a box round the thing on the picture	Dibuje un recuadro alrededor del ob
 u	Drag a channel onto another to trade places, or click one and then the other.%s	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.%s	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.%s	将通道拖到另一通道上互换位置，或先后点击两个。%s
 w	Drag a channel onto another to trade places, or click one and then the other.{0}	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.{0}	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.{0}	将通道拖到另一通道上互换位置，或先后点击两个。{0}
 uw	Drag a corner to move it, the field to move it whole; a click in a field picks it.	Arrastre una esquina para moverla, o la zona para moverla entera; un clic en una zona la selecciona.	Тяните угол, чтобы переместить его, зону — чтобы переместить целиком; щелчок в зоне выбирает её.	拖顶点移动顶点，拖区域整体移动；点击区域内部即选中。
+uw	Drag a shape onto the screen, or click it. Drag a window to move it, its corner to size it.	Arrastre una forma a la pantalla o haga clic en ella. Arrastre una ventana para moverla y su esquina para cambiar el tamaño.	Перетащите форму на экран или щёлкните её. Окно перетаскивается мышью, размер меняется за угол.	将形状拖到屏幕上，或点击它。拖动窗口可移动，拖动其角可调整大小。
 uw	Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, they are not.	Arrastre sobre las celdas: desde una no vigilada, las que pase se vigilan; desde una vigilada, dejan de vigilarse.	Проведите по клеткам: если начать с неотслеживаемой, пройденные станут отслеживаемыми; если с отслеживаемой — неотслеживаемыми.	拖过单元格：从未监控格开始，经过的格设为监控；从监控格开始则取消。
 uw	Drag across the picture from A to B.	Arrastre sobre la imagen de A a B.	Проведите по изображению от A до B.	在画面上从A拖到B。
 uw	Drag across the picture to draw the area	Arrastre sobre la imagen para dibujar el área	Проведите по изображению, чтобы нарисовать зону	在画面上拖动绘制区域
@@ -1060,6 +1067,7 @@ uw	EVENTS	EVENTOS	СОБЫТИЯ	事件
 uw	Each channel's main stream, sub-stream and snapshots go to a group's disks: the video to the disk with the most room, the oldest of the group making room when all are full; snapshots beside the group's recordings. A group whose disks are all redundant keeps a second copy of the channels set to it (Copy).	El flujo principal, el subflujo y las capturas de cada canal van a los discos de un grupo: el vídeo al disco con más espacio, y el más antiguo del grupo deja sitio cuando todos están llenos; las capturas junto a las grabaciones del grupo. Un grupo con todos sus discos redundantes guarda una segunda copia de los canales asignados a él (Copia).	Основной и доп. потоки и снимки каждого канала пишутся на диски группы: видео — на диск с наибольшим свободным местом, а когда все заполнены, удаляются самые старые записи группы; снимки — рядом с записями группы. Группа, все диски которой резервные, хранит вторую копию назначенных ей каналов («Копировать»).	各通道的主码流、子码流和抓图写入组内硬盘：视频写入剩余空间最多的盘，全部写满时覆盖组内最早的录像；抓图与组内录像放在一起。全部由冗余盘组成的组为设置到它的通道保存第二份副本（副本）。
 u	Each day has a row per kind of event: a half hour records (takes pictures) when its Continuous row is drawn, or the row of an event that goes on. Draw or Erase with a click or a drag; with a keyboard the arrows move over the rows and Space paints. Copy copies the day picked (the day last drawn on) to the other days; Always and Clear fill or empty the rows of the kind picked, or of every kind, all week. All: what is drawn is every channel's. A channel with nothing drawn on Record records all the time.	Cada día tiene una fila por tipo de evento: una media hora graba (toma imágenes) si está dibujada su fila Continua, o la fila de un evento en curso. Dibuje o borre con clic o arrastrando; con teclado, las flechas recorren las filas y Espacio pinta. Copiar copia el día elegido (el último en que se dibujó) a los demás; Siempre y Borrar llenan o vacían las filas del tipo elegido, o de todos, toda la semana. Todos: lo dibujado vale para todos los canales. Un canal sin nada dibujado en Grabación graba todo el tiempo.	У каждого дня по строке на тип события: в получасовом интервале идёт запись (делаются снимки), если закрашена строка «Непрерывная» или строка события, которое происходит. «Рисовать» и «Стереть» — щелчком или протягиванием; с клавиатуры стрелки перемещают по строкам, пробел закрашивает. «Копировать» копирует выбранный день (тот, где рисовали последним) на другие дни; «Всегда» и «Очистить» заполняют или очищают строки выбранного типа или всех типов на всю неделю. «Все»: нарисованное действует для всех каналов. Канал, где в «Запись» ничего не нарисовано, пишет постоянно.	每天按事件类型分行：连续行绘制的半小时内录像（抓图），或正在发生的事件其行绘制时录像。用点击或拖动进行绘制或擦除；键盘上方向键在各行间移动，空格键绘制。“复制”将所选日期（最后绘制的那天）复制到其他天；“始终”和“清除”将所选类型（或全部类型）的行整周填满或清空。全部：所绘内容适用于所有通道。录像周表未绘任何内容的通道一直录像。
 uw	Each row is a mode: how many channels of each kind it runs. Analog inputs are always the first channels (CAM1 on), the IP cameras after them. Only the modes this recorder can run are listed.	Cada fila es un modo: cuántos canales de cada tipo usa. Las entradas analógicas son siempre los primeros canales (desde CAM1) y las cámaras IP van después. Solo se listan los modos que este grabador admite.	Каждая строка — режим: сколько каналов каждого вида он ведёт. Аналоговые входы всегда первые каналы (с CAM1), IP-камеры после них. Показаны только режимы, доступные этому регистратору.	每行是一种模式：各类通道运行多少路。模拟输入总是排在前面的通道（从CAM1起），IP摄像机在其后。仅列出本录像机能运行的模式。
+uw	Each window as x,y,w,h on a grid of 24 x 24 over the screen, spaces between them; x,y,w,h,N keeps CAMn in it on every page, the others take the remaining cameras in order. "0,0,24,12,1 0,12,12,12 12,12,12,12": a panoramic CAM1 across the top, two cameras under it. 36 at most, none over another; what none covers stays black.	Cada ventana como x,y,w,h en una cuadrícula de 24 x 24 sobre la pantalla, separadas por espacios; x,y,w,h,N deja CAMn en ella en todas las páginas, las demás toman las cámaras restantes en orden. "0,0,24,12,1 0,12,12,12 12,12,12,12": CAM1 panorámica arriba y dos cámaras debajo. 36 como máximo, sin solaparse; lo que ninguna cubre queda en negro.	Каждое окно как x,y,w,h на сетке 24 x 24 поверх экрана, через пробел; x,y,w,h,N держит CAMn в этом окне на всех страницах, остальные берут прочие камеры по порядку. "0,0,24,12,1 0,12,12,12 12,12,12,12": панорамная CAM1 сверху, под ней две камеры. Не больше 36, без перекрытий; незанятое остаётся чёрным.	每个窗口写为 x,y,w,h，基于覆盖屏幕的 24 x 24 网格，以空格分隔；x,y,w,h,N 使 CAMn 在每一页都留在该窗口，其余窗口按顺序显示剩余摄像机。"0,0,24,12,1 0,12,12,12 12,12,12,12"：顶部为全景 CAM1，下方两台摄像机。最多 36 个，互不重叠；未覆盖处为黑色。
 uw	Edit	Editar	Изменить	编辑
 u	Edit %s	Editar %s	Изменить %s	编辑%s
 w	Edit CAM{0}	Editar CAM{0}	Изменить CAM{0}	编辑CAM{0}
@@ -1360,6 +1368,7 @@ u	In %s of %s	Entrada %s de %s	Приём %s из %s	接收%s / %s
 uw	In a gap of the recording	En un hueco de la grabación	В пропуске записи	处于录像空档
 uw	In force	En vigor	Действует	生效中
 uw	In force after a reboot.	Se aplica tras reiniciar.	Действует после перезагрузки.	重启后生效。
+uw	In order	En orden	По порядку	按顺序
 uw	In place of	En lugar de	Вместо	代替
 uw	In the UI's font, Montserrat (the only one built in).	En la fuente de la interfaz, Montserrat (la única incluida).	Шрифт интерфейса, Montserrat (единственный встроенный).	使用界面字体Montserrat（唯一内置字体）。
 u	In the UI's font, Montserrat (the only one built in). A size smaller in small tiles.	En la fuente de la interfaz, Montserrat (la única incluida). Un tamaño menor en celdas pequeñas.	Шрифт интерфейса, Montserrat (единственный встроенный). В маленьких ячейках — на размер меньше.	使用界面字体Montserrat（唯一内置字体）。小画面中字号小一号。
@@ -1683,6 +1692,7 @@ uw	New line	Línea nueva	Новая линия	新线
 uw	New password	Nueva contraseña	Новый пароль	新密码
 u	New preset	Nuevo preajuste	Новая предустановка	新预置点
 uw	New quota	Nueva cuota	Новая квота	新配额
+uw	New view...	Nueva vista...	Новый вид...	新建视图...
 w	New webhook	Nuevo webhook	Новый webhook	新Webhook
 u	Newer	Más nuevo	Новее	较新
 u	Newer vigil	vigil más nuevo	Новее vigil	较新的vigil
@@ -1792,6 +1802,7 @@ uw	No recordings to back up here	No hay grabaciones que respaldar aquí	Здес
 u	No recordings to back up here yet.	Aún no hay grabaciones que respaldar aquí.	Здесь пока нет записей для архивирования.	此处尚无可备份的录像。
 u	No room for another alarm rule	No cabe otra regla de alarma	Нет места для ещё одного правила тревоги	无法再添加报警规则
 u	No room for another alarm rule: copied in part	No cabe otra regla de alarma: copiado en parte	Нет места для ещё одного правила тревоги: скопировано частично	无法再添加报警规则：仅部分复制
+uw	No room for this window	No hay sitio para esta ventana	Нет места для этого окна	没有空间放置此窗口
 w	No room for {0}, taken off the channels (their recordings stay on the disk): {1}	No hay sitio para {0}, se quitan de los canales (sus grabaciones siguen en el disco): {1}	Нет места: {0}; с каналов снято (записи остаются на диске): {1}	{0}放不下，已从通道移除（其录像仍在硬盘上）：{1}
 w	No samples yet.	Aún no hay muestras.	Замеров пока нет.	尚无样本。
 uw	No scan yet	Aún sin examen	Проверок ещё не было	尚未扫描
@@ -1809,6 +1820,7 @@ w	No video connection	Sin conexión de vídeo	Нет видеосоединен�
 w	No video here before	No hay vídeo antes aquí	Раньше здесь нет видео	此处之前无视频
 w	No video here until	No hay vídeo aquí hasta	Нет видео до	此处无视频，直到
 w	No video there ({0})	No hay vídeo ahí ({0})	Там нет видео ({0})	该处无视频（{0}）
+uw	No views yet. A view is a split of your own: windows of any size, a wide one for a panoramic camera, an upright one for a corridor camera. It appears in the Split menu.	Aún no hay vistas. Una vista es una división propia: ventanas de cualquier tamaño, una ancha para una cámara panorámica, una vertical para una cámara de pasillo. Aparece en el menú División.	Видов пока нет. Вид — это своя раскладка: окна любого размера, широкое для панорамной камеры, вертикальное для камеры в коридорном режиме. Он появится в меню «Раскладка».	还没有视图。视图是自定义的分屏：窗口大小任意，宽窗口用于全景摄像机，竖窗口用于走廊模式摄像机。它会出现在分屏菜单中。
 w	No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events on the recorder).	Aún no hay webhook: Añada uno y elíjalo en una regla de alarma (Eventos > Eventos de cámara en el grabador).	Webhook пока нет: добавьте, затем выберите в правиле тревоги (События > События камер на регистраторе).	尚无Webhook：请添加，然后在报警规则中选用（录像机上的事件 > 摄像机事件）。
 u	No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events).	Aún no hay webhook: Añada uno y elíjalo en una regla de alarma (Eventos > Eventos de cámara).	Webhook пока нет: добавьте, затем выберите в правиле тревоги (События > События камер).	尚无Webhook：请添加，然后在报警规则中选用（事件 > 摄像机事件）。
 uw	No wireless interface and no USB Wi-Fi adapter this firmware has a driver for. Plug one in: it shows up here.	No hay interfaz inalámbrica ni adaptador Wi-Fi USB para el que este firmware tenga controlador. Conecte uno: aparecerá aquí.	Нет ни беспроводного интерфейса, ни USB-адаптера Wi-Fi, для которого у прошивки есть драйвер. Подключите: он появится здесь.	没有无线接口，也没有本固件有驱动的USB Wi-Fi网卡。插入后会在此显示。
@@ -1821,6 +1833,7 @@ uw	None of the devices found is on a channel.	Ninguno de los dispositivos encont
 u	None yet: move the camera, then +.	Aún ninguno: mueva la cámara y luego +.	Пока нет: переместите камеру, затем +.	尚无：移动摄像机后按+。
 uw	Normal	Normal	Обычный	普通
 w	Normal (4/s)	Normal (4/s)	Обычная (4/с)	普通（4/秒）
+uw	Normal 16:9	Normal 16:9	Обычное 16:9	普通 16:9
 w	Not added	No añadido	Не добавлено	未添加
 u	Not added: %s	No añadido: %s	Не добавлено: %s	未添加：%s
 u	Not an ONVIF device	No es un dispositivo ONVIF	Не устройство ONVIF	不是ONVIF设备
@@ -2001,6 +2014,7 @@ w	PTZ: pan, tilt, zoom	PTZ: giro, inclinación, zoom	PTZ: поворот, нак
 uw	Page	Página	Страница	页
 uw	Pal	Pal	Pal	PAL
 w	Pan and tilt	Giro e inclinación	Поворот и наклон	水平与俯仰
+uw	Panoramic 32:9	Panorámica 32:9	Панорама 32:9	全景 32:9
 uw	Passed	Superado	Пройдено	通过
 uw	Password	Contraseña	Пароль	密码
 w	Password changed: log in again	Contraseña cambiada: inicie sesión otra vez	Пароль изменён: войдите снова	密码已修改：请重新登录
@@ -2205,6 +2219,7 @@ w	Remove the quota {0}?	¿Quitar la cuota {0}?	Удалить квоту {0}?	�
 u	Remove the user %s?	¿Quitar el usuario %s?	Удалить пользователя %s?	移除用户%s？
 u	Remove the webhook %s? An alarm rule that sends to it must be changed first.	¿Quitar el webhook %s? Antes hay que cambiar una regla de alarma que envía a él.	Удалить webhook %s? Сначала нужно изменить правило тревоги, которое отправляет на него.	移除Webhook %s？须先更改发送到它的报警规则。
 w	Remove the webhook {0}?	¿Quitar el webhook {0}?	Удалить webhook {0}?	移除Webhook {0}？
+uw	Remove window	Quitar ventana	Удалить окно	删除窗口
 w	Remove {0} from {1}? It can be downloaded again.	¿Quitar {0} de {1}? Se puede descargar otra vez.	Удалить {0} из {1}? Его можно скачать снова.	移除{0}（来自{1}）？可重新下载。
 w	Remove {0}?	¿Quitar {0}?	Удалить {0}?	移除{0}？
 w	Remove {0}? Its client stops.	¿Quitar {0}? Su cliente se detiene.	Удалить {0}? Его клиент остановится.	移除{0}？其客户端停止。
@@ -2441,6 +2456,7 @@ u	Space   + -   , .	Espacio   + -   , .	Пробел   + -   , .	空格   + -   
 uw	Space (MB)	Espacio (MB)	Объём (МБ)	空间(MB)
 uw	Speed	Velocidad	Скорость	速度
 u	Split	División	Раскладка	分屏
+uw	Split views of your own, in the live view's Split menu after the ready ones (Display > Views).	Divisiones propias, en el menú División de la vista en vivo tras las predefinidas (Pantalla > Vistas).	Свои раскладки, в меню «Раскладка» после готовых (Экран > Виды).	自定义分屏，在实时画面的分屏菜单中位于预设之后（显示 > 视图）。
 w	Split ▸	División ▸	Раскладка ▸	分屏 ▸
 u	Split: 1, 4, 8, 9, 16 windows	División: 1, 4, 8, 9, 16 ventanas	Раскладка: 1, 4, 8, 9, 16 окон	分屏：1、4、8、9、16画面
 uw	Standard	Estándar	Стандартный	标准
@@ -2450,6 +2466,7 @@ uw	Start	Iniciar	Старт	开始
 uw	Start LBA	LBA inicial	Начальный LBA	起始LBA
 uw	Start address	Dirección inicial	Начальный адрес	起始地址
 w	Start and End LBA: whole numbers, the end after the start (empty: the disk's start, its end)	LBA inicial y final: números enteros, el final después del inicial (vacío: inicio del disco, su final)	Начальный и конечный LBA: целые числа, конец после начала (пусто: начало и конец диска)	起始和结束LBA：整数，结束须大于起始（留空：硬盘起点、终点）
+uw	Start from	Partir de	Основа	起始布局
 w	Start: a click takes the clock; or type a time as {0}	Inicio: un clic toma la hora actual; o escriba la hora como {0}	Начало: щелчок подставляет время воспроизведения; или введите время как {0}	开始：点击取当前时间；或按{0}格式输入
 uw	Started	Iniciado	Запущено	已开始
 u	Starts	Empieza	Начало	开始时间
@@ -2980,8 +2997,12 @@ uw	Video stream	Flujo de vídeo	Видеопоток	视频流
 w	Video {0}	Vídeo {0}	Видео {0}	视频{0}
 uw	Video: channels	Vídeo: canales	Видео: каналы	录像：通道
 uw	Video: events	Vídeo: eventos	Видео: события	录像：事件
+uw	View	Vista	Вид	视图
+u	View %d	Vista %d	Вид %d	视图 %d
+w	View {0}	Vista {0}	Вид {0}	视图 {0}
 uw	View, search and play back smart events.	Ver, buscar y reproducir eventos inteligentes.	Просмотр, поиск и воспроизведение интеллектуальных событий.	查看、搜索和回放智能事件。
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
+uw	Views	Vistas	Виды	视图
 uw	Volume	Volumen	Громкость	音量
 u	WDR	WDR	WDR	WDR
 uw	WHAT IT DETECTS	QUÉ DETECTA	ЧТО ОБНАРУЖИВАЕТ	侦测内容
@@ -3014,6 +3035,7 @@ uw	What happens when an alarm goes off: when it is armed (a week of half hours, 
 uw	What is watched: people, vehicles, or both.	Qué se vigila: personas, vehículos o ambos.	Что отслеживается: люди, транспорт или и то и другое.	侦测对象：人员、车辆或两者。
 uw	What it does	Qué hace	Что делает	功能
 uw	What loitering is looked for: people, vehicles or both (empty: both).	Qué merodeo se busca: personas, vehículos o ambos (vacío: ambos).	Чьё праздношатание отслеживается: люди, транспорт или и то и другое (пусто: и то и другое).	徘徊侦测对象：人员、车辆或两者（留空：两者）。
+uw	What the Split menu calls it; unique.	Su nombre en el menú División; único.	Название в меню «Раскладка»; не повторяется.	在分屏菜单中的名称；不可重复。
 uw	What the camera writes on its picture (the recordings too).	Lo que la cámara escribe en su imagen (también en las grabaciones).	Что камера накладывает на изображение (в том числе в записях).	摄像机叠加在画面上的内容（录像中也有）。
 uw	What the live view shows, saved by the on-screen UI a few seconds after the user changes it (and when vigild stops), so that a restart comes back to it. Through the API it applies at once.	Lo que muestra la vista en vivo, guardado por la interfaz en pantalla unos segundos después de que el usuario lo cambie (y al detenerse vigild), para que un reinicio lo recupere. Mediante la API se aplica de inmediato.	Что показывает онлайн-просмотр; сохраняется экранным интерфейсом через несколько секунд после изменения пользователем (и при остановке vigild), чтобы восстановиться после перезапуска. Через API применяется сразу.	实时预览显示的内容，由屏幕界面在用户更改几秒后（及vigild停止时）保存，重启后恢复。通过API设置立即生效。
 w	What the timeline shows	Lo que muestra la línea de tiempo	Что показывает шкала времени	时间轴显示内容
@@ -3049,6 +3071,8 @@ uw	Whole disks; the smallest sets the size of each part.	Discos completos; el m�
 uw	Whole picture	Imagen completa	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
 uw	Wide dynamic range	Amplio rango dinámico	Широкий динамич. диапазон (WDR)	宽动态
+uw	Window's camera	Cámara de la ventana	Камера окна	窗口的摄像机
+uw	Windows	Ventanas	Окна	窗口
 uw	With a disk: the pool's directory under its mount point.	Con un disco: el directorio del pool bajo su punto de montaje.	С диском: папка пула под его точкой монтирования.	有disk时：录像池在其挂载点下的目录。
 uw	With block size: a segment ends at the first keyframe once it holds this much.	Con tamaño de bloque: un segmento termina en el primer fotograma clave una vez alcanzado este tamaño.	По размеру блока: сегмент заканчивается на первом ключевом кадре после набора этого объёма.	按块大小：段内数据达到该大小后在首个关键帧处结束。
 uw	With block time: a segment ends at the first keyframe this long after it began.	Con tiempo de bloque: un segmento termina en el primer fotograma clave pasado este tiempo desde su inicio.	По времени блока: сегмент заканчивается на первом ключевом кадре спустя это время после начала.	按块时间：段开始该时长后在首个关键帧处结束。
@@ -3140,6 +3164,7 @@ uw	a mode's id: 4x720p, 4x960h+2xip1080p, 8xip	el id de un modo: 4x720p, 4x960h+
 uw	a mode: its id, or analog, analog_format, ip, ip_format	un modo: su id, o analog, analog_format, ip, ip_format	режим: его id или analog, analog_format, ip, ip_format	模式：其ID，或analog、analog_format、ip、ip_format
 uw	a model set's name: letters, digits, '-', '_', '.'	nombre de un conjunto de modelos: letras, dígitos, '-', '_', '.'	имя набора моделей: буквы, цифры, '-', '_', '.'	模型集名称：字母、数字、'-'、'_'、'.'
 uw	a name this archive should not have	un nombre que este archivo no debería tener	имя, которого в этом архиве быть не должно	此归档中不应有的名称
+uw	a name, without spaces around it	un nombre, sin espacios alrededor	название без пробелов по краям	名称，首尾不能有空格
 uw	a negative count	un recuento negativo	отрицательное число	数量为负
 uw	a network change waits for its confirmation	un cambio de red espera su confirmación	изменение сети ждёт подтверждения	有网络更改正在等待确认
 w	a network of that name exists	ya hay una red con ese nombre	сеть с таким именем уже есть	已有同名网络
@@ -3221,6 +3246,7 @@ uw	around the event	alrededor del evento	вокруг события	事件前�
 uw	around the plate	alrededor de la matrícula	вокруг номера	车牌周围
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
 u	at	a las	в	于
+uw	at least one window	al menos una ventana	хотя бы одно окно	至少一个窗口
 uw	at most {0} bytes	{0} bytes como máximo	не более {0} байт	最多{0}字节
 u	auto	auto	авто	自动
 u	auto, 	auto, 	авто, 	自动， 
@@ -3254,6 +3280,7 @@ w	camera	cámara	камера	摄像机
 uw	camera and a box inside the picture needed	se necesitan la cámara y un recuadro dentro de la imagen	нужны камера и рамка внутри изображения	需要摄像机和画面内的框
 uw	camera's output	salida de la cámara	выход камеры	摄像机输出
 uw	camera: the camera's sound, as AAC (a camera's AAC as it is; G.711 or Opus encoded to AAC 48 kHz), silence while it has none; silent: silence, for services that want a sound track; off: no sound track.	camera: el sonido de la cámara, como AAC (el AAC de la cámara tal cual; G.711 u Opus codificados a AAC 48 kHz), silencio mientras no lo haya; silent: silencio, para servicios que quieren pista de sonido; off: sin pista de sonido.	camera: звук камеры в AAC (AAC камеры как есть; G.711 или Opus перекодируются в AAC 48 кГц), тишина, пока его нет; silent: тишина для служб, требующих звуковую дорожку; off: без звуковой дорожки.	camera：摄像机声音，编码为AAC（摄像机的AAC原样；G.711或Opus转为AAC 48kHz），无声音时静音；silent：静音，用于要求带音轨的服务；off：无音轨。
+uw	cameras are {0} to {1}	las cámaras van de {0} a {1}	камеры от {0} до {1}	摄像机编号为 {0} 到 {1}
 uw	camex ended (exit status {0})	camex terminó (código de salida {0})	camex завершился (код выхода {0})	camex已结束（退出码{0}）
 uw	cancelled	cancelado	отменено	已取消
 uw	cancelled before it started	cancelado antes de empezar	отменено до начала	开始前已取消
@@ -4299,6 +4326,8 @@ uw	what was written at LBA {0} reads back different	lo escrito en el LBA {0} se 
 uw	whether it took is not known, log in to see	no se sabe si se aplicó: inicie sesión para verlo	неизвестно, применилось ли: войдите, чтобы проверить	是否生效未知，请登录查看
 uw	while a field is drawn	mientras se dibuja una zona	пока рисуется зона	绘制区域时
 uw	while a line is drawn	mientras se dibuja una línea	пока рисуется линия	绘制线时
+uw	window {0} is outside the screen or too small	la ventana {0} está fuera de la pantalla o es muy pequeña	окно {0} выходит за экран или слишком мало	窗口 {0} 超出屏幕或过小
+uw	windows {0} and {1} overlap	las ventanas {0} y {1} se solapan	окна {0} и {1} перекрываются	窗口 {0} 与 {1} 重叠
 uw	wlandev names this profile: the firmware starts the modem at boot.	wlandev nombra este perfil: el firmware inicia el módem al arrancar.	в wlandev указан этот профиль: прошивка запускает модем при загрузке.	wlandev指向此配置：固件在启动时启动调制解调器。
 u	working	trabajando	выполняется	处理中
 uw	write error at LBA {0}	error de escritura en el LBA {0}	ошибка записи на LBA {0}	LBA {0}处写入错误
@@ -4375,6 +4404,7 @@ w	{0} h ({1} days)	{0} h ({1} días)	{0} ч (дней: {1})	{0}小时（{1}天�
 w	{0} h ({1} years)	{0} h ({1} años)	{0} ч (лет: {1})	{0}小时（{1}年）
 w	{0} h {1} min	{0} h {1} min	{0} ч {1} мин	{0}小时{1}分
 w	{0} h {1} min left	quedan {0} h {1} min	осталось {0} ч {1} мин	剩余{0}小时{1}分
+w	{0} has no windows yet	{0} aún no tiene ventanas	{0}: пока нет окон	{0} 还没有窗口
 w	{0} holds the system: it is never written	{0} contiene el sistema: nunca se escribe en él	{0} содержит систему: на него ничего не записывается	{0}存放系统：永远不会写入
 w	{0} is in a RAID array: take it out of the array first	{0} está en una matriz RAID: primero sáquelo de la matriz	{0} в массиве RAID: сначала выведите его из массива	{0}在RAID阵列中：请先从阵列中取出
 w	{0} is mounted: the scan reads at the idle I/O priority, so what uses the disk goes first.	{0} está montado: el examen lee con prioridad de E/S de inactividad, así que lo que usa el disco va primero.	{0} смонтирован: проверка читает с приоритетом ввода-вывода idle, поэтому всё, что использует диск, идёт первым.	{0}已挂载：扫描以空闲I/O优先级读取，使用该硬盘的任务优先。
@@ -4427,7 +4457,9 @@ uw	{0} to {1} of a-z {2}-{3} _ . - (not starting with . or -)	de {0} a {1} de a-
 uw	{0} to {1} points (has {2})	de {0} a {1} puntos (tiene {2})	от {0} до {1} точек (сейчас {2})	{0}到{1}个点（现有{2}个）
 w	{0} uploaded{1}	{0} subidos{1}	Выгружено: {0}{1}	已上传{0}个{1}
 uw	{0} viewers are connected already	ya hay {0} espectadores conectados	уже подключено зрителей: {0}	已有{0}个观看者连接
+w	{0} views at most	{0} vistas como máximo	Не больше видов: {0}	最多 {0} 个视图
 w	{0} wants the web server's port: move the web server first and save, then {1}	{0} quiere el puerto del servidor web: mueva primero el servidor web y guarde, después {1}	Для {0} указан порт веб-сервера: сначала смените порт веб-сервера и сохраните, затем {1}	{0}要占用Web服务器端口：请先更改Web服务器端口并保存，再{1}
+uw	{0} windows at most	{0} ventanas como máximo	Не больше окон: {0}	最多 {0} 个窗口
 uw	{0} writes failed	{0} escrituras fallaron	ошибок записи: {0}	{0}次写入失败
 uw	{0}% of its life left	queda el {0}% de su vida útil	осталось {0}% ресурса	剩余可用{0}%
 w	{0}, in {1}	{0}, en {1}	{0}, в {1}	{0}，位于{1}
@@ -4435,7 +4467,6 @@ w	{0}, sound: {1}   Sent {2} in {3} min	{0}, sonido: {1}   Enviados {2} en {3} m
 w	{0}: no longer recorded onto	{0}: ya no se graba en él	{0}: запись на него прекращена	{0}：不再用于录像
 w	{0}: started (it uses the saved settings)	{0}: iniciada (usa los ajustes guardados)	{0}: запущено (с сохранёнными настройками)	{0}：已启动（使用已保存的设置）
 w	{0}: {1} going in	{0}: {1} entrando	{0}: вставляется {1}	{0}：{1}写入中
-w	{0}: {1} in, {2} out	{0}: {1} de entrada, {2} de salida	{0}: {1} вход., {2} исход.	{0}：入{1}，出{2}
 w	{0}: {1} of {2}	{0}: {1} de {2}	{0}: {1} из {2}	{0}：{1} / {2}
 w	{0}: {1} of {2} ({3} %), file {4} of {5}: {6}	{0}: {1} de {2} ({3} %), archivo {4} de {5}: {6}	{0}: {1} из {2} ({3} %), файл {4} из {5}: {6}	{0}：{1} / {2}（{3} %），文件{4} / {5}：{6}
 w	{0}: {1}, {2}, {3}. Everything on it is lost: its partitions, files and recordings.{4}{5} Afterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be undone.	{0}: {1}, {2}, {3}. Se pierde todo lo que contiene: particiones, archivos y grabaciones.{4}{5} Después no tiene sistema de archivos: formatéelo (Gestor de discos) para volver a grabar en él. No se puede deshacer.	{0}: {1}, {2}, {3}. Всё на нём будет потеряно: разделы, файлы и записи.{4}{5} После этого на нём нет файловой системы: отформатируйте (Диспетчер дисков), чтобы писать на него. Отменить нельзя.	{0}：{1}、{2}、{3}。其上所有内容将丢失：分区、文件和录像。{4}{5}之后它没有文件系统：需再次格式化（硬盘管理）才能录像。此操作无法撤销。
