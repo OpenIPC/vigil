@@ -32,12 +32,19 @@ chatty)
     ;;
 stall)
     start_netip --stall
-    "$VIGILD" -t 30 -o none -c "netip://admin:@127.0.0.1:$PORT/" >"$TMP/v.log" 2>&1 &
+    "$VIGILD" -t 60 -o none -c "netip://admin:@127.0.0.1:$PORT/" >"$TMP/v.log" 2>&1 &
     pid=$!
+    # The body has to have stalled: a vigild that never got there uses no
+    # CPU either, and passed.
+    for i in $(seq 1 150); do grep -q "part of a body sent" "$TMP/server.log" && break; sleep 0.2; done
+    grep -q "part of a body sent" "$TMP/server.log" ||
+        { kill $pid 2>/dev/null; cat "$TMP/v.log" "$TMP/server.log"; echo "FAIL: vigild never came to the stalled body"; exit 1; }
+    read -r -a st < /proc/$pid/stat || { cat "$TMP/v.log"; echo "FAIL: vigild is gone"; exit 1; }
+    was=$(( st[13] + st[14] ))
     sleep 4
-    read -r -a st < /proc/$pid/stat
+    read -r -a st < /proc/$pid/stat || { cat "$TMP/v.log"; echo "FAIL: vigild is gone"; exit 1; }
     kill $pid; wait $pid
-    ticks=$(( st[13] + st[14] )) hz=$(getconf CLK_TCK)
+    ticks=$(( st[13] + st[14] - was )) hz=$(getconf CLK_TCK)
     echo "CPU over 4 s with a stalled body: $ticks ticks (HZ $hz)"
     [ $ticks -lt $(( hz / 2 )) ] || { echo "FAIL: busy loop"; exit 1; }
     ;;
