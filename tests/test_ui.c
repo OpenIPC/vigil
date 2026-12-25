@@ -682,7 +682,7 @@ static int fake_stat(ui_status_t *st)
     fake_wave(&st->disk[1].rd, 120, 0, 100, 60, 10);
     st->n_ifs = g_fstat_ifs;
     for (int i = 1; i < st->n_ifs; ++i) {
-        static const char *const names[] = { "eth0", "eth0.55", "eth1", "wlan0", "eth0.100", "tun0", "ppp0", "wg0" };
+        static const char *const names[] = { "eth0", "tun0", "wlan0", "eth1", "tap0", "tun1", "ppp0", "wg0" };
         snprintf(st->ifs[i].name, sizeof st->ifs[i].name, "%s", names[i]);
         st->ifs[i].rx = 40000u * (unsigned)i;
         st->ifs[i].tx = 1250000u / (unsigned)i;
@@ -5782,7 +5782,7 @@ static void test_system(void)
     /* A tile per interface: three in a row of their own, eight in two. */
     g_fstat_ifs = 3;
     run(UI_STAT_MS + 200);
-    lv_obj_t *e0 = find("eth0", 0), *e1 = find("eth0.55", 0), *e2 = find("eth1", 0);
+    lv_obj_t *e0 = find("eth0", 0), *e1 = find("tun0", 0), *e2 = find("wlan0", 0);
     lv_area_t a0, a1, a2, sys;
     CHECK(e0 && e1 && e2, "Status: a tile for each of three interfaces");
     if (e0 && e1 && e2) {
@@ -5801,7 +5801,7 @@ static void test_system(void)
     shot("operation_status_8");
     g_fstat_ifs = 1;
     run(UI_STAT_MS + 200);
-    CHECK(find("eth0", 0) && !find("eth0.55", 0), "Status: one again, its tile beside the disks");
+    CHECK(find("eth0", 0) && !find("tun0", 0), "Status: one again, its tile beside the disks");
     CHECK(!find("Information", 0), "Operation has no Information entry");
     button(BTN_RIGHT);
     button(BTN_RIGHT);

@@ -30,6 +30,7 @@
 #include "mgmt_p2p.h"
 #include "rec_store.h"
 #include "sys.h"
+#include "sys_net.h"
 #include "sys_stat.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
@@ -221,6 +222,13 @@ static unsigned ms_since(const struct timespec *a, const struct timespec *b)
     return ms > 0 ? (unsigned)ms : 0;
 }
 
+static int is_vlan(const char *ifname)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/net/vlan/%.31s", ifname);
+    return net_vlan_id(ifname, NULL, 0) || access(p, F_OK) == 0;
+}
+
 static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
 
 static void sample(time_t started)
@@ -249,12 +257,13 @@ static void sample(time_t started)
     sys_counter_t net[SYS_COUNTERS_MAX], dsk[SYS_COUNTERS_MAX];
     int n_net = sys_netdev_read(net, SYS_COUNTERS_MAX), n_dsk = sys_diskstats_read(dsk, SYS_COUNTERS_MAX);
 
-    /* The interfaces that ever moved a byte (no idle tunnels or bridges' slaves at 0). */
+    /* The interfaces that ever moved a byte (no idle tunnels or bridges'
+     * slaves at 0), but no VLAN: its port counts the same bytes. */
     char if_names[UI_STAT_IFS][32];
     int n_if = 0;
     for (int i = 0; i < n_net && n_if < UI_STAT_IFS; ++i)
-        if (net[i].in || net[i].out) snprintf(if_names[n_if++], 32, "%.31s", net[i].name);
-    /* By name: the kernel lists a VLAN before its port. */
+        if ((net[i].in || net[i].out) && !is_vlan(net[i].name)) snprintf(if_names[n_if++], 32, "%.31s", net[i].name);
+    /* By name: the kernel lists them in no order of use. */
     qsort(if_names, (size_t)n_if, sizeof if_names[0], name_cmp);
 
     rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);

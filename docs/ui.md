@@ -1215,7 +1215,7 @@ graphs are full when the page opens and a slow read (a share's statvfs,
 the disk list) never holds the UI up; the page reads the samples every
 2 s and draws the graphs itself (a line over a faint area; no lv_chart).
 Four tiles by three fill the pane at any UI size, without scrolling. With
-two network interfaces or more (up to 8: ports, VLANs, Wi-Fi, tunnels)
+two network interfaces or more (up to 8: ports, Wi-Fi, modems, tunnels)
 theirs have a row of their own under the first, from five on two rows; at
 the largest UI sizes the page then scrolls:
 
@@ -1225,7 +1225,7 @@ the largest UI sizes the page then scrolls:
 | Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
 | Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
 | Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |
-| Network, one for each interface that has moved anything | its name; in and out | in above the line, out below | `/proc/net/dev`, between two readings |
+| Network, one for each interface that has moved anything; no VLAN or alias, which are in their port's figures | its name; in and out | in above the line, out below | `/proc/net/dev`, between two readings |
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
 | Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
