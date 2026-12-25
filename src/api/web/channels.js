@@ -47,6 +47,9 @@
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length
     ? ': ' + r.data.errors.map((e) => (e.path ? e.path + ': ' : '') + (e.message || '')).join('; ') : '');
 
+  // A number's unit, as the camera's settings name it (camset.c).
+  const unit = (u) => ({ 'kbit/s': T('kbit/s'), s: T('s'), frames: T('frames') }[u] || u);
+
   // A window over the page, as the screen's popups and sub-pages: its title,
   // what it holds, Close; Escape closes it. onclose runs once.
   function win(title, opt) {
@@ -919,7 +922,7 @@
         c = h('input', { type: 'number', min: s.min, max: s.max, value: s.value, style: { width: '7em' } });
         c.oninput = () => set(Number(c.value));
       }
-      return F.row(label, h('span', c, s.unit ? h('span.muted', ' ' + s.unit) : null, s.min != null && s.max != null ? h('span.muted', '  ' + s.min + '..' + s.max) : null), help);
+      return F.row(label, h('span', c, s.unit ? h('span.muted', ' ' + unit(s.unit)) : null, s.min != null && s.max != null ? h('span.muted', '  ' + s.min + '..' + s.max) : null), help);
     };
     function draw() {
       body.textContent = '';

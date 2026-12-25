@@ -97,7 +97,7 @@
     antenna: 'M6 18l0 -3|M10 18l0 -6|M14 18l0 -9|M18 18l0 -12',
     bellbolt: 'M13.5 17h-9.5a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6a2 2 0 1 1 4 0a7 7 0 0 1 4 6v1|M9 17v1a3 3 0 0 0 4.368 2.67|M19 16l-2 3h4l-2 3',
     chartline: 'M4 19l16 0|M4 15l4 -6l4 2l4 -5l4 4',
-    // drawn here: the main menu's list and the brand's film
+    // drawn here: the main menu's list and the decoders' film
     menu: 'M4 6l16 0|M4 12l16 0|M4 18l16 0',
     film: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z|M8 4l0 16|M16 4l0 16|M4 8l4 0|M4 16l4 0|M4 12l16 0|M16 8l4 0|M16 16l4 0',
   };
@@ -446,7 +446,7 @@
   VG.frame = function (el, opt) {
     const side = opt.side || [];
     const crumbs = [];
-    (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', c)); });
+    (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', { title: c }, c)); });
     const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), T('Back')) : null, h('h1', crumbs));
     const pane = h('div.pane');
     const aside = side.length > 1 ? h('aside', side.map((x) => {
@@ -486,6 +486,15 @@
 
   // ---- pushed status and events --------------------------------------------------
   let ws = null, wsRetry = 0;
+  // The bar's left end, a link to the menu, as the screen's main menu has
+  // it: OpenIPC's mark over what the recorder is, and which one it is
+  // (System > General). A long name ends in dots, whole in its tooltip.
+  function brand(s) {
+    const n = document.getElementById('host');
+    n.textContent = n.title = s.hostname || '';
+    document.getElementById('kind').textContent = s.platform && s.platform.capture_inputs ? T('DVR') : T('NVR');
+  }
+
   function statusWs() {
     if (!VG.can('live')) return;
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/ws');
@@ -495,8 +504,7 @@
       try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
       if (m.type === 'status') {
         VG.status = m.data;
-        const host = document.getElementById('host');
-        if (host) host.textContent = m.data.hostname || '';
+        brand(m.data);
       }
       VG.emit(m.type, m.data);
     };
@@ -641,12 +649,11 @@
     if (r.status === 401) { location.href = '/login'; return; }
     VG.me = await r.json();
     document.getElementById('user').textContent = VG.me.user;
-    document.getElementById('brand').prepend(icon('film'));
     document.getElementById('user').before(icon('user'));
     document.getElementById('exit').onclick = VG.exit;
     // the browser's language: its own choice, else the recorder's
     const lang = document.getElementById('lang');
-    for (const [k, n] of [['', T('As the recorder')]].concat(T.langs)) lang.appendChild(h('option', { value: k }, n));
+    for (const [k, n] of [['', T('Auto')]].concat(T.langs)) lang.appendChild(h('option', { value: k }, n));
     lang.value = T.chosen();
     lang.onchange = () => T.choose(lang.value);
     T.page(document.getElementById('top'));
@@ -654,7 +661,7 @@
     started = true;
     statusWs();
     // The first status, before the WebSocket's.
-    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; VG.emit('status', s.data); document.getElementById('host').textContent = s.data.hostname || ''; } });
+    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; VG.emit('status', s.data); brand(s.data); } });
     window.addEventListener('hashchange', route);
     route();
     for (const p of Object.values(VG.pages)) probe(p);

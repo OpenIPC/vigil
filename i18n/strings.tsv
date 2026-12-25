@@ -586,7 +586,6 @@ u	Arrows   + -	Flechas   + -	Стрелки   + -	方向键   + -
 uw	As margin_top, at the bottom edge.	Como margin_top, en el borde inferior.	Как margin_top, у нижнего края.	同margin_top，用于下边缘。
 uw	As margin_top, at the left edge (% of the width).	Como margin_top, en el borde izquierdo (% del ancho).	Как margin_top, но у левого края (% ширины).	同margin_top，用于左边缘（占宽度的%）。
 uw	As margin_top, at the right edge.	Como margin_top, en el borde derecho.	Как margin_top, у правого края.	同margin_top，用于右边缘。
-w	As the recorder	Como el grabador	Как у регистратора	跟随录像机
 u	As user %s, the credentials Add would use	Como usuario %s, las credenciales que usaría Añadir	Пользователь %s, учётные данные — как для «Добавить»	以用户%s登录，即添加时使用的凭据
 uw	Ask again	Preguntar otra vez	Запросить снова	重新询问
 uw	Ask the router to forward ports to this recorder (not active yet: vigild has no UPnP client; the settings are kept).	Pedir al router que reenvíe puertos a este grabador (aún no activo: vigild no tiene cliente UPnP; los ajustes se conservan).	Запросить у роутера проброс портов на этот регистратор (пока не действует: в vigild нет клиента UPnP; настройки сохраняются).	请求路由器将端口映射到本录像机（尚未启用：vigild没有UPnP客户端；设置会保留）。
@@ -944,7 +943,7 @@ uw	DSCP marking of the packets vigild sends, for switches and routers that queue
 uw	DSCP marking of vigild's packets, so that the network can prioritise them.	Marcado DSCP de los paquetes de vigild, para que la red pueda priorizarlos.	Маркировка DSCP пакетов vigild, чтобы сеть могла их приоритизировать.	vigild数据包的DSCP标记，便于网络确定优先级。
 uw	DSCP per traffic class	DSCP por clase de tráfico	DSCP по классам трафика	各流量类别的DSCP
 uw	DST must start and end in different weeks	El horario de verano debe empezar y terminar en semanas distintas	Начало и конец летнего времени должны быть в разные недели	夏令时开始和结束须在不同的周
-u	DVR	DVR	DVR	DVR
+uw	DVR	DVR	DVR	DVR
 uw	Dahua	Dahua	Dahua	Dahua
 w	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)
 w	Dahua RTSP	Dahua RTSP	Dahua RTSP	Dahua RTSP
@@ -1604,7 +1603,7 @@ uw	Mirror	Espejo	Отражение	镜像
 uw	Mirrored and flipped at once: the camera turns its picture, it does not do one alone.	Espejo y volteo a la vez: la cámara gira la imagen, no hace uno solo.	Отражение и переворот вместе: камера поворачивает изображение, по отдельности она этого не делает.	同时镜像和翻转：摄像机整体旋转画面，不能单独做其中一种。
 uw	Mo	Lu	Пн	一
 uw	Mode	Modo	Режим	模式
-uw	Mode: Record: new video goes to the disk of its group with the most room, and when all of the group's disks are full its oldest video is overwritten. Read only: its recordings are played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by its filesystem's ID wherever it is plugged in; which channels record onto which disks: Disk Groups. Capacity, of one recorded onto: the most its recordings may take there. Health: the disk's SMART, in Disk Maintenance.	Modo: Grabar: el vídeo nuevo va al disco de su grupo con más espacio, y cuando todos los discos del grupo están llenos se sobrescribe el vídeo más antiguo. Solo lectura: sus grabaciones se reproducen, no se escribe nada. Sin uso: no se graba nada en él. Un disco se reconoce por el ID de su sistema de archivos donde se conecte; qué canales graban en qué discos: Grupos de discos. Capacidad, de uno en el que se graba: lo máximo que sus grabaciones pueden ocupar en él. Estado: el SMART del disco, en Mantenimiento de discos.	Режим: «Запись» — новое видео пишется на диск группы с наибольшим свободным местом, а когда все диски группы заполнены, перезаписывается самое старое её видео. «Только чтение» — записи воспроизводятся, ничего не пишется. «Не используется» — на него не пишется. Диск узнаётся по ID файловой системы, куда бы его ни подключили; какие каналы пишут на какие диски — «Группы дисков». Ёмкость диска для записи: сколько максимум могут занимать записи. Здоровье: SMART диска, в «Сервис дисков».	模式：录像：新视频写入组内剩余空间最多的硬盘，组内硬盘全满时覆盖最早的视频。只读：可回放其录像，不写入任何内容。不使用：不录制到该盘。硬盘按其文件系统ID识别，接在何处均可。哪些通道录到哪些硬盘：见盘组。录像盘的容量：其录像最多可占用的空间。健康状态：硬盘SMART，见硬盘维护。
+uw	Mode: Record: new video goes to the disk of its group with the most room, and when all of the group's disks are full its oldest video is overwritten. Read only: its recordings are played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by its filesystem's ID wherever it is plugged in; which channels record onto which disks: Disk Groups. Capacity, of one recorded onto: the most its recordings may take there. Health: the disk's SMART, in Disk Maintenance.	Modo: Grabar: el vídeo nuevo va al disco de su grupo con más espacio, y cuando todos los discos del grupo están llenos se sobrescribe el vídeo más antiguo. Solo lectura: sus grabaciones se reproducen, no se escribe nada. Sin uso: no se graba nada en él. Un disco se reconoce por el ID de su sistema de archivos donde se conecte; qué canales graban en qué discos: Grupos de discos. Capacidad, de uno en el que se graba: lo máximo que sus grabaciones pueden ocupar en él. Estado: el SMART del disco, en Mantenimiento de discos.	Режим: «Запись» — новое видео пишется на диск группы с наибольшим свободным местом, а когда все диски группы заполнены, перезаписывается самое старое её видео. «Только чтение» — записи воспроизводятся, ничего не пишется. «Не используется» — на него не пишется. Диск узнаётся по ID файловой системы, куда бы его ни подключили; какие каналы пишут на какие диски — «Группы дисков». Ёмкость диска для записи: сколько максимум могут занимать записи. Состояние: SMART диска, в «Сервис дисков».	模式：录像：新视频写入组内剩余空间最多的硬盘，组内硬盘全满时覆盖最早的视频。只读：可回放其录像，不写入任何内容。不使用：不录制到该盘。硬盘按其文件系统ID识别，接在何处均可。哪些通道录到哪些硬盘：见盘组。录像盘的容量：其录像最多可占用的空间。健康状态：硬盘SMART，见硬盘维护。
 uw	Model	Modelo	Модель	型号
 uw	Models	Modelos	Модели	模型
 uw	Models directory	Directorio de modelos	Папка моделей	模型目录
@@ -1651,7 +1650,7 @@ w	NFSv{0}	NFSv{0}	NFSv{0}	NFSv{0}
 w	NOT RECORDED meanwhile (no other disk in the group): {0}.	NO SE GRABA mientras tanto (no hay otro disco en el grupo): {0}.	Тем временем НЕ ЗАПИСЫВАЮТСЯ (в группе нет другого диска): {0}.	期间未录像（盘组内无其他硬盘）：{0}。
 u	NTP	NTP	NTP	NTP
 u	NTP not saved: %s	NTP no guardado: %s	NTP не сохранён: %s	NTP未保存：%s
-u	NVR	NVR	NVR	NVR
+uw	NVR	NVR	NVR	NVR
 uw	Name	Nombre	Имя	名称
 w	Needs the live permission	Requiere el permiso de vista en vivo	Нужно право «Онлайн»	需要预览权限
 u	Needs the system and users permissions	Requiere los permisos de sistema y de usuarios	Нужны права «Система» и «Пользователи»	需要系统和用户权限
@@ -3393,6 +3392,7 @@ u	for %s	para %s	для %s	适用于%s
 w	for {0}	para {0}	для {0}	适用于{0}
 uw	format it first if that array is no longer wanted	formatéelo antes si ya no quiere esa matriz	сначала отформатируйте, если этот массив больше не нужен	若不再需要该阵列，请先格式化
 uw	frag or faststart	frag o faststart	frag или faststart	frag或faststart
+w	frames	fotogramas	кадров	帧
 w	free	libre	свободно	空闲
 uw	freedns.afraid.org refused the user name or password	freedns.afraid.org rechazó el usuario o la contraseña	freedns.afraid.org отклонил имя пользователя или пароль	freedns.afraid.org拒绝了用户名或密码
 uw	freedns: the account's user name; or empty, with the host's update key as the password (the part after the ? of its Direct URL in Dynamic DNS).	freedns: el nombre de usuario de la cuenta; o vacío, con la clave de actualización del host como contraseña (la parte tras el ? de su Direct URL en Dynamic DNS).	freedns: имя пользователя учётной записи; или пусто, а паролем — ключ обновления хоста (часть после ? в его Direct URL в Dynamic DNS).	freedns：账户用户名；或留空，密码填主机的更新密钥（Dynamic DNS中其Direct URL的?之后部分）。
@@ -3445,6 +3445,7 @@ uw	its events come from no protocol vigil can ask	sus eventos no llegan por ning
 uw	its segments are not a transport stream	sus segmentos no son un flujo de transporte	его сегменты — не транспортный поток	其分段不是传输流
 u	its settings could not be read	no se pudieron leer sus ajustes	не удалось прочитать его настройки	无法读取其设置
 u	its title cannot be set	no se puede definir su título	его название нельзя задать	无法设置其标题
+w	kbit/s	kbit/s	кбит/с	kbit/s
 uw	kbit/s; with a variable bitrate, its most.	kbit/s; con tasa de bits variable, el máximo.	кбит/с; при переменном битрейте — максимум.	kbit/s；可变码率时为上限。
 uw	keep it or go back first	consérvelo o vuelva atrás primero	сначала оставьте его или вернитесь назад	请先保留或返回
 uw	keep, remove or split	keep, remove o split	keep, remove или split	keep、remove或split
@@ -3869,6 +3870,7 @@ uw	rtsp, netip, dahua, hikvision, rtmp, rtmps, hls, hlss, capture	rtsp, netip, d
 u	rtsp://<this recorder>/ch0	rtsp://<this recorder>/ch0	rtsp://<адрес регистратора>/ch0	rtsp://<this recorder>/ch0
 u	rtsp://<this recorder>:%d/ch0	rtsp://<this recorder>:%d/ch0	rtsp://<адрес регистратора>:%d/ch0	rtsp://<this recorder>:%d/ch0
 w	running	en curso	выполняется	进行中
+w	s	s	с	秒
 w	saved	guardado	сохранено	已保存
 uw	saved, but the reboot was refused	guardado, pero se rechazó el reinicio	сохранено, но в перезагрузке отказано	已保存，但重启被拒绝
 w	saves it; vigild does not reboot this system, so restart vigild for the new channels.	lo guarda; vigild no reinicia este sistema, así que reinicie vigild para los nuevos canales.	сохраняет; vigild не перезагружает эту систему, поэтому для появления новых каналов перезапустите vigild.	保存它；vigild不会重启本系统，请重启vigild使新通道生效。
@@ -4240,7 +4242,7 @@ uw	video over DVRIP (port {0})	vídeo por DVRIP (puerto {0})	видео по DVR
 w	video stream: {0}	flujo de vídeo: {0}	видеопоток: {0}	视频流：{0}
 w	video {0}x{1} {2}	vídeo {0}x{1} {2}	видео {0}x{1} {2}	视频{0}x{1} {2}
 uw	video, but neither H.264 nor H.265	vídeo, pero ni H.264 ni H.265	видео, но не H.264 и не H.265	有视频，但不是H.264也不是H.265
-uw	vigil	vigil	vigil	vigil
+w	vigil	vigil	vigil	vigil
 w	vigil console	consola de vigil	консоль vigil	vigil控制台
 uw	vigil's own users and groups, with their permissions (written by the API and the UI, mode 0600). The account above always logs in too, with every permission, so nobody is locked out.	Usuarios y grupos propios de vigil, con sus permisos (escritos por la API y la interfaz, modo 0600). La cuenta de arriba también puede iniciar sesión siempre, con todos los permisos, así nadie queda bloqueado.	Собственные пользователи и группы vigil с их правами (пишутся API и интерфейсом, режим 0600). Учётная запись выше тоже всегда может войти, со всеми правами, так что никто не останется без доступа.	vigil自身的用户和用户组及其权限（由API和界面写入，权限0600）。上述账户也始终可以全部权限登录，因此不会把任何人锁在外面。
 w	vigil's own users, each in a group that says what it may do. The system account (root) always logs in, as an administrator.	Usuarios propios de vigil, cada uno en un grupo que indica lo que puede hacer. La cuenta del sistema (root) siempre inicia sesión, como administrador.	Собственные пользователи vigil, каждый в группе, определяющей, что ему можно. Системная учётная запись (root) всегда входит как администратор.	vigil自身的用户，各属于一个规定其权限的用户组。系统账户(root)始终可作为管理员登录。

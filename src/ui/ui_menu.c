@@ -235,15 +235,31 @@ static void top_bar(ui_page_t *p)
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(bar, VG_SPACE_MD, 0);
 
-    ui_label(bar, LV_SYMBOL_VIDEO, VG_FONT_LG_LV, UI_C(ACCENT));
-    ui_label(bar, _("vigil"), VG_FONT_XL_LV, UI_C(TEXT));
-    ui_label(bar, ui_model()->role ? ui_model()->role : "", VG_FONT_SM_LV, UI_C(TEXT2));
-    /* The device name (System > General): which recorder this is. */
+    /* OpenIPC's mark over what the recorder is (NVR, DVR), then which one
+     * it is: the device name (System > General). */
+    lv_obj_t *mark = lv_obj_create(bar);
+    ui_plain(mark);
+    ui_inert(mark);
+    lv_obj_set_size(mark, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(mark, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(mark, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(mark, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    ui_icon(mark, &ui_icon_logo, VG_COLOR_TEXT);
+    ui_label(mark, ui_model()->role ? ui_model()->role : "", VG_FONT_SM_LV, UI_C(TEXT2));
     const ui_mgmt_t *mg = ui_model()->mgmt;
     if (mg && mg->hostname_get) {
         char host[64] = "";
         mg->hostname_get(host, sizeof host);
-        if (host[0]) ui_label(bar, host, VG_FONT_MD_LV, UI_C(TEXT));
+        if (host[0]) {
+            lv_obj_t *hl = ui_label(bar, host, VG_FONT_LG_LV, UI_C(TEXT));
+            /* Up to 63 characters: dots rather than the clock pushed out. */
+            lv_point_t sz;
+            lv_text_get_size(&sz, host, VG_FONT_LG_LV, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (sz.x > UI_PX(420)) {
+                lv_obj_set_size(hl, UI_PX(420), sz.y);
+                lv_label_set_long_mode(hl, LV_LABEL_LONG_DOT);
+            }
+        }
     }
     lv_obj_t *title = ui_label(bar, _("Main menu"), VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_set_style_pad_left(title, VG_SPACE_LG, 0);

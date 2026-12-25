@@ -43,7 +43,7 @@ set(_web_serve ${CMAKE_SOURCE_DIR}/src/api/web/index.html ${CMAKE_SOURCE_DIR}/sr
                ${CMAKE_SOURCE_DIR}/src/api/web/backup.js
                ${CMAKE_SOURCE_DIR}/src/api/web/ai.js
                ${CMAKE_SOURCE_DIR}/src/api/web/playback.js
-               ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/login.js ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
+               ${CMAKE_SOURCE_DIR}/src/api/web/logs.js ${CMAKE_SOURCE_DIR}/src/api/web/login.js ${CMAKE_SOURCE_DIR}/src/api/web/logo.svg ${CMAKE_SOURCE_DIR}/src/api/web/kvm.html
                ${CMAKE_SOURCE_DIR}/src/api/web/kvm.js ${CMAKE_SOURCE_DIR}/src/api/web/talk-worklet.js
                ${CMAKE_SOURCE_DIR}/web/theme.css)
 # H.265 in software for browsers without it (live.js): OpenIPC's

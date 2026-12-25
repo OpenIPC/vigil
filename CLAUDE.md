@@ -208,7 +208,8 @@ comments; options override the file.
 - `scripts/` — board bring-up (HiSilicon module staging, Rockchip library build).
 - `tests/` — `test_core.c` unit tests, `test_api.c` (password check),
   `test_kvm.c` and `web_test.py` (the zero channel), `webui_test.py`
-  (the web interface, with Chrome when there is one), a NETIP
+  (the web interface, with Chrome when there is one), `webui_fit.py` (its
+  texts fit, in every language), a NETIP
   camera emulator, a Dahua one (`dahua_server.py`, `dahua_test.py`), a GStreamer RTSP server, the scripts that run `vigild`
   against them, `api_test.py` (the API end to end), and `test_ui.c` with
   `ui_compare.py` (the UI headless, screenshots against `tests/ui/*.png`;
