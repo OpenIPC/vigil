@@ -12905,6 +12905,15 @@ static void test_views(void)
     for (int k = 0; k < 2; ++k) click_obj(shape_in(lv_screen_active(), 2));      /* 12 x 12, clicked */
     click_obj(shape_in(lv_screen_active(), 2));
     CHECK(wait_text("No room for this window", 500), "a full screen takes no more");
+    /* Delete with the mouse holding a window: nothing, and it can be let go */
+    move_to(a.x1 + 6 * u, a.y1 + 18 * h);
+    press(1);
+    run(50);
+    move_to(a.x1 + 7 * u, a.y1 + 18 * h);
+    run(50);
+    for (int k = 0; k < 3; ++k) key(KEY_DELETE);
+    press(0);
+    run(100);
     click_at(a.x1 + 12 * u, a.y1 + 3 * h);
     dd_pick(nth_of(&lv_dropdown_class, 2), 3);
     /* the two under it change places: the order stays the reading one */

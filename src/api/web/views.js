@@ -207,7 +207,7 @@
     function key(e, i) {
       const t = v().t[i], d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       const g = e.key === '+' || e.key === '=' ? 1 : e.key === '-' ? -1 : 0;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || canvas.classList.contains('busy')) return;
       if (e.key === 'Delete') { e.preventDefault(); removeWin(); return; }
       if (!d && !g) return;
       e.preventDefault();

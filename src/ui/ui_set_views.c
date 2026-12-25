@@ -306,6 +306,10 @@ static void canvas_key_cb(lv_event_t *e)
     views_t *w = lv_event_get_user_data(e);
     ui_view_t *v = cur_view(w);
     if (!v || !v->n) return;
+    if (w->drag != DRAG_NONE) {         /* the mouse has the window: it must stay the one selected */
+        lv_event_stop_processing(e);
+        return;
+    }
     uint32_t k = lv_event_get_key(e);
     if (w->sel < 0) w->sel = 0;
     ui_view_tile_t *t = &v->t[w->sel];
