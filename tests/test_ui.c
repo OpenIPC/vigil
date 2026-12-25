@@ -191,6 +191,7 @@ void hal_dec_close(int ch)
     __atomic_store_n(&g_fdec[ch].open, 0, __ATOMIC_SEQ_CST);
     __atomic_add_fetch(&g_fdec[ch].closes, 1, __ATOMIC_SEQ_CST);
 }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 void hal_dec_stats(hal_dec_stats_t *out)
 {
     *out = (hal_dec_stats_t){ 0, 16, 96ll << 20, 160ll << 20 };

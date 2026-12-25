@@ -235,6 +235,10 @@ static void sample(time_t started)
         p.have_cpu = 1;
     }
     int32_t temp = sys_temp_read(NULL, 0);
+    if (temp == STAT_NONE) {
+        int t = hal_soc_temp();
+        if (t != HAL_TEMP_NONE) temp = t;
+    }
     sys_mem_t mem = { 0, 0 };
     sys_mem_read(&mem);
     hal_dec_stats_t dec;

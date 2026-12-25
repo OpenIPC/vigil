@@ -1201,7 +1201,7 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 
 | Tile | Figures | Graph | From |
 |---|---|---|---|
-| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed) |
+| CPU | the SoC's temperature, or "No sensor"; load | load (area), temperature | `/proc/stat` (I/O wait counted idle); a thermal zone named for the CPU or SoC, else the first; on SigmaStar infinity2m (SSR621Q), which has none, the cpufreq driver's `/sys/devices/system/cpu/cpufreq/temp_out` (whole degrees, uncalibrated: the driver's eFuse trim is fixed); else the platform's (`hal_soc_temp`: on Hi3536DV100 and Hi3536CV100 the die's sensor through its registers, as OpenIPC's ipctool reads it; not run on a board yet) |
 | Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
 | Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
 | Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |

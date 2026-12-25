@@ -2614,6 +2614,9 @@ static int gpio_put(const char *path, const char *text)
     return fclose(f) == 0 && ok ? 0 : -1;
 }
 
+/* the kernel shows it (sys_temp_read) */
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
+
 int hal_buzzer(int on)
 {
     static int ready;

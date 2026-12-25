@@ -66,11 +66,16 @@
  * digital zoom are fit and none on an analog input's tile.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -1728,6 +1733,36 @@ void hal_audio_in_close(void)
 }
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+
+/* The die's sensor: these kernels have no thermal driver, so its registers
+ * are read as OpenIPC's ipctool reads them. PERI_PMC68 bit 30 starts it
+ * (measuring over and over), PERI_PMC70 bits 9:0 are the last measurement;
+ * HI_TEMP_C (hi_soc.h), the chip's own line through it. */
+int hal_soc_temp(void)
+{
+#ifdef HI_TEMP_C
+    enum { PMC = 0x120e0000, PMC68 = 0x110 / 4, PMC70 = 0x118 / 4, ON = 0x40000000 };
+    static volatile uint32_t *r;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        void *m = fd < 0 ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, PMC);
+        if (m == MAP_FAILED) fprintf(stderr, HI_SOC ": the temperature sensor's registers: %s\n", strerror(errno));
+        else r = m;
+        if (fd >= 0) close(fd);
+    }
+    if (!r) return HAL_TEMP_NONE;
+    if (r[PMC68] != ON) {                           /* the first measurement: with the next sample */
+        r[PMC68] = ON;
+        return HAL_TEMP_NONE;
+    }
+    int v = r[PMC70] & 0x3ff, t = HI_TEMP_C(v);
+    return v && t > -40 && t < 150 ? t : HAL_TEMP_NONE;
+#else
+    return HAL_TEMP_NONE;
+#endif
+}
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }

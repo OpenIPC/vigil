@@ -76,6 +76,13 @@ void hal_keep_screen(void);
  * driven through sysfs instead of this). Any thread; quick. */
 int hal_buzzer(int on);
 
+/* The SoC's temperature, whole degrees C, from a sensor the kernel does not
+ * show (sys_temp_read looks at the kernel's first); HAL_TEMP_NONE where
+ * there is none or it is not known how to read it. Every 2 s, from the
+ * status sampler's thread. */
+#define HAL_TEMP_NONE (-1000)
+int hal_soc_temp(void);
+
 /* The board's own alarm outputs (relays: the alarm rules' alarm_out
  * action): how many (0 where the platform knows of none: then
  * alarm_actions.out_gpios drives GPIOs through sysfs instead), and output
