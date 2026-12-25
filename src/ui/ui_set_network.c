@@ -448,9 +448,7 @@ static void form_fill(eth_t *e)
         lv_dropdown_set_options(e->speed, t);
         lv_dropdown_set_selected(e->speed, (uint32_t)at);
         lv_obj_set_state(e->speed, LV_STATE_DISABLED, !max);
-        if (max) snprintf(t, sizeof t, _("Auto: the fastest both ends have. This port: up to %d Mbit/s."), max);
-        else snprintf(t, sizeof t, "%s", _("This port's driver does not let it be set."));
-        lv_label_set_text(e->speed_note, t);
+        show_obj(e->speed_note, !max);
     }
     lv_label_set_text(e->mac, or_dash(f->st.mac));
     if (e->vnic_sw) lv_obj_set_state(e->vnic_sw, LV_STATE_CHECKED, e->vnic);
@@ -764,7 +762,7 @@ static void *eth_open(ui_set_t *s, lv_obj_t *pane)
     addr_col(e, box, (const char *const[]){ _("IP address"), _("Netmask"), _("Gateway") },
              (lv_obj_t **const[]){ &e->addr, &e->mask, &e->gw }, 3);
     addr_col(e, box, (const char *const[]){ "DNS 1", "DNS 2" }, (lv_obj_t **const[]){ &e->dns1, &e->dns2 }, 2);
-    box = ui_set_row(sec, _("Link speed"), " ");
+    box = ui_set_row(sec, _("Link speed"), _("This port's driver does not let it be set."));
     e->speed_note = lv_obj_get_child(lv_obj_get_parent(box), -1);
     e->speed = ui_set_dropdown(s, box, _("Auto"), 0, 160);
     e->mtu = ui_set_number(s, ui_set_row(sec, _("MTU"), _("0: the interface's default.")), 0, 0, 9000);

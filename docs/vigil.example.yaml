@@ -1269,11 +1269,8 @@ onvif_server:
 # Network: The interfaces themselves are set in /etc/network/interfaces.d
 # (Network -> Ethernet, Wi-Fi); these are vigild's own additions.
 network:
-  # VNIC: A camera added at a private address (10/8, 172.16/12, 192.168/16)
-  # that none of the recorder's addresses reaches gives the recorder one in
-  # its /24 on eth0: an automatic alias, the highest free one from .250 down
-  # (asked by ARP first). It goes again when no camera is left in that subnet.
-  # XM cameras come at 192.168.1.10. Default false.
+  # VNIC: Automatically adds an alias for cameras in a different subnet.
+  # Default false.
   vnic: false
 
 # IP aliases: More IPv4 addresses for an interface, beside its own (static or

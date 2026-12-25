@@ -610,9 +610,7 @@ static void files_build(fwup_t *u)
     lv_obj_t *p = ui_set_section(u->body, _("From a USB stick or disk"));
     char t[384];
     if (!u->n_files) {
-        snprintf(t, sizeof t, _("No firmware archive found. Copy openipc.%s-nor-lite-split.tgz (from the OpenIPC "
-                 "release for this board) to a USB stick, in its top folder, and plug it in.%s"),
-                 u->fw.from.soc[0] ? u->fw.from.soc : "<soc>",
+        snprintf(t, sizeof t, "%s%s", _("No firmware found. Put the firmware .tgz from the releases page on a USB stick and plug it in."),
                  u->others ? _(" (Other .tgz files are there, not named like a release archive.)") : "");
         ui_set_note(p, t, UI_C(TEXT2));
         return;
@@ -725,9 +723,7 @@ static void build(fwup_t *u)
                              "starts as from the factory. Recordings on the disks stay.")
                            : _("Cameras, users, passwords and every setting carry over to the new firmware."),
                 u->wipe ? UI_C(BAD) : UI_C(TEXT2));
-    ui_set_note(u->body, _("The upgrade writes the kernel and the system (OpenIPC's sysupgrade); the boot loader is "
-                         "never touched. An archive can also be sent from a computer: POST "
-                         "/api/v1/system/firmware/upgrade."), UI_C(TEXT2));
+    ui_set_note(u->body, _("The boot loader is not touched. From a computer: the web interface, on the same page."), UI_C(TEXT2));
 }
 
 static void tick(lv_timer_t *t)

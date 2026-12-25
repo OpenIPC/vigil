@@ -426,7 +426,7 @@
       // From a USB stick or disk (and, in a browser, a file from this computer)
       body.appendChild(h('h4', T('From a USB stick or disk')));
       const files = fw.archives || [];
-      if (!files.length) body.appendChild(h('p.muted', T('No firmware archive found. Copy openipc.{0}-nor-lite-split.tgz (from the OpenIPC release for this board) to a USB stick, in its top folder, and plug it in.{1}', c.soc || '<soc>', fw.other_archives ? T(' (Other .tgz files are there, not named like a release archive.)') : '')));
+      if (!files.length) body.appendChild(h('p.muted', T('No firmware found. Put the firmware .tgz from the releases page on a USB stick and plug it in.') + (fw.other_archives ? T(' (Other .tgz files are there, not named like a release archive.)') : '')));
       else body.appendChild(h('div.panel', files.map((f) => {
         const name = f.path.slice(f.path.lastIndexOf('/') + 1), dir = f.path.slice(0, Math.max(1, f.path.lastIndexOf('/')));
         return row(name, h('div.acts', h('span.muted', T('{0}   {1}   in {2}', fwMB(f.size), VG.fmt.dt(f.mtime, false), dir)),
@@ -434,7 +434,7 @@
       })));
       const pick = h('input', { type: 'file', accept: '.tgz,application/gzip' });
       body.appendChild(h('div.panel', row(T('A file from this computer'), h('div.acts', pick, h('button', { type: 'button', on: { click: () => sendFile(pick.files[0]) } },
-        icon('download'), T(' Upgrade...'))), T('The release archive for this board, as on a USB stick.'))));
+        icon('download'), T(' Upgrade...'))), T('The firmware .tgz from the releases page.'))));
       // After the upgrade
       body.appendChild(h('h4', T('After the upgrade')));
       const wd = h('select', h('option', { value: '0' }, T('Keep them')), h('option', { value: '1' }, T('Reset to the factory defaults')));
@@ -443,7 +443,7 @@
       body.appendChild(h('div.panel', row(T('Settings'), wd)));
       body.appendChild(h('p' + (wipe ? '.st-bad' : '.muted'), wipe ? T('⚠ Every camera, user, password and setting is erased: the recorder starts as from the factory. Recordings on the disks stay.')
         : T('Cameras, users, passwords and every setting carry over to the new firmware.')));
-      body.appendChild(h('p.muted', T('The upgrade writes the kernel and the system (OpenIPC\'s sysupgrade); the boot loader is never touched.')));
+      body.appendChild(h('p.muted', T('The boot loader is not touched.')));
     }
     // Rebuilt when what it shows changes (the screen's tick), not every
     // second: a choice being made is not lost under the mouse.

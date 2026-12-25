@@ -268,8 +268,7 @@
       .map((v) => h('option', { value: v }, v ? T('{0} Mbit/s', v) : T('Auto'))));
     speed.value = String(c.speed || 0);
     speed.disabled = !speeds.length;
-    if (isPort) panel.appendChild(row(T('Link speed'), speed, speeds.length ? T('Auto: the fastest both ends have. This port: up to {0} Mbit/s.', Math.max(...speeds))
-      : T('This port\'s driver does not let it be set.'), 'speed'));
+    if (isPort) panel.appendChild(row(T('Link speed'), speed, speeds.length ? null : T('This port\'s driver does not let it be set.'), 'speed'));
     F.mtu = h('input', { type: 'number', min: 0, max: 9000, value: c.mtu || 0 });
     panel.appendChild(row('MTU', F.mtu, T('0: the interface\'s default.'), 'mtu'));
     if (f) panel.appendChild(row(T('MAC address'), h('span', st.mac || '-')));
