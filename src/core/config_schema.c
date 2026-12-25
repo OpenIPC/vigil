@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "view_tiles.h"
 #include "alarm.h"
 #include "autoreboot.h"
 #include "config.h"
@@ -278,6 +279,25 @@ static int check_name(const char *v, char *msg, size_t cap)
         return -1;
     }
     return 0;
+}
+
+/* A view's name, as it is in the Split menu. */
+static int check_view_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strlen(v);
+    int bad = !n || v[0] == ' ' || v[n - 1] == ' ';
+    for (size_t i = 0; i < n && !bad; ++i) bad = (unsigned char)v[i] < 0x20 || v[i] == 0x7f;
+    if (bad) {
+        snprintf(msg, cap, "a name, without spaces around it");
+        return -1;
+    }
+    return 0;
+}
+
+static int check_view_tiles(const char *v, char *msg, size_t cap)
+{
+    view_tile_t t[VIEW_TILES_MAX];
+    return view_tiles_parse(v, t, msg, cap) < 0 ? -1 : 0;
 }
 
 /* A share's name, its mount point's: a-z, 0-9, "-", "_"; 1..16. */
@@ -1633,6 +1653,20 @@ static const schema_field_t live_fields[] = {
       .label = "Page",
       .help = "Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2: CAM1-CAM4), 2 the next, "
               "...; past the last page, the last." },
+    { .key = "view", STR(config_live_t, view), .def_str = "", .live = 1, .label = "View",
+      .help = "A view of your own (views[].name) shown instead of the layout; empty, or one that is not "
+              "there: the layout." },
+};
+
+static const schema_field_t view_fields[] = {
+    { .key = "name", STR(config_view_t, name), .required = 1, .live = 1, .check = check_view_name, .label = "Name",
+      .help = "What the Split menu calls it; unique." },
+    { .key = "tiles", STR(config_view_t, tiles), .required = 1, .live = 1, .check = check_view_tiles,
+      .label = "Windows",
+      .help = "Each window as x,y,w,h on a grid of 24 x 24 over the screen, spaces between them; x,y,w,h,N keeps "
+              "CAMn in it on every page, the others take the remaining cameras in order. \"0,0,24,12,1 0,12,12,12 "
+              "12,12,12,12\": a panoramic CAM1 across the top, two cameras under it. 36 at most, none over "
+              "another; what none covers stays black." },
 };
 
 static const schema_field_t api_fields[] = {
@@ -2354,6 +2388,26 @@ int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+int config_check_views(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_views; ++i) {
+        char path[48];
+        snprintf(path, sizeof path, "views[%d].name", i);
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->views[k].name, c->views[i].name)) {
+                schema_error(errs, path, "another view has this name");
+                rc = -1;
+            }
+        for (int k = 0; live_layouts[k]; ++k)
+            if (!strcmp(live_layouts[k], c->views[i].name)) {
+                schema_error(errs, path, "another view has this name");
+                rc = -1;
+            }
+    }
+    return rc;
+}
+
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
@@ -2497,6 +2551,10 @@ static const schema_section_t sections[] = {
               "pictures) when its continuous row is on, or an event row is on and that event goes on. "
               "A channel without a Record week records all the time; without a Snapshot week it takes "
               "no pictures by the schedule." },
+    { .key = "views", .is_array = 1, .off = offsetof(vigil_config_t, views),
+      .count_off = offsetof(vigil_config_t, n_views), .item_size = sizeof(config_view_t),
+      .max_items = CONFIG_VIEWS, .fields = view_fields, .n_fields = N(view_fields), .label = "Views",
+      .help = "Split views of your own, in the live view's Split menu after the ready ones (Display > Views)." },
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Limits on what channels keep, each shared by its channels; a channel in none is limited only by "
           "the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, "

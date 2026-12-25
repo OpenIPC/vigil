@@ -945,14 +945,17 @@ static void dpage_cancel(void *st)
 
 static void dpage_close(void *st) { free(st); }
 
-static const ui_set_item_t g_items[] = {
+static ui_set_item_t g_items[] = {
     { N_("Output"), &ui_icon_nav_output, out_open, out_dirty, out_save, out_cancel, out_close },
     { N_("OSD"), &ui_icon_nav_osd, osd_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
+    { 0 },                              /* ui_views_item */
 };
 
 void ui_display_open(void) { ui_display_open_at(UI_DISPLAY_OUTPUT); }
 
 void ui_display_open_at(int first)
 {
-    ui_settings_open(_("Display"), g_items, N(g_items), first);
+    g_items[UI_DISPLAY_VIEWS] = ui_views_item;
+    /* a platform whose tiles are fixed has no splits */
+    ui_settings_open(_("Display"), g_items, N(g_items) - (ui_model()->fixed_tiles ? 1 : 0), first);
 }

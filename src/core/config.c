@@ -2007,6 +2007,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_views(np, errs);
     if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);
@@ -2094,6 +2095,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_views(np, errs);
     if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);

@@ -510,6 +510,7 @@ saved over it until it is fixed or removed.
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` (`GET /config/alarm_rules`: `live`, as the screen's Events pages show the rules) |
 | `/config/live` | `live` |
+| `/config/views` | `GET` `live`, `PUT` `system` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
 | `/system/config/…`, `/system/reset` | `system` and `users` |
@@ -1532,7 +1533,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`, `web`, `zero_channel`). |
+| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `views`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`, `web`, `zero_channel`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
@@ -1579,7 +1580,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
-| `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`: `name`, `rx`, `tx` bytes/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
+| `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`, up to 8: `name`, `rx`, `tx` bytes/s, `rx_hist` and `tx_hist` kbit/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
 | `GET /api/v1/system/zero_stream` | The zero channel's video stream ([Zero channel](#zero-channel)): `state` `off`, `running`, `unsupported`, `failed` or `over budget` (with `why`); running, its `codec`, `width`, `height`, `fps`, `kbps`, the pictures and bytes since it started, `fps_now`, `kbps_now`, `clients`, `rtsp` (`/ch0`). |
 | `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run; an NVR's trade of decoders for analytics ([Mode](#mode)). |
 | `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
@@ -1603,7 +1604,16 @@ on a 6x6 grid with its last 4 cells empty, the name kept from when it was
 changing it, and when vigild stops, so a restart comes back to it; a `PUT`
 shows it at once (`curl -X PUT .../config/live -d '{"layout":"3x3","page":2}'`).
 A layout larger than the board's channels shows the largest one that fits,
-a page past the last the last one.
+a page past the last the last one. `view` names one of `views` to show
+instead of `layout`; empty, or a name that is not there: `layout`. As with
+any section, a `PUT` without `view` clears it.
+
+`views` is the user's own splits (up to 12): `name` (unique, up to 47
+bytes) and `tiles`, its windows as `x,y,w,h` on a grid of 24 x 24 over
+the screen, spaces between them; `x,y,w,h,N` keeps CAM*N* in that window on
+every page. At least 3 units a side, 36 windows, none over another. A
+panoramic CAM1 across the top and two cameras under it:
+`[{"name":"Front","tiles":"0,0,24,12,1 0,12,12,12 12,12,12,12"}]`.
 
 ### Examples
 

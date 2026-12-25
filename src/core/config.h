@@ -463,7 +463,15 @@ typedef struct {
 typedef struct {
     char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "2+8" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
+    char view[48];                  /* a views[] name shown instead of `layout`; "" none */
 } config_live_t;
+
+/* A split view of the user's own (view_tiles.h). */
+#define CONFIG_VIEWS 12
+typedef struct {
+    char name[48];                  /* any language's letters: up to 23 of two bytes */
+    char tiles[576];                /* VIEW_TILES_MAX of "x,y,w,h,cam" */
+} config_view_t;
 
 typedef struct {
     char listen[64];                /* "addr:port", "port"; "" = no API */
@@ -594,6 +602,8 @@ typedef struct {
     config_ui_t     ui;
     config_display_t display;
     config_live_t   live;
+    int             n_views;
+    config_view_t   views[CONFIG_VIEWS];
     config_api_t    api;
     config_web_t    web;
     config_zero_t   zero_channel;
@@ -678,6 +688,8 @@ int config_p2p_options(const char *opts, char *buf, size_t cap, const char **arg
  * did not read). 0, or -1 with the error at its path. */
 int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
 
+/* views: names unique, and none of live.layout's. 0, or -1 with `errs`. */
+int config_check_views(const vigil_config_t *c, schema_errors_t *errs);
 /* quota: names unique, a channel in one quota at most. 0, or -1 with
  * the error at the later one's path. config_put_json checks it. */
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);

@@ -8,6 +8,7 @@
 
 #include "analog.h"
 #include "cJSON.h"
+#include "view_tiles.h"
 
 static int capture_cams(const vigil_config_t *c)
 {
@@ -128,6 +129,14 @@ static void remap_refs(vigil_config_t *c, const int *map)
     for (int i = 0; i < c->n_nas; ++i) {
         remap_list(c->nas[i].video_cams, sizeof c->nas[i].video_cams, map);
         remap_list(c->nas[i].snap_cams, sizeof c->nas[i].snap_cams, map);
+    }
+    for (int i = 0; i < c->n_views; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char msg[80];
+        int n = view_tiles_parse(c->views[i].tiles, t, msg, sizeof msg);
+        for (int k = 0; k < n; ++k)
+            if (t[k].cam) t[k].cam = (unsigned char)(map[t[k].cam - 1] + 1);     /* gone: the next in order */
+        if (n > 0) view_tiles_text(t, n, c->views[i].tiles, sizeof c->views[i].tiles);
     }
     int nr = 0;
     for (int i = 0; i < c->n_alarm_rules; ++i) {

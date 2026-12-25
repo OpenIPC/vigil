@@ -542,6 +542,23 @@ the tile.
 
 ![8 windows](../tests/ui/split8.png)
 
+**Views.** After the ready splits Split lists the user's own, by name
+(`views[]`, Display > Views), and *New view...*, which opens that page with
+one added. A view is up to 36 windows of any size on a grid of 24 x 24
+units over the screen, so 12 x 12 is a quarter of it: a window as wide as
+high in units has the screen's 16:9, twice as wide is a panoramic camera's
+32:9, three times as high a corridor camera's 9:16. A window may keep one
+camera (it is then there on every page); the others take the remaining
+cameras in order, top to bottom and left to right, a page at a time. What
+no window covers is black. The largest window gets the main stream when it
+is over a quarter of the screen, any other its sub-stream. The view shown
+is kept by name (`live.view`; `live.layout` keeps the split from before): a
+view renamed on the page stays on screen, one removed gives way to that
+split.
+
+![Split with views](../tests/ui/views_split.png)
+![A panoramic window over ordinary and corridor ones](../tests/ui/views_live.png)
+
 The 16- and 64-channel pictures here come from the headless test, which
 fakes those capabilities.
 
@@ -1197,7 +1214,10 @@ of its own (`src/app/ui_status_bridge.c`, `ui_model_t.status`), so the
 graphs are full when the page opens and a slow read (a share's statvfs,
 the disk list) never holds the UI up; the page reads the samples every
 2 s and draws the graphs itself (a line over a faint area; no lv_chart).
-Four tiles by three fill the pane at any UI size, without scrolling:
+Four tiles by three fill the pane at any UI size, without scrolling. With
+two network interfaces or more (up to 8: ports, Wi-Fi, modems, tunnels)
+theirs have a row of their own under the first, from five on two rows; at
+the largest UI sizes the page then scrolls:
 
 | Tile | Figures | Graph | From |
 |---|---|---|---|
@@ -1205,12 +1225,12 @@ Four tiles by three fill the pane at any UI size, without scrolling:
 | Memory | RAM used, of the total; the media heap free | both, as shares | `/proc/meminfo` (MemAvailable); `hal_dec_stats` (SigmaStar: mi_sys_mma's heap line) |
 | Cameras | online of added, the offline ones (CAM3); incoming bitrate against the chip's rating | incoming bitrate, to the rating | the channels; `hal_caps()->max_in_kbps` |
 | Decoders | in use of the platform's most | in use | `hal_dec_stats` (SigmaStar: what mi_vdec takes, MaxChnNum) |
-| Network | per interface, in and out; the P2P networks connected of those set (when any is) | in above the line, out below | `/proc/net/dev`, between two readings; the camex clients' states (`mgmt_p2p.h`) |
+| Network, one for each interface that has moved anything; no VLAN or alias, which are in their port's figures | its name; in and out | in above the line, out below | `/proc/net/dev`, between two readings |
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
 | Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
 | Alarms | active, which | active | the alarm list |
-| System | uptime, vigild's | - | `/proc/uptime` |
+| System | uptime, vigild's; the P2P networks connected of those set (when any is) | - | `/proc/uptime`; the camex clients' states (`mgmt_p2p.h`) |
 
 A figure past a limit turns amber, then red: the SoC at 80 and 95 C, the
 load at 85 and 95 %, RAM used at 85 and 95 %, the media heap's free
@@ -1279,6 +1299,22 @@ sysupgrade's words, with OK. Needs the `system` permission, as Operation.
 ![Display, Output: picture, margins, sound](../tests/ui/display_output.png)
 ![Display, OSD](../tests/ui/display_osd.png)
 ![Display, OSD, scrolled to the end](../tests/ui/display_osd_end.png)
+
+*Views* (`ui_set_views.c`; the web's `views.js`; not on a board whose
+tiles are fixed): the user's own splits, put together with the mouse. A
+list of them with Add and Remove, the Name, *Start from* (empty or a ready
+split to change), a small screen, and beside it the shapes, normal 16:9,
+panoramic 32:9 and corridor 9:16, each in a few sizes. A shape is dragged
+onto the screen (or clicked: the first place with room), a window dragged
+to move it and by its corner to size it; it snaps to the screen's and the
+other windows' edges when less than the smallest window away, so no strip
+is left nothing fits in, goes green where it may be let go and red where
+there is no room, and changes places with a window of its size. The
+selected window has *Window's camera* (in order, or one that stays in it)
+and *Remove window*. On the keyboard: the arrows move it, + and - size it,
+Delete removes it.
+
+![Display, Views](../tests/ui/views_made.png)
 
 ### Video backup
 
@@ -2114,6 +2150,7 @@ src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over every
 src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, the UI size, picture, margins, volume) and OSD (clock, names, icons, video, tiles)
+src/ui/ui_set_views.c   Display > Views: the user's own splits (views[]), put together on a small screen
 src/ui/ui_layout.c      tile geometry (plain C, shared with frontend_tiles)
 src/ui/ui_theme.c       LVGL styles from the design tokens
 src/ui/ui_scale.c       the UI's size (display.ui_scale): UI_PX, the fonts at each size

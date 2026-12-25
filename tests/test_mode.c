@@ -457,6 +457,7 @@ static void test_config(const char *dir)
                   "  - camera: 2\n    mon: " "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\n"
                   "  - camera: 6\n    mon: " "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM\n"
                   "quota:\n  - {name: q, cameras: \"1,6\", max_gb: 10}\n"
+                  "views:\n  - {name: v, tiles: \"0,0,12,12,1 12,0,12,12,6 0,12,12,12\"}\n"
                   "record_targets:\n  - {id: sata, path: /mnt/sata/rec, group: main}\n"
                   "record_groups:\n  - {name: main, cameras: \"2,4\"}\n"
                   "alarm_rules:\n"
@@ -493,6 +494,8 @@ static void test_config(const char *dir)
     CHECK(ids[0] == 3 && ids[1] == 7 && ids[2] == 8 && ids[3] == 9, "the inputs' numbers %d %d %d %d", ids[0], ids[1],
           ids[2], ids[3]);
     CHECK(c->n_schedules == 1 && c->schedule[0].camera == 6, "B's schedule follows it to CAM6; F's goes");
+    CHECK(!strcmp(c->views[0].tiles, "0,0,12,12,5 12,0,12,12 0,12,12,12"), "the view: A at CAM5, F's window free (%s)",
+          c->views[0].tiles);
     CHECK(!strcmp(c->quota[0].cameras, "5"), "the quota: A at CAM5 (%s)", c->quota[0].cameras);
     CHECK(!strcmp(c->rec_group[0].cameras, "6,7"), "the group: B and D (%s)", c->rec_group[0].cameras);
     CHECK(c->n_alarm_rules == 2 && c->alarm_rule[0].camera == 5 && c->alarm_rule[0].record_cameras == (1ull << 5 | 1ull << 7) &&

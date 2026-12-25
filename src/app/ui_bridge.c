@@ -15,6 +15,7 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "view_tiles.h"
 #include "schema.h"
 #include "zero_stream.h"
 #include "audio_fmt.h"
@@ -354,6 +355,82 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
 }
 
 static unsigned generation(void) { return config_generation(); }
+
+_Static_assert(UI_VIEW_GRID == VIEW_GRID && UI_VIEW_TILES == VIEW_TILES_MAX && UI_VIEW_TILE_MIN == VIEW_TILE_MIN &&
+                   UI_VIEWS_MAX == CONFIG_VIEWS,
+               "ui_layout.h and view_tiles.h");
+
+static int views_get(ui_view_t *v, int max)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return 0;
+    config_get(c);
+    int n = 0;
+    for (int i = 0; i < c->n_views && n < max; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char msg[80];
+        memset(&v[n], 0, sizeof v[n]);
+        snprintf(v[n].name, sizeof v[n].name, "%s", c->views[i].name);
+        v[n].n = view_tiles_parse(c->views[i].tiles, t, msg, sizeof msg);
+        if (v[n].n < 0) v[n].n = 0;             /* checked as it was stored */
+        for (int k = 0; k < v[n].n; ++k) v[n].t[k] = (ui_view_tile_t){ t[k].x, t[k].y, t[k].w, t[k].h, t[k].cam };
+        ++n;
+    }
+    free(c);
+    return n;
+}
+
+static int views_save(const ui_view_t *v, int n, const int *origin, char *err, size_t cap)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    cJSON *doc = cJSON_CreateArray();
+    char renamed[sizeof c->live.view] = "";
+    snprintf(err, cap, "%s", "out of memory");
+    if (!c || !doc) {
+        free(c);
+        cJSON_Delete(doc);
+        return -1;
+    }
+    config_get(c);
+    for (int i = 0; i < n; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char tiles[sizeof c->views[0].tiles];
+        for (int k = 0; k < v[i].n; ++k)
+            t[k] = (view_tile_t){ v[i].t[k].x, v[i].t[k].y, v[i].t[k].w, v[i].t[k].h, v[i].t[k].cam };
+        view_tiles_text(t, v[i].n, tiles, sizeof tiles);
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", v[i].name);
+        cJSON_AddStringToObject(o, "tiles", tiles);
+        cJSON_AddItemToArray(doc, o);
+        int was = origin[i];
+        if (was >= 0 && was < c->n_views && c->live.view[0] && !strcmp(c->views[was].name, c->live.view) &&
+            strcmp(v[i].name, c->live.view))
+            snprintf(renamed, sizeof renamed, "%s", v[i].name);
+    }
+    config_live_t live = c->live;
+    free(c);
+    char *text = cJSON_PrintUnformatted(doc);
+    cJSON_Delete(doc);
+    if (!text) return -1;
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_put_json("views", text, strlen(text), &e);
+    cJSON_free(text);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "cannot save");
+        return -1;
+    }
+    if (renamed[0]) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "layout", live.layout);      /* left out, they would be the defaults */
+        cJSON_AddNumberToObject(o, "page", live.page);
+        cJSON_AddStringToObject(o, "view", renamed);
+        text = cJSON_PrintUnformatted(o);
+        cJSON_Delete(o);
+        if (text) config_put_json("live", text, strlen(text), &e);
+        cJSON_free(text);
+    }
+    return 0;
+}
 
 /* The schema as the UI's tables; built once, kept for the process. */
 static int sections_build(void)
@@ -1171,6 +1248,8 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;
+    m->views_get = views_get;
+    m->views_save = views_save;
     m->settling = settling;
     m->zoom = c->zoom && c->display && !c->fixed_tiles ? zoom : NULL;
     m->now = now;

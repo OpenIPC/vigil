@@ -645,6 +645,7 @@ static int fake_info(ui_info_t *info, int max)
 /* Operation -> Status: a recorder days into its work, its graphs full;
  * g_fstat_nosensor: a kernel with no temperature sensor. */
 static int g_fstat_nosensor;
+static int g_fstat_ifs = 1;             /* network interfaces, up to UI_STAT_IFS */
 
 static void fake_wave(ui_hist_t *h, int n, int base, int amp, int period, int phase)
 {
@@ -679,7 +680,15 @@ static int fake_stat(ui_status_t *st)
     fake_wave(&st->disk[0].rd, UI_STAT_N, 0, 40, 100, 0);
     fake_wave(&st->disk[1].wr, 120, 0, 900, 60, 0);
     fake_wave(&st->disk[1].rd, 120, 0, 100, 60, 10);
-    st->n_ifs = 1;
+    st->n_ifs = g_fstat_ifs;
+    for (int i = 1; i < st->n_ifs; ++i) {
+        static const char *const names[] = { "eth0", "tun0", "wlan0", "eth1", "tap0", "tun1", "ppp0", "wg0" };
+        snprintf(st->ifs[i].name, sizeof st->ifs[i].name, "%s", names[i]);
+        st->ifs[i].rx = 40000u * (unsigned)i;
+        st->ifs[i].tx = 1250000u / (unsigned)i;
+        fake_wave(&st->ifs[i].rx_h, UI_STAT_N, 300 * i, 200, 60, 0);
+        fake_wave(&st->ifs[i].tx_h, UI_STAT_N, 9000 / i, 1000, 70, 10);
+    }
     st->ifs[0] = (ui_stat_if_t){ .name = "eth0", .rx = 2300000, .tx = 150000 };
     fake_wave(&st->ifs[0].rx_h, UI_STAT_N, 15000, 6000, 50, 0);
     fake_wave(&st->ifs[0].tx_h, UI_STAT_N, 600, 1600, 80, 20);
@@ -4152,6 +4161,51 @@ static void test_layout_math(void)
           "32: 6x6, CAM1-CAM32, 4 spare cells (%d cells, %d %d)", n32, c[31].ch, c[32].ch);
     ui_layout_cells(W, H, 32, 1, 64, c);
     CHECK(c[0].ch == 32 && c[31].ch == 63 && c[32].ch == -1, "32: page 2 starts at CAM33 (%d)", c[0].ch);
+
+    /* A view of the user's own: CAM3 across the top on every page, two
+     * cameras a page under it, a corridor window and a gap. */
+    ui_view_t v = { "v", 3, { { 0, 0, 24, 12, 3 }, { 0, 12, 12, 12, 0 }, { 12, 12, 4, 12, 0 } } };
+    int lay = UI_LAYOUT_VIEW;
+    ui_layout_views(&v, 1);
+    CHECK(ui_layout_valid(lay) && !ui_layout_valid(lay + 1) && !strcmp(ui_layout_name(lay), "v"), "one view");
+    CHECK(ui_layout_pages(lay, 6) == 3 && ui_layout_pages(lay, 3) == 1 && ui_layout_pages(lay, 1) == 1 &&
+              ui_layout_pages(lay, 2) == 1, "its pages (%d)", ui_layout_pages(lay, 6));
+    int nv = ui_layout_cells(W, H, lay, 0, 6, c);
+    CHECK(nv == 3 && c[0].ch == 2 && c[0].w == W && c[0].h == H / 2 && c[1].ch == 0 && c[2].ch == 1 &&
+              c[2].x == 640 && c[2].w == 208 && c[2].h == H / 2, "page 1: CAM3, CAM1, CAM2 (%d %d %d)", c[0].ch, c[1].ch,
+          c[2].ch);
+    ui_layout_cells(W, H, lay, 1, 6, c);
+    CHECK(c[0].ch == 2 && c[1].ch == 3 && c[2].ch == 4, "page 2: CAM3, CAM4, CAM5 (%d %d)", c[1].ch, c[2].ch);
+    ui_layout_cells(W, H, lay, 9, 6, c);
+    CHECK(c[0].ch == 2 && c[1].ch == 5 && c[2].ch == -1, "the last page: CAM6");
+    CHECK(ui_layout_page_of(lay, 0) == 0 && ui_layout_page_of(lay, 1) == 0 && ui_layout_page_of(lay, 2) == 0 &&
+              ui_layout_page_of(lay, 3) == 1 && ui_layout_page_of(lay, 5) == 2, "each camera's page");
+    int x = 1, y = 1;
+    CHECK(!ui_view_free(&v, -1, 0, 0, 6, 6) && ui_view_free(&v, -1, 16, 12, 8, 12) && !ui_view_free(&v, -1, 17, 12, 8, 12),
+          "what is free");
+    CHECK(!ui_view_fit(&v, -1, &x, &y, 8, 8, UI_VIEW_GRID) && x == 16 && y == 12 &&
+              ui_view_fit(&v, -1, &x, &y, 9, 6, UI_VIEW_GRID) < 0, "the nearest free place (%d,%d)", x, y);
+    x = 14, y = 11;
+    ui_view_snap(&v, -1, &x, &y, 8, 8);
+    CHECK(x == 16 && y == 12, "to the edges near it (%d,%d)", x, y);
+    x = 5, y = 4;
+    ui_view_snap(&v, 0, &x, &y, 8, 8);
+    CHECK(x == 4 && y == 4, "its right edge to a window's (%d,%d)", x, y);
+    static const int from[] = { 1, 4, 8, 9, 10, 16, 36 };
+    for (size_t k = 0; k < sizeof from / sizeof from[0]; ++k) {
+        int area2 = 0, clear = 1;
+        ui_view_t f = { "", 0, { { 0 } } };
+        CHECK(!ui_view_from(&f, from[k]) && f.n == from[k], "a view from %d windows", from[k]);
+        for (int i = 0; i < f.n; ++i) {
+            area2 += f.t[i].w * f.t[i].h;
+            clear &= ui_view_free(&f, i, f.t[i].x, f.t[i].y, f.t[i].w, f.t[i].h);
+        }
+        CHECK(area2 == UI_VIEW_GRID * UI_VIEW_GRID && clear, "%d windows cover it once", from[k]);
+    }
+    ui_view_t none = { "", 0, { { 0 } } };
+    CHECK(ui_view_from(&none, 25) < 0 && ui_view_from(&none, 64) < 0, "not from 25 or 64");
+    ui_layout_views(NULL, 0);
+    CHECK(!ui_layout_valid(lay), "none again");
 }
 
 static void test_live(void)
@@ -5725,6 +5779,29 @@ static void test_system(void)
     run(UI_STAT_MS + 200);
     CHECK(find("No sensor", 0) && !find("58 C", 0) && find("Load 23 %", 0), "no temperature sensor");
     g_fstat_nosensor = 0;
+    /* A tile per interface: three in a row of their own, eight in two. */
+    g_fstat_ifs = 3;
+    run(UI_STAT_MS + 200);
+    lv_obj_t *e0 = find("eth0", 0), *e1 = find("tun0", 0), *e2 = find("wlan0", 0);
+    lv_area_t a0, a1, a2, sys;
+    CHECK(e0 && e1 && e2, "Status: a tile for each of three interfaces");
+    if (e0 && e1 && e2) {
+        lv_obj_get_coords(e0, &a0);
+        lv_obj_get_coords(e1, &a1);
+        lv_obj_get_coords(e2, &a2);
+        CHECK(a0.y1 == a1.y1 && a1.y1 == a2.y1 && a0.x2 < a1.x1 && a1.x2 < a2.x1, "... side by side");
+    }
+    shot("operation_status_ifs");
+    g_fstat_ifs = 8;
+    run(UI_STAT_MS + 200);
+    CHECK(find("wg0", 0) && find("eth0", 0), "Status: eight interfaces");
+    lv_obj_t *up = find("vigild running 1 d 02:00", 0);
+    if (up) lv_obj_get_coords(up, &sys);
+    CHECK(up && sys.y2 < lv_display_get_vertical_resolution(NULL), "... and all the tiles on the screen");
+    shot("operation_status_8");
+    g_fstat_ifs = 1;
+    run(UI_STAT_MS + 200);
+    CHECK(find("eth0", 0) && !find("tun0", 0), "Status: one again, its tile beside the disks");
     CHECK(!find("Information", 0), "Operation has no Information entry");
     button(BTN_RIGHT);
     button(BTN_RIGHT);
@@ -12762,6 +12839,148 @@ static const char *live_cfg(void)
     return t;
 }
 
+/* The button of Display > Views' shape `id` (a shape's four sizes each):
+ * plain, with nothing in it. */
+static lv_obj_t *shape_in(lv_obj_t *o, int id)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && !lv_obj_get_child_count(o) && visible(o) &&
+        (int)(intptr_t)lv_obj_get_user_data(o) == id && lv_obj_has_flag(o, LV_OBJ_FLAG_PRESS_LOCK))
+        return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
+        lv_obj_t *f = shape_in(lv_obj_get_child(o, (int32_t)i), id);
+        if (f) return f;
+    }
+    return NULL;
+}
+
+/* Pressed at x0, y0, moved to x1, y1 and let go; `held`: a picture before. */
+static void drag_to(int x0, int y0, int x1, int y1, const char *held)
+{
+    move_to(x0, y0);
+    ev(EV_KEY, BTN_LEFT, 1);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+    move_to((x0 + x1) / 2, (y0 + y1) / 2);
+    move_to(x1, y1);
+    if (held) shot(held);
+    ev(EV_KEY, BTN_LEFT, 0);
+    ev(EV_SYN, SYN_REPORT, 0);
+    run(60);
+}
+
+static int stored_is(int i, const char *name, const char *tiles)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    return i < c.n_views && !strcmp(c.views[i].name, name) && !strcmp(c.views[i].tiles, tiles);
+}
+
+/* A view of the user's own: made in Display > Views from the Split menu's
+ * New view (shapes dragged in and clicked, a camera given its window),
+ * saved, chosen in Split, paged; a camera enlarged and back; renamed,
+ * changed and removed while it is shown. */
+static void test_views(void)
+{
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+    click_text("16 windows");
+    click_at(100, 100);                         /* CAM1 selected: the page with it */
+    ui_app_flush();
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+    click_text(LV_SYMBOL_PLUS "  New view...");
+    run(100);
+    lv_area_t a;
+    CHECK(ui_views_canvas(&a) == 0, "New view: Display > Views, a view to fill");
+    if (ui_views_canvas(&a) < 0) return;
+    int u = lv_area_get_width(&a) / UI_VIEW_GRID, h = lv_area_get_height(&a) / UI_VIEW_GRID;
+    lv_obj_t *b = shape_in(lv_screen_active(), 4 + 2);
+    CHECK(b, "a panoramic shape");
+    if (!b) return;
+    int x, y;
+    center_of(b, &x, &y);
+    drag_to(x, y, a.x1 + 12 * u, a.y1 + 7 * h, "views_drag");
+    for (int k = 0; k < 2; ++k) click_obj(shape_in(lv_screen_active(), 2));      /* 12 x 12, clicked */
+    click_obj(shape_in(lv_screen_active(), 2));
+    CHECK(wait_text("No room for this window", 500), "a full screen takes no more");
+    /* Delete with the mouse holding a window: nothing, and it can be let go */
+    move_to(a.x1 + 6 * u, a.y1 + 18 * h);
+    press(1);
+    run(50);
+    move_to(a.x1 + 7 * u, a.y1 + 18 * h);
+    run(50);
+    for (int k = 0; k < 3; ++k) key(KEY_DELETE);
+    press(0);
+    run(100);
+    click_at(a.x1 + 12 * u, a.y1 + 3 * h);
+    dd_pick(nth_of(&lv_dropdown_class, 2), 3);
+    /* the two under it change places: the order stays the reading one */
+    drag_to(a.x1 + 6 * u, a.y1 + 18 * h, a.x1 + 18 * u, a.y1 + 18 * h, NULL);
+    lv_textarea_set_text(nth_of(&lv_textarea_class, 0), "Front");
+    run(100);
+    shot("views_made");
+    click_text(SAVE);
+    CHECK(stored_is(0, "Front", "0,0,24,12,3 0,12,12,12 12,12,12,12"), "saved");
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(!ui_page_top(), "back on the live view");
+
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Split");
+    shot("views_split");
+    click_text("Front");
+    CHECK(rect_is(2, 0, 0, W, 360) && rect_is(0, 0, 360, 640, 360) && rect_is(1, 640, 360, 640, 360) && !g_tiles[3].w,
+          "Front: CAM3 across the top, CAM1 and CAM2 under it");
+    shot("views_live");
+    key(KEY_PAGEDOWN);
+    CHECK(rect_is(2, 0, 0, W, 360) && rect_is(3, 0, 360, 640, 360) && rect_is(4, 640, 360, 640, 360) && !g_tiles[0].w,
+          "page 2: CAM3 stays, CAM4 and CAM5");
+    for (int k = 0; k < 2; ++k) {
+        click_at(200, 100);
+        run(100);
+        click_at(200, 100);
+        run(500);
+        if (!k) CHECK(rect_is(2, 0, 0, W, H), "CAM3 full screen");
+    }
+    CHECK(rect_is(3, 0, 360, 640, 360), "and back on the same page");
+    ui_app_flush();
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(!strcmp(c.live.view, "Front") && c.live.page == 2, "kept: %s %d", c.live.view, c.live.page);
+
+    /* Renamed and changed in the page: the live view stays on it. */
+    ui_display_open_at(UI_DISPLAY_VIEWS);
+    run(100);
+    ui_views_canvas(&a);
+    lv_textarea_set_text(nth_of(&lv_textarea_class, 0), "Двор");
+    drag_to(a.x1 + 24 * u - 3, a.y1 + 24 * h - 3, a.x1 + 16 * u, a.y1 + 24 * h - 3, NULL);
+    click_text(SAVE);
+    CHECK(stored_is(0, "Двор", "0,0,24,12,3 0,12,12,12 12,12,4,12"), "a corner dragged, a new name");
+    button(BTN_RIGHT);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.live.view, "Двор") && rect_is(4, 640, 360, 208, 360) && rect_is(3, 0, 360, 640, 360),
+          "the live view follows it (%s)", c.live.view);
+
+    /* Removed: the split from before it. */
+    ui_display_open_at(UI_DISPLAY_VIEWS);
+    run(100);
+    click_btn("Remove");
+    run(100);
+    CHECK(ui_views_canvas(&a) < 0 && find("No views yet", 1), "none left");
+    shot("views_none");
+    click_text(SAVE);
+    button(BTN_RIGHT);
+    run(300);
+    config_get(&c);
+    CHECK(!c.n_views && rect_is(0, 0, 0, 320, 180) && rect_is(15, 960, 540, 320, 180),
+          "removed: the 16 windows again (%d views, %s %s %d, CAM1 %dx%d)", c.n_views, c.live.layout, c.live.view, c.live.page,
+          g_tiles[0].w, g_tiles[0].h);
+}
+
 /* 16 channels, the layout and page kept: saved SAVE_DELAY (3 s) after the
  * last of a run of changes, in one write; at once when vigild stops; a
  * full screen by double click is not kept; live.* through the API is
@@ -12962,7 +13181,7 @@ static int run_split(int channels, int restart)
               path, sizeof path) < 0)
         return 1;
     if (restart) test_layout_restart();
-    else if (channels == 16) test_split16(), test_layout_kept();
+    else if (channels == 16) test_split16(), test_views(), test_layout_kept();
     else test_split64();
     input_evdev_delete();
     if (restart || channels != 16) unlink(path);
@@ -13045,6 +13264,14 @@ static void shots_display(void)
         shot("display-osd-video-list");
         lv_dropdown_close(aspect);
     }
+    click_text("Views");
+    shot("display-views-none");
+    click_btn("Add");
+    run(100);
+    dd_pick(nth_of(&lv_dropdown_class, 1), 3);
+    shot("display-views");
+    click_btn("Remove");
+    run(100);
     click_text("Output");
 }
 
@@ -13486,6 +13713,10 @@ static int shots_4(void)
     click_text("OPERATION");
     run(100);
     shot("operation-status");
+    g_fstat_ifs = 3;
+    run(UI_STAT_MS + 200);
+    shot("operation-status-ifs");
+    g_fstat_ifs = 1;
     click_text("Bitrate");
     shot("operation-bitrate");
     click_text("Channel info");
@@ -15184,6 +15415,7 @@ static void test_logs_page(void)
     snprintf(csv, sizeof csv, "CSV  %s", g_log_dir);
     click_text(csv);
     run(2500);
+    for (int i = 0; i < 40 && file_lines_in(g_log_dir, "vigil-alarms-") != 131; ++i) run(100);  /* written by a thread */
     CHECK(file_lines_in(g_log_dir, "vigil-alarms-") == 131, "exported: a header and 130 entries (%ld)",
           file_lines_in(g_log_dir, "vigil-alarms-"));
     /* the export's toast comes when its job ends, maybe after quiet(): gone

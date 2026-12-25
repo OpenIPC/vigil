@@ -314,6 +314,28 @@ class Chrome:
     def go(self, url):
         self.call("Page.navigate", url=url)
 
+    def mouse_ready(self, ready, secs=20):
+        """The page open takes the mouse: call it before the first
+        Input.dispatchMouseEvent, with the expression true once the page is
+        loaded. On a busy machine headless Chrome now and then opens a page
+        that never gets a mouse event, though Chrome answers each as done
+        and the page is visible, focused and drawn; a reload keeps it so, a
+        blank page and back does not. The pointer is left in the corner."""
+        for again in range(4):
+            if again:
+                print("     (Chrome gives the page no mouse: opened again)")
+                url = self.js("location.href")
+                self.go("about:blank")
+                self.wait("location.href === 'about:blank'", secs)
+                self.go(url)
+                self.wait("location.href !== 'about:blank' && document.readyState === 'complete' && (%s)" % ready, secs)
+            self.js("window.__mouse = 0; document.addEventListener('mousemove', () => ++window.__mouse, {capture: true, once: true})")
+            for x in (2, 1):
+                self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=1)
+            if self.wait("window.__mouse > 0", 3):
+                return True
+        return False
+
     def shot(self, path):
         with open(path, "wb") as f:
             f.write(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
@@ -1805,7 +1827,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "account": [("users", "Users"), ("groups", "Groups")],
             "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
                           ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
-            "display": [("output", "Output"), ("osd", "OSD")],
+            "display": [("output", "Output"), ("osd", "OSD"), ("views", "Views")],
             "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
                       ("system", "System alarms"), ("actions", "Actions")],
             "backup": [("search", "Search"), ("jobs", "Jobs")],
@@ -1821,11 +1843,102 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 51 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 52 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        custom_views(c, file_config, shots)
         languages(c, base)
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
+
+
+def custom_views(c, file_config, shots):
+    """Display > Views, with the mouse as a user has it: a panoramic window
+    dragged in, two more clicked, one given CAM2, one sized by its corner;
+    saved, chosen in Live, there again after a reload; renamed, removed."""
+    def mouse(kind, x, y, **kw):
+        c.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1,
+               buttons=0 if kind == "mouseReleased" else 1, **kw)
+
+    def drag(x0, y0, x1, y1, held=None):
+        mouse("mousePressed", x0, y0)
+        for k in range(1, 5):
+            mouse("mouseMoved", x0 + (x1 - x0) * k / 4, y0 + (y1 - y0) * k / 4)
+        if held and shots:
+            c.shot(os.path.join(shots, held))
+        mouse("mouseReleased", x1, y1)
+
+    def at(sel, fx=0.5, fy=0.5):
+        r = c.js("(() => { const r = document.querySelector(%s).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()"
+                 % json.dumps(sel))
+        return r[0] + r[2] * fx, r[1] + r[3] * fy
+
+    def save():
+        c.js("[...document.querySelectorAll('button')].find(b => b.textContent === 'Save').click()")
+
+    stored = lambda: [(v["name"], v["tiles"]) for v in file_config().get("views") or []]
+    c.size(1280, 800)
+    check(c.mouse_ready("window.VG && VG.me"), "views: the page takes the mouse")
+    c.js("location.hash = '#/settings/display/views'")
+    check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No views yet/.test(p.textContent))", 10), "views: none yet")
+    c.js("location.hash = '#/settings/display/views/new'")
+    check(c.wait("!!document.querySelector('.views-ed .screen')", 10), "views: a new one from Live's menu")
+    x, y = at("[data-shape='24x12']")
+    tx, ty = at(".views-ed .screen", 0.45, 0.31)
+    drag(x, y, tx, ty, "webui-views-drag-1280x800.png")
+    for _ in range(3):
+        c.js("document.querySelector(\"[data-shape='12x12']\").click()")
+    wins = lambda: c.js("[...document.querySelectorAll('.views-ed .win')].map((w) => w.innerText.replace(/\\s+/g, ' ').trim()).join('|')")
+    # the third window is empty on a recorder of two channels
+    third = "3" if c.js("Math.max((VG.status.channels || []).length, (VG.status.platform || {}).max_channels || 0)") > 2 else ""
+    lab = "CAM3" if third else "-"
+    check(wins() == "CAM1 32:9|CAM2 16:9|%s 16:9" % lab, "views: a panoramic window dragged in, two under it, no room for a fourth (%s)" % wins())
+    mouse("mousePressed", *at("[data-win='0']"))
+    mouse("mouseReleased", *at("[data-win='0']"))
+    c.js("(() => { const s = document.querySelector('.views-ed .pal select'); s.value = '2'; s.onchange(); })()")
+    x, y = at("[data-win='2']", 0.99, 0.98)
+    mouse("mousePressed", *at("[data-win='2']"))
+    mouse("mouseReleased", *at("[data-win='2']"))
+    drag(x, y, *at(".views-ed .screen", 16 / 24.0, 0.99))
+    c.js("(() => { const n = document.querySelector('.views-ed input.name'); n.value = 'Front'; n.oninput(); })()")
+    if shots:
+        c.shot(os.path.join(shots, "webui-views-1280x800.png"))
+    save()
+    check(wait_for(lambda: stored() == [("Front", "0,0,24,12,2 0,12,12,12 12,12,4,12")], 8), "views: saved (%s)" % stored())
+    # windows of two sizes do not change places
+    drag(*(at("[data-win='1']") + at("[data-win='2']")))
+    check(wins() == "CAM2 32:9|CAM1 16:9|%s 9:16" % lab, "views: windows of other sizes stay where they were (%s)" % wins())
+
+    c.js("location.hash = '#/live'")
+    check(c.wait("!!document.querySelector('.tools [data-layout=\"view:Front\"]')", 10), "views: its button in Live")
+    c.js("document.querySelector('.tools [data-layout=\"view:Front\"]').click()")
+    tiles = ("[...document.querySelectorAll('.grid .tile')].map((t) => { const r = t.getBoundingClientRect(),"
+             " g = t.parentNode.getBoundingClientRect(); return [t.dataset.cam, (r.left - g.left) / g.width * 24,"
+             " (r.top - g.top) / g.height * 24, r.width / g.width * 24, r.height / g.height * 24].map((x) => Math.round(x)).join(','); }).join(' ')")
+    made = "2,0,0,24,12 1,0,12,12,12 %s,12,12,4,12" % (third or "0")
+    check(c.wait("%s === '%s'" % (tiles, made), 5), "views: Live's tiles as made (%s)" % c.js(tiles))
+    if shots:
+        time.sleep(3)
+        c.shot(os.path.join(shots, "webui-views-live-1280x800.png"))
+    pages = c.js("(() => { const v = VG.views.find('Front'); return [VG.views.pages(v, 6), VG.views.cameras(v, 0, 6), VG.views.cameras(v, 1, 6),"
+                 " VG.views.cameras(v, 2, 6), VG.views.pages(v, 1), VG.views.cameras(v, 0, 1)].join('|'); })()")
+    check(pages == "3|2,1,3|2,4,5|2,6,0|1|0,1,0", "views: CAM2's window on every page of six cameras, the others in order (%s)" % pages)
+    c.js("location.reload()")
+    check(c.wait("window.VG && document.querySelectorAll('.grid .tile').length === 3 && %s === '%s'" % (tiles, made), 15),
+          "views: after a reload the same view (%s)" % c.js(tiles))
+    c.js("(() => { const t = document.querySelector('.grid .tile'); t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 300, clientY: 300})); })()")
+    names = c.js("[...document.querySelectorAll('.ctxmenu .sub button')].map((b) => b.textContent.trim()).slice(-2).join()")
+    check(names == "Front,New view...", "views: in the menu's Split, and New view (%s)" % names)
+
+    c.js("location.hash = '#/settings/display/views'")
+    c.wait("!!document.querySelector('.views-ed input.name')", 10)
+    c.js("(() => { const n = document.querySelector('.views-ed input.name'); n.value = 'Двор'; n.oninput(); })()")
+    save()
+    check(wait_for(lambda: stored()[0][0] == "Двор", 8) and c.wait("VG.load('layout') === 'view:Двор'", 5), "views: renamed, Live stays on it")
+    c.js("[...document.querySelectorAll('.views-ed button')].find(b => b.textContent === 'Remove').click()")
+    save()
+    check(wait_for(lambda: not stored(), 8), "views: removed")
+    c.js("location.hash = '#/live'")
+    check(c.wait("document.querySelectorAll('.grid .tile').length === 4", 10), "views: Live back on four cameras")
 
 
 def languages(c, base):
@@ -2189,7 +2302,7 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         st, hdr, _ = web.req("GET", "/")
         check(st == 302 and hdr.get("location") == "/login", "no session: / goes to /login")
         total = 0
-        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "storage.js", "network.js", "system.js", "groups.js", "kvm.js", "theme.css"):
+        for n in ("index.html", "app.css", "app.js", "live.js", "settings.js", "views.js", "storage.js", "network.js", "system.js", "groups.js", "kvm.js", "theme.css"):
             pth = "/" + n if n != "index.html" else None
             if pth:
                 st, hdr, body = web.req("GET", pth, headers={"Accept-Encoding": "gzip"})

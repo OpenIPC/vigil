@@ -384,8 +384,9 @@ Playback); an empty one, Add camera (Channels' Manual add for it,
 `#/settings/camera/channels/add/<n>`); an analog one, its signal kind
 beside its name (`/signal`).
 
-The live view is a grid of 1, 4, 9 or 16 tiles (the bar under them has
-the layouts, each button drawn as its grid, the pages, and how this
+The live view is a grid of 1, 4, 9 or 16 tiles, or one of the user's own
+views (Display > Views, `views.js`; [ui.md](ui.md), "Views"; the bar under
+them has the layouts and views, each button drawn as its grid, the pages, and how this
 browser decodes H.265: "H.265 HW" its own decoder, "H.265 SW" the
 software one, "H.265 off" none; the long story in its tooltip); each tile
 shows its
