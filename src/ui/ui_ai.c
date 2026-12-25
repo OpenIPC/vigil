@@ -3859,14 +3859,14 @@ static void *lo_open(ui_set_t *s, lv_obj_t *pane)
     ui_plain(fill);
     lv_obj_set_size(fill, 1, 1);
     lv_obj_set_flex_grow(fill, 1);
-    lo_btn(k, steps, "-10m", lo_step_cb, -600);
-    lo_btn(k, steps, "-1m", lo_step_cb, -60);
-    lo_btn(k, steps, "-10s", lo_step_cb, -10);
+    lo_btn(k, steps, _("-10m"), lo_step_cb, -600);
+    lo_btn(k, steps, _("-1m"), lo_step_cb, -60);
+    lo_btn(k, steps, _("-10s"), lo_step_cb, -10);
     k->time_lbl = ui_label(steps, "", VG_FONT_MD_LV, UI_C(TEXT));
     ui_tnum(k->time_lbl);
-    lo_btn(k, steps, "+10s", lo_step_cb, 10);
-    lo_btn(k, steps, "+1m", lo_step_cb, 60);
-    lo_btn(k, steps, "+10m", lo_step_cb, 600);
+    lo_btn(k, steps, _("+10s"), lo_step_cb, 10);
+    lo_btn(k, steps, _("+1m"), lo_step_cb, 60);
+    lo_btn(k, steps, _("+10m"), lo_step_cb, 600);
 
     /* the search, and what it found: a column beside the picture */
     lv_obj_t *right = vbox(main);

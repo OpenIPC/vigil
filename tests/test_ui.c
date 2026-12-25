@@ -5146,7 +5146,7 @@ static void test_channels_discovery(void)
      * the credentials Add would use; closing it stops that. */
     lv_textarea_set_text(textarea(1), "pw9");
     lv_obj_t *pv = preview_btn("192.168.1.108");
-    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("View", 0), "a View column, a button per device");
+    CHECK(pv && lv_obj_check_type(pv, &lv_button_class) && find("Play", 0), "a Play column, a button per device");
     click_obj(pv);
     CHECK(ui_popup_is_open() && g_fp_on && !strcmp(g_fp_key, "3c:ef:8c:12:34:56") && !strcmp(g_fp_user, "admin") &&
           !strcmp(g_fp_pass, "pw9") && find_in(lv_layer_top(), "asking for its ONVIF snapshot...", 1),
@@ -8760,6 +8760,12 @@ static void test_ui_language(void)
     CHECK(!strcmp(ui_tm("a: b: c: d: Save"), "a: b: c: d: Сохранить") &&
               !strcmp(ui_tm("a: Save: c: d"), "a: Сохранить: c: d") && !strcmp(ui_tm("a: b: c"), "a: b: c"),
           "each part on its own, however many: %s", ui_tm("a: b: c: d: Save"));
+    /* numbers in it: the row with {0}, {1} for them; "this; that" */
+    snprintf(m, sizeof m, "%s", ui_tm("needs 13 MB of video memory, 8 MB left"));
+    CHECK(!strcmp(m, "нужно 13 МБ видеопамяти, осталось 8 МБ"), "a message with numbers: %s", m);
+    snprintf(m, sizeof m, "%s", ui_tm("a: no answer in 500 ms; port 80 refused"));
+    CHECK(!strcmp(m, "a: нет ответа за 500 мс; порт 80 отклонён"), "two of them, each translated: %s", m);
+    CHECK(!strcmp(ui_tm("x9; y: 1.2.3"), "x9; y: 1.2.3"), "an unknown one as it is");
     ui_i18n_set("xx");
     CHECK(!strcmp(ui_t("Save"), "Save"), "a language there is not: English");
 
@@ -10270,12 +10276,12 @@ static void test_alarm_pages(void)
     click_text("Main menu");
     click_text("EVENTS");
     CHECK(find("CAM1", 0) && find("Tamper: VideoBlind", 0) && find("Logins locked out: 192.1", 1) &&
-              find("on, not armed", 0) && find("acknowledged by screen", 0),
+              find("active, not armed", 0) && find("acknowledged by screen", 0),
           "Live alarms: tamper and the lockout on, the history");
     shot("alarm_live");
     click_obj(btn_in(row_with("Tamper: VideoBlind"), "OK"));
     run(100);
-    CHECK(find("on, acknowledged", 0), "one acknowledged: still on");
+    CHECK(find("active, acknowledged", 0), "one acknowledged: still on");
     while (ui_page_top()) button(BTN_RIGHT);
     alarm_report_at(ALARM_SRC_TAMPER, 0, ALARM_ORIG_CAMERA, ALARM_STOP, NULL, t + 80);
     alarm_turn(t + 90);

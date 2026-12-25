@@ -63,21 +63,69 @@ const char *ui_t(const char *en)
     return en;
 }
 
+/* `msg`, or, where it is no text of its own, the row that has {0}, {1}... for
+ * its numbers, made into `out`; `msg` itself when neither is known. */
+static const char *tnum(const char *msg, char *out, size_t cap)
+{
+    const char *r = ui_t(msg), *arg[10];
+    char   key[256];
+    int    n = 0, len[10];
+    size_t k = 0;
+    if (r != msg || !msg) return r;
+    for (const char *p = msg; *p;) {
+        if (k + 4 > sizeof key) return msg;
+        size_t d = strspn(p, "0123456789");
+        if (!d) {
+            key[k++] = *p++;
+            continue;
+        }
+        if (n == 10) return msg;
+        k += (size_t)snprintf(key + k, sizeof key - k, "{%d}", n);
+        arg[n] = p;
+        len[n++] = (int)d;
+        p += d;
+    }
+    key[k] = 0;
+    if (!n || (r = ui_t(key)) == key) return msg;
+    for (k = 0; *r && k + 1 < cap;) {
+        if (r[0] == '{' && r[1] >= '0' && r[1] < '0' + n && r[2] == '}') {
+            k += (size_t)snprintf(out + k, cap - k, "%.*s", len[r[1] - '0'], arg[r[1] - '0']);
+            r += 3;
+        } else {
+            out[k++] = *r++;
+        }
+    }
+    if (*r || k >= cap) return msg;
+    out[k] = 0;
+    return out;
+}
+
 const char *ui_tm(const char *msg)
 {
     static char ring[4][512];
     static int  at;
-    const char *r = ui_t(msg), *rest = msg, *c;
-    if (r != msg || !msg || !strstr(msg, ": ")) return r;
-    char  *out = ring[at++ & 3], head[sizeof ring[0]];
+    if (!msg) return msg;
+    char *out = ring[at++ & 3], head[sizeof ring[0]], part[sizeof ring[0]];
+    const char *r = tnum(msg, out, sizeof ring[0]), *rest = msg;
+    if (r != msg) return r;
     size_t n = 0;
     int    any = 0;
     /* a part at a time, each time what is left as a whole first */
-    while ((r = ui_t(rest)) == rest && (c = strstr(rest, ": "))) {
-        snprintf(head, sizeof head, "%.*s", (int)(c - rest), rest);
-        const char *t = ui_t(head);
+    while ((r = tnum(rest, part, sizeof part)) == rest) {
+        const char *c = strstr(rest, ": "), *s = strstr(rest, "; "), *t = head;
+        if (!c && !s) break;
+        if (c) {
+            snprintf(head, sizeof head, "%.*s", (int)(c - rest), rest);
+            t = tnum(head, part, sizeof part);
+        }
+        /* "this; that: why": the ';' ends the first, unless it is inside a known text */
+        if (s && (!c || (s < c && t == head))) {
+            c = s;
+            snprintf(head, sizeof head, "%.*s", (int)(c - rest), rest);
+            t = tnum(head, part, sizeof part);
+        }
         any |= t != head;
-        n += (size_t)snprintf(out + n, sizeof ring[0] - n, "%s: ", t);
+        n += (size_t)snprintf(out + n, sizeof ring[0] - n, "%s%.2s", t, c);
         if (n >= sizeof ring[0]) return msg;
         rest = c + 2;
     }

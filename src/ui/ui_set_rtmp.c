@@ -130,9 +130,9 @@ static void state_text(const ui_rtmp_state_t *s, int enabled, char *out, size_t 
 
 static void bytes_text(long long b, char *out, size_t cap)
 {
-    if (b >= 1000000000LL) snprintf(out, cap, "%.1f GB", (double)b / 1e9);
-    else if (b >= 1000000LL) snprintf(out, cap, "%.1f MB", (double)b / 1e6);
-    else snprintf(out, cap, "%lld KB", b / 1000);
+    if (b >= 1000000000LL) snprintf(out, cap, _("%.1f GB"), (double)b / 1e9);
+    else if (b >= 1000000LL) snprintf(out, cap, _("%.1f MB"), (double)b / 1e6);
+    else snprintf(out, cap, _("%lld KB"), b / 1000);
 }
 
 static void detail_text(rtmp_page_t *p, const ui_rtmp_state_t *st, int n)

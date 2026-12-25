@@ -49,7 +49,7 @@ extern const lv_image_dsc_t ui_icon_row_edit;    /* 18 px, pencil.svg */
 extern const lv_image_dsc_t ui_icon_row_delete;    /* 18 px, trash.svg */
 extern const lv_image_dsc_t ui_icon_row_add;    /* 18 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_row_diag;    /* 18 px, activity-heartbeat.svg */
-extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, eye.svg */
+extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_btn_key;    /* 16 px, key.svg */
 extern const lv_image_dsc_t ui_icon_btn_wand;    /* 16 px, wand.svg */
 extern const lv_image_dsc_t ui_icon_row_camset;    /* 18 px, adjustments-horizontal.svg */

@@ -168,15 +168,25 @@ def scan_schema(found):
 
 
 # The core's own messages: what it puts into an err, why or msg, or into the
-# events. One with an argument in it (%s) is not known whole, so stays as it is.
+# events. One with a text in it (%s) is not known whole, so stays as it is; one
+# with numbers is a row with {0}, {1} for them (numbered).
 MSG = re.compile(r'(?:snprintf\(\s*[\w.>\-\[\]]*(?:err|why|msg|error|reason|result|note)\w*\s*,[^,]+,|events_pushk?f?\([^,]+,|'
                  r'\{ \d+, "[a-z][\w -]+",|(?:err|why|msg|error|result)\w* = |set_err\([^"]*|fail\([^"]*|refuse\([^"]*|return |'
-                 r'set_state\([^"]*|set_listening\([^"]*"",\s*|\bstate\(|api_server_state\([^"]*"",\s*|"(?:note|why|error|message|reason)",\s*)\s*(?=")')
+                 r'WARN_ADD\(|set_state\([^"]*|set_listening\([^"]*"",\s*|\bstate\(|api_server_state\([^"]*"",\s*|"(?:note|why|error|message|reason)",\s*)\s*(?=")')
 # The API's answers about the recorder's state, which the web shows; a 400 or
 # a 405 is about the request itself, the pages' own doing.
 ANSWER = re.compile(r'send(?:_json)?_error\(conn, (?:404|409|5\d\d), (?=")')
 TABLE = re.compile(r"/\* i18n:.*?\*/\s*[^={]*=\s*\{(.*?)\};", re.S)
 PHRASE = re.compile(r"[a-z]{3,}.*[ ].*[a-z]{2,}")
+NUMBER = re.compile(r"%\d*l{0,2}[ud]|\d+")
+
+
+def numbered(t):
+    """A message of the core with {0}, {1}... for each number, as ui_tm() and T.m
+    look it up; None when it takes more than numbers, or over ten."""
+    n = iter("{%d}" % i for i in range(99))
+    k = NUMBER.sub(lambda m: next(n), t.replace("%%", "\0"))
+    return None if "%" in k or "{10}" in k else k.replace("\0", "%")
 
 
 def scan_core(found):
@@ -197,7 +207,9 @@ def scan_core(found):
                 t, _ = group(s, m.end(), macros)
                 # whole, or, "what: %s" and the like, its halves that are known (ui_tm, T.m)
                 for p in [t] if t and "%" not in t else (t or "").split(": "):
-                    if "%" not in p and "\n" not in p and PHRASE.search(p) and p == p.strip() and p.count("(") == p.count(")"):
+                    if "%" in p:
+                        p = numbered(p) or "%"
+                    if p != "%" and "\n" not in p and PHRASE.search(p) and p == p.strip() and p.count("(") == p.count(")"):
                         found(p, "uw", os.path.relpath(f, ROOT))
 
 

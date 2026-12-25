@@ -643,7 +643,7 @@ static const schema_field_t camera_fields[] = {
       .help = "The recorder looking at this camera itself, on a board with a neural-network engine "
               "(Events > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
               "off. Each look waits for something to move (the camera's alarms, or the picture). motion, "
-              "from older files, is read as normal. What for is Recorder events' switches (alarm_rules "
+              "from older files, is read as normal. What it looks for is set by Recorder events' switches (alarm_rules "
               "rec_human, rec_vehicle, rec_animal, rec_face, rec_plate enabled for it), kept in step: a kind "
               "switched on makes off normal, the last one off makes it off. "
               "The engine is shared by every camera: when they ask for more than it has, each gets its "
@@ -2009,7 +2009,7 @@ static int check_alias_if(const char *v, char *msg, size_t cap)
 static const schema_field_t network_fields[] = {
     { .key = "vnic", BOOL(config_network_t, vnic), .def_int = 0, .live = 1, .label = "VNIC",
       .help = "A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the "
-              "recorder's addresses reaches gets an address in its /24 on eth0: an automatic alias, the "
+              "recorder's addresses reaches gives the recorder one in its /24 on eth0: an automatic alias, the "
               "highest free one from .250 down (asked by ARP first). It goes again when no camera is left "
               "in that subnet. XM cameras come at 192.168.1.10." },
 };

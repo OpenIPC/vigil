@@ -748,7 +748,7 @@
     const [st] = await Promise.all([VG.api('GET', '/ai/recorder'), recTimes()]);
     const un = (st.ok && st.data.unavailable) || {};
     if (!st.ok || !st.data.face_search) {
-      pane.appendChild(h('p', un.face_search || (st.ok && !(st.data.kinds || []).length ? T('This recorder has no neural-network engine') : T('No face embedding model on this recorder'))));
+      pane.appendChild(h('p', T.m(un.face_search) || (st.ok && !(st.data.kinds || []).length ? T('This recorder has no neural-network engine') : T('No face embedding model on this recorder'))));
       pane.appendChild(h('p.muted', T('Face search finds a person again by their face: where the recorder has a face-recognition model, each face its own detection keeps (Events > Recorder events, Face) is kept with its likeness, and a face picked here lists the faces like it, newest first.')));
       return null;
     }
@@ -1062,7 +1062,7 @@
     const dayLbl = h('span'), timeLbl = h('b.tnum');
     const prevDay = h('button', { type: 'button' }, '‹'), nextDay = h('button', { type: 'button' }, '›');
     const cv = h('canvas.ai-cv.ai-lost-cv', { width: 1280, height: 720 }), bar = h('canvas.ai-lost-day', { width: 640, height: 36 });
-    const steps = [[-600, '-10m'], [-60, '-1m'], [-10, '-10s'], [10, '+10s'], [60, '+1m'], [600, '+10m']]
+    const steps = [[-600, T('-10m')], [-60, T('-1m')], [-10, T('-10s')], [10, T('+10s')], [60, T('+1m')], [600, T('+10m')]]
       .map(([d, l]) => h('button', { type: 'button', on: { click: () => setTime(t + d) } }, l));
     const opt = ([v, l]) => h('option', { value: String(v) }, l);
     const way = h('select', { title: T('Which way from this picture') }, [['after', T('After')], ['before', T('Before')], ['around', T('Around')]].map(opt));

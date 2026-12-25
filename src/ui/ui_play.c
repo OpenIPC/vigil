@@ -75,7 +75,7 @@ static struct {
 enum { PREF_AUTO, PREF_MAIN, PREF_SUB };
 enum { Z_24H, Z_6H, Z_1H, Z_10M, Z_N };
 static const long long k_zoom_ms[Z_N] = { 86400000LL, 6 * 3600000LL, 3600000LL, 600000LL };
-static const char *const k_zoom_name[Z_N] = { "24h", "6h", "1h", "10m" };
+static const char *const k_zoom_name[Z_N] = { N_("24h"), N_("6h"), N_("1h"), N_("10m") };
 
 /* The tracks' kinds: the filter's words and colours, in drawing order. */
 static const char *const k_kind_name[UI_PLAY_K_N] = { N_("Recording"), N_("Alarm"), N_("Motion"), N_("Vehicle"), N_("Human"), N_("Animal") };
@@ -810,7 +810,7 @@ static void zoom_set(pg_t *g, int z)
     if (z >= Z_N) z = Z_N - 1;
     g->zoom = g_keep.zoom = z;
     char t[24];
-    snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, k_zoom_name[z]);
+    snprintf(t, sizeof t, "%s " LV_SYMBOL_DOWN, _(k_zoom_name[z]));
     lv_label_set_text(ui_btn_label(g->b_zoom), t);
     view_follow(g, g->started ? g->st.pos_ms : g->day0, 1);
     lv_obj_invalidate(g->tl);
@@ -1345,7 +1345,7 @@ static void zoom_cb(lv_event_t *e)
     lv_obj_t *panel = drop_open(b, 100);
     lv_obj_t *first = NULL;
     for (int i = 0; i < Z_N; ++i) {
-        lv_obj_t *it = drop_item(panel, k_zoom_name[i], g->zoom == i, zoom_pick_cb, i);
+        lv_obj_t *it = drop_item(panel, _(k_zoom_name[i]), g->zoom == i, zoom_pick_cb, i);
         if (g->zoom == i) first = it;
     }
     drop_place(b, panel, first);

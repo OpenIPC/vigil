@@ -221,7 +221,7 @@ static void *basic_open(ui_set_t *s, lv_obj_t *pane)
         b->blk = ui_set_dropdown(s, box, _("Time\nSize"), 0, 140);
         b->mb = ui_set_number(s, box, b->mb0, 16, 8192);
         b->min = ui_set_number(s, box, b->min0, 1, 120);
-        ui_label(lv_obj_get_parent(b->mb), "MB", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(lv_obj_get_parent(b->mb), _("MB"), VG_FONT_SM_LV, UI_C(TEXT2));
         ui_label(lv_obj_get_parent(b->min), _("min"), VG_FONT_SM_LV, UI_C(TEXT2));
         lv_obj_add_event_cb(b->blk, blk_cb, LV_EVENT_VALUE_CHANGED, b);
     }
@@ -1988,7 +1988,7 @@ static void depth_cells(const ui_rec_depth_t *d, char *out, size_t cap)
     size_t l = 0;
 #define ADD(...) (l += (size_t)snprintf(out + l, l < cap ? cap - l : 0, __VA_ARGS__))
     out[0] = 0;
-    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_CHANNEL), _("Recorded"), "Mbit/s", "MB/h", _("GB/day"));
+    ADD("%s\t%s\t%s\t%s\t%s\n", TR(S_CHANNEL), _("Recorded"), _("Mbit/s"), _("MB/h"), _("GB/day"));
     for (int i = 0; i < d->n; ++i) {
         const ui_depth_ch_t *c = &d->ch[i];
         unsigned kbps = (c->rec_main ? c->main_kbps : 0) + (c->rec_sub ? c->sub_kbps : 0);
@@ -2827,8 +2827,8 @@ static void chans_text(uint64_t cams, char *out, size_t cap)
 /* "50 GB, 30 days", "no limit" */
 static void limit_text(int gb, int days, char *out, size_t cap)
 {
-    if (gb && days) snprintf(out, cap, "%d GB, %d %s", gb, days, TR(S_DAYS));
-    else if (gb) snprintf(out, cap, "%d GB", gb);
+    if (gb && days) snprintf(out, cap, _("%d GB, %d %s"), gb, days, TR(S_DAYS));
+    else if (gb) snprintf(out, cap, _("%d GB"), gb);
     else if (days) snprintf(out, cap, "%d %s", days, TR(S_DAYS));
     else snprintf(out, cap, "%s", TR(S_NO_LIMIT));
 }
@@ -3052,7 +3052,7 @@ static void editor_view(quota_t *q)
     static const char *const help[2] = {
         N_("Their main streams' recordings together; beyond it the oldest of them are deleted, whichever channel "
         "recorded them. Days: none is kept longer. 0: no limit."),
-        N_("The same for their recorded sub-streams (Schedule: Record sub-stream too)."),
+        N_("The same for their recorded sub-streams (Record Mode)."),
     };
     for (int k = 0; k < (q->has_sub ? 2 : 1); ++k) {
         box = ui_set_row(sec, k ? TR(S_SUB_STREAMS) : TR(S_MAIN_STREAMS), _(help[k]));

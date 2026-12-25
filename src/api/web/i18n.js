@@ -19,20 +19,30 @@ function T(s, ...a) {
 }
 T.n = (n, one, many, ...a) => T(n === 1 ? one : many, ...a);
 // A message of the recorder's own (a camera's answer, a state, an event):
-// whole, or, put together as "what: why", each half. T.data: those of an
-// answer of the API, in place; its error's own words stay in errorEn, for
-// what is decided by them.
+// whole, its numbers as {0}, {1}; or, put together as "what: why" or "this;
+// that", each part (as ui_tm() on the screen). T.data: those of an answer of
+// the API, in place; its error's own words stay in errorEn, for what is
+// decided by them.
+const tnum = (s) => {
+  const r = T(s), a = [];
+  if (r !== s) return r;
+  const k = s.replace(/\d+/g, (x) => '{' + (a.push(x) - 1) + '}');
+  return a.length && a.length <= 10 && Object.prototype.hasOwnProperty.call(VG_I18N.t, k) ? T(k, ...a) : s;
+};
 T.m = (s) => {
   if (typeof s !== 'string' || !s) return s;
-  const r = T(s), i = r === s ? s.indexOf(': ') : -1;
-  return i < 0 ? r : T(s.slice(0, i)) + ': ' + T.m(s.slice(i + 2));
+  const r = tnum(s), i = s.indexOf(': '), j = s.indexOf('; ');
+  if (r !== s) return r;
+  const h = i < 0 ? '' : tnum(s.slice(0, i));
+  if (i >= 0 && (j < 0 || i < j || h !== s.slice(0, i))) return h + ': ' + T.m(s.slice(i + 2));
+  return j < 0 ? s : tnum(s.slice(0, j)) + '; ' + T.m(s.slice(j + 2));
 };
 T.data = (d) => {
   if (T.lang === 'en' || !d || typeof d !== 'object') return d;
   if (typeof d.error === 'string') Object.defineProperty(d, 'errorEn', { value: d.error, configurable: true });
   for (const k in d) {
     const v = d[k];
-    if (typeof v === 'string') { if (/^(error|message|why|result|note|reason)$/.test(k)) d[k] = T.m(v); } else if (v && typeof v === 'object') T.data(v);
+    if (typeof v === 'string') { if (/^(error|message|why|result|note|\w+_note|reason)$/.test(k)) d[k] = T.m(v); } else if (v && typeof v === 'object') T.data(v);
   }
   return d;
 };

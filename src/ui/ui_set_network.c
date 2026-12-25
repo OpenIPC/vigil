@@ -196,8 +196,7 @@ static void aliases_build(ui_set_t *s, lv_obj_t *pane, aliases_t *a, const char 
     if (with_vnic)
         a->vnic_sw = ui_set_switch(s, ui_set_row(sec, _("VNIC"),
                                                  _("A camera added at a private address that none of the "
-                                                 "recorder's addresses reaches (XM's 192.168.1.10) gets an "
-                                                 "address in its /24 on this interface: the first free one from "
+                                                 "recorder's addresses reaches (XM's 192.168.1.10) gives the recorder one in its /24 on this interface: the first free one from "
                                                  ".250 down, shown as auto. It goes when no camera is left in "
                                                  "that subnet.")), 0);
     a->list = lv_obj_create(sec);

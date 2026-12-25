@@ -9,8 +9,8 @@
 'use strict';
 (function () {
   const { h, icon } = VG;
-  const size = (b) => (b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + ' GB' : b >= 1 << 20 ? (b / (1 << 20)).toFixed(1) + ' MB'
-    : b >= 1 << 10 ? Math.round(b / (1 << 10)) + ' KB' : b + ' B');
+  const size = (b) => (b >= 1 << 30 ? T('{0} GB', (b / (1 << 30)).toFixed(1)) : b >= 1 << 20 ? T('{0} MB', (b / (1 << 20)).toFixed(1))
+    : b >= 1 << 10 ? T('{0} KB', Math.round(b / (1 << 10))) : T('{0} B', b));
   const countries = (s) => (s.fixed_names ? T('RU (fixed names)') : (s.countries || []).length ? s.countries.map((c) => c.toUpperCase()).join(' ') : '-');
   const WHERE = { custom: T('your directory'), disk: T('the disk'), firmware: 'firmware' };
   const STATE = { same: 'installed', differs: T('another release'), partial: 'incomplete', installed: T('installed (copied)'), no: '-' };
@@ -145,7 +145,7 @@
       }
       // a set there and still no plates read: the board's reason, not a model to download
       if (st.engine && !st.engine_plates && st.plates_why && (st.installed || []).length && (there || !st.plates))
-        body.appendChild(h('p.st-warn', T('⚠ The recorder does not read plates: {0}.', st.plates_why)));
+        body.appendChild(h('p.st-warn', T('⚠ The recorder does not read plates: {0}.', T.m(st.plates_why))));
       body.appendChild(installed());
       body.appendChild(offers());
       body.appendChild(faces());

@@ -679,10 +679,10 @@ void ui_set_follow_job(ui_set_t *s, int id, lv_obj_t *label, void (*done)(void *
 
 void ui_set_size_text(unsigned long long b, char *out, size_t cap)
 {
-    if (b >= 1000000000000ull) snprintf(out, cap, "%.1f TB", (double)b / 1e12);
-    else if (b >= 1000000000ull) snprintf(out, cap, "%.1f GB", (double)b / 1e9);
-    else if (b >= 1000000ull) snprintf(out, cap, "%.0f MB", (double)b / 1e6);
-    else snprintf(out, cap, "%llu KB", b / 1000);
+    if (b >= 1000000000000ull) snprintf(out, cap, _("%.1f TB"), (double)b / 1e12);
+    else if (b >= 1000000000ull) snprintf(out, cap, _("%.1f GB"), (double)b / 1e9);
+    else if (b >= 1000000ull) snprintf(out, cap, _("%.0f MB"), (double)b / 1e6);
+    else snprintf(out, cap, _("%llu KB"), b / 1000);
 }
 
 void ui_set_time_text(long long t, char *out, size_t cap)

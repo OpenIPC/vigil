@@ -20,7 +20,7 @@
     const hasSub = s.fields.some((f) => f.key === 'sub_max_gb');
     const box = h('div');
     pane.appendChild(box);
-    const limit = (gb, days) => (gb && days ? T('{0} GB, {1} days', gb, days) : gb ? gb + ' GB' : days ? T('{0} days', days) : T('no limit'));
+    const limit = (gb, days) => (gb && days ? T('{0} GB, {1} days', gb, days) : gb ? T('{0} GB', gb) : days ? T('{0} days', days) : T('no limit'));
     const fresh = () => { let k = items.length + 1; while (items.some((x) => x.name === 'quota' + k)) ++k;
       const o = {}; for (const f of s.fields) o[f.key] = f.default; o.name = 'quota' + k; o.cameras = ''; return o; };
     function list() {
@@ -56,7 +56,7 @@
       const panel = h('div.panel', row(T('Name'), name, T('Letters, digits, - and _.')),
         row(T('Channels'), btns, T('Lit: in this quota. A channel is in one quota at most: lit here, it leaves the one it was in. Dimmed: no camera yet.')),
         row(T('Main streams'), h('span', T('Max size (GB) '), mg, T('  Max days '), md), T('Their main streams\' recordings together; beyond it the oldest of them are deleted, whichever channel recorded them. Days: none is kept longer. 0: no limit.')),
-        hasSub ? row(T('Sub-streams'), h('span', T('Max size (GB) '), sg, T('  Max days '), sd), T('The same for their recorded sub-streams (Schedule: Record sub-stream too).')) : null);
+        hasSub ? row(T('Sub-streams'), h('span', T('Max size (GB) '), sg, T('  Max days '), sd), T('The same for their recorded sub-streams (Record Mode).')) : null);
       box.appendChild(panel);
       box.appendChild(h('div.acts',
         h('button.primary', { type: 'button', on: { click: () => {
@@ -739,14 +739,14 @@
       const days = (x) => (x === undefined ? '-' : T.n(x, '{0} day', '{0} days', x < 10 ? n1(x) : x.toFixed(0)));
       const rec = (c) => (c.main_kbps !== undefined && c.sub_kbps !== undefined ? T('main + sub') : c.sub_kbps !== undefined ? 'sub' : 'main');
       dbox.appendChild(h('h4', T('Estimated depth')));
-      dbox.appendChild(h('table.t.depth', h('thead', h('tr', [T('Channel'), T('Recorded'), 'Mbit/s', 'MB/h', T('GB/day')].map((x) => h('th', x)))),
+      dbox.appendChild(h('table.t.depth', h('thead', h('tr', [T('Channel'), T('Recorded'), T('Mbit/s'), T('MB/h'), T('GB/day')].map((x) => h('th', x)))),
         h('tbody', p.cameras.map((c) => h('tr', h('td', 'CAM' + c.camera + (c.name ? ' ' + c.name : '')), h('td', rec(c)),
           mbit(c) ? [h('td', n1(mbit(c))), h('td', c.mb_per_hour.toFixed(0)), h('td', n1(c.gb_per_day))]
             : [h('td', T('no video')), h('td', '-'), h('td', '-')])),
         h('tr', h('th', T('Total')), h('th', ''), h('th', n1(p.gb_per_day * 8000 / 86400)), h('th', p.mb_per_hour.toFixed(0)), h('th', n1(p.gb_per_day))))));
       dbox.appendChild(h('table.t.depth', h('thead', h('tr', [T('Group'), T('Capacity'), T('Takes a day'), T('Depth')].map((x) => h('th', x)))),
         h('tbody', p.groups.map((g) => h('tr', h('td', (g.name || 'main') + (g.redundant ? T(' (copy)') : '')),
-          h('td', g.size_bytes ? gb(g.size_bytes) : T('no disk')), h('td', g.gb_per_day ? n1(g.gb_per_day) + ' GB' : '-'),
+          h('td', g.size_bytes ? gb(g.size_bytes) : T('no disk')), h('td', g.gb_per_day ? T('{0} GB', n1(g.gb_per_day)) : '-'),
           h('td', days(g.days)))))));
       dbox.appendChild(h('p.muted', T('From what each recorded stream brings in now (over about 5 minutes), as if recorded all the time: motion-only hours keep more.')));
     }
@@ -780,7 +780,7 @@
   // Write over a range in blocks; the sector map, the counts per latency
   // class, the bad blocks). A scan runs in vigild: leaving the page leaves
   // it running, and the page opens on it again.
-  const SCAN_CLS = [['lt5', '< 5 ms'], ['lt20', '< 20 ms'], ['lt50', '< 50 ms'], ['lt150', '< 150 ms'], ['lt500', '< 500 ms'], ['ge500', '≥ 500 ms'], ['error', 'error']];
+  const SCAN_CLS = [['lt5', T('< 5 ms')], ['lt20', T('< 20 ms')], ['lt50', T('< 50 ms')], ['lt150', T('< 150 ms')], ['lt500', T('< 500 ms')], ['ge500', T('≥ 500 ms')], ['error', T('error')]];
   const SCAN_COL = ['var(--vg-color-panel2)', '#2e9d4e', '#7cbf3a', '#d6c23a', '#e8962e', '#e5602b', '#c8322a', '#8f1fb0'];
   const pad2 = (n) => String(n).padStart(2, '0');
   const hrs = (x) => (x >= 8760 ? T('{0} h ({1} years)', x, (x / 8760).toFixed(1)) : x >= 0 ? T('{0} h ({1} days)', x, Math.floor(x / 24)) : '-');
@@ -1006,7 +1006,7 @@
     tweak: (f) => {
       const b = f.ws.block, rm = f.rowOf.block_min, rs = f.rowOf.block_mb;
       if (!b || !rm || !rs) return;
-      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, ' MiB');
+      const min = h('span.unit', f.ws.block_min.el, T(' min')), mb = h('span.unit', f.ws.block_mb.el, T(' MiB'));
       b.el.after(min, mb);
       rm.remove();
       rs.remove();

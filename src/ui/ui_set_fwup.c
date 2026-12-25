@@ -39,7 +39,7 @@ static int flash_state(int s) { return s == UI_FW_STOPPING || s == UI_FW_FLASHIN
 static void mb(unsigned long long b, char *out, size_t cap)
 {
     if (b >= 100ull << 20) ui_set_size_text(b, out, cap);
-    else snprintf(out, cap, "%.1f MB", (double)b / (1 << 20));
+    else snprintf(out, cap, _("%.1f MB"), (double)b / (1 << 20));
 }
 
 static void day(long long t, char *out, size_t cap)

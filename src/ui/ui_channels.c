@@ -513,6 +513,8 @@ static void add_to_cb(lv_event_t *e)
     ui_popup_place(&at);
 }
 
+/* The devices' Play column. */
+#define PLAY_COL 76
 static void dev_preview_cb(lv_event_t *e)
 {
     preview_open(lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)));
@@ -533,9 +535,9 @@ static lv_obj_t *dev_row_new(chans_t *c, int i)
     lv_obj_add_event_cb(r, dev_key_cb, LV_EVENT_KEY, c);
     tcell(r, "", 28, UI_C(TEXT2));
     tick(r);
-    static const int w[] = { 130, 56, 150, 110, 0, 0, 200, 90 };
+    static const int w[] = { 130, 56, 150, 118, 0, 0, 200, 90 };
     for (size_t k = 0; k < sizeof w / sizeof w[0]; ++k) tcell(r, "", w[k], UI_C(TEXT));
-    lv_obj_t *pv = ibtn(icon_col(r, 64), &ui_icon_row_preview, VG_COLOR_TEXT, dev_preview_cb, c, i);
+    lv_obj_t *pv = ibtn(icon_col(r, PLAY_COL), &ui_icon_row_preview, VG_COLOR_TEXT, dev_preview_cb, c, i);
     if (!M()->preview_start) lv_obj_add_state(pv, LV_STATE_DISABLED);
     lv_obj_t *b = tbtn(r, LV_SYMBOL_PLUS, _("Add to..."), add_to_cb, c, i);
     lv_obj_set_width(b, UI_PX(96));
@@ -626,13 +628,13 @@ typedef struct {
 } col_t;
 
 static const col_t k_dev_cols[] = {
-    { "#", 28 }, { "", 20 }, { N_("IP address"), 130 }, { N_("Port"), 56 }, { "MAC", 150 }, { N_("Vendor"), 110 },
-    { N_("Model"), 0 }, { N_("Hostname"), 0 }, { N_("Protocols"), 200 }, { N_("Status"), 90 }, { N_("View"), 64 }, { "", 96 },
+    { "#", 28 }, { "", 20 }, { N_("IP address"), 130 }, { N_("Port"), 56 }, { "MAC", 150 }, { N_("Vendor"), 118 },
+    { N_("Model"), 0 }, { N_("Hostname"), 0 }, { N_("Protocols"), 200 }, { N_("Status"), 90 }, { N_("Play"), PLAY_COL }, { "", 96 },
 };
 /* The Op column: two icon buttons (edit; delete, or + on an empty channel). */
-#define OP_COL 68
+#define OP_COL 72
 static const col_t k_ch_cols[] = {
-    { "#", 28 }, { "", 20 }, { N_("IP address"), 150 }, { "", OP_COL }, { N_("Protocol"), 70 }, { N_("State"), 150 },
+    { "#", 28 }, { "", 20 }, { N_("IP address"), 150 }, { "", OP_COL }, { N_("Protocol"), 78 }, { N_("State"), 150 },
     { N_("Channel name"), 0 }, { N_("Diag"), 48 }, { N_("Camera"), 64 }, { N_("Order"), OP_COL }, { N_("Enable"), 64 },
 };
 
@@ -663,7 +665,7 @@ static lv_obj_t *header(lv_obj_t *parent, const col_t *cols, size_t n)
     lv_obj_set_style_pad_right(h, VG_SPACE_SM + SCROLLBAR_W, 0);
     for (size_t i = 0; i < n; ++i) {
         lv_obj_t *l = tcell(h, _(cols[i].t), cols[i].w, UI_C(TEXT2));
-        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Preview") || !strcmp(cols[i].t, "Camera") ||
+        if (!strcmp(cols[i].t, "Diag") || !strcmp(cols[i].t, "Play") || !strcmp(cols[i].t, "Camera") ||
             !strcmp(cols[i].t, "Order") || !strcmp(cols[i].t, "Enable"))
             lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
@@ -1104,7 +1106,7 @@ static void chans_build(chans_t *c)
         else if (local) lv_obj_add_state(ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch), LV_STATE_DISABLED);
         else ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch);
         if (local) lv_obj_add_state(eb, LV_STATE_DISABLED);
-        tcell(r, empty ? "-" : scheme_word(url), 70, empty ? UI_C(TEXT2) : UI_C(TEXT));
+        tcell(r, empty ? "-" : scheme_word(url), 78, empty ? UI_C(TEXT2) : UI_C(TEXT));
         c->state_cell[ch] = tcell(r, empty ? "-" : ui_chan_status_word(st), 150, empty ? UI_C(TEXT2) : state_color(st));
         lv_obj_set_width(c->state_cell[ch], state_px());
         if (empty) {
@@ -1212,9 +1214,9 @@ static void bw_sync(chans_t *c)
     mbps(a, sizeof a, now, 0);
     if (max) {
         mbps(b, sizeof b, max, 1);
-        snprintf(t, sizeof t, "%s / %s Mbps", a, b);
+        snprintf(t, sizeof t, _("%s / %s Mbps"), a, b);
     } else {
-        snprintf(t, sizeof t, "%s Mbps", a);
+        snprintf(t, sizeof t, _("%s Mbps"), a);
     }
     lv_color_t col = !max ? UI_C(TEXT)
                    : now > max ? UI_C(BAD)
@@ -2052,7 +2054,7 @@ static void stream_text(const ui_chan_t *st, int sub, char *out, size_t cap)
         if (!fps) fps = st->fps;
     }
     if (one.status == UI_CH_LIVE && w)
-        snprintf(out, cap, "%s, %s %ux%u %u fps", ui_chan_status_word(&one), codec[0] ? codec : "?", w, h, fps);
+        snprintf(out, cap, _("%s, %s %ux%u %u fps"), ui_chan_status_word(&one), codec[0] ? codec : "?", w, h, fps);
     else snprintf(out, cap, "%s", ui_chan_status_word(&one));
 }
 

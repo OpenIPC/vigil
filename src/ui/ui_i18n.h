@@ -187,8 +187,9 @@ const char *ui_tn(long n, const char *one, const char *many) __attribute__((form
 
 /* A message made elsewhere in the recorder (a camera's answer, a disk's
  * state, an event), where it is shown: ui_t's, or, for one put together as
- * "what: why" and not known whole, each half's. The main thread's only;
- * good for the next few calls. */
+ * "what: why" or "this; that" and not known whole, each part's. One with
+ * numbers is the row with {0}, {1}... for them. The main thread's only; good
+ * for the next few calls. */
 const char *ui_tm(const char *msg);
 /* A setting's stored choice ("overwrite") as shown: its name's translation
  * ("Overwrite"), or the choice itself. */
@@ -205,7 +206,7 @@ void ui_upper(char *out, size_t cap, const char *s);
     N_("disabled") N_("REC on") N_("REC failed") N_("REC dropped") N_("REC disk full") N_("restarted") \
     N_("removed") N_("no signal") N_("config applied") N_("clock set") N_("clean") N_("active") N_("degraded") \
     N_("inactive") N_("missing") N_("not running") N_("half") N_("full") N_("changed") N_("start") N_("stop") \
-    N_("main") N_("sub") N_("Plate read") N_("sent") N_("updated")
+    N_("main") N_("sub") N_("Plate read") N_("sent") N_("updated") N_("no camera")
 
 /* The languages there are: codes ("en") and names in their own language
  * ("English"); NULL past the last. */

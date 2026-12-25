@@ -112,7 +112,7 @@ static struct {
 
 static void mode_text(const ui_mode_t *m, char *out, size_t cap)
 {
-    snprintf(out, cap, "%d x %d, %d Hz", m->w, m->h, m->hz);
+    snprintf(out, cap, _("%d x %d, %d Hz"), m->w, m->h, m->hz);
 }
 
 static int same_mode(const ui_mode_t *a, const ui_mode_t *b)
@@ -295,8 +295,8 @@ static void fmt_open(ui_set_t *s, lv_obj_t *sect)
     stored("display", "ui_format", v, sizeof v);
     lv_obj_t *box = ui_set_row(sect, _("UI colours"),
                                _("ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half "
-                               "the display's memory reads for the UI (about 200 MB/s at 1080p60) and 4 MB "
-                               "of video memory, for a picture that tears or drops out under load; the UI is "
+                               "the display's memory reads for the UI (about 200 MB/s less at 1080p60) and 4 MB "
+                               "less video memory, for a picture that tears or drops out under load; the UI is "
                                "opaque or a hole over the video, text edges are harder and colours dithered. "
                                "In force after a reboot."));
     lv_obj_t *dd = ui_set_dropdown(s, box, FMT_OPTS, fmt_index(v), 320);

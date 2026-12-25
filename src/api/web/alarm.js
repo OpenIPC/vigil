@@ -61,9 +61,9 @@
 
   // ---- Live alarms ----------------------------------------------------------------------
   function stateOf(a) {
-    if (!a.armed) return [a.active ? T('on, not armed') : T('over'), ''];
-    if (a.active) return [a.acknowledged ? T('on, acknowledged') : a.cooldown ? T('on (cooldown)') : T('on'), a.acknowledged ? 'warn' : 'bad'];
-    return [T('over, waiting'), 'warn'];
+    if (!a.armed) return [a.active ? T('active, not armed') : T('ended'), ''];
+    if (a.active) return [a.acknowledged ? T('active, acknowledged') : a.cooldown ? T('active (cooldown)') : T('active now'), a.acknowledged ? 'warn' : 'bad'];
+    return [T('ended, waiting'), 'warn'];
   }
   const acts = (l) => (l && l.length ? l.map((x) => ACT_NAMES[x] || x).join(', ') : '-');
 
@@ -98,7 +98,7 @@
       sum.className = unacked ? 'st-bad' : 'muted';
       now.textContent = '';
       if (!d.active.length) now.appendChild(h('p.muted', T('Nothing is going off.')));
-      else now.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', [T('Since'), T('Camera'), T('Alarm'), T('State'), T('Done'), ''].map((x) => h('th', x)))),
+      else now.appendChild(h('div.scroll', h('table.t', h('thead', h('tr', [T('Since'), T('Camera'), T('Alarm'), T('State'), T('Actions'), ''].map((x) => h('th', x)))),
         h('tbody', d.active.slice().reverse().map((a) => {
           const [st, lv] = stateOf(a);
           return h('tr', h('td', hms(a.start)), h('td', who(a.camera)), h('td', T(a.label) + (a.detail ? ': ' + a.detail : '')),
@@ -297,8 +297,8 @@
       function avail(src, k) {
         if (rec) {
           const un = (recSt && recSt.unavailable) || {};
-          if (src === 'rec_face' && !kinds.includes('face')) return un.face || T('No face model on this recorder');
-          if (src === 'rec_plate' && !kinds.includes('plate')) return un.plate || T('No plate model: see Plate models below');
+          if (src === 'rec_face' && !kinds.includes('face')) return T.m(un.face) || T('No face model on this recorder');
+          if (src === 'rec_plate' && !kinds.includes('plate')) return T.m(un.plate) || T('No plate model: see Plate models below');
           if (src === 'rec_loiter' && !kinds.includes('person') && !kinds.includes('vehicle')) return T('No person or vehicle model on this recorder');
           return '';
         }

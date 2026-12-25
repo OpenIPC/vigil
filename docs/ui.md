@@ -1739,8 +1739,8 @@ alarms, Camera events, Recorder events, System alarms and Actions.
 
 **Live alarms.** What is going off now and what waits to be acknowledged:
 since when, the camera (or Recorder for its own), the alarm and the
-camera's name for it, its state (on; on, not armed; on, acknowledged;
-over, waiting) and what its rule did, with **OK** per alarm and
+camera's name for it, its state (active now; active, not armed; active, acknowledged;
+ended, waiting) and what its rule did, with **OK** per alarm and
 **Acknowledge all**, which also stops the buzzer; below, the latest of the
 history (began, with what it did; ended; acknowledged by whom). It follows
 the engine as alarms come and go.
@@ -1943,7 +1943,7 @@ too); its list, Live alarms, acknowledges them, and so does F9 from any
 screen.
 
 ![An alarm's popup](../tests/ui/alarm_popup.png)
-![An alarm over, waiting: the bell](../tests/ui/alarm_bell.png)
+![An alarm ended, waiting: the bell](../tests/ui/alarm_bell.png)
 
 `test_ui` drives the engine (`alarm_process`) with the real configuration
 store: rules made on the pages and saved, the popup and its return, none

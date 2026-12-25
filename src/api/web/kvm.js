@@ -242,7 +242,7 @@ function mount(root) {
       drawn = n - (vid._seen || 0);
       vid._seen = n;
     }
-    $('fps').textContent = (drawn * 1000 / (now - drawnAt)).toFixed(1) + ' fps';
+    $('fps').textContent = T('{0} fps', (drawn * 1000 / (now - drawnAt)).toFixed(1));
     drawn = 0; drawnAt = now;
     send({ t: 'ping', c: now });
   }, 1000);

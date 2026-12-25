@@ -583,13 +583,13 @@ static void ack_cb(lv_event_t *e)
 static void state_text(const ui_alarm_t *a, char *out, size_t cap, lv_color_t *c)
 {
     if (!a->armed) {
-        snprintf(out, cap, a->active ? _("on, not armed") : _("over"));
+        snprintf(out, cap, a->active ? _("active, not armed") : _("ended"));
         *c = UI_C(TEXT2);
     } else if (a->active) {
-        snprintf(out, cap, a->acked ? _("on, acknowledged") : a->cooled ? _("on (cooldown)") : _("on"));
+        snprintf(out, cap, a->acked ? _("active, acknowledged") : a->cooled ? _("active (cooldown)") : _("active now"));
         *c = a->acked ? UI_C(WARN) : UI_C(BAD);
     } else {
-        snprintf(out, cap, _("over, waiting"));
+        snprintf(out, cap, _("ended, waiting"));
         *c = UI_C(WARN);
     }
 }
@@ -627,7 +627,7 @@ static void live_build(live_t *v)
     cell(h, _("Camera"), 140, UI_C(TEXT2));
     cell(h, _("Alarm"), 230, UI_C(TEXT2));
     cell(h, _("State"), 170, UI_C(TEXT2));
-    cell(h, _("Done"), 130, UI_C(TEXT2));
+    cell(h, _("Actions"), 130, UI_C(TEXT2));
     if (!v->n) ui_set_empty(v->now, _("Nothing is going off."));
     for (int i = v->n - 1; i >= 0; --i) {               /* newest first */
         const ui_alarm_t *a = &v->list[i];
@@ -975,7 +975,7 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
     why[0] = 0;
     if (p->mode == PG_REC) {
         if (!strcmp(src, "rec_face") && !(p->kinds & UI_DET_FACE)) {
-            snprintf(why, cap, "%s", p->why_face[0] ? p->why_face : _("No face model on this recorder"));
+            snprintf(why, cap, "%s", p->why_face[0] ? ui_tm(p->why_face) : _("No face model on this recorder"));
             return 0;
         }
         if (!strcmp(src, "rec_loiter") && !(p->kinds & (UI_DET_PERSON | UI_DET_VEHICLE))) {
@@ -983,7 +983,7 @@ static int src_avail(const rules_t *p, const char *src, int ch, char *why, size_
             return 0;
         }
         if (!strcmp(src, "rec_plate") && !(p->kinds & UI_DET_PLATE)) {
-            snprintf(why, cap, "%s", p->why_plate[0] ? p->why_plate : _("No plate model: see Plate models below"));
+            snprintf(why, cap, "%s", p->why_plate[0] ? ui_tm(p->why_plate) : _("No plate model: see Plate models below"));
             return 0;
         }
         return 1;

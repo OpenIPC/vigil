@@ -146,8 +146,8 @@
   // The worse of several (the screen colours each figure on its own).
   const RANK = { '': 0, ok: 1, warn: 2, bad: 3 };
   const worst = (...l) => l.reduce((a, x) => (RANK[x || ''] > RANK[a] ? x : a), '');
-  const mib = (b) => (b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + ' GiB' : Math.round(b / (1 << 20)) + ' MiB');
-  const kbit = (k) => (k >= 1000 ? (k / 1000).toFixed(1) + ' Mbit/s' : Math.round(k) + ' kbit/s');
+  const mib = (b) => (b >= 1 << 30 ? T('{0} GiB', (b / (1 << 30)).toFixed(1)) : T('{0} MiB', Math.round(b / (1 << 20))));
+  const kbit = (k) => (k >= 1000 ? T('{0} Mbit/s', (k / 1000).toFixed(1)) : T('{0} kbit/s', Math.round(k)));
   const dur = (sec) => { const d = Math.floor(sec / 86400), hh = Math.floor(sec / 3600) % 24, mm = Math.floor(sec / 60) % 60;
     return d ? T('{0} d {1} h {2} min', d, hh, mm) : T('{0} h {1} min', hh, mm); };
   // The whole history (the screen's graph: up to 300 samples), a missed
@@ -287,7 +287,7 @@
   // stops at ready and asks, then the steps while it writes. A browser
   // also sends a file of its own (the screen's note: "an archive can also
   // be sent from a computer").
-  const fwMB = (b) => (b >= 100 << 20 ? mib(b) : (b / (1 << 20)).toFixed(1) + ' MB');
+  const fwMB = (b) => (b >= 100 << 20 ? mib(b) : T('{0} MB', (b / (1 << 20)).toFixed(1)));
   const fwDay = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '-');
   const fwFrom = (c) => (c && c.version ? (c.build || '?') + ' (' + c.version + ')' : (c && c.build) || T('unknown'));
   const fwTo = (u) => (u.to && u.to.text ? u.to.text : u.to && u.to.kernel ? T('not known before writing (kernel {0}, built {1})', u.to.kernel, fwDay(u.to.kernel_time))
@@ -712,13 +712,13 @@
     pane.textContent = '';
     title(pane, T('Mode'), ai ? T('Channels, decoding and the analytics, in the video memory.') : T('Channels and decoding, in the video memory.'));
     const resName = (k) => (n.resolutions.find((x) => x.key === k) || {}).name;
-    const dispName = (k) => (n.displays.find((x) => x.key === k) || {}).name;
+    const dispName = (k) => T((n.displays.find((x) => x.key === k) || { name: '' }).name);
     // what is in force: the dropdowns and the row chosen; a trade saved
     // but not laid out yet says it waits
     if (n.pending) pane.appendChild(h('p.warn', T('Saved: takes effect after {0}', d.platform.reboots ? T('the reboot.') : T('vigild restarts.'))));
-    const resSel = h('select', { name: 'max_res' }, n.resolutions.map((x) => h('option', { value: x.key }, x.name)));
+    const resSel = h('select', { name: 'max_res' }, n.resolutions.map((x) => h('option', { value: x.key }, T(x.name))));
     resSel.value = n.table_max_res;
-    const dispSel = h('select', { name: 'display' }, n.displays.map((x) => h('option', { value: x.key }, x.name)));
+    const dispSel = h('select', { name: 'display' }, n.displays.map((x) => h('option', { value: x.key }, T(x.name))));
     dispSel.value = n.table_display;
     // Playback, as the screen's (ui_set_mode.c): the main streams at once,
     // a number; beside it the sub-streams the row chosen leaves room for
@@ -757,13 +757,13 @@
       if (m.fits && m.rate_note) why.appendChild(h('p.warn', T('⚠ Near the limit: {0}.', m.rate_note)));
       if (m.fits && m.playback_note) why.appendChild(h('p.warn', T('⚠ Playback: {0}.', m.playback_note)));
       if (m.fits && ai) {
-        for (const k of kinds) if (!m.kinds[k.key].fits) why.appendChild(h('p.note', k.name + ': ' + m.kinds[k.key].why + '.'));
+        for (const k of kinds) if (!m.kinds[k.key].fits) why.appendChild(h('p.note', T(k.name) + ': ' + m.kinds[k.key].why + '.'));
         if (m.analysed) why.appendChild(h('p.note', T.n(m.analysed, 'Detection on up to {0} camera, each every {1} s.', 'Detection on up to {0} cameras, each every {1} s.', m.analysed, (m.look_ms / 1000).toFixed(1))));
       }
       what.textContent = '';
       if (m.current || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
       what.classList.remove('hidden');
-      what.appendChild(h('p.warn', T('⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.', m.channels, resName(n.table_max_res), (dispName(n.table_display) || '').toLowerCase())));
+      what.appendChild(h('p.warn', T('⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.', m.channels, resName(n.table_max_res), dispName(n.table_display).toLowerCase())));
       act.classList.remove('hidden');
     };
     let first = null;
@@ -773,13 +773,13 @@
       body.appendChild(h('tr' + (m.fits ? '' : '.na'), { dataset: { mode: m.id } },
         h('td', h('label', radio, T(' {0} channels', m.channels))),
         kinds.map((k) => h('td' + (m.fits && m.kinds[k.key].fits ? '.ok' : '.na'), m.fits && m.kinds[k.key].fits ? '✓' : '-')),
-        h('td' + (m.fits ? '' : '.bad'), m.fits ? (ai ? m.analytics_mb : m.decoders_mb) + ' MB' : T('does not fit'))));
+        h('td' + (m.fits ? '' : '.bad'), m.fits ? T('{0} MB', (ai ? m.analytics_mb : m.decoders_mb)) : T('does not fit'))));
     }
     pane.appendChild(h('div.panel', h('p.note', (ai ? T('What fits in {0} MB of video memory at {1}.', n.video_mb, resName(n.table_max_res))
       : T('No analytics engine. Video memory: {0} MB at {1}.', n.video_mb, resName(n.table_max_res))) +
       (n.decoder === false ? T(' No decoder yet.') : '') + (n.measured === false ? T(' Estimated, not measured.') : '')),
       first ? null : noMatch(d),
-      h('table.t.modes', h('thead', h('tr', h('th', T('Channels')), kinds.map((k) => h('th', k.name)), h('th', ai ? T('For analytics') : T('Video memory')))), body), why));
+      h('table.t.modes', h('thead', h('tr', h('th', T('Channels')), kinds.map((k) => h('th', T(k.name))), h('th', ai ? T('For analytics') : T('Video memory')))), body), why));
     pane.appendChild(what);
     act.appendChild(h('button.danger', { type: 'button', on: { click: async () => {
       if (!sel || !confirm(T('Apply {0} channels at {1}, {2}? The recorder reboots; recording stops until it is back.', sel.channels, resName(n.table_max_res), dispName(n.table_display)))) return;

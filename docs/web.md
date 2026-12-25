@@ -168,7 +168,7 @@ instead of the screen's countdown dialog.
 ### The language
 
 `/i18n.js` has the texts of the browser's language (the cookie `vigil_lang`,
-set by the drop-down in the header bar and the links on the sign-in page,
+set by the drop-down in the header bar and the one on the sign-in page,
 else `ui.language`), in the order of the English ones in `/i18n_keys.js`, and
 `T()`; both are loaded before every other script. A page's texts go through
 `T('...')` (docs/i18n.md).
