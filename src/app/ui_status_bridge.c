@@ -221,6 +221,8 @@ static unsigned ms_since(const struct timespec *a, const struct timespec *b)
     return ms > 0 ? (unsigned)ms : 0;
 }
 
+static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
+
 static void sample(time_t started)
 {
     struct timespec now;
@@ -252,6 +254,8 @@ static void sample(time_t started)
     int n_if = 0;
     for (int i = 0; i < n_net && n_if < UI_STAT_IFS; ++i)
         if (net[i].in || net[i].out) snprintf(if_names[n_if++], 32, "%.31s", net[i].name);
+    /* By name: the kernel lists a VLAN before its port. */
+    qsort(if_names, (size_t)n_if, sizeof if_names[0], name_cmp);
 
     rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
     int nt = ts ? rec_store_targets(ts, REC_TARGETS) : 0;
