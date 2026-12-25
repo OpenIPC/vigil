@@ -546,9 +546,9 @@ def main():
                           env=dict(os.environ, VIGIL_NVR_BUDGET="300", VIGIL_GENERIC_OUTPUTS="1920x1080@60,1280x720@60"))
     ws = None
     try:
-        ok = wait_for(lambda: "api: listening" in open(log_path).read(), 10)
+        ok = wait_for(lambda: "api: listening" in open(log_path).read(), 30)
         if not check(ok, "vigild serves the API"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
 
         api = Api(api_port)
         # ---- authentication

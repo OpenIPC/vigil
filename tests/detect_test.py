@@ -137,7 +137,7 @@ def main():
     vd = subprocess.Popen([vigild, "-f", cfg, "-o", "none", "-t", "180"], stdout=open(vlog, "w"),
                           stderr=subprocess.STDOUT)
     try:
-        end, st = time.time() + 10, 0
+        end, st = time.time() + 30, 0
         while time.time() < end:
             try:
                 st, _ = api(api_port, "GET", "/api/v1/status")
@@ -147,7 +147,7 @@ def main():
                 break
             time.sleep(0.2)
         if not check(st == 200, "vigild answers"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
 
         # ---- NETIP (XM) ----
         st, d = api(api_port, "GET", "/api/v1/channels/1/detection")

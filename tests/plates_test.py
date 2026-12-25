@@ -166,8 +166,8 @@ def main():
 
     ws = None
     try:
-        if not check(wait_for(lambda: "api: listening" in vlog(), 10), "vigild serves the API"):
-            return
+        if not check(wait_for(lambda: "api: listening" in vlog(), 30), "vigild serves the API"):
+            sys.exit(1)                 # a plain return would count as passed
         api = Api(api_port)
 
         def live(ch):

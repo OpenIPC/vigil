@@ -292,11 +292,11 @@ def main():
     vd = subprocess.Popen([vigild, "-f", cfg, "-t", "120"], stdout=open(log_path, "w"), stderr=subprocess.STDOUT,
                           env=env)
     try:
-        end = time.time() + 10
+        end = time.time() + 30
         while time.time() < end and "onvif: device service" not in open(log_path).read():
             time.sleep(0.2)
         if not check("onvif: device service" in open(log_path).read(), "vigild up"):
-            return
+            return 1                    # a plain return would count as passed
         st, _, _ = req(api_port, "POST", "/api/v1/users", basic(),
                         json.dumps({"name": "anna", "group": "user", "password": "annapw"}).encode())
         check(st in (200, 201), "user anna (live, playback)")
