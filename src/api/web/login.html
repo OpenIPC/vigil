@@ -59,8 +59,13 @@
 			background: #2c0b0e; color: #ea868f;
 			border: 1px solid #842029; border-radius: .5rem; font-size: .875rem;
 		}
-		.langs { margin: 1.25rem 0 0; display: flex; justify-content: center; gap: .9rem; font-size: .8125rem; color: rgba(222,226,230,.75); }
-		.langs a { color: #8c9bf0; text-decoration: none; }
+		.langs { margin: 1.25rem 0 0; text-align: center; }
+		.langs select {
+			max-width: 100%; padding: .3rem .5rem;
+			background: #14161c; color: rgba(222,226,230,.75);
+			border: 1px solid #2c313d; border-radius: .5rem; font: inherit; font-size: .8125rem; cursor: pointer;
+		}
+		.langs select:focus { outline: none; border-color: #5c70e8; box-shadow: 0 0 0 .2rem rgba(92,112,232,.35); }
 	</style>
 </head>
 <body>

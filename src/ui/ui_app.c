@@ -1094,7 +1094,7 @@ static const char *const k_help[][2] = {
     { "P", N_("PTZ of the selected camera") },
     { N_("+ -   Esc"), N_("Zoom the selected camera in, out; 1x") },
     { NULL, N_("Playback") },
-    { N_("Left Right   Shift"), N_("Back, on 10 s; with Shift 1 min") },
+    { N_("Left Right   Shift"), N_("Back, forward 10 s; with Shift 1 min") },
     { N_("Space   + -   , ."), N_("Pause; slower, faster; a picture back, on") },
     { N_("Home End   PgUp PgDn"), N_("The day's start, end; the day before, after") },
     { "R   X   [ ]", N_("Backwards; stop; previous, next fragment") },

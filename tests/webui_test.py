@@ -352,11 +352,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.go(base + "/")
         check(c.wait("location.pathname === '/login' && !!document.querySelector('#password')"), "browser: / goes to the login form")
         # Its languages: a script of its own, as the page's policy runs none inside it.
-        ru = "[...document.querySelectorAll('.langs a')].find((a) => a.textContent === 'Русский')"
-        check(c.wait("!!" + ru), "browser: the login form offers the other languages")
-        c.js(ru + ".click()")
+        langs = c.wait("(() => { const s = document.querySelector('.langs select');"
+                       " return s && s.options.length ? [...s.options].map((o) => o.textContent).join() + ':' + s.value : ''; })()")
+        check(langs == "English,Español,Русский,简体中文:en", "browser: the login form offers the languages (%s)" % langs)
+        c.js("(() => { const s = document.querySelector('.langs select'); s.value = 'ru'; s.dispatchEvent(new Event('change')); })()")
         check(c.wait("document.querySelector('button').textContent === 'Вход' && /Пароль/.test(document.body.textContent)"),
               "browser: the login form in the language chosen on it")
+        check(c.js("document.querySelector('.langs select').value") == "ru", "browser: ... and its drop-down says so")
         c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
         c.go(base + "/login")
         check(c.wait("document.querySelector('button').textContent === 'Sign in'"), "browser: ... and in the recorder's again")
@@ -1080,7 +1082,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("!!document.querySelector('table.devs tbody tr')", 10), "browser: Channels shows the devices found")
         heads = c.js("JSON.stringify([...document.querySelectorAll('table.devs th')].map(t => t.textContent.replace(/ [\u25b2\u25bc]$/, '')))")
         check(json.loads(heads or "null") == (["#", "", "IP address", "Port", "MAC", "Vendor", "Model", "Hostname", "Protocols", "Status",
-                                   "View", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
+                                   "Play", ""]), "browser: the devices' columns are the screen's (%s)" % heads)
         rows = c.js("JSON.stringify([...document.querySelectorAll('table.devs tbody tr')].map(r => [...r.cells].slice(5, 10).map(t => t.textContent)))")
         check(json.loads(rows or "null") == ([["Xiongmai", "-", "warehouse-nvr-8-backup-east-wing-rack-2", "NETIP, SADP", "New"],
                                   ["Dahua", "IPC-HFW1230S", "Gate", "DHIP", "CH03"]]),
@@ -1729,6 +1731,10 @@ def languages(c, base):
     err = c.js("VG.api('PUT', '/config/nosuch', 1).then((r) => [r.ok, VG.why(r), VG.whyEn(r)])")
     check(err and err[0] is False and err[1] == "no existe esa sección" and err[2] == "no such section",
           "browser: ... a refused setting says why in Spanish (%s)" % err)
+    why = c.js("[T.m('needs 13 MB of video memory, 8 MB left'), T.m('x: no answer in 500 ms; port 80 refused'),"
+               " T.m('y9; z: 1.2')].join('|')")
+    check(why == "necesita 13 MB de memoria de vídeo, quedan 8 MB|x: sin respuesta en 500 ms; puerto 80 rechazado|y9; z: 1.2",
+          "browser: ... the recorder's messages with numbers in them too (%s)" % why)
     c.go(base + "/console")
     out = c.wait("document.readyState === 'complete' && document.querySelector('form button').textContent", 10)
     size = c.js("document.querySelector('#k-size').title")

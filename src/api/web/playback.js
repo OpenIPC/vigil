@@ -717,7 +717,7 @@
   // Opened it plays from 5 minutes ago, muted; #/playback/<camera>/<time>
   // opens on that camera and plays from then (AI's Play, Live's Playback).
   const TL_ROWS = 4;
-  const ZOOMS = [[86400, '24h'], [21600, '6h'], [3600, '1h'], [600, '10m']];
+  const ZOOMS = [[86400, T('24h')], [21600, T('6h')], [3600, T('1h')], [600, T('10m')]];
   // the tracks' kinds: ui_play.h UI_PLAY_K_*, ui_play_bridge.c kind_of
   const KINDS = [[T('Recording'), '--vg-color-rec'], [T('Alarm'), '--vg-color-track-alarm'], [T('Motion'), '--vg-color-track-motion'],
     [T('Vehicle'), '--vg-color-track-vehicle'], [T('Human'), '--vg-color-track-human'], [T('Animal'), '--vg-color-track-animal']];
@@ -1151,7 +1151,7 @@
         VG.api('GET', '/record/segments?' + q + '&from=' + dayStart + '&to=' + (dayStart + 86400)).then((r) => {
           if (!drop || drop.box !== box) return;
           if (!r.ok) { head.textContent = VG.why(r); return; }
-          const l = r.data.segments, mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e7 ? Math.round(b / 1e6) + ' MB' : Math.max(0.1, b / 1e6).toFixed(1) + ' MB');
+          const l = r.data.segments, mb = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : b >= 1e7 ? T('{0} MB', Math.round(b / 1e6)) : T('{0} MB', Math.max(0.1, b / 1e6).toFixed(1)));
           head.textContent = T.n(l.length, 'CAM{0}{1}: {2} file', 'CAM{0}{1}: {2} files', s.cam, st === 'sub' ? T(' (sub)') : '', l.length);
           if (!l.length) box.append(h('span.muted', T('Nothing recorded this day.')));
           for (const g of l) {

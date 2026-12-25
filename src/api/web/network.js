@@ -114,7 +114,7 @@
     const rows = h('div'), addr = h('input', { placeholder: '192.168.1.250/24', spellcheck: 'false', inputmode: 'decimal' });
     const addRow = row(T('Add an address'), h('span', addr, ' ', h('button', { type: 'button', on: { click: add } }, T('Add'))),
       T('With its prefix. Kept beside the interface\'s own address, static or DHCP.'), 'add');
-    if (withVnic) panel.appendChild(row('VNIC', vnic, T('A camera added at a private address that none of the recorder\'s addresses reaches (XM\'s 192.168.1.10) gets an address in its /24 here, the first free one from .250 down (auto). It goes when no camera is left in that subnet.'), 'vnic'));
+    if (withVnic) panel.appendChild(row('VNIC', vnic, T('A camera added at a private address that none of the recorder\'s addresses reaches (XM\'s 192.168.1.10) gives the recorder one in its /24 here, the first free one from .250 down (auto). It goes when no camera is left in that subnet.'), 'vnic'));
     panel.appendChild(rows);
     panel.appendChild(addRow);
     function draw() {
@@ -603,7 +603,7 @@
     const AUDIO = [['camera', T('The camera\'s (AAC)')], ['silent', T('Silence')], ['off', T('None')]];
     let list = [], timer, nch = 1, names = [];
     const chText = (c) => String(c) + (names[c - 1] ? ' · ' + names[c - 1] : '');
-    const sent = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB');
+    const sent = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : b >= 1e6 ? T('{0} MB', (b / 1e6).toFixed(1)) : T('{0} KB', Math.round(b / 1e3)));
     function state(x, st) {
       if (!x.enabled || !st || st.state === 'off') return h('span', h('span.dot.none'), T('off'));
       if (st.state === 'live') return h('span', h('span.dot.ok'), T('live, {0} kbit/s', st.kbps));

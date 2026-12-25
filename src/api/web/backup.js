@@ -22,7 +22,7 @@
   const MONTHS = [T('January'), T('February'), T('March'), T('April'), T('May'), T('June'), T('July'), T('August'), T('September'), T('October'), T('November'), T('December')];
   const pad = (n) => String(n).padStart(2, '0');
   const SPANS_MAX = 256;
-  const mb = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
+  const mb = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : T('{0} MB', (b / 1e6).toFixed(1)));
   const hm = (t) => { const d = new Date(t * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const dt = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + hm(t) + ':' + pad(d.getSeconds()); };
   const len = (s) => { s = Math.max(0, Math.round(s)); return T('{0} min {1} s', (s >= 3600 ? Math.floor(s / 3600) + ' h ' : '') + pad(Math.floor(s / 60) % 60), pad(s % 60)); };
@@ -221,11 +221,12 @@
       const jobs = r.data.jobs || [];
       box.textContent = '';
       if (!jobs.length) { box.appendChild(h('p.muted', T('No backups yet.'))); return; }
+      const STATES = { queued: T('queued'), running: T('running'), done: T('done'), failed: T('failed'), cancelled: T('cancelled') };
       for (const j of jobs) {
         const run = j.state === 'running' || j.state === 'queued';
         const pct = Math.max(0, Math.min(100, j.progress || 0));
         const card = h('div.panel.bk-job' + (j.state === 'failed' ? '.bad' : j.state === 'done' ? '.ok' : ''));
-        card.appendChild(h('div.acts', h('b', T('Backup {0}: {1}', j.id, j.label || j.dest || '')), h('span.muted', j.state + (j.held ? T(' (waiting for the recording)') : '')),
+        card.appendChild(h('div.acts', h('b', T('Backup {0}: {1}', j.id, j.label || j.dest || '')), h('span.muted', (STATES[j.state] || j.state) + (j.held ? T(' (waiting for the recording)') : '')),
           h('span.sp'),
           run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); VG.toast(T('Backup {0} cancelled', j.id), 'ok'); draw(); } } }, T('Cancel')) : null,
           !run && j.dest && !/^(nas:|\/)/.test(String(j.dest)) && !j.ejected ? h('button', { type: 'button', on: { click: async () => {
@@ -236,9 +237,11 @@
           !run ? h('button', { type: 'button', on: { click: async () => { await VG.api('DELETE', '/backup/jobs/' + j.id); draw(); } } }, T('Remove')) : null));
         if (run || j.state === 'done') card.appendChild(h('progress', { max: 100, value: pct, style: { width: '100%' } }));
         card.appendChild(h('div.muted', [T('{0} of {1} files', j.files_done, j.files_total), T('{0} of {1}', mb(j.bytes_done || 0), mb(j.bytes_total || 0)),
-          run && j.speed ? (j.speed / 1e6).toFixed(1) + ' MB/s' : '', run && j.eta ? T('{0} left', len(j.eta)) : '', j.ejected ? T('unmounted: safe to remove') : ''].filter(Boolean).join(' · ')));
+          run && j.speed ? T('{0} MB/s', (j.speed / 1e6).toFixed(1)) : '', run && j.eta ? T('{0} left', len(j.eta)) : '', j.files_failed ? T('{0} could not be read', j.files_failed) : '',
+          j.ejected ? T('unmounted: safe to remove') : ''].filter(Boolean).join(' · ')));
         if (run && j.current) card.appendChild(h('div.muted', T('Writing {0}', j.current)));
-        if (j.message) card.appendChild(h('div' + (j.state === 'failed' ? '.st-bad' : '.muted'), j.message));
+        if (j.message && j.state !== 'done') card.appendChild(h('div' + (j.state === 'failed' ? '.st-bad' : '.muted'), j.message));
+        if (j.eject_note) card.appendChild(h('div.st-warn', j.eject_note));
         if (!run && j.files_total) {
           const fl = h('div');
           const show = async () => {

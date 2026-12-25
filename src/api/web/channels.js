@@ -43,7 +43,7 @@
   };
   const STATE_WORD = { empty: '-', disabled: T('Disabled'), connecting: T('Connecting'), live: T('Live'), no_video: T('No video'),
     offline: T('Offline'), auth: T('Authentication error'), codec: T('Unsupported codec') };
-  const kbit = (k) => (k >= 1000 ? (k / 1000).toFixed(1) + ' Mbit/s' : Math.round(k) + ' kbit/s');
+  const kbit = (k) => (k >= 1000 ? T('{0} Mbit/s', (k / 1000).toFixed(1)) : T('{0} kbit/s', Math.round(k)));
   const errText = (r) => VG.why(r) + (r.data && Array.isArray(r.data.errors) && r.data.errors.length
     ? ': ' + r.data.errors.map((e) => (e.path ? e.path + ': ' : '') + (e.message || '')).join('; ') : '');
 
@@ -146,7 +146,7 @@
     top.appendChild(devBox);
 
     const COLS = [['#', null], ['', null], [T('IP address'), 'ip'], [T('Port'), 'port'], ['MAC', 'mac'], [T('Vendor'), 'vendor'],
-      [T('Model'), 'model'], [T('Hostname'), 'name'], [T('Protocols'), 'protocols'], [T('Status'), 'status'], [T('View'), null], ['', null]];
+      [T('Model'), 'model'], [T('Hostname'), 'name'], [T('Protocols'), 'protocols'], [T('Status'), 'status'], [T('Play'), null], ['', null]];
     const portOf = (d) => { const p = d.ports || {}; return p.netip || p.onvif || p.dhip || p.http || ''; };
     const ipNum = (ip) => String(ip || '').split('.').reduce((a, x) => a * 256 + (Number(x) || 0), 0);
     const key = {
@@ -180,7 +180,7 @@
             h('td', d.mac || ''), h('td', d.vendor || '-'), h('td.cut', { title: d.model || '' }, d.model || '-'), h('td.cut', { title: d.name || '' }, d.name || '-'),
             h('td', (d.protocols || []).map((p) => PROTO_WORD[p] || p).join(', ')),
             h('td', d.channel ? h('span.st-ok', 'CH' + String(d.channel).padStart(2, '0')) : d.answered === false ? h('span.muted', T('No answer')) : T('New')),
-            h('td', h('button.icon-btn', { type: 'button', title: T('Preview {0}', d.ip), on: { click: () => preview(d) } }, icon('camera'))), h('td', to));
+            h('td', h('button.icon-btn', { type: 'button', title: T('Preview {0}', d.ip), on: { click: () => preview(d) } }, icon('play'))), h('td', to));
         }))));
       }
       sync();
@@ -392,7 +392,7 @@
       if (s === 'empty') return h('span.muted', '-');
       const cls = s === 'live' ? 'st-ok' : s === 'disabled' ? 'muted' : s === 'connecting' ? 'st-warn' : 'st-bad';
       const word = s === 'live' && c.no_decoder ? T('Live, no decoder') : STATE_WORD[s] || T.m(c.state) || T('Error');
-      const more = s === 'live' ? [c.codec, c.width ? c.width + 'x' + c.height : '', c.fps ? c.fps + ' fps' : ''].filter(Boolean).join(' ') : '';
+      const more = s === 'live' ? [c.codec, c.width ? c.width + 'x' + c.height : '', c.fps ? T('{0} fps', c.fps) : ''].filter(Boolean).join(' ') : '';
       return h('span', { class: cls, title: more }, word);
     }
     function bandwidth() {

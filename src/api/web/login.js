@@ -32,13 +32,20 @@
       else if (w) e.textContent = t[7].replace('$1', w[1]);
     }
   }
+  var sel = document.createElement('select');
+  sel.id = 'lang';
+  sel.setAttribute('aria-label', 'Language');
   [['en', 'English'], ['es', 'Español'], ['ru', 'Русский'], ['zh', '简体中文']].forEach(function (x) {
-    var a = document.createElement(x[0] === l ? 'b' : 'a');
-    a.textContent = x[1];
-    if (x[0] !== l) {
-      a.href = '/login';
-      a.onclick = function () { document.cookie = 'vigil_lang=' + x[0] + '; Path=/; SameSite=Strict; Max-Age=31536000'; };
-    }
-    $('.langs').appendChild(a);
+    var o = document.createElement('option');
+    o.value = x[0];
+    o.lang = x[0];
+    o.textContent = x[1];
+    sel.appendChild(o);
   });
+  sel.value = l;
+  sel.onchange = function () {
+    document.cookie = 'vigil_lang=' + sel.value + '; Path=/; SameSite=Strict; Max-Age=31536000';
+    location.href = '/login';
+  };
+  $('.langs').appendChild(sel);
 })();

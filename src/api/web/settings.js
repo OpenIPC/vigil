@@ -22,7 +22,7 @@
     { id: 'display', title: T('Display'), icon: 'display' },
     { id: 'alarm', title: T('Events'), icon: 'alarm' },
     { id: 'backup', title: T('Backup'), icon: 'backup' },
-    { id: 'ai', title: 'AI', icon: 'ai' },
+    { id: 'ai', title: T('AI'), icon: 'ai' },
   ];
   // Where the pages were before they followed the screen's menus: a
   // bookmark of one still opens it.
@@ -254,13 +254,13 @@
     return h('div.panel', pairs.filter((p) => p).map(([k, v]) => h('div.row.ro', h('label', k), h('div.ctl', v == null || v === '' ? '—' : v))));
   }
   const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString(T.loc) : T('never'));
-  const gb = (b) => (b ? (b / 1e9).toFixed(b < 1e10 ? 1 : 0) + ' GB' : '—');
+  const gb = (b) => (b ? T('{0} GB', (b / 1e9).toFixed(b < 1e10 ? 1 : 0)) : '—');
 
   // ---- Recording -------------------------------------------------------------------
   const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   const DAY_NAMES = [T('Mon'), T('Tue'), T('Wed'), T('Thu'), T('Fri'), T('Sat'), T('Sun')];
   // A day's rows, a kind of event each: its letter, the schedule's event, its name.
-  const EVS = [['C', 'continuous', T('Continuous')], ['M', 'motion', T('Motion')], ['A', 'alarm', T('Alarm')], ['I', 'ai', 'AI'], ['P', 'pos', 'POS']];
+  const EVS = [['C', 'continuous', T('Continuous')], ['M', 'motion', T('Motion')], ['A', 'alarm', T('Alarm')], ['I', 'ai', T('AI')], ['P', 'pos', 'POS']];
   const KINDS = [['record', T('Record')], ['snapshot', T('Snapshot')]];
   const OFF = '-'.repeat(48);
 
@@ -407,7 +407,7 @@
   const RES_TAIL = T('After Save the new one has to be kept within 15 s, or the old one comes back by itself.');
   const resHelp = (autos, mon) => T('HDMI and VGA. {0}{1}', !autos ? '' : mon ? T('Auto: the monitor\'s own. ')
     : T('Auto: the monitor did not say its own, so the board\'s default. '), RES_TAIL);
-  const FMT_HELP = T('ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for the UI (about 200 MB/s at 1080p60) and 4 MB of video memory, for a picture that tears or drops out under load; the UI is opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.');
+  const FMT_HELP = T('ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display\'s memory reads for the UI (about 200 MB/s less at 1080p60) and 4 MB less video memory, for a picture that tears or drops out under load; the UI is opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.');
   // The screen's sections (out_open, size_open, adj_open): Output (In use
   // where the API says it, Resolution, Volume), the note, Menus (UI size;
   // UI colours where the board has the choice), Picture, Margins (overscan)

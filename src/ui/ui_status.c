@@ -178,26 +178,26 @@ static lv_obj_t *graph_create(lv_obj_t *parent, graph_t *g)
 
 static void kbit_text(int32_t kbps, char *out, size_t cap)
 {
-    if (kbps >= 100000) snprintf(out, cap, "%d Mbit/s", (kbps + 500) / 1000);
-    else if (kbps >= 1000) snprintf(out, cap, "%d.%d Mbit/s", kbps / 1000, kbps % 1000 / 100);
-    else snprintf(out, cap, "%d kbit/s", kbps);
+    if (kbps >= 100000) snprintf(out, cap, _("%d Mbit/s"), (kbps + 500) / 1000);
+    else if (kbps >= 1000) snprintf(out, cap, _("%d.%d Mbit/s"), kbps / 1000, kbps % 1000 / 100);
+    else snprintf(out, cap, _("%d kbit/s"), kbps);
 }
 
 static void kib_text(int32_t kib, char *out, size_t cap)
 {
-    if (kib >= 1024) snprintf(out, cap, "%d.%d MB/s", kib / 1024, kib % 1024 * 10 / 1024);
+    if (kib >= 1024) snprintf(out, cap, _("%d.%d MB/s"), kib / 1024, kib % 1024 * 10 / 1024);
     else snprintf(out, cap, _("%d KB/s"), kib);
 }
 
-static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, "%llu MiB", b >> 20); }
+static void mib_text(unsigned long long b, char *out, size_t cap) { snprintf(out, cap, _("%llu MiB"), b >> 20); }
 
 /* "820 KB", "37 MB", "4.2 GB". */
 static void bytes_text(unsigned long long b, char *out, size_t cap)
 {
-    if (b >= (10ull << 30)) snprintf(out, cap, "%llu GB", b >> 30);
-    else if (b >= (1ull << 30)) snprintf(out, cap, "%llu.%llu GB", b >> 30, (b & ((1ull << 30) - 1)) * 10 >> 30);
-    else if (b >= (1ull << 20)) snprintf(out, cap, "%llu MB", b >> 20);
-    else snprintf(out, cap, "%llu KB", (b + 1023) >> 10);
+    if (b >= (10ull << 30)) snprintf(out, cap, _("%llu GB"), b >> 30);
+    else if (b >= (1ull << 30)) snprintf(out, cap, _("%llu.%llu GB"), b >> 30, (b & ((1ull << 30) - 1)) * 10 >> 30);
+    else if (b >= (1ull << 20)) snprintf(out, cap, _("%llu MB"), b >> 20);
+    else snprintf(out, cap, _("%llu KB"), (b + 1023) >> 10);
 }
 
 /* "12 d 04 h", "3 h 12 min", "12 min". */

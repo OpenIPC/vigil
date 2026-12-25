@@ -282,17 +282,17 @@ static void choice_cb(lv_event_t *e)
 /* Where the decoders' figure is not the tiles': what sets it. */
 static void dec_note(mode_page_t *m, const ui_mode_row_t *r)
 {
-    char t[200];
+    char t[400];
     if (r->dec_note[0]) {
-        snprintf(t, sizeof t, _("Only shown tiles decode: %s."), r->dec_note);
+        snprintf(t, sizeof t, _("Only shown tiles decode: %s."), ui_tm(r->dec_note));
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->rate_note[0]) {
-        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Near the limit: %s."), r->rate_note);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Near the limit: %s."), ui_tm(r->rate_note));
         ui_set_note(m->kinds, t, UI_C(WARN));
     }
     if (r->play_note[0]) {
-        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Playback: %s."), r->play_note);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Playback: %s."), ui_tm(r->play_note));
         ui_set_note(m->kinds, t, UI_C(WARN));
     }
 }
@@ -304,9 +304,9 @@ static void nvr_kinds(mode_page_t *m)
     lv_obj_clean(m->kinds);
     const ui_mode_row_t *r = m->sel >= 0 ? &m->cat->rows[m->sel] : NULL;
     if (!r) return;
-    char t[200];
+    char t[400];
     if (!r->nvr_fits) {
-        snprintf(t, sizeof t, LV_SYMBOL_CLOSE "  %s: %s.", r->name, r->nvr_why);
+        snprintf(t, sizeof t, LV_SYMBOL_CLOSE "  %s: %s.", r->name, ui_tm(r->nvr_why));
         ui_set_note(m->kinds, t, UI_C(BAD));
         return;
     }
@@ -321,7 +321,7 @@ static void nvr_kinds(mode_page_t *m)
     dec_note(m, r);
     for (int k = 0; k < UI_NVR_KINDS; ++k) {
         if (r->kind_fits[k]) continue;
-        snprintf(t, sizeof t, "%s: %s.", m->cat->kinds[k], r->kind_why[k]);
+        snprintf(t, sizeof t, "%s: %s.", _(m->cat->kinds[k]), ui_tm(r->kind_why[k]));
         ui_set_note(m->kinds, t, UI_C(TEXT2));
     }
     if (r->analysed) {
@@ -401,7 +401,7 @@ static void nvr_build(mode_page_t *m)
     lv_obj_t *h = trow(table, 30);
     cell(h, _("Channels"), NC_PICK, UI_C(TEXT2));
     cell(h, "", NC_GAP, UI_C(TEXT2));
-    for (int k = 0; k < UI_NVR_KINDS && cat->analytics; ++k) cell(h, cat->kinds[k], NC_KIND, UI_C(TEXT2));
+    for (int k = 0; k < UI_NVR_KINDS && cat->analytics; ++k) cell(h, _(cat->kinds[k]), NC_KIND, UI_C(TEXT2));
     cell(h, cat->analytics ? _("For analytics") : _("Video memory"), NC_MEM, UI_C(TEXT2));
     for (int i = 0; i < cat->n_rows; ++i) {
         const ui_mode_row_t *r = &cat->rows[i];
@@ -420,7 +420,7 @@ static void nvr_build(mode_page_t *m)
             cell(row, r->nvr_fits && r->kind_fits[k] ? LV_SYMBOL_OK : "-", NC_KIND,
                  r->nvr_fits && r->kind_fits[k] ? UI_C(OK) : UI_C(TEXT2));
         char mem[32] = "";
-        if (r->nvr_fits) snprintf(mem, sizeof mem, "%u MB", cat->analytics ? r->left_mb : r->dec_mb);
+        if (r->nvr_fits) snprintf(mem, sizeof mem, _("%u MB"), cat->analytics ? r->left_mb : r->dec_mb);
         else snprintf(mem, sizeof mem, _("does not fit"));
         cell(row, mem, NC_MEM, r->nvr_fits ? UI_C(TEXT) : UI_C(BAD));
     }
@@ -514,7 +514,7 @@ void *ui_mode_open(ui_set_t *s, lv_obj_t *pane)
             /* Past the encoder a row keeps every input at a lower rate
              * (chmode_analog_fps): said in its own colour. */
             char f[12] = "";
-            if (r->fps) snprintf(f, sizeof f, "%d fps", r->fps);
+            if (r->fps) snprintf(f, sizeof f, _("%d fps"), r->fps);
             cell(row, f, MC_CELL, r->fps && r->fps < 25 ? UI_C(WARN) : UI_C(TEXT));
         }
         if (r->current) cell(row, _("In force"), MC_MARK, UI_C(OK));

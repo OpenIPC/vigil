@@ -848,7 +848,7 @@ static void eject_cb(lv_event_t *e)
 
 static void speed_text(unsigned bps, char *out, size_t cap)
 {
-    if (bps >= 1000000) snprintf(out, cap, "%.1f MB/s", bps / 1e6);
+    if (bps >= 1000000) snprintf(out, cap, _("%.1f MB/s"), bps / 1e6);
     else snprintf(out, cap, _("%u KB/s"), bps / 1000);
 }
 
@@ -883,21 +883,28 @@ static void card_sync(jobs_t *J, int i)
                               j->cur >= 0 ? j->cur + 1 : j->files_done, j->n_files, sp, eta,
                               j->held ? _("   waiting: recording is busy") : "");
     } else if (j->state == UI_BAK_DONE) {
-        /* vigild's own summary: files, size, and what could not be read */
-        lv_label_set_text(c->stats, j->msg[0] ? ui_tm(j->msg) : _("done"));
+        if (j->files_failed)
+            lv_label_set_text_fmt(c->stats, _("%d of %d files, %s; %d could not be read"), j->files_done, j->n_files, a,
+                                  j->files_failed);
+        else
+            lv_label_set_text_fmt(c->stats, ui_tn(j->files_done, "%d file, %s", "%d files, %s"), j->files_done, a);
     } else {
         lv_label_set_text_fmt(c->stats, ui_tn(j->n_files, "%d of %d file written, %s", "%d of %d files written, %s"), j->files_done, j->n_files, a);
     }
     if (c->msg) {
         char m[240] = "";
-        if (j->state != UI_BAK_DONE) snprintf(m, sizeof m, "%s", j->msg);
-        else if (j->ejected && !strstr(j->msg, "safe to remove"))
+        /* the unmount asked for did not come off: mgmt_backup.c says why */
+        const char *left = NULL;
+        if (j->state != UI_BAK_DONE) snprintf(m, sizeof m, "%s", ui_tm(j->msg));
+        else if (j->ejected)
             snprintf(m, sizeof m, _("%s unmounted: safe to remove"), j->dest);
+        else if ((left = strstr(j->msg, "not unmounted: ")))
+            snprintf(m, sizeof m, "%s", ui_tm(left));
         lv_label_set_text(c->msg, m);
         if (m[0]) lv_obj_remove_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(c->msg, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_text_color(c->msg, j->state == UI_BAK_DONE ? UI_C(OK) : j->state == UI_BAK_CANCELLED
-                                                                                 ? UI_C(WARN) : UI_C(BAD), 0);
+        lv_obj_set_style_text_color(c->msg, left || j->state == UI_BAK_CANCELLED ? UI_C(WARN)
+                                            : j->state == UI_BAK_DONE            ? UI_C(OK) : UI_C(BAD), 0);
     }
     if (c->files) {
         /* The files around the one being written. */

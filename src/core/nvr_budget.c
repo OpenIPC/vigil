@@ -43,6 +43,7 @@ int nvr_res_fits(nvr_res_t r, unsigned w, unsigned h)
 }
 
 static const char *const k_disp_key[] = { "live", "menus", "none" };
+/* i18n: the web's lists */
 static const char *const k_disp_name[] = { "Live view", "Menus only", "None" };
 
 const char *nvr_disp_key(int d) { return d >= 0 && d <= HAL_DISP_NONE ? k_disp_key[d] : ""; }
@@ -56,6 +57,7 @@ int nvr_disp_parse(const char *key)
 }
 
 static const char *const k_kind_key[NVR_KINDS] = { "detection", "plates", "faces", "loitering", "face_search" };
+/* i18n: the columns of the Mode page */
 static const char *const k_kind_name[NVR_KINDS] = { "Detection", "Plates", "Faces", "Loitering",
                                                     "Face search" };
 
@@ -178,16 +180,18 @@ static int rates_check(const hal_mem_budget_t *b, int channels, const rates_t *r
     }
     if (!warn) return 0;
     size_t k = 0;
-#define WARN_ADD(...) (k += (size_t)snprintf(warn + k, k < ncap ? ncap - k : 0, __VA_ARGS__))
+#define WARN_PUT(...) (k += (size_t)snprintf(warn + k, k < ncap ? ncap - k : 0, __VA_ARGS__))
+#define WARN_ADD(...) (k ? WARN_PUT("; ") : 0, WARN_PUT(__VA_ARGS__))
     if (b->dec_busy_pct && (b->dec_pic_us || b->dec_mpx_us) && r->busy_pct * 100 > b->dec_busy_pct * wp)
         WARN_ADD("the decoder engine %u %% busy (of %u)", r->busy_pct, b->dec_busy_pct);
     if (b->pipe_jobs_s && r->jobs_s * 100 > b->pipe_jobs_s * wp)
-        WARN_ADD("%s%u pictures and scaler jobs a second (of about %u)", k ? ", " : "", r->jobs_s, b->pipe_jobs_s);
+        WARN_ADD("%u pictures and scaler jobs a second (of about %u)", r->jobs_s, b->pipe_jobs_s);
     if (b->scl_mpx_s && r->scl_mpx * 100 > b->scl_mpx_s * wp)
-        WARN_ADD("%sthe scaler at %u Mpx/s (of about %u)", k ? ", " : "", r->scl_mpx, b->scl_mpx_s);
+        WARN_ADD("the scaler at %u Mpx/s (of about %u)", r->scl_mpx, b->scl_mpx_s);
     if (b->dec_slots > 0 && r->slots * 100 > (unsigned)b->dec_slots * wp)
-        WARN_ADD("%s%u of the driver's %d decoders", k ? ", " : "", r->slots, b->dec_slots);
+        WARN_ADD("%u of the driver's %d decoders", r->slots, b->dec_slots);
 #undef WARN_ADD
+#undef WARN_PUT
     if (k >= ncap && ncap) warn[ncap - 1] = 0;
     return 0;
 }
@@ -385,8 +389,12 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
         if (b->dec_slots > 0 && o->play_n + beside > b->dec_slots) {
             o->fits = 0;
             o->left_kb = 0;
-            snprintf(o->why, sizeof o->why, "playback of %d%s needs %d decoders, the driver takes %d", o->play_n,
-                     beside ? " beside the grid" : "", o->play_n + beside, b->dec_slots);
+            if (beside)
+                snprintf(o->why, sizeof o->why, "playback of %d beside the grid needs %d decoders, the driver takes %d",
+                         o->play_n, o->play_n + beside, b->dec_slots);
+            else
+                snprintf(o->why, sizeof o->why, "playback of %d needs %d decoders, the driver takes %d", o->play_n,
+                         o->play_n, b->dec_slots);
             for (int k = 0; k < NVR_KINDS; ++k)
                 snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
             return;
@@ -461,9 +469,12 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
         for (int k = 0; k < NVR_KINDS; ++k)
             if (o->kind[k].fits) {
                 o->kind[k].fits = 0;
-                snprintf(o->kind[k].why, sizeof o->kind[k].why, "no decoder left beside the live view (%s)",
-                         b->dec_slots > 0 && (unsigned)grid_ch >= (unsigned)b->dec_slots ? "the driver's sessions"
-                                                                                           : "the engine's time");
+                if (b->dec_slots > 0 && (unsigned)grid_ch >= (unsigned)b->dec_slots)
+                    snprintf(o->kind[k].why, sizeof o->kind[k].why,
+                             "no decoder left beside the live view (the driver's sessions)");
+                else
+                    snprintf(o->kind[k].why, sizeof o->kind[k].why,
+                             "no decoder left beside the live view (the engine's time)");
             }
         return;
     }

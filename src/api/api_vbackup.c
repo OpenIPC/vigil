@@ -81,6 +81,9 @@ static cJSON *job_json(const bak_job_t *j)
     cJSON_AddStringToObject(d, "gaps", bak_gaps_name(j->gaps));
     cJSON_AddBoolToObject(d, "eject", j->eject);
     cJSON_AddBoolToObject(d, "ejected", j->ejected);
+    /* mgmt_backup.c puts why an unmount asked for did not come off after the summary */
+    const char *left = j->ejected ? NULL : strstr(j->msg, "not unmounted: ");
+    if (left) cJSON_AddStringToObject(d, "eject_note", left);
     cJSON_AddBoolToObject(d, "planned", j->planned);
     cJSON_AddNumberToObject(d, "files_total", j->n_files);
     cJSON_AddNumberToObject(d, "files_done", j->files_done);

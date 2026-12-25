@@ -454,7 +454,7 @@ static void build(models_t *p)
     /* a set there and still no plates read: the board's reason (memory,
      * the networks refused), not a model to download */
     if (st->engine && !st->engine_plates && st->plates_why[0] && st->n_installed && (there || !st->plates[0])) {
-        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  The recorder does not read plates: %s."), st->plates_why);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  The recorder does not read plates: %s."), ui_tm(st->plates_why));
         ui_set_note(p->body, t, UI_C(WARN));
     }
     installed_build(p, p->body);

@@ -228,8 +228,8 @@ static void res_text(char *out, size_t cap, unsigned w, unsigned h)
 
 static void kbps_text(char *out, size_t cap, unsigned kbps)
 {
-    if (kbps >= 1000) snprintf(out, cap, "%u.%02u Mbit/s", kbps / 1000, kbps % 1000 / 10);
-    else snprintf(out, cap, "%u kbit/s", kbps);
+    if (kbps >= 1000) snprintf(out, cap, _("%u.%02u Mbit/s"), kbps / 1000, kbps % 1000 / 10);
+    else snprintf(out, cap, _("%u kbit/s"), kbps);
 }
 
 static void br_fill(br_t *b)

@@ -39,7 +39,7 @@ typedef struct {
 
 static const cols_t k_cols[UI_LOG_KINDS] = {
     [UI_LOG_SYSTEM] = { { N_("Time"), N_("Level"), N_("Source"), N_("Message"), NULL }, { 178, 76, 120, -1, 0 } },
-    [UI_LOG_ALARMS] = { { N_("Time"), N_("Channel"), N_("Type"), N_("State"), N_("Detail") }, { 178, 120, 150, 64, -1 } },
+    [UI_LOG_ALARMS] = { { N_("Time"), N_("Channel"), N_("Type"), N_("State"), N_("Detail") }, { 178, 120, 150, 98, -1 } },
     [UI_LOG_OPS] = { { N_("Time"), N_("User"), N_("Source"), N_("Action"), N_("Detail") }, { 178, 110, 76, 150, -1 } },
 };
 
