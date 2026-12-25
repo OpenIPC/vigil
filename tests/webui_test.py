@@ -314,6 +314,28 @@ class Chrome:
     def go(self, url):
         self.call("Page.navigate", url=url)
 
+    def mouse_ready(self, ready, secs=20):
+        """The page open takes the mouse: call it before the first
+        Input.dispatchMouseEvent, with the expression true once the page is
+        loaded. On a busy machine headless Chrome now and then opens a page
+        that never gets a mouse event, though Chrome answers each as done
+        and the page is visible, focused and drawn; a reload keeps it so, a
+        blank page and back does not. The pointer is left in the corner."""
+        for again in range(4):
+            if again:
+                print("     (Chrome gives the page no mouse: opened again)")
+                url = self.js("location.href")
+                self.go("about:blank")
+                self.wait("location.href === 'about:blank'", secs)
+                self.go(url)
+                self.wait("location.href !== 'about:blank' && document.readyState === 'complete' && (%s)" % ready, secs)
+            self.js("window.__mouse = 0; document.addEventListener('mousemove', () => ++window.__mouse, {capture: true, once: true})")
+            for x in (2, 1):
+                self.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=1)
+            if self.wait("window.__mouse > 0", 3):
+                return True
+        return False
+
     def shot(self, path):
         with open(path, "wb") as f:
             f.write(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
@@ -1855,6 +1877,7 @@ def custom_views(c, file_config, shots):
 
     stored = lambda: [(v["name"], v["tiles"]) for v in file_config().get("views") or []]
     c.size(1280, 800)
+    check(c.mouse_ready("window.VG && VG.me"), "views: the page takes the mouse")
     c.js("location.hash = '#/settings/display/views'")
     check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No views yet/.test(p.textContent))", 10), "views: none yet")
     c.js("location.hash = '#/settings/display/views/new'")
