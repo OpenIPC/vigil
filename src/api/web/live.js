@@ -619,6 +619,9 @@
       VG.aspectFix(t.el, how(c), Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
+      // Its pictures keep coming late (the status' slow_link), or this
+      // browser keeps falling behind (the stats' keys_only): an icon, no text.
+      if (c.status === 'live' && (c.slow_link || t.behind)) t.icons.appendChild(h('span.ev', icon('slow_link', c.slow_link ? T('Slow camera link') : T('Slow connection to this browser'))));
       if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', T('Recording'))));
       const held = ev[t.cam] || new Set(c.events || []);
       for (const e of held) t.icons.appendChild(h('span.ev', icon(e in EVENTS ? e : 'other', EVENTS[e] || e)));
@@ -1032,8 +1035,15 @@
         else if (m.type === 'stats') {
           for (const s of m.tiles) {
             const x = tiles[s.id];
-            if (x) x.el.classList.toggle('slow', s.keys_only), x.el.dataset.fps = s.fps, x.el.dataset.kbps = s.kbps;
-            if (x && s.keys_only && !/keyframes/.test(x.info.textContent)) x.info.textContent += T(' — keyframes only (slow link)');
+            if (!x) continue;
+            x.el.dataset.fps = s.fps; x.el.dataset.kbps = s.kbps;
+            // behind three times within a minute, until a minute without:
+            // the icon does not come and go with each hiccup
+            const now = Date.now(), late = (x.late || []).filter((at) => now - at < 60000);
+            if (s.keys_only) late.push(now);
+            x.late = late;
+            const behind = late.length > 2 || (x.behind && late.length > 0);
+            if (behind !== !!x.behind) { x.behind = behind; paint(x); }
           }
         } else if (m.type === 'error') { liveMsg = m.message; tiles.forEach((x) => x.cam && paint(x)); }
       };

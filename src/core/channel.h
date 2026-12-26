@@ -198,6 +198,7 @@ typedef struct {
     /* The same over about 5 minutes (the mean since it started, before
      * that); 0 while the stream is not live. */
     unsigned   main_kbps_avg, sub_kbps_avg;
+    int        slow_link;           /* its pictures keep coming late, either stream's (link_late.h) */
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
     struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];

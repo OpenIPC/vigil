@@ -1781,7 +1781,7 @@ picture preset, the margins, the TV output and the volume, where the board
 has them. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
-does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream.
+does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream. `slow_link` (only when true): the camera's pictures keep coming more than a second late (three times within a minute, until a whole minute without): its link is slow or drops; the tile shows an icon.
 
 ### `GET /api/v1/schema`
 

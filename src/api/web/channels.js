@@ -926,10 +926,12 @@
         aside.appendChild(b);
         if (id === tab) { b.classList.add('cur'); b.setAttribute('aria-current', 'page'); if (window.innerWidth <= 720) b.scrollIntoView({ inline: 'center', block: 'nearest' }); }
       });
-      again.classList.toggle('hidden', tab === 'detection');         // it has its own
       if (tab === 'detection') {
         const my = gen;
-        VG.aiDetPage(pane, ch).then((r) => { if (my === gen && !gone) stop = r; else if (r) r(); });
+        VG.aiDetPage(pane, ch, (t) => { if (my === gen && !gone) busy(t); }).then((r) => {
+          if (!r) return;
+          if (my === gen && !gone) { stop = r.stop; dirty = r.dirty; reread = r.reread; } else r.stop();
+        });
       } else if (tab === 'maintenance') maintTab(gen);
       else if (tab === 'info') infoTab(gen);
       else setTab(gen);

@@ -158,7 +158,7 @@ typedef struct {
      * none (no name, an IP channel's tile). sig_want/sig_now as shown. */
     lv_obj_t   *sig, *sig_l;
     int         sig_want, sig_now, sig_on;
-    lv_obj_t   *icons, *rec;           /* a corner: REC, then the events */
+    lv_obj_t   *icons, *rec, *slow;    /* a corner: REC, a slow link, then the events */
     lv_obj_t   *ev[N_EVENT_ICONS];
     lv_obj_t   *mid, *mid_l1, *mid_l2; /* centre: the state when there is no picture, outlined */
     lv_obj_t   *fmt;                   /* centre: an analog input's format a moment (fmt_update) */
@@ -867,6 +867,9 @@ static void cell_update(cell_t *c)
 
     int rec = L.osd.rec && st->recording, any = rec;
     show(c->rec, rec);
+    int slow = st->slow_link && st->status == UI_CH_LIVE;
+    show(c->slow, slow);
+    any |= slow;
     speaker_show(c);
     any |= c->spk && !lv_obj_has_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < N_EVENT_ICONS; ++i) {
@@ -1221,6 +1224,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         lv_obj_add_event_cb(c->spk, speaker_click_cb, LV_EVENT_CLICKED, c);
         lv_obj_add_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     }
+    c->slow = ui_osd_icon(c->icons, &ui_icon_slow_link, VG_COLOR_WARN, osd->icons_bg);
     c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
 
     /* The toolbar, on the icons' line next to them (toolbar_update): up

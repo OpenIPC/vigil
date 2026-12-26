@@ -110,7 +110,9 @@ on the picture (see below); in another (bottom right), icons only, a red
 dot while the channel records and an amber icon for each event the camera
 reports now (motion, human, face, vehicle, line crossing, intrusion, video
 loss, tamper, alarm input, other; each while it goes on, or 5 s after a
-momentary report). Where they go, their size and what they stand on are
+momentary report), and weak signal bars while the camera's pictures keep
+coming late (a slow or dropping link: more than a second behind three
+times within a minute, until a whole minute without; `link_late.h`). Where they go, their size and what they stand on are
 `display.*` (Display, below), and so are whether REC and the event icons
 are shown at all, the 1-pixel line around each tile (2 px between two;
 without it the pictures touch), and an alarm frame: a red 3-pixel frame
@@ -1229,7 +1231,7 @@ the largest UI sizes the page then scrolls:
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
 | Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
-| Alarms | active, which | active | the alarm list |
+| Alarms | active and not acknowledged, which | active | the alarm list |
 | System | uptime, vigild's; the P2P networks connected of those set (when any is) | - | `/proc/uptime`; the camex clients' states (`mgmt_p2p.h`) |
 
 A figure past a limit turns amber, then red: the SoC at 80 and 95 C, the
@@ -2582,12 +2584,13 @@ camera chosen there. It is read from the camera
 ONVIF's Analytics service for the others, as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
-made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
-a switch where the camera can turn it on and off here, its sensitivity
-(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
-camera" where it has none, or "On (set in the camera)" where it cannot be
-switched from here (ONVIF: a line crossed is on while a line is drawn).
-On the picture, in three modes (only those the camera has):
+made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per
+kind the camera has (the others are not listed), a switch where it can be
+turned on and off here, else On or Off (ONVIF: a line crossed is on while
+a line is drawn), and under it its sensitivity (0..100 on the camera's
+steps: XM's motion in 20s).
+On the picture, in three modes (only those the camera has), the modes and
+the shown one's tools in one row over it:
 
 - **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
   cells tinted. A drag from a cell not watched watches the cells it

@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_detect.c — a camera's own detection, in its camera settings
- * (Channels > the camera > Detection; docs/ui.md, Camera settings): which
- * kinds it detects (and "not supported by this camera" where it cannot),
- * each switched on or off and how sensitive, and, drawn on the camera's
+/* ui_detect.c — a camera's own detection, a tab of IPC Settings
+ * (docs/ui.md, IPC Settings): which kinds it detects, each switched on or off and how sensitive, and, drawn on the camera's
  * picture, the motion cells (dragged on and off), lines (two ends and the
  * direction that counts) and fields (polygons). Read from the camera;
  * Save asks first, writes to the camera, reads it back and says whether
@@ -26,8 +24,8 @@
  * the column at its right (KINDS_W) and with the rows over and under it
  * (BOX_ROOM) in sight (det_box). */
 #define BOX_MIN    UI_PX(400)
-#define KINDS_W    UI_PX(360)
-#define BOX_ROOM   UI_PX(270)           /* over and under the picture */
+#define KINDS_W    UI_PX(300)
+#define BOX_ROOM   UI_PX(100)           /* over and under the picture */
 #define POLL_MS    250
 #define HIT_END    UI_PX(16)            /* px: a press this near an end or corner takes it */
 #define HIT_LINE   UI_PX(10)
@@ -82,7 +80,7 @@ typedef struct {
     ui_det_t      grab_shape;
     lv_obj_t     *state, *pic, *img, *nopic, *verify, *perm_note;
     lv_obj_t     *kind_sw[UI_DET_KINDS], *sens[UI_DET_KINDS], *sens_val[UI_DET_KINDS];
-    lv_obj_t     *kinds_box, *mode_row, *mode_btn[3], *tools[3], *hint, *dir_btn, *new_line, *new_field, *finish;
+    lv_obj_t     *kinds_box, *bar, *mode_row, *mode_btn[3], *tools[3], *hint, *dir_btn, *new_line, *new_field, *finish;
     lv_image_dsc_t dsc;
     int           have_pic;
     lv_area_t     prect;                /* the picture inside `pic` */
@@ -563,14 +561,12 @@ static void det_tools_sync(det_t *d)
     if (d->hint) {
         const char *h = "";
         if (d->mode == M_CELLS)
-            h = _("Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, "
-                "they are not.");
+            h = _("Drag over the picture to mark or clear cells.");
         else if (d->mode == M_LINES)
-            h = d->adding ? _("Drag across the picture from A to B.") : _("Drag an end to move it, the line to move it "
-                                                                     "whole; a click on a line picks it.");
+            h = d->adding ? _("Drag across the picture from A to B.") : _("Drag a line or its ends; click one to pick it.");
         else
             h = d->adding ? _("Click the corners; click the first corner again (or Finish) to close the field.")
-                          : _("Drag a corner to move it, the field to move it whole; a click in a field picks it.");
+                          : _("Drag a field or its corners; click one to pick it.");
         lv_label_set_text(d->hint, h);
     }
     if (d->finish) {
@@ -712,48 +708,55 @@ static void det_build_kinds(det_t *d)
     memset(d->kind_sw, 0, sizeof d->kind_sw);
     memset(d->sens, 0, sizeof d->sens);
     const ui_det_t *x = &d->edit;
-    ui_label(d->kinds_box, _("WHAT IT DETECTS"), VG_FONT_SM_LV, UI_C(TEXT2));
+    if (x->state != UI_DET_READY || !(x->supported & ((1u << UI_DET_KINDS) - 1))) return;
+    lv_obj_t *box = ui_set_section(d->kinds_box, _("Detects"));
+    lv_obj_t *last = NULL;
     for (int k = 0; k < UI_DET_KINDS; ++k) {
-        lv_obj_t *row = hbox(d->kinds_box);
+        if (!(x->supported & bit(k))) continue;
+        /* A kind: what it is and its switch, its sensitivity under them. */
+        lv_obj_t *kind = last = vbox(box);
+        lv_obj_set_width(kind, LV_PCT(100));
+        lv_obj_set_style_pad_ver(kind, VG_SPACE_SM, 0);
+        lv_obj_set_style_border_color(kind, UI_C(LINE), 0);
+        lv_obj_set_style_border_side(kind, LV_BORDER_SIDE_BOTTOM, 0);
+        lv_obj_set_style_border_width(kind, 1, 0);
+        lv_obj_t *row = hbox(kind);
         lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_height(row, UI_PX(36));
-        int sup = x->state == UI_DET_READY && (x->supported & bit(k));
-        ui_icon(row, K[k].icon, sup ? K[k].color : VG_COLOR_TEXT2);
+        ui_icon(row, K[k].icon, K[k].color);
         lv_obj_t *n = ui_label(row, _(K[k].name), VG_FONT_MD_LV, UI_C(TEXT));
-        lv_obj_set_width(n, UI_PX(116));
-        if (x->state != UI_DET_READY) continue;
-        if (!sup) {
-            ui_label(row, _("Not supported by this camera"), VG_FONT_SM_LV, UI_C(TEXT2));
-            continue;
-        }
+        lv_obj_set_width(n, 0);
+        lv_obj_set_flex_grow(n, 1);
+        lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
         if (x->switchable & bit(k)) {
             d->kind_sw[k] = ui_set_switch(d->s, row, !!(x->enabled & bit(k)));
             lv_obj_add_event_cb(d->kind_sw[k], kind_sw_cb, LV_EVENT_VALUE_CHANGED, d);
         } else {
-            const char *how = k == 4 ? _("while a line is drawn") : k == 5 ? _("while a field is drawn") : _("set in the camera");
-            lv_obj_t *l = ui_label(row, "", VG_FONT_SM_LV, x->enabled & bit(k) ? UI_C(OK) : UI_C(TEXT2));
-            lv_label_set_text_fmt(l, "%s (%s)", x->enabled & bit(k) ? _("On") : _("Off"), how);
+            /* set by drawing (a line, a field), or in the camera only */
+            ui_label(row, x->enabled & bit(k) ? _("On") : _("Off"), VG_FONT_MD_LV,
+                     x->enabled & bit(k) ? UI_C(OK) : UI_C(TEXT2));
         }
         if (x->sensitive & bit(k)) {
-            lv_obj_t *sr = hbox(d->kinds_box);
-            lv_obj_set_style_pad_left(sr, UI_PX(28), 0);
-            lv_obj_set_height(sr, UI_PX(30));
-            lv_obj_t *t = ui_label(sr, _("Sensitivity"), VG_FONT_SM_LV, UI_C(TEXT2));
-            lv_obj_set_width(t, UI_PX(90));
+            lv_obj_t *sr = hbox(kind);
+            lv_obj_set_width(sr, LV_PCT(100));
+            ui_label(sr, _("Sensitivity"), VG_FONT_SM_LV, UI_C(TEXT2));
             lv_obj_t *sl = lv_slider_create(sr);
             lv_slider_set_range(sl, 0, 100);
             lv_slider_set_value(sl, x->sens[k] < 0 ? 50 : x->sens[k], LV_ANIM_OFF);
-            lv_obj_set_width(sl, UI_PX(150));
-            lv_obj_set_style_margin_hor(sl, VG_SPACE_SM, 0);
+            lv_obj_set_width(sl, 0);
+            lv_obj_set_flex_grow(sl, 1);
+            lv_obj_set_style_margin_hor(sl, VG_SPACE_MD, 0);
             ui_focus_style(sl);
             lv_group_add_obj(ui_set_group(d->s), sl);
             d->sens[k] = sl;
             d->sens_val[k] = ui_label(sr, "", VG_FONT_SM_LV, UI_C(TEXT));
+            lv_obj_set_width(d->sens_val[k], UI_PX(26));
+            lv_obj_set_style_text_align(d->sens_val[k], LV_TEXT_ALIGN_RIGHT, 0);
             lv_label_set_text_fmt(d->sens_val[k], "%d", x->sens[k] < 0 ? 50 : x->sens[k]);
             lv_obj_add_event_cb(sl, sens_cb, LV_EVENT_VALUE_CHANGED, d);
             lv_obj_add_event_cb(sl, sens_cb, LV_EVENT_RELEASED, d);
         }
     }
+    if (last) lv_obj_set_style_border_width(last, 0, 0);
 }
 
 static const char *state_words(const ui_det_t *x)
@@ -773,15 +776,12 @@ static void det_show(det_t *d)
 {
     const ui_det_t *x = &d->edit;
     char t[240];
-    if (d->writing) {
-        snprintf(t, sizeof t, _(LV_SYMBOL_REFRESH "  Writing to the camera, then reading it back..."));
-    } else if (d->cur.state == UI_DET_READY) {
-        snprintf(t, sizeof t, _(LV_SYMBOL_OK "  Read from the camera over %s"), !strcmp(x->backend, "netip") ? "NETIP"
-                                                                         : !strcmp(x->backend, "onvif") ? "ONVIF"
-                                                                                                        : x->backend);
-    } else {
-        snprintf(t, sizeof t, "%s%s%s", state_words(&d->cur), d->cur.error[0] ? " " : "", d->cur.error);
-    }
+    /* Said while there is something to say: read, the page speaks for itself. */
+    if (d->writing) snprintf(t, sizeof t, _(LV_SYMBOL_REFRESH "  Writing to the camera, then reading it back..."));
+    else if (d->cur.state == UI_DET_READY) t[0] = 0;
+    else snprintf(t, sizeof t, "%s%s%s", state_words(&d->cur), d->cur.error[0] ? " " : "", d->cur.error);
+    if (t[0]) lv_obj_remove_flag(d->state, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(d->state, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(d->state, t);
     lv_obj_set_style_text_color(d->state, d->cur.state == UI_DET_ERROR ? UI_C(BAD)
                                           : d->cur.state == UI_DET_NONE ? UI_C(WARN) : UI_C(TEXT2), 0);
@@ -801,8 +801,8 @@ static void det_show(det_t *d)
                 d->mode = m;
                 break;
             }
-    if (any) lv_obj_remove_flag(d->mode_row, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(d->mode_row, LV_OBJ_FLAG_HIDDEN);
+    if (any) lv_obj_remove_flag(d->bar, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(d->bar, LV_OBJ_FLAG_HIDDEN);
     for (int m = 0; m < 3; ++m)
         if (!any) lv_obj_add_flag(d->tools[m], LV_OBJ_FLAG_HIDDEN);
     if (any) det_tools_sync(d);
@@ -842,9 +842,14 @@ static void det_picture(det_t *d)
     d->dsc.data_size = (uint32_t)(p.w * p.h * 4);
     lv_image_set_src(d->img, &d->dsc);
     lv_obj_remove_flag(d->img, LV_OBJ_FLAG_HIDDEN);
-    int x0 = (d->box_w - p.w) / 2, y0 = (d->box_h - p.h) / 2;
+    /* Fitted: a picture smaller than the box is enlarged. */
+    int w = d->box_w, h = p.w > 0 ? p.h * d->box_w / p.w : d->box_h;
+    if (h > d->box_h) h = d->box_h, w = p.w * d->box_h / p.h;
+    int x0 = (d->box_w - w) / 2, y0 = (d->box_h - h) / 2;
+    lv_image_set_pivot(d->img, 0, 0);
+    if (p.w > 0) lv_image_set_scale(d->img, (uint32_t)((w * LV_SCALE_NONE + p.w - 1) / p.w));
     lv_obj_set_pos(d->img, x0, y0);
-    d->prect = (lv_area_t){ x0, y0, x0 + p.w - 1, y0 + p.h - 1 };
+    d->prect = (lv_area_t){ x0, y0, x0 + w - 1, y0 + h - 1 };
     lv_obj_invalidate(d->pic);
 }
 
@@ -912,32 +917,6 @@ static void det_switch(det_t *d, int ch)
     det_picture(d);
 }
 
-typedef struct {
-    det_t *d;
-    int    ch;                          /* -1: read the same one again */
-} det_ask_t;
-
-static det_ask_t g_ask;
-
-static void det_switch_yes(void *u)
-{
-    det_ask_t *a = u;
-    if (g_det != a->d) return;
-    det_switch(a->d, a->ch < 0 ? a->d->ch : a->ch);
-}
-
-static void reload_cb(lv_event_t *e)
-{
-    det_t *d = lv_event_get_user_data(e);
-    if (d->writing) return;
-    if (det_dirty_(d)) {
-        g_ask = (det_ask_t){ d, -1 };
-        ui_confirm(_("Discard the changes and read the camera again?"), _("Discard"), det_switch_yes, &g_ask);
-        return;
-    }
-    det_switch(d, d->ch);
-}
-
 static lv_obj_t *tool_btn(det_t *d, lv_obj_t *row, const char *sym, const char *text, lv_event_cb_t cb, intptr_t ud)
 {
     lv_obj_t *b = ui_set_button(d->s, row, sym, text);
@@ -952,7 +931,7 @@ static void det_box(det_t *d)
 {
     int32_t pw, ph;
     ui_set_pane_size(d->s, &pw, &ph);
-    int w = pw - VG_SPACE_XL - KINDS_W, hmax = ph - BOX_ROOM;
+    int w = pw - VG_SPACE_LG - KINDS_W, hmax = ph - BOX_ROOM;
     if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
     if (w < BOX_MIN) w = BOX_MIN;
     d->box_w = w & ~1;
@@ -981,13 +960,9 @@ void *ui_det_open(ui_set_t *s, lv_obj_t *pane, int ch)
         return d;
     }
     d->ready = 1;
-    lv_obj_t *top = hbox(pane);
-    lv_obj_set_width(top, LV_PCT(100));
-    d->state = ui_label(top, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_flex_grow(d->state, 1);
-    lv_label_set_long_mode(d->state, LV_LABEL_LONG_DOT);
-    lv_obj_t *rb = ui_set_button(s, top, LV_SYMBOL_REFRESH, _("Read again"));
-    lv_obj_add_event_cb(rb, reload_cb, LV_EVENT_CLICKED, d);
+    d->state = ui_label(pane, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_set_width(d->state, LV_PCT(100));
+    lv_label_set_long_mode(d->state, LV_LABEL_LONG_WRAP);
     if (!ui_allowed(UI_PERM_CAMERAS))
         d->perm_note = ui_set_note(pane, _(LV_SYMBOL_WARNING "  Changing a camera's detection needs the cameras "
                                          "permission."), UI_C(WARN));
@@ -995,8 +970,36 @@ void *ui_det_open(ui_set_t *s, lv_obj_t *pane, int ch)
     lv_obj_t *main = hbox(pane);
     lv_obj_set_width(main, LV_PCT(100));
     lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_column(main, VG_SPACE_LG, 0);
     lv_obj_t *left = vbox(main);
+    /* The modes, and the shown one's tools at the other end, under them
+     * where they do not fit in one row. */
+    d->bar = hbox(left);
+    lv_obj_set_width(d->bar, d->box_w);
+    lv_obj_set_flex_flow(d->bar, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(d->bar, VG_SPACE_SM, 0);
+    lv_obj_set_flex_align(d->bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    d->mode_row = hbox(d->bar);
+    static const char *const MODES[3] = { N_("Motion area"), N_("Lines"), N_("Fields") };
+    for (int m = 0; m < 3; ++m) {
+        d->mode_btn[m] = ui_set_button(s, d->mode_row, NULL, _(MODES[m]));
+        lv_obj_add_style(d->mode_btn[m], &ui_st_btn_checked, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(d->mode_btn[m], mode_cb, LV_EVENT_CLICKED, d);
+    }
+    d->tools[M_CELLS] = hbox(d->bar);
+    tool_btn(d, d->tools[M_CELLS], NULL, _("All"), cells_cb, 0);
+    tool_btn(d, d->tools[M_CELLS], NULL, _("None"), cells_cb, 1);
+    tool_btn(d, d->tools[M_CELLS], NULL, _("Invert"), cells_cb, 2);
+    d->tools[M_LINES] = hbox(d->bar);
+    d->new_line = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_PLUS, _("New line"), new_line_cb, 0);
+    lv_obj_add_style(d->new_line, &ui_st_btn_checked, LV_STATE_CHECKED);
+    d->dir_btn = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_LOOP, _("Both ways"), dir_cb, 0);
+    tool_btn(d, d->tools[M_LINES], LV_SYMBOL_TRASH, _("Delete"), del_line_cb, 0);
+    d->tools[M_FIELDS] = hbox(d->bar);
+    d->new_field = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_PLUS, _("New field"), new_field_cb, 0);
+    lv_obj_add_style(d->new_field, &ui_st_btn_checked, LV_STATE_CHECKED);
+    d->finish = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_OK, _("Finish"), finish_cb, 0);
+    tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_TRASH, _("Delete"), del_field_cb, 0);
     /* The picture, and what is drawn on it. */
     d->pic = lv_obj_create(left);
     ui_plain(d->pic);
@@ -1018,39 +1021,16 @@ void *ui_det_open(ui_set_t *s, lv_obj_t *pane, int ch)
     lv_obj_center(d->nopic);
     d->prect = (lv_area_t){ 0, 0, d->box_w - 1, d->box_h - 1 };
 
-    d->mode_row = hbox(left);
-    static const char *const MODES[3] = { N_("Motion area"), N_("Lines"), N_("Fields") };
-    for (int m = 0; m < 3; ++m) {
-        d->mode_btn[m] = ui_set_button(s, d->mode_row, NULL, _(MODES[m]));
-        lv_obj_add_style(d->mode_btn[m], &ui_st_btn_checked, LV_STATE_CHECKED);
-        lv_obj_add_event_cb(d->mode_btn[m], mode_cb, LV_EVENT_CLICKED, d);
-    }
-    d->tools[M_CELLS] = hbox(left);
-    tool_btn(d, d->tools[M_CELLS], NULL, _("All"), cells_cb, 0);
-    tool_btn(d, d->tools[M_CELLS], NULL, _("None"), cells_cb, 1);
-    tool_btn(d, d->tools[M_CELLS], NULL, _("Invert"), cells_cb, 2);
-    d->tools[M_LINES] = hbox(left);
-    d->new_line = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_PLUS, _("New line"), new_line_cb, 0);
-    lv_obj_add_style(d->new_line, &ui_st_btn_checked, LV_STATE_CHECKED);
-    d->dir_btn = tool_btn(d, d->tools[M_LINES], LV_SYMBOL_LOOP, _("Both ways"), dir_cb, 0);
-    tool_btn(d, d->tools[M_LINES], LV_SYMBOL_TRASH, _("Delete"), del_line_cb, 0);
-    d->tools[M_FIELDS] = hbox(left);
-    d->new_field = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_PLUS, _("New field"), new_field_cb, 0);
-    lv_obj_add_style(d->new_field, &ui_st_btn_checked, LV_STATE_CHECKED);
-    d->finish = tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_OK, _("Finish"), finish_cb, 0);
-    tool_btn(d, d->tools[M_FIELDS], LV_SYMBOL_TRASH, _("Delete"), del_field_cb, 0);
     d->hint = ui_label(left, "", VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_set_width(d->hint, d->box_w);
     lv_label_set_long_mode(d->hint, LV_LABEL_LONG_WRAP);
 
     d->kinds_box = vbox(main);
     lv_obj_set_flex_grow(d->kinds_box, 1);
-    lv_obj_set_style_pad_row(d->kinds_box, 2, 0);
+    lv_obj_set_style_pad_row(d->kinds_box, VG_SPACE_MD, 0);
 
     d->verify = ui_set_note(pane, "", UI_C(WARN));
     lv_obj_add_flag(d->verify, LV_OBJ_FLAG_HIDDEN);
-    ui_set_note(pane, _("The cameras detect on their own chips; the recorder only sets them and takes their events. "
-                      "Save writes to the camera (after asking) and reads it back."), UI_C(TEXT2));
     det_switch(d, d->ch);
     d->timer = lv_timer_create(det_poll_cb, POLL_MS, d);
     return d;

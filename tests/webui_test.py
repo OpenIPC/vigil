@@ -1201,12 +1201,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
         ipc_settings(c)
         c.js("location.hash = '#/camset/1/detection'")
-        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test((document.querySelector('.ipc .pane') || {}).textContent) &&"
+        check(c.wait("/Detects|no detection settings|could not be read/.test((document.querySelector('.ipc .pane') || {}).textContent) &&"
                      " !document.querySelector('.ipc .pane select')", 20),
               "browser: CAM1's Detection in its camera form, no camera picker")
-        check(c.wait("!/WHAT IT DETECTS/.test(document.querySelector('.ipc .pane').textContent) ||"
-                     " /\\u2713  Read from the camera over (NETIP|ONVIF)/.test(document.querySelector('.ipc .pane').textContent)", 10),
-              "browser: ... read: the screen's \"✓  Read from the camera over NETIP\"")
         c.js("location.hash = '#/settings/ai/detection'")
         check(c.wait("location.hash === '#/settings/camera/channels/ipc/1/detection' && document.querySelectorAll('.ipc').length === 1", 10),
               "browser: the old AI > Detection lands on the camera's")
@@ -1882,8 +1879,16 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
       exposure_level: num(50), exposure_sensitivity: num(5, 10), metering: ch('average', 'average', 'center'), auto_gain: on(true), gain: num(50), slow_shutter: ch('low', 'off', 'low', 'medium', 'high'),
       auto_iris: on(false), white_balance: ch('auto', 'auto', 'indoor', 'outdoor'), anti_flicker: on(false), noise_day: num(3, 5), noise_night: num(3, 5), defog: on(false), defog_level: num(50),
       stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: on(false), style: ch('style1', 'default', 'style1', 'style2') } };
+  const det = window.__det = { state: 'ready', backend: 'netip', supported: ['motion', 'human', 'vehicle', 'line_crossing', 'intrusion'],
+    editable: { enabled: ['motion', 'human'], sensitivity: { motion: 20, human: 1 }, motion_region: { columns: 22, rows: 18 }, lines: 4, fields: 4, line_direction: true, field_points: 8 },
+    settings: { enabled: ['motion', 'line_crossing'], sensitivity: { motion: 60, human: 50 }, motion_region: Array.from({ length: 18 }, (_, r) => (r < 9 ? '0' : '1').repeat(22)),
+      lines: [{ a: [0.1, 0.6], b: [0.9, 0.66], direction: 'a_to_b' }], fields: [[[0.2, 0.2], [0.5, 0.2], [0.5, 0.45], [0.2, 0.45]]] } };
   const ok = (data) => Promise.resolve({ ok: true, status: 200, data }), real = window.__ipc = VG.api;
   VG.api = (m, p, b) => {
+    if (/^[/]channels[/]\\d+[/]detection/.test(p)) {
+      if (m === 'PUT') { window.__detput = b; det.settings = b.settings; }
+      return ok(JSON.parse(JSON.stringify(Object.assign({ verified: true }, det))));
+    }
     const q = /^[/]channels[/](\\d+)[/]camera(?:[/](\\w+))?/.exec(p);
     if (!q) return real(m, p, b);
     if (q[2] === 'info') return ok({ model: 'IPC-DM-G6S', hardware: 'GK7205V300', firmware: 'V5.00.R02', built: '2026-05-25 14:45:45', serial: '0123456789abcdef', ip: '192.0.2.10', mac: '02:00:5e:00:53:01', time: '2026-12-26 12:00:00', run_minutes: 9842 });
@@ -1964,6 +1969,28 @@ def ipc_settings(c):
     c.js("(() => { const s = document.querySelector('.ipc .shead select'); s.selectedIndex = 1; s.dispatchEvent(new Event('change')); })()")
     check(c.wait("/^CAM2/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) && /IPC-DM-G6S/.test(%s)" % text, 5),
           "browser: ... another camera, the same tab")
+    # Detection: only what the camera detects, the picture drawn on, the window's own Read again and question
+    c.js(tab % "Detection")
+    check(c.wait("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join() === 'Motion,People,Vehicles,Line crossingOn,IntrusionOff'"
+                 .replace("Vehicles,", "VehiclesOff,"), 5), "browser: ... Detection: what the camera detects, no more (%s)"
+          % c.js("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join()"))
+    check(c.js("(() => { const p = document.querySelector('.ai-cv').getBoundingClientRect(), k = document.querySelector('.ai-kinds').getBoundingClientRect();"
+               " return p.right <= k.left && Math.abs(p.width * 9 / 16 - p.height) < 2 && p.width > k.width * 1.5; })()") is True,
+          "browser: ... the picture large, the kinds beside it")
+    c.js("(() => { const cv = document.querySelector('.ai-cv'), b = cv.getBoundingClientRect(); const e = (t, x, y) => cv.dispatchEvent(new PointerEvent(t,"
+         " { bubbles: true, pointerId: 1, clientX: b.left + b.width * x, clientY: b.top + b.height * y }));"
+         " e('pointerdown', 0.02, 0.02); e('pointermove', 0.07, 0.02); e('pointermove', 0.11, 0.02); e('pointerup', 0.11, 0.02); })()")
+    c.js(tab % "Info")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5),
+          "browser: ... cells marked, another tab: asked first")
+    c.js(btn % (".ask:not(.ipc)", "Cancel"))
+    c.js(btn % (".ipc", "Save"))
+    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
+    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
+    check(c.wait("window.__detput && window.__detput.settings.motion_region[0] === '111' + '0'.repeat(19) && window.__detput.settings.lines.length === 1", 5),
+          "browser: ... written: the cells dragged over")
+    c.wait("!document.querySelector('.ask:not(.ipc)')", 5)
+    time.sleep(0.3)
     c.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
     check(c.wait("!document.querySelector('.ipc')", 5), "browser: ... Escape closes it")
     c.js("VG.api = window.__ipc; delete window.__ipc; delete window.__put")

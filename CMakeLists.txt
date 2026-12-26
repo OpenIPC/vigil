@@ -158,6 +158,7 @@ add_library(vigil_core STATIC
   src/core/cam_maint.c
   src/core/cam_maint_netip.c
   src/core/camset.c
+  src/core/link_late.c
   src/core/camset_netip.c
   src/core/camset_onvif.c
   src/core/cam_addr.c

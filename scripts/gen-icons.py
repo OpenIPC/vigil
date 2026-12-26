@@ -87,6 +87,7 @@ ICONS = [
     ("ev_other", "alert-triangle.svg", 20, 2.25),
     ("ev_animal", "paw.svg", 20, 2.25),
     ("ev_loiter", "hourglass.svg", 20, 2.25),
+    ("slow_link", "antenna-bars-2.svg", 20, 2.5),
     ("add", "plus.svg", 20, 2),
     ("audio", "volume.svg", 20, 2.25),
     ("talk", "microphone.svg", 20, 2.25),

@@ -13391,7 +13391,7 @@ static void shots_ptz(void)
 static void shots_ai(void)
 {
     ui_camset_open(0, UI_CAMSET_DETECTION);
-    wait_text("Read from the camera", 3000);
+    wait_text("Detects", 3000);
     for (int t = 0; t < 30; ++t) {
         run(50);
         struct timespec ts = { 0, 20 * 1000000L };
@@ -16299,16 +16299,16 @@ static void test_ai_pages(void)
     run(100);
     CHECK(ui_page_top() && find("Image", 0) && find("Encode", 0) && find("OSD", 0) && find("Detection", 0),
           "IPC Settings, Detection among its sub-pages");
-    CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
-    CHECK(wait_text("Drag across the cells", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
+    CHECK(wait_text("Detects", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
+    CHECK(wait_text("Drag over the picture to mark", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
           "the motion area, lines and fields can be drawn");
-    CHECK(find("Not supported by this camera", 0) && find("Faces", 0), "faces: not supported by this camera");
+    CHECK(!find("Faces", 0) && find("People", 0), "faces, which this camera does not detect, are not listed");
     lv_area_t pa;
     /* The box is 576x324 at 100 %, larger at a smaller UI size (the room
-     * the kinds' column leaves); the 640x360 picture is never enlarged. */
+     * the kinds' column leaves); the 640x360 picture fills it. */
     int pw = 0, ph = 0;
     CHECK(ui_det_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
-              (ph = lv_area_get_height(&pa)) >= 324 && pw <= 640 && pw * 9 == ph * 16,
+              (ph = lv_area_get_height(&pa)) >= 324 && abs(pw * 9 - ph * 16) <= 16,
           "the camera's 640x360 picture in a 16:9 box of at least 576x324 (%dx%d)", pw, ph);
     /* The picture is the camera's: the test card's right red bar, at the top. */
     run(100);

@@ -244,6 +244,22 @@ static void test_parse(void)
     a = attr(s, 1);
     CHECK(a && a->level == SMART_GOOD && !strcmp(a->raw_text, "46031352"), "1: Seagate's raw is not an error count");
 
+    /* A good Seagate whose error rates stand at their thresholds: scores
+     * of the drive's own, no failure and no warning. */
+    static const attr_t rates[] = {
+        { 1, 0x000f, 6, 6, 6, 209715200 }, { 5, 0x0033, 100, 100, 36, 0 },
+        { 7, 0x000f, 60, 28, 30, 1234567 }, { 195, 0x001a, 5, 1, 5, 209715200 }, { 197, 0x0012, 100, 100, 0, 0 },
+    };
+    parse(s, "ST2000VX008-2E3164", "Z5290ABC", 5900, rates, N(rates));
+    CHECK(s->verdict == SMART_GOOD, "error rates at the threshold: good (%s)", s->reason);
+    a = attr(s, 1);
+    CHECK(a && a->level == SMART_GOOD, "1: not marked either");
+    /* Another attribute that was at its threshold once still warns. */
+    static const attr_t spin[] = { { 3, 0x0003, 97, 21, 21, 0 }, { 5, 0x0033, 100, 100, 36, 0 } };
+    parse(s, "ST2000VX008-2E3164", "Z5290ABC", 5900, spin, N(spin));
+    a = attr(s, 3);
+    CHECK(s->verdict == SMART_WARN && a && strstr(a->note, "threshold once"), "worst at threshold: %s", a ? a->note : "");
+
     parse(s, "Samsung SSD 860 EVO 250GB", "S3YJNB0K123456A", 1, EVO, N(EVO));
     CHECK(s->rpm == 1 && s->verdict == SMART_GOOD && s->temp == 33, "860 EVO: an SSD, good, 33 °C (%s)", s->reason);
     a = attr(s, 177);
@@ -268,8 +284,7 @@ static void test_parse(void)
     a = attr(s, 194);
     CHECK(a && a->level == SMART_WARN && strstr(a->note, "Hotter"), "61 °C: too hot (%s)", a ? a->note : "");
     a = attr(s, 1);
-    CHECK(a && a->level == SMART_WARN && strstr(a->note, "threshold once"), "worst at threshold: %s",
-          a ? a->note : "");
+    CHECK(a && a->level == SMART_GOOD, "a read error rate once at its threshold: no warning");
 
     parse(s, "WDC WD10PURZ-85U8XY0", "WD-1", 5400, WD_PURPLE, N(WD_PURPLE));
     s->health = 0;

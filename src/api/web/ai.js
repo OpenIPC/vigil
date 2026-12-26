@@ -100,36 +100,38 @@
   const P = { cams: new Set(), text: '', range: 'today', res: null };
 
   // ---- Detection ----------------------------------------------------------------------------
-  // The camera's own detection, in its camera form (channels.js: #/camset/<n>/detection).
-  async function detPage(pane, ch) {
+  // The camera's own detection, a tab of IPC Settings (channels.js: #/camset/<n>/detection):
+  // the picture and what is drawn on it, beside it what the camera detects.
+  // `busy(text)` says in the window's header what it waits for; returned: how
+  // the window leaves it, whether it was changed, and its reading again.
+  async function detPage(pane, ch, busy) {
     // The configuration (this page's permission, not the live status); an
     // analog input has no camera detection.
     const cfg = await VG.get('/config/cameras');
     const c = cfg[ch - 1] || {};
     if (!c.protocol) { pane.appendChild(h('p.muted', T('No camera on this channel yet: add one under Camera.'))); return null; }
     if (c.protocol === 'capture') { pane.appendChild(h('p.muted', T('An analog input has no camera detection.'))); return null; }
-    const line = h('span.muted');
-    const left = h('div.ai-kinds'), right = h('div.ai-draw');
-    pane.appendChild(h('div.acts', h('span', 'CAM' + ch + (c.name ? ' ' + c.name : '')), h('button', { type: 'button', on: { click: () => reread() } }, icon('search'), T(' Read again')), line));
-    pane.appendChild(h('div.ai-det', left, right));
-    pane.appendChild(h('p.muted', T('The cameras detect on their own chips; the recorder only sets them and takes their events. Save writes to the camera (after asking) and reads it back.')));
+    const note = h('p.hidden'), left = h('div.ai-draw'), right = h('div.ai-kinds');
+    const say = (text, bad) => { note.textContent = text || ''; note.className = text ? (bad ? 'st-warn' : 'muted') : 'hidden'; };
+    pane.append(note, h('div.ai-det', left, right));
     let cur = null, want = null, read = null, tool = 'motion', sel = -1, img = null, gen = 0, readCh = 0;
     const dirty = () => want && read && JSON.stringify(want) !== JSON.stringify(read);
     async function load(cached) {
       const my = ++gen;
-      line.textContent = T('Asking the camera...');
+      say('');
+      busy(T('Asking the camera...'));
       left.textContent = right.textContent = '';
       cur = want = read = null;
       readCh = 0;
       const r = await VG.api('GET', '/channels/' + ch + '/detection' + (cached ? '?cached=1' : ''));
       if (my !== gen) return;
-      if (!r.ok) { line.textContent = errText(r); cur = null; return; }
+      if (r.ok && cached && r.data.state !== 'ready') return load(false);
+      busy('');
+      if (!r.ok) { say(errText(r), true); return; }
       cur = r.data;
-      if (cached && cur.state !== 'ready') return load(false);
-      line.textContent = cur.state === 'ready' ? T('✓  Read from the camera over {0}', cur.backend === 'netip' ? 'NETIP' : cur.backend === 'onvif' ? 'ONVIF' : cur.backend) : '';
       if (cur.state !== 'ready') {
-        left.appendChild(h('p.st-warn', cur.state === 'off' ? T('No camera on this channel, or it is disabled.') : cur.state === 'none'
-          ? T('This camera has no detection settings vigil can set.{0}', cur.error ? ' ' + cur.error : '') : T('The camera could not be read.{0}', cur.error ? ' ' + cur.error : '')));
+        say(cur.state === 'off' ? T('No camera on this channel, or it is disabled.') : cur.state === 'none'
+          ? T('This camera has no detection settings vigil can set.{0}', cur.error ? ' ' + cur.error : '') : T('The camera could not be read.{0}', cur.error ? ' ' + cur.error : ''), true);
         return;
       }
       readCh = ch;
@@ -154,54 +156,47 @@
         img.src = u;
       } else { img = false; paint(); }
     }
-    async function reread() {
-      if (dirty() && !await VG.ask({ title: T('Discard the changes and read the camera again?'), yes: T('Discard') })) return;
-      load(false);
-    }
+    // What the camera can detect, each switched here or only told of; what it
+    // cannot is not listed.
     function kinds() {
-      left.textContent = '';
-      left.appendChild(h('h4', T('WHAT IT DETECTS')));
-      const ed = cur.editable || {}, sup = cur.supported || [];
+      right.textContent = '';
+      const ed = cur.editable || {}, box = h('div.panel');
       for (const [k, t] of KINDS) {
-        const row = h('div.row');
-        row.appendChild(h('label', t));
-        if (!sup.includes(k)) { row.appendChild(h('div.ctl.muted', T('Not supported by this camera'))); left.appendChild(row); continue; }
-        // one the camera does not let be switched says why, as the screen's
+        if (!(cur.supported || []).includes(k)) continue;
         const on = want.enabled.includes(k);
-        let ctl;
+        let sw;
         if ((ed.enabled || []).includes(k)) {
-          const sw = h('input.switch', { type: 'checkbox' });
+          sw = h('input.switch', { type: 'checkbox', title: t });
           sw.checked = on;
           sw.onchange = () => { want.enabled = want.enabled.filter((x) => x !== k).concat(sw.checked ? [k] : []); };
-          ctl = h('div.ctl', sw);
         } else {
-          ctl = h('div.ctl', h('span' + (on ? '.st-ok' : '.muted'), (on ? T('On') : T('Off')) + ' (' + (k === 'line_crossing' ? T('while a line is drawn') : k === 'intrusion'
-            ? T('while a field is drawn') : T('set in the camera')) + ')'));
+          sw = h('span' + (on ? '.st-ok' : '.muted'), { title: k === 'line_crossing' ? T('while a line is drawn') : k === 'intrusion' ? T('while a field is drawn') : T('set in the camera') },
+            on ? T('On') : T('Off'));
         }
+        const row = h('div.kind', h('div.what', icon(k), h('span', t), sw));
         if (ed.sensitivity && ed.sensitivity[k]) {
-          const step = ed.sensitivity[k];
-          const sl = h('input', { type: 'range', min: 0, max: 100, step, value: want.sensitivity[k] != null ? want.sensitivity[k] : 50 });
-          const v = h('span.muted', String(sl.value));
+          const sl = h('input', { type: 'range', min: 0, max: 100, step: ed.sensitivity[k], value: want.sensitivity[k] != null ? want.sensitivity[k] : 50, title: T('Sensitivity') });
+          const v = h('span.num', String(sl.value));
           sl.oninput = () => { want.sensitivity[k] = Number(sl.value); v.textContent = sl.value; };
-          ctl.appendChild(h('div', h('span.muted', T('Sensitivity ')), sl, ' ', v));
+          row.appendChild(h('div.sens', h('span.muted', T('Sensitivity')), sl, v));
         }
-        row.appendChild(ctl);
-        left.appendChild(row);
+        box.appendChild(row);
       }
+      right.append(h('h4', T('Detects')), box);
     }
     // ---- the picture and what is drawn on it ----
-    const cv = h('canvas.ai-cv', { width: 640, height: 360 });
-    const help = h('p.muted'), tools = h('div.acts'), tabs = h('div.acts');
+    const cv = h('canvas.ai-cv', { width: 1280, height: 720 }), U = 2;       // U: the canvas' pixels to one of a 640 wide picture
+    const help = h('p.muted'), tools = h('div.tools'), tabs = h('div.tools');
     function drawPane() {
-      right.textContent = '';
+      left.textContent = '';
       const ed = cur.editable || {};
-      if (!ed.motion_region && !ed.lines && !ed.fields) { right.appendChild(h('p.muted', T('No area, line or field is set on this camera from here.'))); return; }
+      if (!ed.motion_region && !ed.lines && !ed.fields) { left.append(cv, h('p.muted', T('No area, line or field is set on this camera from here.'))); paint(); return; }
       tabs.textContent = '';
       for (const [t, label, on] of [['motion', T('Motion area'), ed.motion_region], ['lines', T('Lines'), ed.lines], ['fields', T('Fields'), ed.fields]]) {
         if (!on) continue;
         tabs.appendChild(h('button' + (tool === t ? '.on' : ''), { type: 'button', on: { click: () => { tool = t; sel = -1; drawPane(); } } }, label));
       }
-      right.append(tabs, cv, tools, help);
+      left.append(h('div.bar', tabs, tools), cv, help);
       toolsBar();
       paint();
     }
@@ -213,7 +208,7 @@
         const cell = (r, c) => ((want.motion_region || [])[r] || '')[c] === '1';
         tools.append(h('button', { type: 'button', on: { click: () => set(() => 1) } }, T('All')), h('button', { type: 'button', on: { click: () => set(() => 0) } }, T('None')),
           h('button', { type: 'button', on: { click: () => set((r, c) => !cell(r, c)) } }, T('Invert')));
-        help.textContent = T('Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, they are not.');
+        help.textContent = T('Drag over the picture to mark or clear cells.');
       } else if (tool === 'lines') {
         const dir = h('select', DIR.map(([v, t]) => h('option', { value: v }, t)));
         dir.disabled = sel < 0 || !ed.line_direction;
@@ -223,14 +218,14 @@
           if (want.lines.length >= ed.lines || (ed.lines_and_fields && want.lines.length + want.fields.length >= ed.lines_and_fields)) { VG.toast(T('The camera takes no more lines'), 'bad'); return; }
           adding = 'line'; help.textContent = T('Drag across the picture from A to B.');
         } } }, T('New line')), h('button', { type: 'button', on: { click: () => { if (sel < 0) { VG.toast(T('Click a line first'), 'bad'); return; } want.lines.splice(sel, 1); sel = -1; toolsBar(); paint(); } } }, T('Delete')), dir);
-        help.textContent = T('Drag an end to move it, the line to move it whole; a click on a line picks it.');
+        help.textContent = T('Drag a line or its ends; click one to pick it.');
       } else if (tool === 'fields') {
         tools.append(h('button', { type: 'button', on: { click: () => {
           if (want.fields.length >= ed.fields || (ed.lines_and_fields && want.lines.length + want.fields.length >= ed.lines_and_fields)) { VG.toast(T('The camera takes no more fields'), 'bad'); return; }
           adding = 'field'; poly = []; help.textContent = T('Click the corners; click the first corner again (or Finish) to close the field.');
         } } }, T('New field')), h('button', { type: 'button', on: { click: finish } }, T('Finish')),
         h('button', { type: 'button', on: { click: () => { if (sel < 0) { VG.toast(T('Click a field first'), 'bad'); return; } want.fields.splice(sel, 1); sel = -1; paint(); } } }, T('Delete')));
-        help.textContent = T('Drag a corner to move it, the field to move it whole; a click in a field picks it.');
+        help.textContent = T('Drag a field or its corners; click one to pick it.');
       }
     }
     let adding = null, poly = [], drag = null;
@@ -238,28 +233,31 @@
     function paint() {
       const W = cv.width, H = cv.height, x = cv.getContext('2d');
       x.clearRect(0, 0, W, H);
-      if (img) x.drawImage(img, 0, 0, W, H); else { x.fillStyle = '#111'; x.fillRect(0, 0, W, H); x.fillStyle = '#888'; x.font = '14px sans-serif';
-        x.fillText(img === false ? T('No picture from this camera: the areas are drawn on the whole frame.') : T('Getting the camera\'s picture...'), 12, 22); }
+      if (img) x.drawImage(img, 0, 0, W, H); else { x.fillStyle = '#111'; x.fillRect(0, 0, W, H); x.fillStyle = '#888'; x.font = 14 * U + 'px sans-serif';
+        x.fillText(img === false ? T('No picture from this camera: the areas are drawn on the whole frame.') : T('Getting the camera\'s picture...'), 12 * U, 22 * U); }
       if (!want || !cur) return;
       const ed = cur.editable || {};
       if (tool === 'motion' && ed.motion_region) {
         const g = ed.motion_region, cw = W / g.columns, rh = H / g.rows;
         x.fillStyle = 'rgba(255, 64, 64, .35)';
         for (let r = 0; r < g.rows; ++r) for (let c = 0; c < g.columns; ++c) if (((want.motion_region || [])[r] || '')[c] === '1') x.fillRect(c * cw + 1, r * rh + 1, cw - 2, rh - 2);
-        x.strokeStyle = 'rgba(255,255,255,.15)';
+        x.lineWidth = 1;
+        x.strokeStyle = 'rgba(255,255,255,.2)';
         for (let c = 1; c < g.columns; ++c) { x.beginPath(); x.moveTo(c * cw, 0); x.lineTo(c * cw, H); x.stroke(); }
         for (let r = 1; r < g.rows; ++r) { x.beginPath(); x.moveTo(0, r * rh); x.lineTo(W, r * rh); x.stroke(); }
       }
-      x.lineWidth = 3;
-      x.font = 'bold 14px sans-serif';
+      x.lineWidth = 3 * U;
+      x.font = 'bold ' + 14 * U + 'px sans-serif';
+      // The mode's own shapes plain, the others' faint.
       want.lines.forEach((l, i) => {
+        x.globalAlpha = tool === 'lines' ? 1 : 0.45;
         x.strokeStyle = x.fillStyle = i === sel && tool === 'lines' ? css('--vg-color-accent') : css('--vg-color-warn');
         const a = [l.a[0] * W, l.a[1] * H], b = [l.b[0] * W, l.b[1] * H];
         x.beginPath(); x.moveTo(a[0], a[1]); x.lineTo(b[0], b[1]); x.stroke();
-        x.fillText('A', a[0] + 6, a[1] - 6); x.fillText('B', b[0] + 6, b[1] - 6);
+        x.fillText('A' + (i + 1), Math.min(a[0] + 6 * U, W - 22 * U), a[1] - 6 * U); x.fillText('B' + (i + 1), Math.min(b[0] + 6 * U, W - 22 * U), b[1] - 6 * U);
         if (l.direction && l.direction !== 'both') {
           const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy) || 1, s = l.direction === 'a_to_b' ? 1 : -1;
-          const px = -dy / n * 18 * s, py = dx / n * 18 * s;
+          const px = -dy / n * 18 * U * s, py = dx / n * 18 * U * s;
           x.beginPath(); x.moveTo(mx, my); x.lineTo(mx + px, my + py); x.stroke();
         }
       });
@@ -270,7 +268,9 @@
         pts.forEach((p, k) => (k ? x.lineTo(p[0] * W, p[1] * H) : x.moveTo(p[0] * W, p[1] * H)));
         x.closePath(); x.fill(); x.stroke();
       };
+      x.globalAlpha = tool === 'fields' ? 1 : 0.45;
       want.fields.forEach((f, i) => fd(f, i === sel && tool === 'fields'));
+      x.globalAlpha = 1;
       if (adding === 'field' && poly.length) {
         x.strokeStyle = css('--vg-color-accent');
         x.beginPath(); poly.forEach((p, k) => (k ? x.lineTo(p[0] * W, p[1] * H) : x.moveTo(p[0] * W, p[1] * H))); x.stroke();
@@ -284,13 +284,14 @@
       adding = null; poly = []; sel = want.fields.length - 1; toolsBar(); paint();
     }
     const at = (e) => { const b = cv.getBoundingClientRect(); return [Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)), Math.max(0, Math.min(1, (e.clientY - b.top) / b.height))]; };
-    const near = (p, q, r) => Math.hypot((p[0] - q[0]) * cv.width, (p[1] - q[1]) * cv.height) < (r || 12);
+    const near = (p, q, r) => Math.hypot((p[0] - q[0]) * cv.width, (p[1] - q[1]) * cv.height) < (r || 12) * U;
     const inPoly = (p, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j];
       if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
     const segDist = (p, a, b) => { const W = cv.width, H = cv.height, ax = a[0] * W, ay = a[1] * H, bx = b[0] * W, by = b[1] * H, px = p[0] * W, py = p[1] * H;
       const t = Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / (((bx - ax) ** 2 + (by - ay) ** 2) || 1))); return Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay)); };
-    cv.onmousedown = (e) => {
-      if (!want || !cur) return;
+    cv.onpointerdown = (e) => {
+      if (!want || !cur || e.button) return;
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* an old browser */ }
       const p = at(e), ed = cur.editable || {};
       if (tool === 'motion' && ed.motion_region) {
         const g = ed.motion_region, c = Math.min(g.columns - 1, Math.floor(p[0] * g.columns)), r = Math.min(g.rows - 1, Math.floor(p[1] * g.rows));
@@ -302,7 +303,7 @@
         if (adding === 'line') { const l = { a: p, b: p.slice(), direction: 'both' }; want.lines.push(l); sel = want.lines.length - 1; drag = { kind: 'end', l, end: 'b' }; adding = null; return; }
         sel = -1;
         want.lines.forEach((l, i) => { if (sel < 0 && (near(p, l.a) || near(p, l.b))) { sel = i; drag = { kind: 'end', l, end: near(p, l.a) ? 'a' : 'b' }; } });
-        if (sel < 0) want.lines.forEach((l, i) => { if (sel < 0 && segDist(p, l.a, l.b) < 8) { sel = i; drag = { kind: 'line', l, from: p, a: l.a.slice(), b: l.b.slice() }; } });
+        if (sel < 0) want.lines.forEach((l, i) => { if (sel < 0 && segDist(p, l.a, l.b) < 8 * U) { sel = i; drag = { kind: 'line', l, from: p, a: l.a.slice(), b: l.b.slice() }; } });
         toolsBar();
       } else if (tool === 'fields') {
         if (adding === 'field') { if (poly.length >= 3 && near(p, poly[0])) finish(); else { poly.push(p); paint(); } return; }
@@ -323,7 +324,7 @@
       const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
       return [Math.max(-Math.min(...xs), Math.min(1 - Math.max(...xs), dx)), Math.max(-Math.min(...ys), Math.min(1 - Math.max(...ys), dy))];
     };
-    cv.onmousemove = (e) => {
+    cv.onpointermove = (e) => {
       if (!drag) return;
       const p = at(e);
       if (drag.kind === 'cells') cellSet(p);
@@ -337,22 +338,24 @@
       if (drag && drag.kind === 'end' && near(drag.l.a, drag.l.b, 20)) { want.lines.splice(want.lines.indexOf(drag.l), 1); sel = -1; toolsBar(); paint(); }  // a slip
       drag = null;
     };
-    document.addEventListener('mouseup', up);
+    cv.onpointerup = cv.onpointercancel = up;
     pane.appendChild(F.saveBar(async () => {
       if (!want || !dirty()) { VG.toast(T('Nothing changed'), 'ok'); return; }
       if (!VG.can('cameras')) { VG.toast(T('Changing a camera\'s detection needs the cameras permission'), 'bad'); return; }
       if (!await VG.ask({ title: T('Write these detection settings to CAM{0}? The camera\'s own settings change: what it detects, where, how sensitive.', readCh),
         yes: T('Write to the camera') })) return;
-      line.textContent = T('↻  Writing to the camera, then reading it back...');
       if (!readCh) { VG.toast(T('Still reading the camera'), 'bad'); return; }
+      say('');
+      busy(T('Writing to the camera...'));
       const r = await VG.api('PUT', '/channels/' + readCh + '/detection', { settings: want });
-      if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.whyEn(r)) ? T('The camera is busy: try again') : 'CAM' + readCh + ': ' + (VG.why(r) || T('the camera refused the settings')), 'bad'); line.textContent = ''; return; }
+      busy('');
+      if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.whyEn(r)) ? T('The camera is busy: try again') : 'CAM' + readCh + ': ' + (VG.why(r) || T('the camera refused the settings')), 'bad'); return; }
       VG.toast(r.data.verified === false ? T('CAM{0} answered, but reads back otherwise: {1}', readCh, (r.data.mismatch || []).join(', ')) : T('Written to CAM{0} and read back', readCh),
         r.data.verified === false ? 'bad' : 'ok');
       load(true);
-    }, () => reread()));
+    }, () => { if (dirty()) load(true); }));
     load(true);
-    return () => document.removeEventListener('mouseup', up);
+    return { stop: () => { ++gen; }, dirty: () => !!dirty(), reread: () => load(false) };
   }
 
   // ---- the searches: what they share ------------------------------------------------------------

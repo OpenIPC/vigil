@@ -551,8 +551,15 @@ button.wide { width: 100%; justify-content: center; }
 .bk-job { margin-bottom: 8px; border-left: 4px solid var(--vg-color-line); }
 .bk-job.ok { border-left-color: var(--vg-color-ok); } .bk-job.bad { border-left-color: var(--vg-color-bad); }
 /* AI (ai.js) */
-.ai-det { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
-@media (max-width: 900px) { .ai-det { grid-template-columns: 1fr; } }
+.ai-det { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: var(--vg-space-lg); align-items: start; }
+.ai-det .ai-cv { max-width: calc((92vh - 190px) * 16 / 9); touch-action: none; }
+.ai-det .bar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--vg-space-sm); margin-bottom: var(--vg-space-sm); max-width: calc((92vh - 190px) * 16 / 9); }
+.ai-det .tools { display: flex; flex-wrap: wrap; gap: 6px; } .ai-det .ai-draw > p { margin: 6px 0 0; }
+.ai-det .kind { padding: 8px 0; border-bottom: 1px solid var(--vg-color-line); } .ai-det .kind:last-child { border-bottom: 0; }
+.ai-det .what, .ai-det .sens { display: flex; align-items: center; gap: var(--vg-space-sm); }
+.ai-det .what .icon { width: 20px; height: 20px; flex: none; color: var(--vg-color-text2); } .ai-det .what > :last-child { margin-left: auto; }
+.ai-det .sens { margin-top: 6px; font-size: 13px; } .ai-det .sens input { flex: 1; min-width: 0; padding: 0; min-height: 0; } .ai-det .sens .num { min-width: 26px; text-align: right; }
+@media (max-width: 900px) { .ai-det { grid-template-columns: minmax(0, 1fr); } }
 .ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
 /* the picture has the page; the search and its changes a column beside it */
 .ai-lost { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }

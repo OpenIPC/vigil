@@ -101,6 +101,7 @@
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "link_late.h"
 #include "lldp.h"
 #include "hook_tmpl.h"
 #include "snap_cam.h"
@@ -3155,6 +3156,51 @@ static int count_files(const char *dir)
     while (d && (e = readdir(d)) != NULL) n += e->d_name[0] != '.';
     if (d) closedir(d);
     return n;
+}
+
+/* A camera's link told from how its pictures come (link_late.h). */
+static int late_run(link_late_t *l, int64_t *t, uint64_t *pts, int secs, int stall_every, int stamped, int fps)
+{
+    int slow = 0, step = 1000 / fps;
+    int64_t held = 0;
+    for (int64_t e = *t + secs * 1000; *t < e; *t += step, *pts += (uint64_t)step * 1000) {
+        /* a stall of 1.5 s: what was sent meanwhile comes in one go after it */
+        int64_t in = stall_every ? *t / 1000 % stall_every * 1000 + *t % 1000 : 5000;
+        held = in < 1500 ? *t - in + 1500 : *t;
+        link_late_push(l, stamped ? *pts : (uint64_t)held * 1000, held);
+        slow |= link_late_slow(l, held);
+    }
+    return slow;
+}
+
+static void test_link_late(void)
+{
+    for (int stamped = 0; stamped < 2; ++stamped) {
+        const char *w = stamped ? "the camera's stamps" : "stamped as they come";
+        link_late_t l = { 0 };
+        int64_t t = 100000;
+        uint64_t pts = 7000000;
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 25), "%s: a good link", w);
+        CHECK(!late_run(&l, &t, &pts, 90, 100, stamped, 25), "%s: one stall is not a slow link", w);
+        CHECK(late_run(&l, &t, &pts, 60, 10, stamped, 25), "%s: a stall every 10 s is", w);
+        late_run(&l, &t, &pts, 40, 0, stamped, 25);
+        CHECK(link_late_slow(&l, t), "%s: still said 40 s after", w);
+        late_run(&l, &t, &pts, 30, 0, stamped, 25);
+        CHECK(!link_late_slow(&l, t), "%s: not a minute after", w);
+        memset(&l, 0, sizeof l);
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 1), "%s: one picture a second is no gap", w);
+    }
+    /* A clock a little fast, and one set back and forth: no delay. */
+    link_late_t l = { 0 };
+    int slow = 0;
+    for (int64_t t = 0; t < 3600000; t += 40) {
+        uint64_t pts = (uint64_t)(100000000 + t * 1004);
+        if (t > 1200000) pts -= 60000000;
+        if (t > 2400000) pts += 3600000000ull;
+        link_late_push(&l, pts, t);
+        slow |= link_late_slow(&l, t);
+    }
+    CHECK(!slow, "a camera's clock 0.4 %% fast, set back a minute, forward an hour");
 }
 
 static void test_seg_writer(void)
@@ -11361,6 +11407,7 @@ int main(int argc, char **argv)
     test_secret_cipher(keydir);
     test_random_pool(keydir);
     test_export_pieces();
+    test_link_late();
     test_sps();
     test_h264_streams();
     test_h264_frame_num_gap();

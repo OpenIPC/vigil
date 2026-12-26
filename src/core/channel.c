@@ -52,6 +52,7 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "health.h"
+#include "link_late.h"
 #include "key_req.h"
 #include "log.h"
 #include "onvif_events.h"
@@ -133,6 +134,8 @@ typedef struct {
     unsigned        kbps;           /* ... over 2 s, under c->lock */
     double          kbps_avg;       /* ... over about 5 minutes (KBPS_AVG_N samples), under c->lock */
     unsigned        n_avg;
+    link_late_t     late;           /* its thread's */
+    int             slow_link;      /* ... under c->lock */
 } sess_t;
 
 struct channel {
@@ -408,6 +411,7 @@ void channels_status(int idx, channel_status_t *st)
         st->sub_kbps = sub_up ? sub->kbps : 0;
         st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
         st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
+        st->slow_link = c->s[S_MAIN].slow_link || (sub_up && sub->slow_link);
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
         uint64_t ca = atomic_load(&c->cam_aspect);
         st->aspect_w = (unsigned)(ca >> 32);
@@ -1192,6 +1196,11 @@ static void audio_gone(sess_t *s)
 }
 
 /* Raw AU from the source: (re)start normalization on a codec change. */
+/* Whether how its pictures come tells of the camera's link: not a local
+ * input, nor what comes in pieces by its nature (HLS) or through a server. */
+static int is_server(const channel_t *c);
+static int link_told(const channel_t *c) { return !c->self_displayed && !is_server(c); }
+
 static void on_raw_au(void *user, const vg_au_t *au)
 {
     sess_t *s = user;
@@ -1202,6 +1211,8 @@ static void on_raw_au(void *user, const vg_au_t *au)
     s->last_video = time(NULL);
     ++s->frames_total;
     s->bytes += au->len;
+    unsigned long long came = health_now_ms();
+    if (link_told(c)) link_late_push(&s->late, au->pts_us, (int64_t)came);
     if (au->codec != s->norm.codec) {
         au_norm_free(&s->norm);
         au_norm_init(&s->norm, au->codec);
@@ -1219,6 +1230,8 @@ static void on_raw_au(void *user, const vg_au_t *au)
      * own key flag is not to be trusted: RTP's is never set; au_norm's
      * is.) */
     if (s->norm.need_key) key_req_want(&s->src->key);
+    /* Held up here (the disk, the decoder), not on the way. */
+    if (health_now_ms() - came > LATE_MS / 4) link_late_restart(&s->late);
 }
 
 /* Between two polls: a keyframe asked of the camera, if one is wanted
@@ -1380,6 +1393,7 @@ static void *sess_thread(void *arg)
                 s->n_avg += s->n_avg < KBPS_AVG_N;
                 s->kbps_avg += (s->kbps - s->kbps_avg) / s->n_avg;
                 s->bytes = 0;
+                s->slow_link = link_late_slow(&s->late, (int64_t)ms);
                 pthread_mutex_unlock(c->lock);
                 rate_t0 = ms;
             }
@@ -1429,7 +1443,9 @@ static void *sess_thread(void *arg)
         s->fps = 0;
         s->kbps = 0;
         s->live = 0;
+        s->slow_link = 0;
         pthread_mutex_unlock(c->lock);
+        link_late_restart(&s->late);
         /* The next connection starts at a keyframe: nothing to keep. */
         atomic_store(&s->gop_ok, 0);
         gop_cache_free(&s->gop);
@@ -1489,6 +1505,8 @@ static int sess_start(channel_t *c, int id, const cam_addr_t *a)
     s->kbps_avg = 0;
     s->n_avg = 0;
     s->bytes = 0;
+    s->slow_link = 0;
+    memset(&s->late, 0, sizeof s->late);
     s->codec = VG_CODEC_NONE;
     pthread_mutex_unlock(c->lock);
     stream_tap_present(c->idx, id == S_SUB, 1);

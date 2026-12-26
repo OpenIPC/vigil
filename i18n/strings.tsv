@@ -1008,6 +1008,7 @@ u	Detection on up to %d camera, each every %.1f s.	Detección en hasta %d cámar
 u	Detection on up to %d cameras, each every %.1f s.	Detección en hasta %d cámaras, cada una cada %.1f s.	Обнаружение на камерах: до %d, каждая раз в %.1f с.	最多对%d台摄像机侦测，每台每%.1f秒一次。
 w	Detection on up to {0} camera, each every {1} s.	Detección en hasta {0} cámara, cada una cada {1} s.	Обнаружение на камерах: до {0}, каждая раз в {1} с.	最多对{0}台摄像机侦测，每台每{1}秒一次。
 w	Detection on up to {0} cameras, each every {1} s.	Detección en hasta {0} cámaras, cada una cada {1} s.	Обнаружение на камерах: до {0}, каждая раз в {1} с.	最多对{0}台摄像机侦测，每台每{1}秒一次。
+uw	Detects	Detecta	Обнаруживает	检测内容
 uw	Device	Dispositivo	Устройство	设备
 uw	Device channel	Canal del disp.	Канал устройства	设备通道
 uw	Device name	Nombre del dispositivo	Имя устройства	设备名称
@@ -1022,7 +1023,6 @@ uw	Directory	Directorio	Папка	目录
 uw	Directory on the disk	Directorio en el disco	Папка на диске	硬盘上的目录
 uw	Disabled	Desactivado	Отключено	已禁用
 uw	Discard	Descartar	Отбросить	放弃
-uw	Discard the changes and read the camera again?	¿Descartar los cambios y leer la cámara otra vez?	Сбросить изменения и снова прочитать настройки камеры?	放弃更改并重新读取摄像机？
 uw	Discard the changes on this page?	¿Descartar los cambios de esta página?	Сбросить изменения на этой странице?	放弃本页的更改？
 w	Discard the changes?	¿Descartar los cambios?	Отменить изменения?	放弃更改？
 uw	Disk	Disco	Диск	硬盘
@@ -1054,14 +1054,14 @@ w	Downloads go to {0} ({1}), {2} free.	Las descargas van a {0} ({1}), {2} libres
 uw	Drag a box round the thing on the picture	Dibuje un recuadro alrededor del objeto en la imagen	Обведите предмет рамкой на изображении	在画面上拖框圈住目标物
 u	Drag a channel onto another to trade places, or click one and then the other.%s	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.%s	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.%s	将通道拖到另一通道上互换位置，或先后点击两个。%s
 w	Drag a channel onto another to trade places, or click one and then the other.{0}	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.{0}	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.{0}	将通道拖到另一通道上互换位置，或先后点击两个。{0}
-uw	Drag a corner to move it, the field to move it whole; a click in a field picks it.	Arrastre una esquina para moverla, o la zona para moverla entera; un clic en una zona la selecciona.	Тяните угол, чтобы переместить его, зону — чтобы переместить целиком; щелчок в зоне выбирает её.	拖顶点移动顶点，拖区域整体移动；点击区域内部即选中。
+uw	Drag a field or its corners; click one to pick it.	Arrastre una zona o sus esquinas; clic para elegirla.	Тяните зону или её углы; щелчок выбирает зону.	拖动区域或其角点；点击可选中。
+uw	Drag a line or its ends; click one to pick it.	Arrastre una línea o sus extremos; clic para elegirla.	Тяните линию или её концы; щелчок выбирает линию.	拖动线或其端点；点击可选中。
 uw	Drag a shape onto the screen, or click it. Drag a window to move it, its corner to size it.	Arrastre una forma a la pantalla o haga clic en ella. Arrastre una ventana para moverla y su esquina para cambiar el tamaño.	Перетащите форму на экран или щёлкните её. Окно перетаскивается мышью, размер меняется за угол.	将形状拖到屏幕上，或点击它。拖动窗口可移动，拖动其角可调整大小。
-uw	Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, they are not.	Arrastre sobre las celdas: desde una no vigilada, las que pase se vigilan; desde una vigilada, dejan de vigilarse.	Проведите по клеткам: если начать с неотслеживаемой, пройденные станут отслеживаемыми; если с отслеживаемой — неотслеживаемыми.	拖过单元格：从未监控格开始，经过的格设为监控；从监控格开始则取消。
 uw	Drag across the picture from A to B.	Arrastre sobre la imagen de A a B.	Проведите по изображению от A до B.	在画面上从A拖到B。
 uw	Drag across the picture to draw the area	Arrastre sobre la imagen para dibujar el área	Проведите по изображению, чтобы нарисовать зону	在画面上拖动绘制区域
 uw	Drag across the picture: a person counts by where their feet are, a vehicle by its middle.	Arrastre sobre la imagen: una persona cuenta por donde están sus pies, un vehículo por su centro.	Проведите по изображению: человек учитывается по положению ног, транспорт — по середине.	在画面上拖动：人按脚的位置判定，车辆按中心判定。
 uw	Drag across the picture: only the events whose detections were in the box are listed.	Arrastre sobre la imagen: solo se listan los eventos cuyas detecciones estaban en el recuadro.	Проведите по изображению: в списке будут только события, объекты которых были в рамке.	在画面上拖动：仅列出检测目标位于框内的事件。
-uw	Drag an end to move it, the line to move it whole; a click on a line picks it.	Arrastre un extremo para moverlo, o la línea para moverla entera; un clic en una línea la selecciona.	Тяните конец, чтобы переместить его, линию — чтобы переместить целиком; щелчок по линии выбирает её.	拖端点移动端点，拖线整体移动；点击线即选中。
+uw	Drag over the picture to mark or clear cells.	Arrastre sobre la imagen para marcar o borrar celdas.	Проведите по картинке, чтобы отметить или снять клетки.	在画面上拖动以标记或清除格子。
 uw	Draw	Dibujar	Рисовать	绘制
 uw	Draw on the picture	Dibuje en la imagen	Нарисовать на кадре	在画面上绘制
 uw	Driver	Controlador	Драйвер	驱动
@@ -1928,7 +1928,6 @@ u	Not started: %s	No iniciado: %s	Не запущено: %s	未启动：%s
 w	Not started: vigild does not manage this system	No iniciado: vigild no gestiona este sistema	Не запущено: vigild не управляет этой системой	未启动：vigild不管理本系统
 w	Not started: {0}	No iniciado: {0}	Не запущено: {0}	未启动：{0}
 uw	Not supported	No admitido	Не поддерживается	不支持
-uw	Not supported by this camera	Esta cámara no lo admite	Камера не поддерживает	该摄像机不支持
 u	Not supported by this camera (it says so%s%s)	Esta cámara no lo admite (así lo indica%s%s)	Камера не поддерживает (так она сообщает%s%s)	该摄像机不支持（其返回如此%s%s）
 w	Not supported by this camera (it says so{0})	Esta cámara no lo admite (así lo indica{0})	Камера не поддерживает (так она сообщает{0})	该摄像机不支持（其返回如此{0}）
 u	Not taken over: %s	No asumido: %s	Не принято: %s	未接管：%s
@@ -2463,6 +2462,8 @@ u	Size limit: %s	Límite de tamaño: %s	Лимит размера: %s	大小限�
 w	Size limit: {0}	Límite de tamaño: {0}	Лимит размера: {0}	大小限制：{0}
 w	Size: auto	Tamaño: auto	Размер: авто	大小：自动
 u	Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB	Tamaño: auto\nHasta 512 MB\nHasta 1 GB\nHasta 2 GB	Размер: авто\nДо 512 МБ\nДо 1 ГБ\nДо 2 ГБ	大小：自动\n最大512MB\n最大1GB\n最大2GB
+w	Slow camera link	Enlace lento con la cámara	Медленная связь с камерой	摄像机连接慢
+w	Slow connection to this browser	Conexión lenta con este navegador	Медленная связь с этим браузером	到此浏览器的连接慢
 uw	Slow shutter	Obturador lento	Медленный затвор	慢快门
 w	Slower	Más lento	Медленнее	减速
 uw	Small	Pequeño	Мелкий	小
@@ -2660,7 +2661,6 @@ uw	The camera's own alarm outputs (relays) switched on the same way, over its pr
 w	The camera's own alarm outputs (relays), switched over its protocol the same way: 1.{0}	Las salidas de alarma propias de la cámara (relés), activadas mediante su protocolo del mismo modo: 1.{0}	Собственные тревожные выходы (реле) камеры, переключаемые по её протоколу так же: 1.{0}	摄像机自身的报警输出（继电器），通过其协议以同样方式开关：1.{0}
 u	The camera's position now, named:	La posición actual de la cámara, llamada:	Имя для текущего положения камеры:	摄像机当前位置，命名为：
 uw	The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP servers; off leaves it out. A change reconnects the camera's main stream.	El sonido de la cámara (G.711, AAC u Opus, de su flujo principal): auto lo toma cuando la cámara envía alguno, para las grabaciones, la salida HDMI y los servidores RTSP y NETIP de vigild; off lo omite. Un cambio reconecta el flujo principal de la cámara.	Звук камеры (G.711, AAC или Opus из основного потока): auto берёт его, если камера его передаёт, для записей, выхода HDMI и серверов RTSP и NETIP vigild; off отключает. Изменение переподключает основной поток камеры.	摄像机的声音（来自主码流的G.711、AAC或Opus）：auto在摄像机发送声音时接收，用于录像、HDMI输出及vigild的RTSP和NETIP服务器；off不接收。更改会使摄像机主码流重新连接。
-uw	The cameras detect on their own chips; the recorder only sets them and takes their events. Save writes to the camera (after asking) and reads it back.	Las cámaras detectan con sus propios chips; el grabador solo las configura y recibe sus eventos. Guardar escribe en la cámara (tras preguntar) y vuelve a leerlo.	Камеры выполняют обнаружение на собственных процессорах; регистратор только настраивает их и принимает события. «Сохранить» записывает настройки в камеру (после подтверждения) и считывает их обратно.	摄像机在自身芯片上做侦测；录像机只负责设置并接收事件。保存时（经确认后）写入摄像机并回读。
 uw	The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server).	Las cámaras mediante NETIP (DVRIP) de Xiongmai, para clientes de XM (docs/api.md, NETIP server).	Камеры по протоколу NETIP (DVRIP) от Xiongmai, для клиентов XM (docs/api.md, NETIP server).	通过雄迈NETIP(DVRIP)提供摄像机，供XM客户端使用（docs/api.md，NETIP server）。
 uw	The cameras' streams pushed to RTMP servers (docs/rtmp.md): YouTube, Twitch, Facebook, a media server; connected again when the connection is lost.	Los flujos de las cámaras enviados a servidores RTMP (docs/rtmp.md): YouTube, Twitch, Facebook, un servidor multimedia; se reconectan cuando se pierde la conexión.	Потоки камер, транслируемые на серверы RTMP (docs/rtmp.md): YouTube, Twitch, Facebook, медиасервер; при обрыве связи подключение восстанавливается.	将摄像机码流推送到RTMP服务器（docs/rtmp.md）：YouTube、Twitch、Facebook、媒体服务器；连接断开后自动重连。
 uw	The cameras' streams to YouTube, Twitch or a media server, as the cameras send them. Each takes the upload's bandwidth of its stream.	Los flujos de las cámaras a YouTube, Twitch o un servidor multimedia, tal como los envían las cámaras. Cada uno consume el ancho de banda de subida de su flujo.	Потоки камер на YouTube, Twitch или медиасервер в том виде, в каком их передают камеры. Каждый занимает исходящий канал в объёме своего потока.	将摄像机码流原样推送到YouTube、Twitch或媒体服务器。每路占用其码流大小的上行带宽。
@@ -3047,7 +3047,6 @@ uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grab
 uw	Views	Vistas	Виды	视图
 uw	Volume	Volumen	Громкость	音量
 u	WDR	WDR	WDR	WDR
-uw	WHAT IT DETECTS	QUÉ DETECTA	ЧТО ОБНАРУЖИВАЕТ	侦测内容
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
 uw	Warning	Aviso	Предупреждение	警告
 w	Warnings and worse	Avisos y peores	Предупреждения и хуже	警告及更严重
@@ -3985,7 +3984,7 @@ u	serial unknown	núm. de serie desconocido	серийный номер неиз
 uw	set	definido	задан	已设置
 w	set (kept unless changed)	definida (se conserva si no se cambia)	задан (сохранится, если не изменить)	已设置（不修改则保留）
 uw	set alarm_actions.out_gpios	defina alarm_actions.out_gpios	задайте alarm_actions.out_gpios	请设置alarm_actions.out_gpios
-uw	set in the camera	definido en la cámara	задано в камере	在摄像机中设置
+w	set in the camera	definido en la cámara	задано в камере	在摄像机中设置
 uw	set it again, or log in once to the web page, the API or the UI	defínala otra vez, o inicie sesión una vez en la web, la API o la interfaz	задайте его снова или войдите один раз на веб-страницу, в API или интерфейс	请重新设置，或在网页、API或界面登录一次
 uw	set it through vigil, or log in once to the web page, the API or the UI	defínala con vigil, o inicie sesión una vez en la web, la API o la interfaz	задайте его через vigil или войдите один раз на веб-страницу, в API или интерфейс	请通过vigil设置，或在网页、API或界面登录一次
 uw	set on the camera; its channel's password not saved here: change it there	definida en la cámara; la contraseña de su canal no se guardó aquí: cámbiela allí	задан на камере; пароль канала здесь не сохранён: измените его там	已在摄像机上设置；其通道密码未在此保存：请在通道中修改
@@ -4383,8 +4382,8 @@ uw	watchdog: fed again	watchdog: alimentado de nuevo	сторожевой тай
 uw	weekly: the day of the week.	semanal: el día de la semana.	weekly: день недели.	weekly：星期几。
 uw	what was written at LBA {0} reads back different	lo escrito en el LBA {0} se lee distinto	записанное на LBA {0} читается иначе	LBA {0}处写入的数据读回不一致
 uw	whether it took is not known, log in to see	no se sabe si se aplicó: inicie sesión para verlo	неизвестно, применилось ли: войдите, чтобы проверить	是否生效未知，请登录查看
-uw	while a field is drawn	mientras se dibuja una zona	пока рисуется зона	绘制区域时
-uw	while a line is drawn	mientras se dibuja una línea	пока рисуется линия	绘制线时
+w	while a field is drawn	mientras se dibuja una zona	пока рисуется зона	绘制区域时
+w	while a line is drawn	mientras se dibuja una línea	пока рисуется линия	绘制线时
 uw	window {0} is outside the screen or too small	la ventana {0} está fuera de la pantalla o es muy pequeña	окно {0} выходит за экран или слишком мало	窗口 {0} 超出屏幕或过小
 uw	windows {0} and {1} overlap	las ventanas {0} y {1} se solapan	окна {0} и {1} перекрываются	窗口 {0} 与 {1} 重叠
 uw	wlandev names this profile: the firmware starts the modem at boot.	wlandev nombra este perfil: el firmware inicia el módem al arrancar.	в wlandev указан этот профиль: прошивка запускает модем при загрузке.	wlandev指向此配置：固件在启动时启动调制解调器。
@@ -4541,9 +4540,7 @@ w	{0}no sound: too many listening	{0}sin sonido: demasiados oyentes	{0}нет з
 w	{0}sound ended	{0}sonido terminado	{0}звук закончился	{0}声音已结束
 w	{0}this browser cannot play its sound ({1})	{0}este navegador no puede reproducir su sonido ({1})	{0}браузер не может воспроизвести её звук ({1})	{0}本浏览器无法播放其声音({1})
 uw	{0}x{1} is larger than the screen ({2}x{3})	{0}x{1} es mayor que la pantalla ({2}x{3})	{0}x{1} больше экрана ({2}x{3})	{0}x{1}大于屏幕（{2}x{3}）
-w	— keyframes only (slow link)	— solo fotogramas clave (enlace lento)	— только ключевые кадры (медленная связь)	— 仅关键帧（链路慢）
 w	‹ Another face	‹ Otro rostro	‹ Другое лицо	‹ 另一张人脸
-w	↻  Writing to the camera, then reading it back...	↻  Escribiendo en la cámara y releyendo...	↻  Запись в камеру и проверка чтением...	↻  正在写入摄像机，然后回读...
 w	≥ 500 ms	≥ 500 ms	≥ 500 мс	≥ 500 ms
 w	⚠  Another recorder's disk ({0}): its recordings are played back, nothing is recorded onto it.	⚠  Disco de otro grabador ({0}): sus grabaciones se reproducen, no se graba nada en él.	⚠  Диск другого регистратора ({0}): записи воспроизводятся, на него ничего не пишется.	⚠  另一台录像机的硬盘({0})：可回放其录像，但不向其录像。
 w	⚠ Changing what alarms do needs the system permission.	⚠ Cambiar lo que hacen las alarmas requiere el permiso system.	⚠ Для изменения действий тревог нужно право «Система».	⚠ 更改报警动作需要系统权限。
@@ -4563,12 +4560,10 @@ w	⚠ vigild does not manage this system (it is not OpenIPC firmware): the disks
 w	⚠ vigild does not manage this system's network: shown, not changed.	⚠ vigild no gestiona la red de este sistema: se muestra, no se cambia.	⚠ vigild не управляет сетью этой системы: только просмотр, без изменения.	⚠ vigild不管理本系统的网络：仅显示，不更改。
 w	⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.	⚠ {0} canales a {1}, {2}: el grabador se reinicia, sin grabación durante alrededor de un minuto.	⚠ Каналов: {0}, {1}, {2}: регистратор перезагружается, около минуты без записи.	⚠ {0}个通道，{1}，{2}：录像机将重启，约一分钟不录像。
 w	⚠ {0} mode (Operation > Mode): this camera's {1}x{2} main stream is over it, so full screen and playback show its sub-stream. {3}	⚠ Modo {0} (Operación > Modo): el flujo principal {1}x{2} de esta cámara lo supera, así que la pantalla completa y la reproducción muestran su subflujo. {3}	⚠ Режим {0} (Управление > Режим): основной поток камеры {1}x{2} превышает его, поэтому на весь экран и при воспроизведении показывается доп. поток. {3}	⚠ {0}模式（操作 > 模式）：本摄像机的{1}x{2}主码流超出其能力，因此全屏和回放显示子码流。{3}
-w	✓  Read from the camera over {0}	✓  Leído de la cámara por {0}	✓  Прочитано из камеры по {0}	✓  已通过{0}从摄像机读取
 w	⟳ Starting...	⟳ Iniciando...	⟳ Запуск...	⟳ 正在开始...
 u	  Checked: this is what the import changes.	  Comprobado: esto es lo que cambia la importación.	  Проверено: вот что меняет импорт.	  已检查：导入将做以下更改。
 u	  Firmware upgraded	  Firmware actualizado	  Прошивка обновлена	  固件已升级
 u	  Imported: the settings are in force.	  Importado: los ajustes están vigentes.	  Импортировано: настройки действуют.	  已导入：设置已生效。
-u	  Read from the camera over %s	  Leído de la cámara por %s	  Прочитано из камеры по %s	  经%s从摄像机读取
 u	  Recordings on the disks are never touched by either reset.	  Ninguno de los restablecimientos toca las grabaciones de los discos.	  Записи на дисках не затрагиваются ни одним из сбросов.	  两种重置都不会改动硬盘上的录像。
 u	  Select all	  Selecc. todo	  Выбрать все	  全选
 u	  Upgraded	  Actualizado	  Обновлено	  已升级

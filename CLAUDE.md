@@ -91,6 +91,8 @@ comments; options override the file.
   the store's boxes' log (`index/boxes.log`, Event search's area) and
   counted into `activity.c`'s per-hour grids (`vigil-activity`, the
   Heatmap; `docs/recording.md`, "Detection boxes and activity grids").
+- `src/core/link_late.c` — a camera on a slow link, told from how late its
+  pictures come (the tiles' icon, the status' `slow_link`), pure.
 - `src/core/loiter.c` — loitering (Recorder events, Loitering): the
   recorder's looks' people and vehicles (else the camera's own boxes)
   tracked, a stay in an area past a time the camera's `loitering` event

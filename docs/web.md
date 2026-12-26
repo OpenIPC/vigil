@@ -399,7 +399,9 @@ its main stream; Full screen is per tile. Over the picture, as on the
 screen: the name at the bottom left, the REC mark and the camera's events
 as icons at the bottom right (from the status and the `event` messages of
 `/api/v1/ws`, the camera-events hub's), held while the camera says they
-go on, and an orange frame meanwhile; the tile's buttons at its top
+go on, and an orange frame meanwhile; weak signal bars among them while
+the camera's link is slow (the status' `slow_link`) or this browser keeps
+falling behind (`keys_only`, below), which its tooltip says; the tile's buttons at its top
 right while the pointer is on it. An analog input's tile follows the
 screen's rule ([ui.md](ui.md), the live view's states): never
 "Connecting…", "No video" without a camera's signal and nothing with one
@@ -468,7 +470,7 @@ front, into the browser's queue. At most 1.5 MiB waits per browser, and
 nothing older than 1.5 s: past that a tile drops pictures up to its next
 keyframe, a keyframe drops what its tile still had waiting, and the tile
 goes on with keyframes only while its browser stays behind (`keys_only`
-in the stats, said on the tile). The socket's own send buffer is bounded
+in the stats; three times within a minute, the tile's slow-link icon). The socket's own send buffer is bounded
 too (192 KiB), so the backlog is in the queue, where it can be dropped,
 not seconds of video in the kernel. The page does the same with its own
 buffer (a tab in the background). A browser that reads nothing for 10 s

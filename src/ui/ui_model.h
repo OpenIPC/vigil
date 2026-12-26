@@ -75,6 +75,7 @@ typedef struct {
     /* its main stream is over the Mode's largest picture (an NVR's,
      * ui_model_t.max_res): full screen and playback show the sub-stream */
     int      main_capped;
+    int      slow_link;         /* its pictures keep coming late: the tile's icon */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
@@ -1746,7 +1747,7 @@ typedef struct {
     int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
     int  npu, npu_pct;              /* the recorder's detection engine (recdet.h): there is one, its use % */
     ui_hist_t dec_h;
-    int  alarms;                    /* active now */
+    int  alarms;                    /* active now, not acknowledged */
     ui_hist_t alarm_h;
     long long uptime, running;      /* s: the system's, vigild's */
     int  n_shares;

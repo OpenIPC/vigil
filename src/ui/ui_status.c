@@ -654,7 +654,7 @@ static void fill_alarm(stat_t *s)
         ui_alarm_t l[8];
         int n = al->list(l, 8), shown = 0;
         for (int i = n - 1; i >= 0 && shown < 3; --i) {
-            if (!l[i].active) continue;
+            if (!l[i].active || l[i].acked) continue;
             size_t k = strlen(a);
             char ref[16] = "";
             if (l[i].ch > 0) ui_chan_ref(l[i].ch - 1, ref, sizeof ref);

@@ -536,10 +536,15 @@ The verdict:
 
 | | When |
 |---|---|
-| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold, or the last self-test failed |
+| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold (not an error rate, below), or the last self-test failed |
 | Warning | a raw count that only grows on a sick disk is not zero: reallocated sectors (5), reallocation events (196), pending sectors (197), offline uncorrectable (198), reported uncorrectable (187), command timeouts (188), spin retries (10), end-to-end errors (184); interface CRC errors (199), which are usually the cable or the connection, not the disk; an attribute that was at its threshold once (worst); hotter than 55 °C (an SSD: 70 °C); an SSD with 10 % of its life left or less |
 | Good | none of that |
 | Unknown | no SMART, or SMART off |
+
+The error rates (raw read 1, seek 7, soft read 13, ECC recovered 195) count
+for none of it: they are scores of the drive's own making that swing with
+use, and on a good Seagate may stand at the threshold. They are shown; a
+drive that takes one for a failure says so itself.
 
 Raw values are decoded where their meaning is common: temperatures with
 the minimum and maximum some drives keep, power-on hours (the low 32

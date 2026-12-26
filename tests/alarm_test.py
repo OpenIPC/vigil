@@ -273,6 +273,18 @@ def main():
         time.sleep(1.5)
         check(len([x for x in ptz_lines() if x["cmd"] == "GotoPreset"]) == n_ptz and len(Center.posts) == n_posts,
               "no preset, no post")
+        # acknowledged while it goes on: still listed, no longer counted by Operation > Status
+        def counted():
+            return (api.json("GET", "/api/v1/system/stats")[2] or {}).get("alarms", {}).get("active")
+        others = [x for x in alarms()["active"] if x["active"] and x["id"] != a.get("id")]
+        check(wait_for(lambda: counted() == len(others) + 1, 6), "the status counts it (%s)" % counted())
+        api.json("POST", "/api/v1/alarms/ack", {"id": a.get("id", 0)})
+        check(active("motion", 2) and wait_for(lambda: counted() == len(others), 6),
+              "acknowledged while it goes on: listed, not counted (%s)" % counted())
+        netip("VideoMotion Stop")
+        wait_for(lambda: not active("motion", 2), 5)
+        netip("VideoMotion Start")
+        wait_for(lambda: active("motion", 2), 5)
         netip("VideoMotion Stop")
         st, _, j = api.json("POST", "/api/v1/alarms/ack", {})
         check(st == 200 and j["acknowledged"] >= 1 and not alarms()["active"], "acknowledge all: none left")
