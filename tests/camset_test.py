@@ -127,7 +127,7 @@ def main():
     vigild, clip, clip265, clip_d1 = sys.argv[1:5]
     tmp = tempfile.mkdtemp(prefix="vigil-camset-", dir=os.getcwd())
     api_port, n1, n4, n5, n6 = free_port(), free_port(), free_port(), free_port(), free_port()
-    o2, o3 = free_port(), free_port()
+    o2, o3, o7 = free_port(), free_port(), free_port()
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
@@ -144,10 +144,12 @@ def main():
                 "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Bare\n    events: \"off\"\n"
                 "    onvif_url: \"http://127.0.0.1:9/onvif/device_service\"\n"
                 "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Lights\n    events: \"off\"\n"
+                "  - url: \"rtsp://admin:onv@127.0.0.1:9/g\"\n    name: Coords\n    events: \"off\"\n"
+                "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (n1, o2, o3, n4, o3, n5, n6, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
-    nlog, olog = os.path.join(tmp, "netip.log"), [os.path.join(tmp, "onvif%d.log" % i) for i in (2, 3)]
+                % (n1, o2, o3, n4, o3, n5, n6, o7, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
+    nlog, olog = os.path.join(tmp, "netip.log"), [os.path.join(tmp, "onvif%d.log" % i) for i in (2, 3, 7)]
     netip = os.path.join(HERE, "netip_server.py")
     procs = [
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n1), "--password", "cam", "--camset-log", nlog,
@@ -166,8 +168,11 @@ def main():
         subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o3),
                           "--password", "onv", "--log", olog[1], "--no-media2", "--stubborn"],
                          stdout=open(os.path.join(tmp, "onvif3.out"), "w"), stderr=subprocess.STDOUT),
+        subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o7),
+                          "--password", "onv", "--log", olog[2], "--no-media2", "--osd-xy"],
+                         stdout=open(os.path.join(tmp, "onvif7.out"), "w"), stderr=subprocess.STDOUT),
     ]
-    for port in (n1, n4, n5, n6, o2, o3):
+    for port in (n1, n4, n5, n6, o2, o3, o7):
         if not listening(port):
             for pr in procs:
                 pr.kill()
@@ -521,6 +526,20 @@ def main():
               "CAM3 answered OK and kept its own: said (%s)" % (d.get("mismatch") if d else st))
         ops = [x["op"] for x in jlines(olog[1])]
         check(ops == ["SetImagingSettings", "SetVideoEncoderConfiguration"], "it was sent both: %s" % ops)
+
+        # ---- CAM7: its OSDs placed by coordinates alone ----
+        st, d = api(api_port, "GET", "/api/v1/channels/7/camera")
+        check(st == 200 and val(d, "osd", "name_position") == "bottom_left" and val(d, "osd", "time_position") == "top_right" and
+              d["osd"]["name_position"]["options"] == ["top_left", "top_right", "bottom_left", "bottom_right"] and
+              d["texts"]["max"] == 1 and len(d["texts"]["positions"]) == 4, "CAM7: the corners told from coordinates (%s)" % d.get("osd"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/7/camera", {"osd": {"name": "Side door", "name_position": "bottom_right"},
+                                                                  "texts": {"lines": [{"text": "Dock", "position": "top_left"}]}})
+        ops = jlines(olog[2])
+        xy = [tuple(round(float(v), 2) for v in x["osd"]["xy"]) for x in ops if x.get("osd")]
+        check(st == 200 and d.get("verified") is True and d.get("refused") == [] and [x["op"] for x in ops] == ["SetOSD", "CreateOSD"] and
+              xy == [(0.65, -0.83), (-0.96, 0.91)] and val(d, "osd", "name_position") == "bottom_right" and
+              d["texts"]["lines"] == [{"text": "Dock", "position": "top_left"}],
+              "CAM7: a corner written as coordinates, read back as a corner (%s %s)" % (xy, d.get("mismatch") if d else st))
 
         # ---- CAM4: NETIP's encoding, ONVIF's picture and OSD ----
         st, d = api(api_port, "GET", "/api/v1/channels/4/camera")

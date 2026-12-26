@@ -3363,7 +3363,8 @@ goes back through it.
   (H.264 and H.265, CBR or VBR, profiles per codec), else Media's (H.264
   only, no bitrate mode), and the OSDs (`GetOSDs`, `GetOSDOptions`,
   `SetOSD`, `CreateOSD`, `DeleteOSD`: hiding the name or the time deletes
-  its OSD, showing it creates one; the plain texts after the name are
+  its OSD, showing it creates one; on a camera that names no corners they
+  are put there by coordinates; the plain texts after the name are
   `texts`, as many as `GetOSDOptions` allows). The main stream is the first
   profile's encoder, the sub-stream the next profile's other one.
 

@@ -701,6 +701,26 @@ static void test_onvif_texts(void)
     static const char none[] = "<o><tt:TextOption><tt:Type>Plain</tt:Type></tt:TextOption></o>";
     cs_onvif_texts(k_osds, strlen(k_osds), none, strlen(none), &c, &v);
     CHECK(!c.max, "it does not say how many: none");
+
+    /* By coordinates alone, as three cameras answered: the corners all the same. */
+    static const char xyopt[] =
+        "<o><tt:MaximumNumberOfOSDs Total=\"3\" Image=\"0\" PlainText=\"2\" DateAndTime=\"1\"/><tt:PositionOption>Custom"
+        "</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type><tt:Type>DateAndTime</tt:Type></tt:TextOption></o>";
+    static const char xy[] =
+        "<r><trt:OSDs token=\"OSDTIME\"><tt:Position><tt:Type>Custom</tt:Type><tt:Pos x=\"0.298584\" y=\"0.914062\"></tt:Pos>"
+        "</tt:Position><tt:TextString><tt:Type>DateAndTime</tt:Type></tt:TextString></trt:OSDs><trt:OSDs token=\"OSDCHN\">"
+        "<tt:Position><tt:Type>Custom</tt:Type><tt:Pos x=\"-0.963867\" y=\"-0.833740\"></tt:Pos></tt:Position><tt:TextString>"
+        "<tt:Type>Plain</tt:Type><tt:PlainText>IPC</tt:PlainText></tt:TextString></trt:OSDs><trt:OSDs token=\"X\"><tt:Position>"
+        "<tt:Type>Custom</tt:Type><tt:Pos x=\"0\" y=\"0\"></tt:Pos></tt:Position><tt:TextString><tt:Type>Plain</tt:Type>"
+        "<tt:PlainText>Mid</tt:PlainText></tt:TextString></trt:OSDs></r>";
+    cs_osd_caps_t oc = { 0 };
+    cs_osd_t o;
+    memset(&o, 0, sizeof o);
+    memset(&c, 0, sizeof c);
+    cs_onvif_osd(xy, strlen(xy), xyopt, strlen(xyopt), &oc, &o);
+    cs_onvif_texts(xy, strlen(xy), xyopt, strlen(xyopt), &c, &v);
+    CHECK(oc.positions == 15 && o.time.pos == CS_POS_UR && o.title.pos == CS_POS_LL && c.positions == 15 &&
+              v.t[0].pos == CS_POS_CUSTOM, "coordinates: the time top right, the name bottom left, one in the middle as it is");
 }
 
 static void test_areas(void)
