@@ -482,6 +482,7 @@ typedef struct {
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
     char transport[8];              /* DAHUA_TCP: "auto", "dvrip", "dhip" */
+    int  time_sync;                 /* adding: its clock set to the recorder's */
 } ui_manual_t;
 
 

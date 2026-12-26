@@ -207,6 +207,7 @@ add_library(vigil_core STATIC
   src/core/plate_majestic.c
   src/core/plate_onvif.c
   src/core/onvif_events.c
+  src/core/onvif_time.c
   src/core/ptz.c
   src/core/ptz_netip.c
   src/core/ptz_dahua.c

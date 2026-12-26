@@ -65,6 +65,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 
+#include "clock_sync.h"
 #include "ai_img.h"
 #include "ai_push.h"
 #include "audio_fmt.h"
@@ -85,6 +86,7 @@
 #define MSG_MONITOR_DATA 1412
 #define MSG_MONITOR_CLAIM 1413
 #define MSG_ALARM_SET    1500       /* python-dvr: AlarmSet (alarmStart) */
+#define MSG_TIME_SET     1450       /* OPTimeSetting: the clock */
 #define MSG_ALARM_INFO   1504       /* pushed by the device: AlarmInfo */
 #define MSG_AI_SUB       2060       /* OPIntelAnalysePushImg (ai_push.h) */
 #define AI_WAIT_S        5          /* for a subscription's answer */
@@ -120,6 +122,8 @@ typedef struct {
     char     audio_told[80];        /* the last thing said about its audio, once */
     /* alarms (source_t.events) */
     int      alarm_asked;           /* AlarmSet sent on this connection */
+    clock_sync_t sync;              /* the camera's clock (source_t.time_sync) */
+    int      sync_told;             /* 1 done said, 2 a refusal said */
     int      alarm_reported;        /* something went to cam_events since (to clear) */
     int      alarm_refused_told;    /* once per source: the camera said no */
     char     alarm_unknown[4][32];  /* event names said once as unknown */
@@ -679,6 +683,7 @@ static int netip_open(source_t *s)
         goto fail;
     }
     n->last_ka = time(NULL);
+    clock_sync_connected(&n->sync);
     s->key_how = "NETIP OPForceIframe";
     s->codec = VG_CODEC_NONE;               /* the first I-frame says */
     return 0;
@@ -972,6 +977,36 @@ static void key_answer(source_t *s, const uint8_t *body, size_t len)
     n->kf_told = 1;
 }
 
+/* The camera's clock to the recorder's local time, as XM's own clients set
+ * it. The answer comes to the poll. */
+static int time_sync(source_t *s)
+{
+    netip_t *n = s->priv;
+    char req[160], t[32];
+    time_t now = time(NULL);
+    struct tm tm;
+    clock_sync_tried(&n->sync);
+    localtime_r(&now, &tm);
+    strftime(t, sizeof t, "%Y-%m-%d %H:%M:%S", &tm);
+    snprintf(req, sizeof req, "{\"Name\":\"OPTimeSetting\",\"OPTimeSetting\":\"%s\",\"SessionID\":\"0x%08X\"}", t,
+             n->session);
+    return send_msg(n, MSG_TIME_SET, req);
+}
+
+static void time_answer(source_t *s, const uint8_t *body, size_t len)
+{
+    netip_t *n = s->priv;
+    char j[256];
+    size_t l = len < sizeof j - 1 ? len : sizeof j - 1;
+    memcpy(j, body, l);
+    j[l] = 0;
+    int ret = json_int(j, "Ret", -1), told = ret == 100 ? 1 : 2;
+    if (n->sync_told == told) return;
+    n->sync_told = told;
+    if (ret == 100) vg_log("CAM%d %s: its clock set to the recorder's", s->index + 1, n->host);
+    else vg_log("CAM%d %s: its clock could not be set (OPTimeSetting: Ret %d)", s->index + 1, n->host, ret);
+}
+
 static int netip_keyframe(source_t *s)
 {
     netip_t *n = s->priv;
@@ -1005,6 +1040,10 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
         return -1;
     }
     if (!s->events && n->alarm_reported) alarms_clear(s);
+    if (clock_sync_due(&n->sync, s->time_sync) && time_sync(s) < 0) {
+        snprintf(s->err, sizeof s->err, "send failed");
+        return -1;
+    }
     if (ai_tick(s) < 0) {
         snprintf(s->err, sizeof s->err, "send failed");
         return -1;
@@ -1038,6 +1077,8 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
                 alarm_answer(s, body, len);
             } else if (msgid == MSG_AI_SUB + 1) {
                 ai_answer(s, body, len);
+            } else if (msgid == MSG_TIME_SET + 1) {
+                time_answer(s, body, len);
             } else if (msgid == KEY_NETIP_RSP) {
                 key_answer(s, body, len);
             }

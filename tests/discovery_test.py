@@ -245,7 +245,13 @@ def main():
             check(not r["ok"] and r.get("error") == "auth" and r.get("protocol") == proto,
                   "%s over %s, wrong password: %s" % (mac, proto, r))
 
-        # Right password, each protocol: the device answers at its new address.
+        # Right password, each protocol: the device answers at its new
+        # address. The first one's is a channel's already: allowed (a camera
+        # put in another's place).
+        st, cams, _ = api.call("GET", "/api/v1/config/cameras")
+        busy = cams + [{"protocol": "netip", "host": "127.0.0.50", "port": 1, "enabled": False}]
+        st, _, _ = api.call("PUT", "/api/v1/config/cameras", busy)
+        check(st == 200, "a channel at 127.0.0.50 (%d)" % st)
         moves = (("02:00:00:00:00:10", "127.0.0.50", "netip"),     # broadcast set (1532)
                  ("02:00:00:00:00:11", "127.0.0.51", "dhip"),      # Dahua RPC2
                  ("02:00:00:00:00:12", "127.0.0.52", "onvif"),     # ONVIF SetNetworkInterfaces
@@ -264,6 +270,9 @@ def main():
               "the table has the new addresses, once each: %s" % {m: d["ip"] for m, d in devs.items()})
         log2 = open(os.path.join(tmp, "fake2.log")).read()
         check("netip tcp set -> 127.0.0.53" in log2, "the second NETIP device was changed over TCP")
+
+        st, _, _ = api.call("PUT", "/api/v1/config/cameras", cams)
+        check(st == 200, "that channel gone (%d)" % st)
 
         # Add one to channel 3 (channels 2 and 3 empty before), then the rest.
         st, doc, raw = api.job("POST", "/api/v1/channels/3/assign",

@@ -446,6 +446,11 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(dahua_e2e PROPERTIES TIMEOUT 240)
+    # The cameras' clocks set to the recorder's, over NETIP and ONVIF.
+    add_test(NAME time_sync_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/time_sync_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(time_sync_e2e PROPERTIES TIMEOUT 120)
     # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
     # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
     add_test(NAME audio_e2e

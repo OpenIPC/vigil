@@ -31,6 +31,7 @@
 #ifndef DISC_OPS_H
 #define DISC_OPS_H
 
+#include <time.h>
 #include <stddef.h>
 
 #include "disc_proto.h"
@@ -84,6 +85,13 @@ typedef struct {
 int disc_onvif_init(disc_onvif_t *o, const char *xaddr, const char *ip, const char *user, const char *pass);
 /* GetSystemDateAndTime: the offset WS-Security's Created needs. */
 void disc_onvif_clock(disc_onvif_t *o);
+/* The same with what the device says of its zone: `local_off` its local
+ * time - UTC in s (0x7fffffff when it does not say), `tz` its TZ string
+ * ("" none). The offset itself is o->clock_offset. */
+disc_rc_t disc_onvif_time(disc_onvif_t *o, long *local_off, char *tz, size_t tzcap, char *err, size_t errcap);
+/* SetSystemDateAndTime, by hand (not NTP): `when`, the zone `tz` (a POSIX
+ * TZ string; "" leaves the device's) and whether summer time is on. */
+disc_rc_t disc_onvif_set_time(disc_onvif_t *o, time_t when, const char *tz, int dst, char *err, size_t errcap);
 /* One SOAP 1.2 call with WS-Security (and HTTP Digest when asked for):
  * `hdr_xml` (may be NULL) goes into the Header before the Security
  * element, `body_xml` into the Body; the envelope declares the prefixes

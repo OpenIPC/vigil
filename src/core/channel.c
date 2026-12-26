@@ -55,6 +55,7 @@
 #include "key_req.h"
 #include "log.h"
 #include "onvif_events.h"
+#include "onvif_time.h"
 #include "plate_majestic.h"
 #include "rec_place.h"
 #include "rec_sched.h"
@@ -1316,6 +1317,7 @@ static void *sess_thread(void *arg)
 
         vg_log("CAM%d%s %s: online", ch, tag, s->src->host);
         if (main) events_push(ch, "online");
+        if (main) onvif_time_online(c->idx);
         /* Live at its first frame, not at the login: a camera that takes
          * the claim and then sends nothing is not live meanwhile. */
         set_state(s, 0, CH_CONNECTING, "waiting for video");
@@ -1634,6 +1636,7 @@ static void slot_teardown(channel_t *c)
     for (int i = 0; i < S_N; ++i) sess_reap(c, i);
     onvif_ev_join(c->onvif);
     c->onvif = NULL;
+    onvif_time_gone(c->idx);
     plate_mj_stop(c->majestic);
     c->majestic = NULL;
     /* The camera is gone: nothing it said goes on. */
@@ -1674,12 +1677,17 @@ static int is_server(const channel_t *c)
  * alert stream (auto, a Hikvision camera: the source's own thread), or ONVIF
  * events (onvif; auto, a camera that is neither), or none. A change
  * applies at once, the streams untouched; so does the camera's clock
- * (`time_sync`), which the main session's source sets. */
+ * (`time_sync`), which the main session's source sets, or for a camera
+ * without a protocol of its own for it, onvif_time.h. */
 static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int time_sync)
 {
     char onvif_url[sizeof c->onvif_url];
     cam_addr_onvif_url(&c->cam, onvif_url, sizeof onvif_url);
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
+    /* Asked over ONVIF: any camera without a protocol of vigil's own. */
+    int by_onvif = !c->self_displayed && c->cam.host[0] && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
+                   (!is_server(c) || c->cam.onvif_path[0] || c->cam.onvif_port);
+    onvif_time_set(c->idx, time_sync && by_onvif ? &c->cam : NULL, onvif_url);
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
@@ -1698,9 +1706,8 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
                 ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
-    int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
-                                             (!is_server(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
+    int onvif = by_onvif ? mode == CH_EVENTS_AUTO || mode == CH_EVENTS_ONVIF
+                         : !c->self_displayed && c->cam.host[0] && mode == CH_EVENTS_ONVIF;
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
@@ -2014,6 +2021,7 @@ void channels_stop(void)
         if (g_ch[i].active) slot_stop(&g_ch[i]);
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (g_ch[i].active) slot_teardown(&g_ch[i]);
+    onvif_time_stop();
     pthread_mutex_lock(&g_n_lock);
     g_n = 0;
     pthread_mutex_unlock(&g_n_lock);

@@ -1119,6 +1119,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         add_to = c.js("[...document.querySelectorAll('table.devs tbody tr select option')].map(o => o.textContent).join('|')")
         check(c.js("[...document.querySelectorAll('table.devs tbody tr select option')].filter(o => o.value).every(o => /^Add to channel \\d+$/.test(o.textContent))"),
               "browser: Add to..., the empty channels as the screen says them (%s)" % add_to)
+        # Change IP: a window with the device's addresses, the new one sent
+        # as typed (one a channel has too), what came of it said in it.
+        c.js("(() => { const g = VG.api; window.__ip = null; VG.api = (m, p, b) => { if (p !== '/discovery/ip') return g(m, p, b); window.__ip = b;"
+             " return Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, message: '1 changed, 0 failed',"
+             " results: [{ device: b.device, ip: '192.0.2.108', new_ip: b.ip, done: true, ok: true, message: 'changed' }] } }); }; })()")
+        c.js("document.querySelectorAll('table.devs tbody tr')[1].querySelector('input[type=checkbox]').click()")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Change IP...').click()")
+        check(c.wait("(document.querySelector('.ask.wform h3') || {}).textContent === 'Change IP: 192.0.2.108' &&"
+                     " document.querySelector('.ask.win').getBoundingClientRect().width <= 502", 5), "browser: Change IP, a small window")
+        c.js("(() => { document.querySelector('.ask.win input').value = '192.0.2.22';"
+             " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Change').click(); })()")
+        check(c.wait("window.__ip && window.__ip.ip === '192.0.2.22' && (document.querySelector('.ask.win .wres') || {}).textContent === 'changed'", 5),
+              "browser: ... another device's address sent, the outcome said in it")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Close').click()")
         c.js("VG.api = VG._api")
         # Channels' tools, as the screen's (channels.js)
         c.js("location.hash = '#/settings/camera/channels'")
@@ -1138,10 +1152,11 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1' &&"
                      " document.querySelector('.ask.win select').value === 'netip'", 10),
               "browser: Edit CAM1, the Manual add window filled (NETIP)")
-        check(c.wait("(() => { const t = document.querySelector('.ask.win .row select:disabled'), d = document.querySelector('.ask.win input[type=number][max=\"256\"]');"
-                     " return t && t.options.length === 1 && t.options[0].textContent === '1  this camera' && d && d.placeholder === 'All' &&"
-                     " /empty: all of a NETIP or ONVIF device's/.test(document.querySelector('.ask.win').textContent); })()", 5),
-              "browser: ... its channel greyed as the screen's (\"1  this camera\"), Device channel's placeholder All")
+        check(c.wait("(() => { const w = document.querySelector('.ask.win'), t = [...w.querySelectorAll('.row label')].map(l => l.textContent).join(),"
+                     " d = w.querySelector('input[type=number][max=\"256\"]'), r = w.getBoundingClientRect();"
+                     " return /Time sync/.test(t) && !/Events from|Channel,/.test(t) && d.placeholder === 'All' && !w.querySelector('.help:not(:empty)') &&"
+                     " r.width <= 502 && w.scrollHeight <= w.clientHeight; })()", 5),
+              "browser: ... a small window, no hints; Time sync in it, Events from in More settings")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")
@@ -1158,15 +1173,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
                   c.wait("VG.get('/config/cameras').then(l => l[0].host === '%s' && l[0].password === '***')" % host, 8) and
                   c.wait("VG.get('/status').then(d => d.channels[0].host === '%s' && d.channels[0].live)" % host, 25),
                   "browser: Edit CAM1, only the address changed (%s): saved, live with the stored password" % host)
-        # where its events come from: the camera's own (advanced, Auto)
-        for v in ("onvif", "auto"):
+        # its clock set to the recorder's, or not
+        for v in ("on", "off"):
             c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
             c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
-            c.js("(() => { const s = document.querySelector('.ask.win .row[data-path=\"cameras.events\"] select'); s.value = '%s';"
-                 " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click(); })()" % v)
+            c.js("(() => { document.querySelector('.ask.win .row[data-path=\"cameras.time_sync\"] input').click();"
+                 " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click(); })()")
             check(c.wait("!document.querySelector('.ask.win')", 15) and
-                  c.wait("VG.get('/config/cameras').then(l => l[0].events === '%s' && l[0].password === '***')" % v, 8),
-                  "browser: Edit CAM1, Events from %s saved" % v)
+                  c.wait("VG.get('/config/cameras').then(l => l[0].time_sync === '%s' && l[0].enabled !== false && l[0].password === '***')" % v, 8),
+                  "browser: Edit CAM1, Time sync %s saved" % v)
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
         check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2 && (document.querySelector('.ask.win p') || {}).textContent ==="
                      " 'Drag a channel onto another to trade places, or click one and then the other.'", 10),

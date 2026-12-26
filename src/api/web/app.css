@@ -474,6 +474,19 @@ table.wk th.on { color: var(--vg-color-accent); }
 /* Channels (channels.js): its windows, the protocol menu, the tables' extras */
 .ask.win { border-color: var(--vg-color-accent); width: min(720px, 96vw); max-height: 92vh; overflow: auto; }
 .ask.win h3 { color: var(--vg-color-text); }
+/* A window with a form (win's opt.form): a narrow column of labels, a field
+   per line as wide as the rest, the buttons in one row. */
+.ask.wform { width: min(500px, 96vw); }
+.ask.wform.wide { width: min(720px, 96vw); }
+.wform .panel { border: 0; padding: 0; margin: 0; }
+.wform .row { grid-template-columns: 148px minmax(0, 1fr); padding: 4px 0; border: 0; align-items: center; }
+.wform .row > label { padding-top: 0; }
+.wform.wide .row { max-width: 460px; }
+.wform .row .ctl > input:not([type=checkbox]), .wform .row .ctl > select { width: 100%; max-width: none !important; }
+.wform .row .ctl > input[type=number] { width: 100px; }
+.wform p { margin: 0 0 6px; }
+.wform .wres { min-height: 1.45em; margin: 8px 0 0; overflow-wrap: anywhere; }
+.wform .acts { margin: 8px 0 0; }
 .rel { position: relative; }
 .dropmenu { position: absolute; z-index: 20; top: 100%; left: 0; background: var(--vg-color-panel); border: 1px solid var(--vg-color-line);
   border-radius: var(--vg-radius-md); padding: 6px 10px; min-width: 200px; }
@@ -495,6 +508,7 @@ ol.reo li { display: flex; gap: 10px; padding: 6px 8px; border-bottom: 1px solid
 ol.reo li.fixed { cursor: default; opacity: .6; } ol.reo li b { width: 2em; text-align: right; }
 /* Backup (backup.js): the screen's two columns */
 .bk { display: grid; grid-template-columns: 336px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 480px) { .wform .row { grid-template-columns: 112px minmax(0, 1fr); } .wform .acts > button { flex: 1 1 40%; } .wform .acts > .grow { display: none; } }
 @media (max-width: 720px) { .bk { grid-template-columns: 1fr; } }
 .bk-left { display: flex; flex-direction: column; gap: 8px; }
 .bk-right { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

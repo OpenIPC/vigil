@@ -477,24 +477,28 @@ static void wsa_header(char *out, size_t cap, const char *action, const char *ad
     snprintf(out, cap, "<wsa:Action>%s</wsa:Action><wsa:To>%s</wsa:To>%s", action, a, refs);
 }
 
+int onvif_ev_addresses(const char *host, const char *onvif_url, char at[ONVIF_EV_ADDRS][192])
+{
+    int n = 0;
+    if (onvif_url && onvif_url[0]) {
+        snprintf(at[n++], sizeof at[0], "%s", onvif_url);
+        return n;
+    }
+    char x[160];
+    if (disc_xaddr_of(host, x, sizeof x) == 0 && !strncasecmp(x, "http://", 7)) snprintf(at[n++], sizeof at[0], "%s", x);
+    int self = atomic_load(&g_self_port);
+    int local = !strncmp(host, "127.", 4) || !strcmp(host, "localhost");
+    if (!(local && self == 80)) snprintf(at[n++], sizeof at[0], "http://%s/onvif/device_service", host);
+    if (!(local && self == 8899)) snprintf(at[n++], sizeof at[0], "http://%s:8899/onvif/device_service", host);
+    return n;
+}
+
 /* Find the events service: 0 with `evx` set and `dev` the device service
  * client; -1 with the reason said. */
 static int find_events(onvif_ev_t *w, disc_onvif_t *dev, char *evx, size_t cap)
 {
-    char cand[4][192];
-    int n = 0;
-    if (w->onvif_url[0]) {
-        snprintf(cand[n++], sizeof cand[0], "%s", w->onvif_url);
-    } else {
-        char x[160];
-        if (disc_xaddr_of(w->host, x, sizeof x) == 0 && !strncasecmp(x, "http://", 7))
-            snprintf(cand[n++], sizeof cand[0], "%s", x);
-        int self = atomic_load(&g_self_port);
-        int local = !strncmp(w->host, "127.", 4) || !strcmp(w->host, "localhost");
-        if (!(local && self == 80)) snprintf(cand[n++], sizeof cand[0], "http://%s/onvif/device_service", w->host);
-        if (!(local && self == 8899))
-            snprintf(cand[n++], sizeof cand[0], "http://%s:8899/onvif/device_service", w->host);
-    }
+    char cand[ONVIF_EV_ADDRS][192];
+    int n = onvif_ev_addresses(w->host, w->onvif_url, cand);
     char why[160] = "no address to try";
     for (int i = 0; i < n && !w->stop; ++i) {
         /* An address of its own (onvif_url) is used as given; one the

@@ -1830,7 +1830,7 @@ same way:
   for the camera (off: not looked for). Each page's note says so.
 - **Under the rows:** Camera events, nothing but a note for an analog
   input or an empty channel (where a camera's events come from is its own
-  setting: Channels, its Edit window's Events from; whether they take
+  setting: Channels, a camera's More settings..., Events from; whether they take
   pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
   Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
   while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
@@ -2308,15 +2308,16 @@ search starts from the list sorted by address; devices an earlier search
 found are dimmed, "No answer", until they answer this one. While it runs,
 Search is **Stop** (the search ends, keeping what it found), and the list
 stays usable: Add, Add to..., a channel's +, and the Change IP, Mass change,
-Auto add and Manual add pages stop it first (discovery runs one job at a
+Auto add and Manual add windows stop it first (discovery runs one job at a
 time). The two panes share the page equally, each table scrolling inside
 (wheel, drag, or the keyboard's focus). A device row's **Add to...** opens a small menu of the empty
 channels. The buttons act on the checked devices: **Add** puts each on
 the next empty channel, **Change IP...** (one device) and **Mass
-change...** (the checked ones, or all) open a page with the address, mask,
-gateway and the credentials; the mass change's **Preview** shows which
+change...** (the checked ones, or all) open a window with the address, mask,
+gateway and the credentials; one device takes any address, one a channel has
+too, and the window says what came of it; the mass change's **Preview** shows which
 device gets which address (addresses in use skipped) and **Apply** applies
-exactly that. **Auto add all** asks for the credentials and fills the empty
+exactly that. **Auto add all**, a window too, asks for the credentials and fills the empty
 channels with every new device's channels (all of an NVR's or a multi-sensor
 camera's), showing where each went or why not.
 **Add with user / password** are the credentials Add uses (admin, empty
@@ -2364,29 +2365,32 @@ each, and which channels using it took the new password
 ![Set password, done](../tests/ui/channels_setpw_done.png)
 
 **Manual add** (the "+" of an empty channel, or a camera's edit, in the
-Channels table) opens a window for a camera that the search does not find:
-the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
-protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
-Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with
-events, PTZ and pictures over ISAPI on port 80, Generic RTSP), the
-address or host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
-a change of protocol until edited), user and password (any characters),
-the device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
-device's; not for plain RTSP), and for
-Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
-`rtsp://` URL there is taken for its path when it is on the same host and
-port and has no user or password in it). The target channel is a
-drop-down of every channel but the analog inputs (the Mode puts those)
-with the first empty one chosen (or the channel the page was opened for);
-an occupied one is asked about before it is replaced; a camera's edit
-shows its own channel, greyed ("1  this camera"). **Test** connects as a channel would
-and says "OK: H.264 1920x1080", or why not in the tiles' words
-(Authentication error, Offline, Unsupported codec, No video, Not an ONVIF
-device) with the device's message under it. **Save** puts the camera there
-(for ONVIF with the stream URIs the camera gives then) and closes the page.
-**More settings...** opens the camera form for the channel chosen instead,
-for what the window does not show. The title says what Save does: "Add
-channel 3", following the channel chosen.
+Channels table) opens a window over the page for a camera that the search
+does not find, a field per line and no hints: the protocol (NETIP (XMeye),
+ONVIF, Dahua (TCP 37777, DHIP): Dahua's own protocol, with a Transport of
+Auto, DHIP or DVRIP for its login and calls, Dahua RTSP: its RTSP paths,
+Hikvision: its RTSP paths by channel with events, PTZ and pictures over
+ISAPI on port 80, Generic RTSP, RTMP and RTMPS server, HLS), the address or
+host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
+a change of protocol until edited), user and password (any characters), the
+device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
+device's; not for plain RTSP), and for Generic RTSP the main and optional
+sub-stream's paths (`/stream1`; an `rtsp://` URL there is taken for its path
+when it is on the same host and port and has no user or password in it).
+**Channel**, only when adding, is a drop-down of every channel but the
+analog inputs (the Mode puts those) with the first empty one chosen (or the
+channel the window was opened for); an occupied one is asked about in the
+window, "Channel 1 has a camera. Replace it?", Save then being **Replace**.
+**Time sync** (`cameras[].time_sync`, off by default) sets the camera's
+clock to the recorder's; an RTMP server's stream and HLS have none. **Test**
+connects as a channel would and says "OK: H.264 1920x1080", or why not in
+the tiles' words (Authentication error, Offline, Unsupported codec, No
+video, Not an ONVIF device) with the device's message under it. **Save**
+puts the camera there (for ONVIF with the stream URIs the camera gives then)
+and closes the window. **More settings...** opens the camera form for the
+channel chosen instead, for what the window does not show, Events from among
+it. The title says what Save does: "Add channel 3", following the channel
+chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
@@ -2406,12 +2410,11 @@ on its row), filled in from the camera's fields as the model shows them
 | any other `protocol: rtsp` | Generic RTSP, the paths |
 | `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
 
-The channel is the camera's own (greyed: a camera is not moved here). The
-password shows as dots for the stored "***" ("the stored one; clear it to
-type another"): left so, Test and Save use the camera's stored password,
-whatever else changed (a new address, port, protocol or user: the
-password is not typed again, and goes to the new address); cleared, the
-camera has none.
+The channel is the camera's own and not shown (a camera is not moved here).
+The password shows as dots for the stored "***": left so, Test and Save use
+the camera's stored password, whatever else changed (a new address, port,
+protocol or user: the password is not typed again, and goes to the new
+address); what is typed takes its place; cleared, the camera has none.
 Save rewrites the address only when a field of the window changed (an
 ONVIF camera is then asked for its streams again), else only the name;
 every other setting of the camera (enabled, events, ONVIF port and path,
@@ -2421,11 +2424,7 @@ follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
 **Enable**, only when editing, switches the camera off or on, as the
-channel table's switch does. **Events from**, only when editing, an
-advanced field (`cameras[].events`): Auto, the default, takes the
-camera's events over the protocol it is connected with; ONVIF for an
-RTSP camera whose events come over ONVIF, majestic for an OpenIPC
-camera's own feed, Off to silence a camera (NETIP also there).
+channel table's switch does.
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 

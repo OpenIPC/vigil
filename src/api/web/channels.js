@@ -30,17 +30,6 @@
   // HLS: its address alone, pasted whole (the camera: hls over http, hlss over https).
   const HLS = (k) => k === 'hls' || k === 'hlss';
   const PATHS = (k) => ['rtsp', 'rtmp', 'rtmps', 'hls', 'hlss'].includes(k), RTMP = (k) => k === 'rtmp' || k === 'rtmps' || HLS(k);
-  const MANUAL_HINT = {
-    netip: T('Main and sub-stream over NETIP (sub-stream: stream=extra).'),
-    onvif: T('The streams are asked from the camera (GetProfiles, GetStreamUri).'),
-    dahua: T('RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.'),
-    rtsp: T('A path (/stream1) or a whole rtsp:// URL for each stream.'),
-    dahua_tcp: T('Dahua\'s own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.'),
-    hikvision: T('RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.'),
-    rtmp: T('A stream an RTMP server plays: /live/cam1 (a token after ?); no login. 1935.'),
-    rtmps: T('The same over TLS, the server\'s certificate checked. 443.'),
-    hls: '',
-  };
   const STATE_WORD = { empty: '-', disabled: T('Disabled'), connecting: T('Connecting'), live: T('Live'), no_video: T('No video'),
     offline: T('Offline'), auth: T('Authentication error'), codec: T('Unsupported codec') };
   const kbit = (k) => (k >= 1000 ? T('{0} Mbit/s', (k / 1000).toFixed(1)) : T('{0} kbit/s', Math.round(k)));
@@ -51,11 +40,12 @@
   const unit = (u) => ({ 'kbit/s': T('kbit/s'), s: T('s'), frames: T('frames') }[u] || u);
 
   // A window over the page, as the screen's popups and sub-pages: its title,
-  // what it holds, Close; Escape closes it. onclose runs once.
+  // what it holds, Close; Escape closes it. onclose runs once. opt.form: a
+  // form, a field per line beside a narrow column of labels ('wide': with a table).
   function win(title, opt) {
     opt = opt || {};
     const body = h('div.wbody');
-    const box = h('div.ask.win', { role: 'dialog', 'aria-modal': 'true' }, h('h3', title), body);
+    const box = h('div.ask.win' + (opt.form ? '.wform' : '') + (opt.form === 'wide' ? '.wide' : ''), { role: 'dialog', 'aria-modal': 'true' }, h('h3', title), body);
     const veil = h('div.veil', box);
     let done = false;
     const close = () => {
@@ -251,27 +241,29 @@
     ipBtn.onclick = () => { const l = S.devs.filter((d) => S.checked.has(d.device)); if (l.length === 1) changeIp(l[0]); else if (l.length) mass(l); };
     autoBtn.onclick = () => autoAdd();
     pwBtn.onclick = () => setPassword(S.devs.filter((d) => S.checked.has(d.device)));
-    const credRows = (w) => {
+    function jobWin(title, about, kind, fields, run, runText) {
+      const w = win(title, { form: kind === 'ip' ? true : 'wide', onclose: () => { reload(); poll(); } });
       const u = h('input', { value: user.value, autocomplete: 'off', spellcheck: 'false' });
       const p = h('input', { type: 'password', autocomplete: 'new-password', value: pass.value });
-      w.body.appendChild(h('div.panel', F.row(T('User'), u), F.row(T('Password'), p)));
-      return [u, p];
-    };
-    function jobWin(title, about, kind, fields, run, runText) {
-      const w = win(title, { onclose: () => { reload(); poll(); } });
-      if (about) w.body.appendChild(h('p.muted', about));
-      if (fields) w.body.appendChild(fields);
-      const [u, p] = credRows(w);
-      const state = h('span.muted'), out = h('div');
+      w.body.appendChild(h('p.muted', about));
+      w.body.appendChild(h('div.panel', fields, F.row(T('User'), u), F.row(T('Password'), p)));
+      const state = h('p.wres.muted', { role: 'status' }), out = h('div');
       const go = h('button.primary', { type: 'button' }, runText);
       const pre = kind === 'mass' ? h('button', { type: 'button' }, T('Preview')) : null;
       let plan = null;
       if (pre) go.disabled = true;
-      const step = (j) => { state.textContent = (j.running ? '⟳ ' : '') + (j.message || ''); out.textContent = ''; out.appendChild(resultsTable(j, kind)); };
+      const step = (j) => {
+        // one device: what came of it
+        const x = kind === 'ip' && !j.running && (j.results || [])[0];
+        state.textContent = x ? x.message || j.message || '' : (j.running ? '⟳ ' : '') + (j.message || '');
+        state.className = 'wres ' + (!x ? 'muted' : x.ok ? 'st-ok' : 'st-bad');
+        if (kind !== 'ip') { out.textContent = ''; out.appendChild(resultsTable(j, kind)); }
+      };
       const start = async (dry) => {
         go.disabled = true;
         if (pre) pre.disabled = true;
-        state.textContent = '⟳ Starting...';
+        state.className = 'wres muted';
+        state.textContent = T('⟳ Starting...');
         const j = await follow(await run(u.value, p.value, dry, plan), step);
         if (j.failed && !(j.results || []).length) state.textContent = j.message || T('Cannot start');
         if (pre) {
@@ -282,30 +274,31 @@
       };
       go.onclick = () => start(false);
       if (pre) pre.onclick = () => start(true);
-      w.body.appendChild(h('div.acts', pre, go, state));
       w.body.appendChild(out);
-      w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, T('Close'))));
+      w.body.appendChild(state);
+      w.body.appendChild(h('div.acts', pre, h('span.grow'), h('button', { type: 'button', on: { click: w.close } }, T('Close')), go));
       return w;
     }
     const ipIn = (v) => h('input', { value: v || '', spellcheck: 'false', size: '15', inputmode: 'decimal' });
-    function changeIp(d) {
+    const addresses = (label, d) => {
       const ip = ipIn(d.ip), mask = ipIn(d.mask || '255.255.255.0'), gw = ipIn(d.gateway);
-      jobWin(T('Change IP: {0}', d.ip), [d.vendor, d.model].filter(Boolean).join(' ') + '  ' + d.ip + '  MAC ' + (d.mac || '-') + '  (' + (d.protocols || []).map((p) => PROTO_WORD[p] || p).join(', ') + ')', 'ip',
-        h('div.panel', F.row(T('New IP address'), ip), F.row(T('Subnet mask'), mask), F.row(T('Gateway'), gw)),
+      return [ip, mask, gw, [F.row(label, ip), F.row(T('Subnet mask'), mask), F.row(T('Gateway'), gw)]];
+    };
+    function changeIp(d) {
+      const [ip, mask, gw, rows] = addresses(T('New IP address'), d);
+      jobWin(T('Change IP: {0}', d.ip), [d.vendor, d.model].filter(Boolean).join(' ') + '  MAC ' + (d.mac || '-'), 'ip', rows,
         (u, p) => VG.api('POST', '/discovery/ip', { device: d.device, ip: ip.value, mask: mask.value, gateway: gw.value, user: u, password: p }), T('Change'));
     }
     function mass(l) {
-      const d0 = l[0];
-      const start = ipIn(d0.ip), mask = ipIn(d0.mask || '255.255.255.0'), gw = ipIn(d0.gateway);
-      jobWin(T('Mass change of addresses'), T.n(l.length, '{0} device get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.', '{0} devices get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.', l.length), 'mass',
-        h('div.panel', F.row(T('Start address'), start), F.row(T('Subnet mask'), mask), F.row(T('Gateway'), gw)),
+      const [start, mask, gw, rows] = addresses(T('Start address'), l[0]);
+      jobWin(T('Mass change of addresses'), T.n(l.length, '{0} device, one address after another; addresses in use are skipped', '{0} devices, one address after another; addresses in use are skipped', l.length), 'mass', rows,
         (u, p, dry, plan) => VG.api('POST', '/discovery/ip', dry
           ? { devices: l.map((d) => d.device), start: start.value, mask: mask.value, gateway: gw.value, dry_run: true }
           : { devices: plan, mask: mask.value, gateway: gw.value, user: u, password: p }), T('Apply'));
     }
     function autoAdd() {
       const fresh = S.devs.filter((d) => !d.channel).length, free = emptyChannels().length;
-      jobWin(T('Auto add all'), T.n(fresh, '{0} new device, {1} empty channels: added in address order, with this user and password.', '{0} new devices, {1} empty channels: added in address order, with this user and password.', fresh, free), 'auto', null,
+      jobWin(T('Auto add all'), T.n(fresh, '{0} new device, {1} empty channels', '{0} new devices, {1} empty channels', fresh, free), 'auto', null,
         (u, p) => VG.api('POST', '/discovery/autoadd', { user: u, password: p }), T('Add all'));
     }
     function setPassword(l) {
@@ -527,37 +520,35 @@
       return m;
     }
     function manual(at, ed) {
-      const w = win(ed ? T('Edit CAM{0}', at + 1) : T('Add a camera'), { modal: true, onclose: () => { reload(); poll(); } });
+      const w = win(ed ? T('Edit CAM{0}', at + 1) : T('Add a camera'), { modal: true, form: true, onclose: () => { reload(); poll(); } });
       const proto = h('select', MANUAL.map(([v, t]) => h('option', { value: v }, t)));
-      const host = h('input', { placeholder: T('192.168.1.10 or a host name'), spellcheck: 'false' });
-      const port = h('input', { type: 'number', min: 1, max: 65535, style: { width: '7em' } }), portHint = h('div.help');
+      const host = h('input', { placeholder: '192.168.1.10', spellcheck: 'false' });
+      const port = h('input', { type: 'number', min: 1, max: 65535 });
       const u = h('input', { value: ed ? ed.user : user.value, autocomplete: 'off', spellcheck: 'false' });
       const p = h('input', { type: 'password', autocomplete: 'new-password', value: ed ? ed.password : pass.value });
-      const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: T('All'), style: { width: '5em' } });
+      // the stored one, as ***: what is typed takes its place
+      p.onfocus = () => { if (p.value === '***') p.select(); };
+      const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: T('All') });
       const tr = h('select', [['auto', T('Auto')], ['dhip', 'DHIP'], ['dvrip', 'DVRIP']].map(([v, t]) => h('option', { value: v }, t)));
       const mainp = h('input', { placeholder: '/stream1', spellcheck: 'false' }), subp = h('input', { placeholder: T('optional'), spellcheck: 'false' });
-      const mainHint = h('div.help', T('The stream\'s whole address. Experimental.'));
       const target = h('select');
+      let first = -1;
       // an analog input is not a place for a camera: the Mode puts it on its channel
       for (let i = 0; i < nCh(); ++i) {
         const c = S.cams[i] || {};
         if (live(i).kind === 'analog' || c.protocol === 'capture') continue;
+        if (first < 0 && !c.protocol) first = i + 1;
         target.appendChild(h('option', { value: String(i + 1) }, (i + 1) + '  ' + (c.protocol ? (c.name || live(i).title || 'CAM' + (i + 1)) + T(' (replace)') : T('empty'))));
       }
       const name = h('input', { placeholder: T('optional'), maxlength: 31, value: ed ? (S.cams[at] || {}).name || '' : '' });
-      const en = h('input.switch', { type: 'checkbox' });
-      en.checked = ed ? (S.cams[at] || {}).enabled !== false : true;
-      // where its events come from (cameras[].events), as the screen's camera form: advanced, Auto by default
-      const evFrom = h('select', [['auto', T('Auto')], ['onvif', 'ONVIF'], ['netip', 'NETIP'], ['majestic', 'majestic'], ['off', T('Off')]]
-        .map(([v, t]) => h('option', { value: v }, t)));
-      evFrom.value = ed ? (S.cams[at] || {}).events || 'auto' : 'auto';
+      const en = h('input.switch', { type: 'checkbox' }), clk = h('input.switch', { type: 'checkbox' });
+      const was = ed ? S.cams[at] || {} : {};
+      en.checked = was.enabled !== false;
+      clk.checked = was.time_sync === 'on';
       const rows = {
-        devch: F.row(T('Device channel'), h('span', devch, h('span.muted', T('  of an NVR or DVR; empty: all of a NETIP or ONVIF device\'s')))),
-        tr: F.row(T('Transport'), h('span', tr, h('span.muted', T('  login and calls; video over DVRIP')))),
-        host: F.row(T('Address'), host), port: F.row(T('Port'), h('div', port, portHint)),
-        main: F.row(T('Main stream'), h('div', mainp, mainHint)), sub: F.row(T('Sub-stream'), subp),
-        user: F.row(T('User'), u),
-        pass: F.row(T('Password'), h('div', p, ed && ed.password === '***' ? h('div.help', T('the stored one; clear it to type another')) : null)),
+        devch: F.row(T('Device channel'), devch), tr: F.row(T('Transport'), tr), host: F.row(T('Address'), host), port: F.row(T('Port'), port),
+        main: F.row(T('Main stream'), mainp), sub: F.row(T('Sub-stream'), subp), user: F.row(T('User'), u), pass: F.row(T('Password'), p),
+        clk: F.row(T('Time sync'), clk, null, 'cameras.time_sync'),
       };
       const kind = () => proto.value;
       let old = 'netip';
@@ -571,11 +562,11 @@
         rows.sub.classList.toggle('hidden', !PATHS(k) || HLS(k));
         rows.host.classList.toggle('hidden', HLS(k));
         rows.port.classList.toggle('hidden', HLS(k));
-        mainHint.classList.toggle('hidden', !HLS(k));
         mainp.placeholder = HLS(k) ? 'https://.../stream.m3u8' : '/stream1';
         rows.user.classList.toggle('hidden', RTMP(k));
         rows.pass.classList.toggle('hidden', RTMP(k));
-        portHint.textContent = MANUAL_HINT[k];
+        // a server's stream has no camera behind it whose clock to set
+        rows.clk.classList.toggle('hidden', RTMP(k));
       };
       if (ed) {
         proto.value = ed.protocol;
@@ -586,24 +577,18 @@
         if (ed.transport) tr.value = ed.transport;
         mainp.value = ed.main || '';
         subp.value = ed.sub || '';
-        // its own channel, as the screen's: moving a camera is not this window's
-        target.textContent = '';
-        target.appendChild(h('option', { value: String(at + 1) }, T('{0}  this camera', at + 1)));
-        target.disabled = true;
       } else {
         port.value = 34567;
-        const first = [...target.options].find((o) => /empty$/.test(o.textContent));
-        if (at >= 0) target.value = String(at + 1); else if (first) target.value = first.value;
+        if (at >= 0) target.value = String(at + 1); else if (first > 0) target.value = String(first);
       }
       proto.onchange = syncRows;
       syncRows();
       const ttl = () => { w.title.textContent = ed ? T('Edit CAM{0}', at + 1) : T('Add channel {0}', target.value); };
       target.onchange = ttl;
       ttl();
-      w.body.appendChild(h('div.panel', F.row(T('Protocol'), proto), rows.host, rows.port, rows.user,
-        rows.pass, rows.devch, rows.tr, rows.main, rows.sub, F.row(T('Channel'), target), F.row(T('Name'), name), ed ? F.row(T('Enable'), h('span', en, h('span.muted', T('  off: the camera stays on its channel, not connected')))) : null,
-        ed ? F.row(T('Events from'), evFrom, T('advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; majestic for an OpenIPC camera\'s own feed; Off silences the camera.'), 'cameras.events') : null));
-      const result = h('span'), detail = h('div.help');
+      w.body.appendChild(h('div.panel', F.row(T('Protocol'), proto), rows.host, rows.port, rows.user, rows.pass, rows.devch, rows.tr,
+        rows.main, rows.sub, ed ? null : F.row(T('Channel'), target), F.row(T('Name'), name), rows.clk, ed ? F.row(T('Enable'), en) : null));
+      const result = h('span'), detail = h('div.help'), clock = () => clk.checked && !RTMP(kind());
       const read = () => {
         const m = { protocol: kind(), address: host.value.trim(), port: Number(port.value) || undefined, user: u.value, password: p.value };
         // empty: all its channels (NETIP, ONVIF), or 1 (the others, and an edit)
@@ -611,7 +596,7 @@
         if (PATHS(kind())) { m.main = mainp.value; m.sub = subp.value; }
         if (HLS(kind())) { m.address = m.user = m.password = m.sub = ''; m.port = undefined; }
         if (kind() === 'dahua_tcp') m.transport = tr.value;
-        if (ed) m.stored = at + 1;
+        if (ed) m.stored = at + 1; else if (clock()) m.time_sync = true;
         return m;
       };
       const show = (word, det, cls) => { result.textContent = word; result.className = cls || ''; detail.textContent = det || ''; };
@@ -646,18 +631,17 @@
         const j = await follow(r);
         const x = (j.results || [])[0] || {};
         if (j.failed || x.ok === false || (!r.ok && r.status !== 202)) { show(T('Not saved'), x.message || j.message || errText(r), 'st-bad'); return; }
-        const evWas = ed ? (S.cams[at] || {}).events || 'auto' : 'auto';
-        if (ed && (en.checked !== ((S.cams[at] || {}).enabled !== false) || evFrom.value !== evWas)) {
+        if (ed && (en.checked !== (was.enabled !== false) || clk.checked !== (was.time_sync === 'on'))) {
           await reload();
           // saveList has said why and reloaded: the window stays open to try again
-          if (!await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, events: evFrom.value }); })) return;
+          if (!await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, time_sync: clk.checked ? 'on' : 'off' }); })) return;
         }
         VG.toast(T('Saved'), 'ok');
         w.close();
       };
-      const more = h('button', { type: 'button', on: { click: () => { w.close(); moreSettings(ed ? at : Number(target.value) - 1); } } }, icon('settings'), T(' More settings...'));
-      w.body.appendChild(h('div.acts', test, save, more, h('span', result, detail)));
-      w.body.appendChild(h('div.acts', h('button', { type: 'button', on: { click: w.close } }, T('Cancel'))));
+      const more = h('button', { type: 'button', on: { click: () => { w.close(); moreSettings(ed ? at : Number(target.value) - 1); } } }, T('More settings...'));
+      w.body.appendChild(h('p.wres', { role: 'status' }, result, detail));
+      w.body.appendChild(h('div.acts', test, more, h('span.grow'), h('button', { type: 'button', on: { click: w.close } }, T('Cancel')), save));
       host.focus();
     }
     // More settings...: the whole camera form (the schema's), under the table.

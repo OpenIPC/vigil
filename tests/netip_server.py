@@ -753,6 +753,9 @@ class Client(threading.Thread):
                                      "AliveInterval": 20, "DeviceType ": "IPC"} if ok else {"Ret": 203})
                     if not ok:
                         return
+                elif msgid == 1450 and req.get("Name") == "OPTimeSetting":
+                    print("netip_server: clock set: %s" % req.get("OPTimeSetting"), flush=True)
+                    self.send(1451, {"Name": "OPTimeSetting", "Ret": 100, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1006:
                     self.send(1007, {"Ret": 100, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1048 and not self.args.no_title:

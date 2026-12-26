@@ -205,11 +205,10 @@ mode:
 #     camera pushes them; plates; people; faces; all (plates, people, faces);
 #     off. A kind the camera refuses is asked again an hour later. One of:
 #     auto, plates, people, faces, all, off. Default auto.
-#   time_sync: Set its clock. on: the camera's clock is set to the recorder's
-#     (its local time) when it connects and twice a day, for the time it draws
-#     on the picture and keeps in its own recordings; where its protocol can
-#     (a dahua camera). off: its clock is left alone. One of: off, on. Default
-#     off.
+#   time_sync: Time sync. on: the camera's clock is set to the recorder's (its
+#     local time) when it connects and twice a day, for the time it draws on
+#     the picture and keeps in its own recordings. off: its clock is left
+#     alone. One of: off, on. Default off.
 #   rec_id: Recording number. The number its recordings are kept under; 0: its
 #     channel's. Set when a new Mode moves the camera to another channel, so
 #     its recordings follow it. Not to be edited by hand. 0 up to the device's

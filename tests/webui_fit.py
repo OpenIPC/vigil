@@ -129,6 +129,21 @@ def btn(label):
 OPEN = [("#/live", "menu", MENU), ("#/live", "exit", "(VG.exit(), true)"), (ADD, "reorder", btn("Reorder")), (ADD, "titles", btn(" Title")), (ADD, "diag", TITLED % "T('Diag CAM{0}', 1)"),
         (ADD, "edit", EDIT)]
 OPEN += [(ADD, "edit kind %d" % i, EDIT + ";" + KIND % (i, i)) for i in range(1, 9)]
+OPEN += [(ADD + "/add/2", "window", "!!document.querySelector('.win')")]
+# Devices found (canned: none are on a test's network), and what is done to those checked.
+FOUND = """(() => { if (!window.__api) { window.__api = VG.api; const d = (n) => ({ device: 'a' + n, ip: '192.168.100.' + n, mask: '255.255.255.0',
+  gateway: '192.168.100.1', mac: '3c:ef:8c:12:34:' + n, protocols: ['netip', 'onvif'], vendor: 'Xiongmai', model: 'IPC-HFW1230S', name: 'Gate', ports: {}, answered: true });
+  VG.api = (m, p, b) => p === '/discovery' ? Promise.resolve({ ok: true, status: 200, data: { running: false, count: 2, generation: 77, devices: [d(20), d(21)] } })
+  : p === '/discovery/ip' ? Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, dry_run: true, message: 'plan for 2 devices',
+    results: [20, 21].map((n) => ({ device: 'a' + n, ip: '192.168.100.' + n, new_ip: '192.168.100.' + (n + 100), protocol: 'netip', done: true, ok: true,
+      message: '192.168.100.' + n + ' -> 192.168.100.' + (n + 100) })) } }) : window.__api(m, p, b); VG.route(); return false; }
+  const c = () => [...document.querySelectorAll('table.devs tbody input[type=checkbox]')]; if (c().length < 2) return false;
+  if (!document.querySelector('.win')) { for (let i = 0; i < 2; ++i) { const x = c()[i]; if (x.checked !== i < %d) x.click(); }
+    const b = [...document.querySelectorAll('#main button')].find((x) => x.textContent.trim() === T(%s).trim()); if (b) b.click(); }
+  const w = document.querySelector('.win'); if (w && %d === 2) { const b = [...w.querySelectorAll('button')].find((x) => x.textContent === T('Preview')); if (b) b.click(); }
+  return !!w; })()"""
+OPEN += [(ADD, "change ip", FOUND % (1, "' Change IP...'", 1)), (ADD, "mass change", FOUND % (2, "' Change IP...'", 2)),
+         (ADD, "auto add", FOUND % (0, "'Auto add all'", 0))]
 OPEN += [(p, "add", btn(b)) for p, b in (
     ("#/settings/network/rtmp", " Add"), ("#/settings/network/hooks", " Add webhook"), ("#/settings/network/p2p", " Add"),
     ("#/settings/storage/nas", " Add"), ("#/settings/storage/quota", " Add quota"),

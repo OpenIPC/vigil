@@ -761,10 +761,10 @@ static const schema_field_t camera_fields[] = {
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
               "refuses is asked again an hour later." },
     { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
-      .label = "Set its clock",
+      .label = "Time sync",
       .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
-              "a day, for the time it draws on the picture and keeps in its own recordings; where its "
-              "protocol can (a dahua camera). off: its clock is left alone." },
+              "a day, for the time it draws on the picture and keeps in its own recordings. off: its clock is "
+              "left alone." },
     { .key = "rec_id", INT(config_camera_t, rec_id), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
       .internal = 1,
       .label = "Recording number",

@@ -725,6 +725,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
     m->stored = u->stored;
     snprintf(m->transport, sizeof m->transport, "%s", u->transport);
+    m->time_sync = u->time_sync;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)
