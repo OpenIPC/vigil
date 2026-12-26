@@ -1138,7 +1138,7 @@ static int put_addr(cJSON *cam, const cam_addr_t *a, int onvif)
     return rc ? -1 : 0;
 }
 
-char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name)
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync)
 {
     if (ch < 1 || ch > CHANNEL_MAX) return NULL;
     cJSON *arr = cameras && *cameras ? cJSON_Parse(cameras) : cJSON_CreateArray();
@@ -1159,6 +1159,10 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
+    /* A camera added has its clock set to the recorder's, unless told not
+     * to; a stream a server plays has none. */
+    if (time_sync && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
+        cJSON_AddStringToObject(cam, "time_sync", "on");
     /* XM's cameras give their sub-stream's size as their own snapshot
      * (seen on XM NVR-paired cameras in the field, and others may do the
      * same): the recorder's own picture (the main stream's) first, the
@@ -1174,15 +1178,6 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_ReplaceItemInArray(arr, ch - 1, cam);
     char *text = cJSON_PrintUnformatted(arr);
-    cJSON_Delete(arr);
-    return text;
-}
-
-/* `cameras` with channel ch's time_sync on; NULL without memory. */
-static char *cameras_time_sync(const char *cameras, int ch)
-{
-    cJSON *arr = cJSON_Parse(cameras), *cam = cJSON_GetArrayItem(arr, ch - 1);
-    char *text = cam && jset(cam, "time_sync", cJSON_CreateString("on")) == 0 ? cJSON_PrintUnformatted(arr) : NULL;
     cJSON_Delete(arr);
     return text;
 }
@@ -1399,7 +1394,7 @@ static int add_more(vigil_config_t *c, const disc_device_t *d, unsigned proto, i
         }
         char name[32];
         channel_name(d, NULL, &a, name, sizeof name);
-        char *t = disc_cameras_with(*cams, at, &a, name);
+        char *t = disc_cameras_with(*cams, at, &a, name, 1);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -1466,7 +1461,7 @@ static void run_assign(job_args_t *a)
     channel_name(&d, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
     /* Where its events are (onvif_port, onvif_path), while discovery knows. */
-    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, 1) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
@@ -1553,7 +1548,7 @@ static void run_autoadd(job_args_t *a)
             proto = r.proto;
             first = first_empty(c, 0);
             channel_name(d, NULL, &addr, name, sizeof name);
-            char *t = disc_cameras_with(cams, first, &addr, name);
+            char *t = disc_cameras_with(cams, first, &addr, name, 1);
             if (!t) {
                 wipe(&addr, sizeof addr);
                 r.rc = DISC_EPROTO;
@@ -2069,7 +2064,7 @@ static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr
         manual_onvif(m, &a);
         /* No name asked for: a NETIP channel shows the title it gives when
          * it connects, and asking each would hold the job a login apiece */
-        char *t = disc_cameras_with(*cams, at, &a, "");
+        char *t = disc_cameras_with(*cams, at, &a, "", m->time_sync);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -2122,13 +2117,7 @@ static void run_assign_manual(job_args_t *a)
     char name[32];
     channel_name(NULL, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
-    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
-    if (text && a->manual.time_sync) {      /* a device's other channels are the same clock */
-        char *t = cameras_time_sync(text, ch);
-        wipe(text, strlen(text));
-        free(text);
-        text = t;
-    }
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, a->manual.time_sync) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");

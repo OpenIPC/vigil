@@ -4038,7 +4038,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     }
     m->name = win_field(w, _("Name"), NULL, nm, 0, 0, NULL, 31);
     lv_textarea_set_placeholder_text(m->name, _("optional"));
-    char v[8] = "";
+    char v[8] = "on";                   /* a camera added: its clock is set unless switched off here */
     if (edit) slot_value(c, at, "time_sync", v, sizeof v);
     m->was_sync = !strcmp(v, "on");
     m->sync = win_switch(w, _("Time sync"), &m->row_sync, m->was_sync);

@@ -5734,7 +5734,7 @@ static void test_channels_manual(void)
     run(400);
     CHECK(g_dj_manual_ch == 3 && !g_dj_manual_replace && g_dj_manual.kind == UI_MANUAL_RTSP &&
           !strcmp(g_dj_manual.main_path, "/live/main") && !strcmp(g_dj_manual.sub_path, "/live/sub") &&
-          g_dj_manual.time_sync && !ui_popup_is_open() && find("Search settings", 1), "Save: channel 3, the paths, its clock set; the window closes");
+          !g_dj_manual.time_sync && !ui_popup_is_open() && find("Search settings", 1), "Save: channel 3, the paths, its clock left alone as switched off; the window closes");
     click_chan_icon(3, CH_OP, 1);
     lv_obj_t *dd = dd_near("Channel");
     if (dd) {
@@ -5753,7 +5753,7 @@ static void test_channels_manual(void)
         click_at(x, y);
     }
     run(400);
-    CHECK(g_dj_manual_ch == 1 && g_dj_manual_replace && !g_dj_manual.time_sync && !ui_popup_is_open(),
+    CHECK(g_dj_manual_ch == 1 && g_dj_manual_replace && g_dj_manual.time_sync && !ui_popup_is_open(),
           "replaced after asking");
     button(BTN_RIGHT);
 }

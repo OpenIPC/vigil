@@ -2622,7 +2622,7 @@ a `channel`, that one alone (an NVR's input picked by hand):
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
 | `main`, `sub` | `rtsp`, `rtmp`, `rtmps` only: the main and the (optional) sub-stream's paths (`/stream1`, `/live/cam1`); an `rtsp://` (`rtmp://`, `rtmps://`) URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
-| `time_sync` | `true`: set the camera's clock to the recorder's (`cameras[].time_sync: on`); default `false`. Not for `rtmp`, `rtmps`, `hls`; not read by `devices/test` |
+| `time_sync` | `true`: set the camera's clock to the recorder's (`cameras[].time_sync: on`); default `true`, as for a device found or `autoadd`. Not for `rtmp`, `rtmps`, `hls`; not read by `devices/test` |
 
 <a id="hls"></a>
 `hls` takes the whole address as `main`, as a player does

@@ -295,6 +295,8 @@ def main():
               "auto-add fills 2, 4, 5 by address order: %s" % got)
         st, cams, raw = api.call("GET", "/api/v1/config/cameras")
         urls = [where(c) for c in cams]
+        check([c.get("time_sync", "off") for c in cams] == ["off", "on", "on", "on", "on"],
+              "time sync: on for the cameras added, the first left as it was: %s" % [c.get("time_sync") for c in cams])
         check(len(cams) == 5 and urls[0] == "rtsp://admin:***@127.0.0.99/x" and cams[2]["name"] == "Gate" and
               urls[3] == "rtsp://admin:***@127.0.0.52:554/main?a=1&b=2" and cams[3]["sub_path"] == "/sub?a=1&b=2" and
               cams[2]["sub_path"].endswith("subtype=1") and all("url" not in c for c in cams),
@@ -415,7 +417,8 @@ def main():
 
         st, doc, raw = api.job("POST", "/api/v1/channels/6/assign",
                                {"manual": {"protocol": "rtsp", "address": "cam.example", "port": 8554, "user": "u",
-                                           "password": PW, "main": "rtsp://cam.example:8554/live/ch1", "sub": "/sub"},
+                                           "password": PW, "main": "rtsp://cam.example:8554/live/ch1", "sub": "/sub",
+                                           "time_sync": False},
                                 "name": "Hand"})
         raw_all += raw
         r = doc["results"][0]
@@ -441,6 +444,7 @@ def main():
         check(len(cams) == 7 and where(cams[5]).startswith("rtsp://admin:***@10.0.0.7") and cams[5]["name"] == "Hand"
               and where(cams[6]).endswith("/main?a=1&b=2") and cams[6]["onvif_path"] == "/onvif/device_service" and
               cams[6]["onvif_port"] == tcp[1], "the configuration: %s" % [where(c) for c in cams[5:]])
+        check(cams[5]["time_sync"] == "on" and cams[6]["time_sync"] == "on", "added by hand: time sync on")
 
         # Results while the scan runs: polled, they grow device by device.
         slow = {"targets": ["127.0.0.21", "127.0.0.22", "127.0.0.23"], "broadcast": False, "seconds": 4,

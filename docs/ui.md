@@ -2381,7 +2381,8 @@ when it is on the same host and port and has no user or password in it).
 analog inputs (the Mode puts those) with the first empty one chosen (or the
 channel the window was opened for); an occupied one is asked about in the
 window, "Channel 1 has a camera. Replace it?", Save then being **Replace**.
-**Time sync** (`cameras[].time_sync`, off by default) sets the camera's
+**Time sync** (`cameras[].time_sync`; on for a camera being added, by hand or from a
+search) sets the camera's
 clock to the recorder's; an RTMP server's stream and HLS have none. **Test**
 connects as a channel would and says "OK: H.264 1920x1080", or why not in
 the tiles' words (Authentication error, Offline, Unsupported codec, No

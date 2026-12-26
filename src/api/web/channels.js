@@ -544,7 +544,7 @@
       const en = h('input.switch', { type: 'checkbox' }), clk = h('input.switch', { type: 'checkbox' });
       const was = ed ? S.cams[at] || {} : {};
       en.checked = was.enabled !== false;
-      clk.checked = was.time_sync === 'on';
+      clk.checked = !ed || was.time_sync === 'on';
       const rows = {
         devch: F.row(T('Device channel'), devch), tr: F.row(T('Transport'), tr), host: F.row(T('Address'), host), port: F.row(T('Port'), port),
         main: F.row(T('Main stream'), mainp), sub: F.row(T('Sub-stream'), subp), user: F.row(T('User'), u), pass: F.row(T('Password'), p),
@@ -596,7 +596,7 @@
         if (PATHS(kind())) { m.main = mainp.value; m.sub = subp.value; }
         if (HLS(kind())) { m.address = m.user = m.password = m.sub = ''; m.port = undefined; }
         if (kind() === 'dahua_tcp') m.transport = tr.value;
-        if (ed) m.stored = at + 1; else if (clock()) m.time_sync = true;
+        if (ed) m.stored = at + 1; else m.time_sync = clock();
         return m;
       };
       const show = (word, det, cls) => { result.textContent = word; result.className = cls || ''; detail.textContent = det || ''; };
@@ -654,7 +654,10 @@
       editor.textContent = '';
       const s = secs.cameras;
       const doc = Object.assign({}, S.cams[i] || {});
-      if (!S.cams[i] || !S.cams[i].protocol) for (const f of s.fields) doc[f.key] = f.default;
+      if (!S.cams[i] || !S.cams[i].protocol) {
+        for (const f of s.fields) doc[f.key] = f.default;
+        doc.time_sync = 'on';             // a camera added, as the window's
+      }
       const f = F.objForm(s, doc);
       for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace('[]', '[' + i + ']');
       const proto = f.el.querySelector('.row[data-path="cameras[' + i + '].protocol"] select');

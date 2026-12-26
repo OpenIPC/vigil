@@ -433,7 +433,7 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
         return -1;
     const cJSON *ts = cJSON_GetObjectItemCaseSensitive(o, "time_sync");
     if (ts && !cJSON_IsBool(ts)) return -1;
-    m->time_sync = cJSON_IsTrue(ts);
+    m->time_sync = !cJSON_IsFalse(ts);      /* a camera added: on unless told not to */
     m->stored = st ? (int)st->valuedouble : 0;
     /* A camera's own password left out: the stored one, as "***". */
     if (m->stored && !cJSON_GetObjectItemCaseSensitive(o, "password")) snprintf(m->pass, sizeof m->pass, "%s", SCHEMA_REDACTED);

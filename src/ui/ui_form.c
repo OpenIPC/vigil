@@ -626,6 +626,13 @@ static void form_open(int sec, int item, int at_slot)
         f->item = -1;
     }
     f->vals = vals_load(sec, f->item + 1, &f->n_items, &f->gen);
+    /* A camera added has its clock set, as from the add window. */
+    for (int i = 0; f->vals && f->is_new && !strcmp(s->key, "cameras") && i < f->n_fields; ++i) {
+        char *on = strcmp(s->fields[i].key, "time_sync") ? NULL : dup("on");
+        if (!on) continue;
+        free(f->vals[f->item * f->n_fields + i]);
+        f->vals[f->item * f->n_fields + i] = on;
+    }
     ui_page_t *p = f->vals ? ui_page_push(_(s->label)) : NULL;
     if (!p) {
         vals_free(f->vals, f->n_items * f->n_fields);
