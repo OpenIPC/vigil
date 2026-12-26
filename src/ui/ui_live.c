@@ -900,10 +900,30 @@ static void cell_update(cell_t *c)
     fmt_update(c);
 }
 
+/* Full screen from the sub-stream, no decoder to be had for the main one:
+ * said once each time it comes to that. */
+static void refused_note(const cell_t *c, const ui_chan_t *st)
+{
+    static int told = -1;
+    if (L.layout != 1 && !L.fs) {
+        told = -1;
+        return;
+    }
+    if (!st->main_refused) {
+        if (told == c->ch) told = -1;
+        return;
+    }
+    if (told == c->ch) return;
+    told = c->ch;
+    ui_toast(UI_TOAST_WARN, _("CAM%d: not enough video memory for its main stream, the sub-stream is shown"), c->ch + 1);
+}
+
 static void cell_observer_cb(lv_observer_t *o, lv_subject_t *s)
 {
     (void)s;
-    cell_update(lv_observer_get_user_data(o));
+    cell_t *c = lv_observer_get_user_data(o);
+    cell_update(c);
+    if (c->ch >= 0) refused_note(c, ui_channel(c->ch));
 }
 
 static void set_layout(int layout, int page);

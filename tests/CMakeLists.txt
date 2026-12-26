@@ -565,6 +565,10 @@ if(Python3_FOUND)
     add_test(NAME autosplit_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild>)
     set_tests_properties(autosplit_e2e PROPERTIES TIMEOUT 180)
+    # an NVR split by its decoders' table (HAL_SPLIT_NVR)
+    add_test(NAME autosplit_nvr_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild> nvr)
+    set_tests_properties(autosplit_nvr_e2e PROPERTIES TIMEOUT 120)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

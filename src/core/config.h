@@ -105,6 +105,10 @@ typedef struct {
      * from their main streams (nvr_row_play; from sub-streams as many as
      * what is left takes, play_subs). */
     int  play_n;
+    /* The video memory the cameras needed beyond the table's when the mode
+     * was applied, MB: in the split set then, and in the check of it at
+     * each start (mgmt_mode_cams_mb). */
+    int  cams_mb;
 } config_mode_t;
 
 typedef struct {

@@ -398,12 +398,23 @@
   // its frame), else the snapshot taken, else the recording's (GET
   // /api/v1/ai/thumb, made as it is shown), else nothing. The camera's own
   // opens the viewer; a click elsewhere on the row plays.
+  // A recording's picture there was no decoder for (the live view has
+  // them): its place stays, and it is asked again a few times.
+  function again(im) {
+    const src = im.getAttribute('src');
+    let n = 0;
+    im.addEventListener('error', () => {
+      if (++n <= 4) setTimeout(() => { if (im.isConnected) im.src = src + '&again=' + n; }, 2000 * n);
+    });
+    return im;
+  }
   function thumb(e, kind) {
     const mine = e.image && (e.pictures || []).length;
     const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot)
       : e.recorded ? '/api/v1/ai/thumb?camera=' + e.camera + '&time=' + Math.floor(e.time) : null;
     if (!src) return h('span.ai-th');
     const im = h('img.ai-th', { src, alt: '', loading: 'lazy' });
+    if (!mine && !e.snapshot) again(im);
     if (mine) {
       im.style.cursor = 'zoom-in';
       im.onclick = (x) => { x.stopPropagation(); viewer(e.image, e.camera, e.time); };
@@ -683,7 +694,7 @@
         style: { width: (TW / c[2]) + 'px', height: (TH / c[3]) + 'px', left: (-c[0] * TW / c[2]) + 'px', top: (-c[1] * TH / c[3]) + 'px' } }));
     }
     if (src) return h('img.ai-sum-img', { src, alt: '', loading: 'lazy' });
-    if (t.recorded) return h('img.ai-sum-img', { src: '/api/v1/ai/thumb?camera=' + t.camera + '&time=' + Math.floor(t.picture_time) + (t.box_key ? '&box=' + t.box_key : ''), alt: '', loading: 'lazy' });
+    if (t.recorded) return again(h('img.ai-sum-img', { src: '/api/v1/ai/thumb?camera=' + t.camera + '&time=' + Math.floor(t.picture_time) + (t.box_key ? '&box=' + t.box_key : ''), alt: '', loading: 'lazy' }));
     return h('span.ai-sum-pic', h('span.ai-sum-ic', icon(t.type === 'plate' ? 'vehicle' : t.type)));
   }
   async function summaryPage(pane) {
@@ -1210,7 +1221,7 @@
         shown = key;
         list.textContent = '';
         for (const ch of l.changes || []) {
-          const pic = (s2) => h('img.ai-lost-pic', { src: '/api/v1/ai/thumb?camera=' + l.camera + '&time=' + Math.floor(s2) + '&box=' + l.box, alt: '', loading: 'lazy' });
+          const pic = (s2) => again(h('img.ai-lost-pic', { src: '/api/v1/ai/thumb?camera=' + l.camera + '&time=' + Math.floor(s2) + '&box=' + l.box, alt: '', loading: 'lazy' }));
           list.appendChild(h('div.ai-lost-row',
             h('div', h('b', (LO_KIND[ch.kind] || ch.kind) + '  '), when(ch.after),
               ch.gap ? h('div.muted', T('In a gap of the recording')) : ch.night ? h('div.muted', T('At night')) : null),

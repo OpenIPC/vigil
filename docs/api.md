@@ -618,7 +618,8 @@ see the table below), the screen is also a video stream like a camera's: RTSP
 the pictures below when the hello says `"stream": true` (its "Video
 stream" / "Pictures" choice); the input is the same either way. Settings:
 `zero_channel.stream` (off by default), `size` (`auto`: the screen's shape
-at the largest the platform encodes; or `WxH`), `fps`, `kbps`, `codec`
+at the largest the platform encodes, at most 1280x720 with 256 MB of RAM
+or less; or `WxH`), `fps`, `kbps`, `codec`
 (`h264`, `h265` where the encoder has it; on a platform whose encoder
 makes only JPEG the stream is MJPEG whatever is set, and
 `zero_stream.codec` says `mjpeg`). It is never recorded. On a DVR
@@ -1781,7 +1782,7 @@ picture preset, the margins, the TV output and the volume, where the board
 has them. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
-does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream. `slow_link` (only when true): the camera's pictures keep coming more than a second late (three times within a minute, until a whole minute without): its link is slow or drops; the tile shows an icon.
+does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream. `main_refused` (only when true): there is no video memory for the main stream's decoder now: the sub-stream is shown, and the main one tried again once another decoder is given back. `slow_link` (only when true): the camera's pictures keep coming more than a second late (three times within a minute, until a whole minute without): its link is slow or drops; the tile shows an icon.
 
 ### `GET /api/v1/schema`
 
@@ -2278,9 +2279,22 @@ sets, and the current mode's `split_changes` is true. Applying it again
 reboots. A mode in force that leaves the encoder no room keeps the stream
 off too.
 
+`video_memory`, on an NVR whose split follows its decoders (the HiSilicon
+NVRs): what the mode in force needs with the zero channel's stream and the
+cameras as they are, against what is set. `needed_mb`, `set_mb`,
+`cameras_mb` (in it, what the cameras need past the mode's plan: larger
+streams, more reference frames), `short` (clearly less is set than needed)
+and, where applying the mode in force again helps, `split_needed`, the
+`media_mb` and `linux_mb` it sets:
+
+```json
+"video_memory": { "needed_mb": 138, "set_mb": 128, "cameras_mb": 0, "short": true,
+                  "split_needed": { "media_mb": 167, "linux_mb": 89 } }
+```
+
 `auto_split`, where the platform splits its memory through osmem (or, not
-split per mode, sets a share too small for vigild: the Novatek DVRs, Xiongmai,
-the HiSilicon NVRs) on a
+split per mode, sets a share too small for vigild: the Novatek DVRs,
+Xiongmai) on a
 system vigild manages: what the check at start did (`mode.auto_split`,
 [architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
 (switched off), `checking`, `fits` (the split in force is the mode's),
@@ -3256,7 +3270,8 @@ of a question are kept 20 s, so paging reads the day once.
 (`time` a tile's `picture_time`), around `box` (`box_key`; none, the whole
 picture), 192 x 108 JPEG at most, made the first time and kept on the
 recording disk (`vigil-thumbs`); 404 when nothing was recorded then or
-there is no recording disk, 503 in a build without it.
+there is no recording disk, 503 in a build without it, or when the picture
+could not be decoded just now (no decoder free): ask again.
 
 ### `POST /api/v1/ai/faces/search`
 

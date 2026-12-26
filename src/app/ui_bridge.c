@@ -147,6 +147,7 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
     st->main_capped = cs.main_capped;
+    st->main_refused = cs.main_refused;
     st->slow_link = cs.slow_link;
     st->signal = cs.signal;
     snprintf(st->sig_label, sizeof st->sig_label, "%s", cs.signal_label);

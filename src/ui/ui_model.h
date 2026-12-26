@@ -75,6 +75,7 @@ typedef struct {
     /* its main stream is over the Mode's largest picture (an NVR's,
      * ui_model_t.max_res): full screen and playback show the sub-stream */
     int      main_capped;
+    int      main_refused;              /* no memory for its main stream's decoder now: the sub-stream shown */
     int      slow_link;         /* its pictures keep coming late: the tile's icon */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
@@ -1855,8 +1856,8 @@ typedef struct {
     char current[40], current_name[48]; /* the mode in force */
     int  chosen;                        /* 0: none chosen, the platform's own */
     int  restart;                       /* applying reboots the recorder (else vigild just applies it) */
-    /* The zero channel's stream is on and the split in force is short of
-     * the mode with it: applying the mode in force again changes the
+    /* The split in force is short of the mode with the zero channel's
+     * stream (when it is on) or what an NVR's cameras send: applying the mode in force again changes the
      * split (zero_note says to what); "" otherwise. */
     int  resplit;
     char zero_note[240];

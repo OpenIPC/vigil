@@ -165,6 +165,8 @@ typedef struct {
     int        decoding;            /* a decoder is running */
     int        main_capped;         /* its main stream is over the Mode's largest picture: shown from
                                      * its sub-stream (channels_set_dec_cap) */
+    int        main_refused;        /* no decoder for its main stream now (memory): its sub-stream shown
+                                     * meanwhile, the main one tried again as others free theirs */
     int        no_decoder;          /* the tile wants a picture but the platform has no
                                        decoder for it now (memory, decoder channels);
                                        asked for again */
@@ -201,7 +203,7 @@ typedef struct {
     int        slow_link;           /* its pictures keep coming late, either stream's (link_late.h) */
     /* Each stream's own, whether shown or not: [0] main, [1] sub (for the
      * ONVIF server's profiles). 0 / VG_CODEC_NONE until it is known. */
-    struct { vg_codec_t codec; unsigned width, height, fps; } streams[2];
+    struct { vg_codec_t codec; unsigned width, height, fps, refs; } streams[2];
     /* The camera's display aspect ratio: its main stream's (size and SAR,
      * aspect_of_stream), which the screen shows a sub-stream at too; 0:0
      * until the main stream's SPS has been seen. */

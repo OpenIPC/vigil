@@ -20,7 +20,8 @@ typedef int (*ui_ai_jpeg_fn)(int ch, int nvr, unsigned char **jpeg, size_t *len)
 void ui_ai_set_jpeg(ui_ai_jpeg_fn fn);
 
 /* A recording's picture around a box, for the "rec:" keys (the app's is
- * rec_thumb.h's rec_thumb_get): as it. Called on the pictures' worker. */
+ * rec_thumb.h's rec_thumb_get): as it (-2: not now, asked again a few
+ * times). Called on the pictures' worker. */
 typedef int (*ui_ai_thumb_fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
                               size_t cap);
 void ui_ai_set_thumb(ui_ai_thumb_fn fn);

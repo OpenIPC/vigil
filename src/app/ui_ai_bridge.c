@@ -132,7 +132,21 @@ typedef struct {
     int       state;                    /* 0 queued, 2 being made, 1 ready, -1 none */
     uint32_t *px;
     int       w, h;
+    /* A recording's picture there was no decoder for: queued again until
+     * LATER_MAX times, not before `due` (ms, monotonic). */
+    int       tries;
+    long long due;
 } pic_t;
+
+#define LATER_MAX 5
+#define LATER_MS  2000
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000ll + t.tv_nsec / 1000000;
+}
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
@@ -276,16 +290,25 @@ static void *worker(void *arg)
         /* Stopping: the pictures still queued would never be shown (a
          * camera's JPEG is a network round trip each), not taken. */
         if (g_quit) break;
-        int k = -1, ow = 0;
+        int k = -1, ow = 0, later = 0;
+        long long now = now_ms();
         for (int o = 0; o < OWNERS && k < 0; ++o)
             for (int i = 0; i < g_ns[o] && k < 0; ++i)
-                if (g_pics[o][i].state == 0) {
+                if (g_pics[o][i].state == 0 && g_pics[o][i].due > now) later = 1;
+                else if (g_pics[o][i].state == 0) {
                     k = i;
                     ow = o;
                     g_pics[o][i].state = 2;     /* this worker's */
                 }
         if (k < 0) {
-            pthread_cond_wait(&g_cv, &g_mu);
+            if (later) {
+                struct timespec until;
+                clock_gettime(CLOCK_REALTIME, &until);
+                until.tv_nsec += 500 * 1000000l;
+                if (until.tv_nsec >= 1000000000l) ++until.tv_sec, until.tv_nsec -= 1000000000l;
+                pthread_cond_timedwait(&g_cv, &g_mu, &until);
+            } else
+                pthread_cond_wait(&g_cv, &g_mu);
             continue;
         }
         pic_t job = g_pics[ow][k];
@@ -320,7 +343,8 @@ static void *worker(void *arg)
             for (int i = 0; i < 4; ++i) box[i] = has ? (uint8_t)v[i] : 0;
             unsigned char *j = NULL;
             char err[160];
-            if (thumb && thumb(ch, (time_t)t, has ? box : NULL, &j, &len, err, sizeof err) == 0)
+            if (thumb) ok = thumb(ch, (time_t)t, has ? box : NULL, &j, &len, err, sizeof err);
+            if (ok == 0)
                 ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
             free(j);
         } else if (sscanf(job.key, "live:%d", &ch) == 1 || sscanf(job.key, "now:%d", &ch) == 1) {
@@ -349,6 +373,10 @@ static void *worker(void *arg)
         pic_t *slot = &g_pics[ow][k];
         if (drops == g_drops_of[ow] && !strcmp(slot->key, job.key) && slot->state == 2) {
             slot->state = ok == 0 ? 1 : -1;
+            if (ok == -2 && slot->tries++ < LATER_MAX) {
+                slot->state = 0;
+                slot->due = now_ms() + LATER_MS;
+            }
             slot->px = px;
             slot->w = w;
             slot->h = h;

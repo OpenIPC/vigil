@@ -123,7 +123,7 @@ typedef struct {
     ch_state_t      status;
     char            state[48];
     int             live;
-    unsigned        fps, width, height;
+    unsigned        fps, width, height, refs;
     vg_codec_t      codec;
     uint64_t        bytes;          /* video received since the last rate (its thread's) */
     /* The camera's sound (the main session's): its thread's own, but for
@@ -208,6 +208,16 @@ struct channel {
      * enlarged, never nothing. Set with main_info, read by view_for. */
     atomic_int      main_big;
     atomic_int      main_capped;    /* ... over the Mode's largest picture (channels_set_dec_cap) */
+    /* The platform had no decoder for the main stream (memory), and the
+     * camera has a sub-stream: that one is shown meanwhile. Tried again
+     * when the tile changes, or when a decoder was given back since
+     * (main_ref_frees) and main_ref_at is past: each try takes the
+     * sub-stream's picture down. Set and read by the session threads, let
+     * go by the layout's too (main_tries: how many in a row). */
+    atomic_int      main_refused, main_tries;
+    unsigned        main_ref_frees;     /* under dec_lock */
+    unsigned long long main_ref_at;     /* health_now_ms */
+    atomic_ullong   main_ref_since;     /* ... of the first of them */
     /* The camera's shape from the main stream (aspect_of_stream: w << 32
      * | h, 0 unknown), at its keyframes (on_au, decoded here or not), for
      * channels_status without a lock. */
@@ -366,6 +376,8 @@ static void store_state(const channel_t *c, int stream, const char *why, int *wr
     snprintf(state, 24, "%s", w);
 }
 
+#define MAIN_REFUSED_MS 3000            /* a main stream without a decoder: said after so long */
+
 void channels_status(int idx, channel_status_t *st)
 {
     memset(st, 0, sizeof *st);
@@ -403,6 +415,9 @@ void channels_status(int idx, channel_status_t *st)
         st->decoding = holder != VIEW_NONE;
         st->no_decoder = !st->decoding && view != VIEW_NONE && atomic_load(&c->dec_told);
         st->main_capped = atomic_load(&c->main_capped);
+        /* not the moment the hidden tiles take to give their decoders back */
+        st->main_refused = atomic_load(&c->main_refused) &&
+                           health_now_ms() - atomic_load(&c->main_ref_since) >= MAIN_REFUSED_MS;
         st->codec = v->codec ? v->codec : c->s[S_MAIN].codec;
         st->width = v->width;
         st->height = v->height;
@@ -423,6 +438,7 @@ void channels_status(int idx, channel_status_t *st)
             st->streams[i].width = si->width;
             st->streams[i].height = si->height;
             st->streams[i].fps = si->fps;
+            st->streams[i].refs = si->refs;
         }
         snprintf(st->view, sizeof st->view, "%s", view_name(holder != VIEW_NONE ? holder : view));
         st->recording = c->rec_on && c->seg.f != NULL;
@@ -542,13 +558,58 @@ static void decoder_close(channel_t *c)
     atomic_fetch_add(&g_dec_frees, 1);
 }
 
+static void view_set(channel_t *c, int i);
+
+static int sub_live(channel_t *c)
+{
+    pthread_mutex_lock(c->lock);
+    int live = c->has_sub && c->s[S_SUB].live && !atomic_load(&c->sub_absent);
+    pthread_mutex_unlock(c->lock);
+    return live;
+}
+
+static void view_again(channel_t *c)
+{
+    pthread_mutex_lock(&g_tile_lock);
+    view_set(c, c->idx);
+    pthread_mutex_unlock(&g_tile_lock);
+}
+
+/* The first try again soon: where one camera takes the screen from many,
+ * the hidden ones give their decoders back at their next pictures. Then
+ * four times as long each time, up to 64 s. */
+#define MAIN_AGAIN_MS 250
+#define MAIN_AGAIN_STEPS 4
+
+/* The main stream has no decoder to be had: the sub-stream in its place
+ * (main_refused), if it is live. Counted from `frees`, as decoder_failed. */
+static int sub_instead(channel_t *c, sess_t *s, vg_codec_t codec, unsigned frees)
+{
+    if (s->id != S_MAIN || !sub_live(c)) return 0;
+    int n = atomic_fetch_add(&c->main_tries, 1);
+    if (!n) atomic_store(&c->main_ref_since, health_now_ms());
+    if (!n) vg_log("CAM%d: no decoder for its main stream (%s %ux%u, %u refs): the sub-stream shown", c->idx + 1,
+                   vg_codec_name(codec), s->norm.info.width, s->norm.info.height, s->norm.info.refs);
+    c->main_ref_frees = frees;
+    c->main_ref_at = health_now_ms() + ((unsigned long long)MAIN_AGAIN_MS << 2 * (n < MAIN_AGAIN_STEPS ? n : MAIN_AGAIN_STEPS));
+    c->dec_failed_at = 0;                   /* the sub-stream has not been tried */
+    atomic_store(&c->main_refused, 1);
+    view_again(c);
+    return 1;
+}
+
 /* No decoder for session s's stream: none could be opened, or the one
  * opened refused the stream (hal_dec_send -2). Close what is left, say
  * so, and try again after DEC_RETRY_SECS or once another decoder is freed
  * (counted from `frees`). */
 static void decoder_failed(channel_t *c, sess_t *s, vg_codec_t codec, unsigned frees)
 {
+    unsigned before = atomic_load(&g_dec_frees);
     decoder_close(c);                       /* whatever the platform left */
+    /* the sub-stream shown in its place failed too: its own decoder given
+     * back is no news for the main one */
+    if (s->id == S_SUB && c->main_ref_frees == before) c->main_ref_frees = frees;
+    if (sub_instead(c, s, codec, frees)) return;
     /* Said once until it works: with more cameras than decoders it
      * fails again at every retry. */
     if (!atomic_load(&c->dec_told)) {
@@ -579,13 +640,19 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
         if (now - s->info_at < MAIN_SPS_WAIT_SECS) return 0;
     }
     if (c->dec_failed_at && time(NULL) - c->dec_failed_at < DEC_RETRY_SECS &&
-        atomic_load(&g_dec_frees) == c->dec_failed_frees)
+        atomic_load(&g_dec_frees) == c->dec_failed_frees) {
+        /* it failed before the sub-stream was there to stand in */
+        sub_instead(c, s, codec, c->dec_failed_frees);
         return 0;
+    }
 
     const vg_stream_info_t *si = &s->norm.info;
     const char *tag = s->id == S_SUB ? " sub" : "";
     /* Before the attempt: a decoder freed while it runs counts as news. */
     unsigned frees = atomic_load(&g_dec_frees);
+    /* a decoder this one replaces is closed when it fails (decoder_failed):
+     * no news */
+    if (atomic_load(&c->dec_holder) != VIEW_NONE) ++frees;
     tile_restore(c);
     /* The shape first: the platform sizes the decoder's output for it. */
     aspect_tell(c, si, s->id);
@@ -604,6 +671,7 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
     c->dec_gen = s->norm.info_gen;
     c->dec_failed_at = 0;
     atomic_store(&c->dec_told, 0);
+    if (s->id == S_MAIN) atomic_store(&c->main_tries, 0);
     return 1;
 }
 
@@ -665,7 +733,6 @@ static int dec_replay(channel_t *c, sess_t *s)
  * channel with no picture at all whose wanted stream has no GOP to start
  * from shows its sub-stream's meanwhile (back on screen with a full-size
  * tile, the main stream's GOP was not kept). */
-static void view_set(channel_t *c, int i);
 
 /* The Mode's largest picture (channels_set_dec_cap): pixels, 0 none. */
 static uint64_t g_cap_px;
@@ -698,9 +765,15 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
                 vg_log("CAM%d: its main stream (%ux%u) is over the decoder's %ux%u: %s", c->idx + 1,
                        s->norm.info.width, s->norm.info.height, hc->dec_max_w, hc->dec_max_h,
                        c->has_sub ? "the sub-stream shown at every size" : "no picture");
-            pthread_mutex_lock(&g_tile_lock);
-            view_set(c, c->idx);
-            pthread_mutex_unlock(&g_tile_lock);
+            view_again(c);
+        }
+        pthread_mutex_unlock(c->dec_lock);
+    }
+    if (s->id == S_MAIN && atomic_load(&c->main_refused)) {
+        pthread_mutex_lock(c->dec_lock);
+        if ((atomic_load(&g_dec_frees) != c->main_ref_frees && health_now_ms() >= c->main_ref_at) || !sub_live(c)) {
+            atomic_store(&c->main_refused, 0);
+            view_again(c);
         }
         pthread_mutex_unlock(c->dec_lock);
     }
@@ -1084,6 +1157,7 @@ static void on_au(void *user, const vg_au_t *au)
         pthread_mutex_lock(c->lock);
         s->width = s->norm.info.width;
         s->height = s->norm.info.height;
+        s->refs = s->norm.info.refs;
         pthread_mutex_unlock(c->lock);
         /* The camera's shape for the status (the web's Live): also where
          * nothing is decoded here (dec_feed keeps the screen's own). */
@@ -1587,7 +1661,7 @@ static int view_for(const channel_t *c, int i)
     int has_sub = c->has_sub && !atomic_load(&c->sub_absent);
     if (has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
-    if (has_sub && (atomic_load(&c->main_big) || largest_tile() != i)) return S_SUB;
+    if (has_sub && (atomic_load(&c->main_big) || atomic_load(&c->main_refused) || largest_tile() != i)) return S_SUB;
     return S_MAIN;
 }
 
@@ -1767,6 +1841,8 @@ static int slot_start(int i, const channels_config_t *cfg)
 
     c->cam = *a;
     c->has_sub = sub_of_run(cfg, i, c->self_displayed, &c->sub);
+    atomic_store(&c->main_refused, 0);
+    atomic_store(&c->main_tries, 0);
     atomic_store(&c->sub_absent, 0);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
     c->rec_wanted = cfg->rec_dir != NULL;
@@ -1944,6 +2020,12 @@ void channels_set_tiles(const vg_rect_t *tiles)
 {
     if (!hal_caps()->display) return;
     pthread_mutex_lock(&g_tile_lock);
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!memcmp(&g_tiles[i], &tiles[i], sizeof tiles[i])) continue;
+        /* another tile: its main stream tried again at once */
+        atomic_store(&g_ch[i].main_refused, 0);
+        atomic_store(&g_ch[i].main_tries, 0);
+    }
     memcpy(g_tiles, tiles, sizeof g_tiles);
     g_have_tiles = 1;
     for (int i = 0; i < CHANNEL_MAX; ++i) {

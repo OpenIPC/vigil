@@ -3,7 +3,7 @@
 """The memory split set at start (mode.auto_split, docs/management.md), end
 to end.
 
-    autosplit_test.py VIGILD
+    autosplit_test.py VIGILD [nvr]
 
 vigild runs on a fake system (VIGIL_SYS_ROOT: an OpenIPC os-release, a
 /proc/cmdline, fake fw_printenv and fw_setenv keeping a U-Boot environment
@@ -20,6 +20,12 @@ in files) as the generic platform made to split 256 MB through osmem
     no write, no second reboot;
   - mode.auto_split false, the marker gone: nothing written, no reboot;
   - no fw_setenv: nothing written, no reboot, the API says why.
+
+With `nvr`, an NVR split by its decoders' table instead (HAL_SPLIT_NVR, a
+Hi3536DV100's figures, 256 MB with 120 for the video): 16 cameras at 8 MP
+need 131, and 160 with room for a large tile beside small ones. The start
+sets that; with auto_split off the Mode's answer says what is short and applying the mode in force again sets it; every row is
+judged by what the RAM can give; nothing chosen is 8 MP.
 
 Only the standard library.
 """
@@ -49,6 +55,7 @@ if [ $# -ge 2 ]; then printf %s "$2" > "$VIGIL_SYS_ROOT/uboot-env/$1"; else rm -
 
 def main():
     vigild = sys.argv[1]
+    nvr = sys.argv[2:] == ["nvr"]
     tmp = tempfile.mkdtemp(prefix="vigil-autosplit-")
     root = os.path.join(tmp, "root")
     for d in ("etc", "tmp", "proc", "dev", "var/run", "usr/sbin", "uboot-env"):
@@ -95,14 +102,16 @@ def main():
     api_port = free_port()
     cfg = os.path.join(tmp, "vigil.yaml")
 
-    def config(auto_split=True):
+    def config(auto_split=True, mode="  ip: 4\n"):
         with open(cfg, "w") as f:
-            f.write("mode:\n  ip: 4\n  auto_split: %s\ncameras: []\nrecord:\n  path: \"\"\n"
+            f.write("mode:\n" + mode + "  auto_split: %s\ncameras: []\nrecord:\n  path: \"\"\n"
                     "api:\n  listen: 127.0.0.1:%d\n  auth: false\nweb:\n  listen: \"\"\n"
                     "onvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\nrtsp_server:\n  enabled: false\n"
                     % ("true" if auto_split else "false", api_port))
 
     env = dict(os.environ, VIGIL_SYS_ROOT=root, VIGIL_GENERIC_SPLIT="256")
+    if nvr:
+        env.update(VIGIL_GENERIC_SPLIT="256:nvr", VIGIL_NVR_BUDGET="120:hisilicon")
     log_path = os.path.join(tmp, "vigild.log")
     open(log_path, "w").close()
     procs = []
@@ -131,7 +140,50 @@ def main():
         st, _, d = api.json("GET", "/api/v1/logs/operations?limit=200&action=mode")
         return [e["detail"] for e in d["entries"]] if st == 200 else []
 
+    def nvr_cases():
+        sixteen = "  ip: 16\n  max_res: 8mp\n  play_n: 1\n"
+        # The start on a split made by hand, short of the mode's.
+        setenv("osmem", "136M")
+        config(mode=sixteen)
+        boot("136M")
+        vd, at = start(30)
+        a = wait_for(settled, 10) or {}
+        check(a.get("state") == "rebooting" and a.get("linux_mb") == 96 and a.get("media_mb") == 160,
+              "16 cameras at 8MP: 160 MB for the video (%s)" % a)
+        check(wait_for(lambda: vd.poll() is not None, 20) and getenv("osmem") == "96M", "set: %s" % getenv("osmem"))
+        # Off: said on the Mode page, applied from there.
+        setenv("osmem", "136M")
+        setenv("vigil_split", None)
+        config(auto_split=False, mode=sixteen)
+        vd, at = start(30)
+        wait_for(settled, 10)
+        st, _, d = api.json("GET", "/api/v1/system/mode")
+        vm = d.get("video_memory", {})
+        check(vm.get("short") and vm.get("needed_mb") == 131 and vm.get("set_mb") == 120 and
+              vm.get("split_needed") == {"media_mb": 160, "linux_mb": 96}, "short, and what sets it right (%s)" % vm)
+        rows = {r["channels"]: r for r in d["nvr"]["rows"]}
+        check(d["nvr"]["video_mb"] == 176 and rows[16]["fits"] and rows[16]["current"], "judged by the RAM: 16 fit (%s)" % rows)
+        st, _, d12 = api.json("GET", "/api/v1/system/mode?max_res=12mp")
+        rows = {r["channels"]: r for r in d12["nvr"]["rows"]}
+        check(rows[4]["fits"] and rows[16]["fits"], "12MP: there to choose (%s)" % rows)
+        st, _, p = api.json("PUT", "/api/v1/system/mode", {"id": "4xip", "max_res": "12mp", "dry_run": True})
+        check(st == 200 and p.get("media_mb") == 176 and p.get("linux_mb") == 80, "4 at 12MP would set 176/80 (%s)" % p)
+        st, _, p = api.json("PUT", "/api/v1/system/mode", {"id": "16xip", "max_res": "8mp", "display": "live"})
+        check(st == 200 and getenv("osmem") == "96M" and getenv("totalmem") == "256M", "applied again: osmem %s (%s)" %
+              (getenv("osmem"), p))
+        vd.send_signal(signal.SIGTERM)
+        vd.wait(20)
+        # Nothing chosen: 8 MP, larger there to choose.
+        config(auto_split=False)
+        vd, at = start(30)
+        wait_for(settled, 10)
+        st, _, d = api.json("GET", "/api/v1/system/mode")
+        check(d["nvr"]["table_max_res"] == "8mp" and d["nvr"]["resolutions"][-1]["key"] == "12mp",
+              "none chosen: 8MP (%s)" % d["nvr"]["table_max_res"])
+
     try:
+        if nvr:
+            return nvr_cases()
         # The first start on the firmware's default split. 4 IP 1080P
         # cameras, three sub-streams (D1) and a main stream at 7 bytes a
         # pixel, and 24 MB: 48 MB in steps of 8 (22.0 rounded up to 22, and
@@ -206,11 +258,12 @@ def main():
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
-    if failures:
-        print("%d failed; vigild's log: %s" % (len(failures), log_path))
-        sys.exit(1)
-    print("all passed")
+        if failures:
+            print("%d failed; vigild's log: %s" % (len(failures), log_path))
 
 
 if __name__ == "__main__":
     main()
+    if failures:
+        sys.exit(1)
+    print("all passed")

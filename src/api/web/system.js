@@ -723,7 +723,7 @@
   // the mode running (the platform's own when none is chosen) is no row
   const noMatch = (d) => h('p.warn', T('The mode running now, {0}, is none of these rows.', d.current.name));
   async function modeNvr(pane, d) {
-    const n = d.nvr, ai = n.analytics !== false;
+    const n = d.nvr, ai = n.analytics !== false, vm = d.video_memory;
     pane.textContent = '';
     title(pane, T('Mode'), ai ? T('Channels, decoding and the analytics, in the video memory.') : T('Channels and decoding, in the video memory.'));
     const resName = (k) => (n.resolutions.find((x) => x.key === k) || {}).name;
@@ -776,7 +776,7 @@
         if (m.analysed) why.appendChild(h('p.note', T.n(m.analysed, 'Detection on up to {0} camera, each every {1} s.', 'Detection on up to {0} cameras, each every {1} s.', m.analysed, (m.look_ms / 1000).toFixed(1))));
       }
       what.textContent = '';
-      if (m.current || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
+      if ((m.current && !(vm && vm.split_needed)) || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
       what.classList.remove('hidden');
       what.appendChild(h('p.warn', T('⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.', m.channels, resName(n.table_max_res), dispName(n.table_display).toLowerCase())));
       act.classList.remove('hidden');
@@ -793,6 +793,9 @@
     pane.appendChild(h('div.panel', h('p.note', (ai ? T('What fits in {0} MB of video memory at {1}.', n.video_mb, resName(n.table_max_res))
       : T('No analytics engine. Video memory: {0} MB at {1}.', n.video_mb, resName(n.table_max_res))) +
       (n.decoder === false ? T(' No decoder yet.') : '') + (n.measured === false ? T(' Estimated, not measured.') : '')),
+      vm && vm.short ? h('p.warn', vm.split_needed
+        ? T('{0} MB of video memory needed, {1} MB set. Applying again sets {2} MB and {3} MB for Linux.', vm.needed_mb, vm.set_mb, vm.split_needed.media_mb, vm.split_needed.linux_mb)
+        : T('{0} MB of video memory needed, {1} MB is the most here: large cameras may show their sub-stream.', vm.needed_mb, vm.set_mb)) : null,
       first ? null : noMatch(d),
       h('table.t.modes', h('thead', h('tr', h('th', T('Channels')), kinds.map((k) => h('th', T(k.name))), h('th', ai ? T('For analytics') : T('Video memory')))), body), why));
     pane.appendChild(what);

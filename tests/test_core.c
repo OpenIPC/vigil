@@ -5026,6 +5026,7 @@ const hal_caps_t *hal_caps(void) { return &g_fake_caps; }
 
 static pthread_mutex_t g_dec_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_dec_slots;                     /* decoders the fake platform has */
+static unsigned g_dec_room_w;               /* no memory for a wider stream (0: for any) */
 static int g_dec_open[CHANNEL_MAX];         /* channel holds one */
 static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNEL_MAX];
 /* How decoders start: the first AU after each open not a keyframe (never
@@ -5052,7 +5053,7 @@ int hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si)
     pthread_mutex_lock(&g_dec_lock);
     int used = 0;
     for (int i = 0; i < CHANNEL_MAX; ++i) used += g_dec_open[i] && i != ch;
-    int ok = used < g_dec_slots;
+    int ok = used < g_dec_slots && (!g_dec_room_w || si->width <= g_dec_room_w);
     g_dec_open[ch] = ok;
     ++*(ok ? &g_dec_opens[ch] : &g_dec_fails[ch]);
     g_dec_first[ch] = ok;
@@ -5544,14 +5545,78 @@ static void test_channel_dec_refused(void)
           st.decoding);
     CHECK(!dec_count(g_dec_open, 0), "the refusing decoder is closed");
     /* Several keyframes later (the clip's GOP is shorter than this), still
-     * one open: it waits for the retry rather than reopening at each. */
+     * one open of each stream (the sub-stream's in the main one's place): it
+     * waits for the retry rather than reopening at each. */
     usleep(3000 * 1000);
-    CHECK(dec_count(g_dec_opens, 0) - opens0 == 1, "opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
+    CHECK(dec_count(g_dec_opens, 0) - opens0 <= 2, "each stream opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
     channels_stop();
     cam_stop();
     pthread_mutex_lock(&g_dec_lock);
     g_dec_refuse[0] = 0;
     pthread_mutex_unlock(&g_dec_lock);
+    g_fake_caps.dec_shown_only = 0;
+    g_dec_slots = 0;
+}
+
+/* No memory for the main stream's decoder: its camera's sub-stream is
+ * shown full screen, not "no decoder", and the main stream comes back once
+ * a decoder is given back with room for it, or the tile changes; not tried
+ * at every keyframe, as each try takes the picture down. */
+static int view_is(int ch, const char *view, unsigned w);
+static void test_channel_main_refused(void)
+{
+    int port = cam_start("majestic_1080p.h265", "testsrc_640x360.h264");
+    if (!port) return;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/?ch=0&stream=main", port);
+    g_fake_caps.dec_shown_only = 1;
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_slots = 2;
+    g_dec_room_w = 640;
+    int fails0 = g_dec_fails[0];
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_screen(1280, 720);
+    vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } }, wide[CHANNEL_MAX] = { { 0, 0, 1280, 720 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, full) == 0, "start");
+    channel_status_t st = { 0 };
+    WAIT_FOR((channels_status(0, &st), st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(!st.main_refused, "not said in the first moment");
+    WAIT_FOR((channels_status(0, &st), st.main_refused && st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(st.main_refused && st.decoding && !strcmp(st.view, "sub") && !st.no_decoder && st.status == CH_LIVE,
+          "the sub-stream shown (refused %d, decoding %d, view '%s', no decoder %d)", st.main_refused, st.decoding,
+          st.view, st.no_decoder);
+    CHECK(st.streams[0].width == 1920 && st.streams[0].refs > 0 && st.streams[1].width == 640,
+          "both streams' sizes and references known (%u, %u refs)", st.streams[0].width, st.streams[0].refs);
+    int fails = dec_count(g_dec_fails, 0);
+    usleep(2500 * 1000);
+    CHECK(dec_count(g_dec_fails, 0) == fails && fails - fails0 <= 2, "not tried again with nothing freed (%d, %d)",
+          fails - fails0, dec_count(g_dec_fails, 0) - fails);
+
+    /* memory given back elsewhere */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_decoder_freed();
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    channels_status(0, &st);
+    CHECK(view_is(0, "main", 1920) && !st.main_refused, "a decoder freed: the main stream (view '%s')", st.view);
+
+    /* another tile: tried at once, and again the sub-stream without room */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 640;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_reconnect(0, 1);
+    WAIT_FOR((channels_status(0, &st), st.main_refused && !strcmp(st.view, "sub")), 10000);
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_tiles(wide);
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    CHECK(view_is(0, "main", 1920), "another tile: the main stream");
+    channels_stop();
+    cam_stop();
+    channels_set_screen(0, 0);
     g_fake_caps.dec_shown_only = 0;
     g_dec_slots = 0;
 }
@@ -11459,6 +11524,7 @@ int main(int argc, char **argv)
     test_capture_signal();
     test_channel_decode();
     test_channel_dec_refused();
+    test_channel_main_refused();
     test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
