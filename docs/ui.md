@@ -2548,9 +2548,9 @@ without a picture, why. The sub-pages:
   rules in `src/core/camset_enc.c`): the frame rates the camera's encoding
   power leaves, the sub-stream's resolutions under the main one, in VBR the
   bitrate the quality means, shown and not set; in CBR the quality greyed.
-- **Light**: day and night (auto, colour, black and white; on a camera with
-  a white and an infrared light also smart, white only, infrared only; on
-  one that reads plates, licence plates), when it switches (by itself, with
+- **Light**: day and night (Auto, Color, B/W; on a camera with a white and
+  an infrared light also Smart Alert, Warm Light: the white one only, and
+  Infrared; on one that reads plates, Licence plates), when it switches (by itself, with
   its threshold or, in the lights' modes, its sensitivity; always day or
   night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
   guard, highlight suppression; the white light (auto, on, by time, off, how

@@ -93,7 +93,7 @@ static struct {
 static const ui_camset_t *CS(void) { return ui_model()->camset; }
 
 static const char *const DN_WORDS[UI_DN_N] = {
-    N_("Auto"), N_("Day (colour)"), N_("Night (black and white)"), N_("Smart light"), N_("White light"), N_("Infrared"),
+    N_("Auto"), N_("Color"), N_("B/W"), N_("Smart Alert"), N_("Warm Light"), N_("Infrared"),
     N_("Licence plates"),
 };
 static const char *const CODEC_WORDS[UI_CODEC_N] = { "H.264", "H.264+", "H.265", "H.265+", "H.265++" };

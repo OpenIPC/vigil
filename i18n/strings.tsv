@@ -634,6 +634,7 @@ w	Auto: the monitor's own.	Auto: el propio del monitor.	Авто: значени
 uw	Automatic	Automático	Автоматически	自动
 uw	Automatically adds an alias for cameras in a different subnet.	Añade automáticamente un alias para cámaras de otra subred.	Автоматически добавляет псевдоним для камер из другой подсети.	自动为其他子网的摄像机添加别名。
 uw	B to A	B a A	От B до A	B到A
+uw	B/W	B/N	Ч/Б	黑白
 uw	BACKUP	RESPALDO	АРХИВИРОВАНИЕ	备份
 uw	Back	Atrás	Назад	返回
 u	Back to %s	Volver a %s	Назад к %s	返回%s
@@ -977,7 +978,6 @@ uw	Date and time	Fecha y hora	Дата и время	日期与时间
 uw	Date format	Formato de fecha	Формат даты	日期格式
 uw	Day	Día	День	日
 u	Day %s	Día %s	День %s	白天%s
-uw	Day (colour)	Día (color)	День (цветной)	白天（彩色）
 uw	Day and night	Día y noche	День и ночь	日夜
 uw	Day from	Día desde	День с	白天开始
 uw	Day summary	Resumen del día	Сводка за день	当日摘要
@@ -1743,7 +1743,6 @@ w	Next: the recording or event after	Siguiente: la grabación o evento posterior
 uw	Nfs	Nfs	Nfs	NFS
 uw	Night	Noche	Ночь	夜间
 u	Night %s	Noche %s	Ночь %s	夜间%s
-uw	Night (black and white)	Noche (blanco y negro)	Ночь (чёрно-белый)	夜间（黑白）
 w	Night {0}	Noche {0}	Ночь {0}	夜间{0}
 u	Nightly	Diaria	Ночные сборки	每日构建
 w	Nightly: {0}	Diaria: {0}	Ночная: {0}	每日构建：{0}
@@ -2480,6 +2479,7 @@ w	Slow connection to this browser	Conexión lenta con este navegador	Медле�
 uw	Slow shutter	Obturador lento	Медленный затвор	慢快门
 w	Slower	Más lento	Медленнее	减速
 uw	Small	Pequeño	Мелкий	小
+uw	Smart Alert	Alerta inteligente	Умная тревога	智能警报
 uw	Smart light	Luz inteligente	Умный свет	智能补光
 uw	Smb	Smb	Smb	Smb
 uw	Snapshot	Captura	Снимок	抓图
@@ -3067,6 +3067,7 @@ uw	Views	Vistas	Виды	视图
 uw	Volume	Volumen	Громкость	音量
 u	WDR	WDR	WDR	WDR
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
+uw	Warm Light	Luz cálida	Тёплый свет	白光
 uw	Warning	Aviso	Предупреждение	警告
 w	Warnings and worse	Avisos y peores	Предупреждения и хуже	警告及更严重
 uw	Was at its threshold once (worst {0})	Estuvo una vez en su umbral (peor: {0})	Однажды достигал порога (худшее значение: {0})	达到过阈值（最差{0}）

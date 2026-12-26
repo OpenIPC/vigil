@@ -848,7 +848,7 @@
   }
 
   // ---- IPC Settings (ui_camset.c): a camera's own settings, in a window over the page -------------------
-  const DN = { auto: T('Auto'), day: T('Day (colour)'), night: T('Night (black and white)'), smart: T('Smart light'), white: T('White light'), ir: T('Infrared'), plate: T('Licence plates') };
+  const DN = { auto: T('Auto'), day: T('Color'), night: T('B/W'), smart: T('Smart Alert'), white: T('Warm Light'), ir: T('Infrared'), plate: T('Licence plates') };
   const CODEC = { h264: 'H.264', 'h264+': 'H.264+', h265: 'H.265', 'h265+': 'H.265+', 'h265++': 'H.265++' };
   const BRM = { cbr: T('Constant (CBR)'), vbr: T('Variable (VBR)') };
   const PROF = { baseline: T('Baseline'), main: T('Main'), high: T('High') };
