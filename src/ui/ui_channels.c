@@ -360,11 +360,11 @@ static lv_obj_t *field(lv_obj_t *parent, ui_page_t *p, lv_obj_t *kb, const char 
     if (accept) lv_textarea_set_accepted_chars(ta, accept);
     if (max) lv_textarea_set_max_length(ta, (uint32_t)max);
     lv_textarea_set_text(ta, text);
-    if (secret) lv_textarea_set_password_mode(ta, 1);
     lv_obj_set_width(ta, UI_PX(w));          /* w: pixels at 100 % */
     lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, kb);
     ui_focus_style(ta);
     lv_group_add_obj(p->group, ta);
+    if (secret) lv_group_add_obj(p->group, ui_secret(ta));
     return ta;
 }
 
@@ -3064,11 +3064,11 @@ static lv_obj_t *win_field(win_t *w, const char *label, lv_obj_t **row, const ch
     if (accept) lv_textarea_set_accepted_chars(ta, accept);
     lv_textarea_set_max_length(ta, (uint32_t)max);
     lv_textarea_set_text(ta, text);
-    if (secret) lv_textarea_set_password_mode(ta, 1);
     lv_obj_set_width(ta, UI_PX(fw ? fw : w->field_w));
     lv_obj_add_event_cb(ta, ta_click_cb, LV_EVENT_CLICKED, w->kb);
     ui_focus_style(ta);
     ui_popup_focus_add(ta);
+    if (secret) ui_popup_focus_add(ui_secret(ta));
     return ta;
 }
 
@@ -3359,7 +3359,7 @@ static void autoadd_open(chans_t *c)
  * "Add with user"); a job sets it on each, the results under it. */
 static struct {
     chans_t      *c;
-    lv_obj_t     *newpw, *confirm, *eye, *proto, *user, *pass, *run, *status, *table, *osk;
+    lv_obj_t     *newpw, *confirm, *proto, *user, *pass, *run, *status, *table, *osk;
     lv_timer_t   *timer;
     unsigned      job;
     ui_disc_job_t jb;
@@ -3378,7 +3378,7 @@ static void pw_click_cb(lv_event_t *e)
     if (!ui_keyboard_in_use() && g_pw.osk) ui_osk_show(g_pw.osk, lv_event_get_target(e), 0);
 }
 
-static lv_obj_t *pw_field(lv_obj_t *panel, const char *label, const char *text, int secret, lv_obj_t **row_out)
+static lv_obj_t *pw_field(lv_obj_t *panel, const char *label, const char *text, int secret, lv_obj_t **eye)
 {
     lv_obj_t *r = row_box(panel, VG_SPACE_MD);
     lv_obj_t *l = ui_label(r, label, VG_FONT_MD_LV, UI_C(TEXT));
@@ -3387,23 +3387,22 @@ static lv_obj_t *pw_field(lv_obj_t *panel, const char *label, const char *text, 
     lv_textarea_set_one_line(ta, 1);
     lv_textarea_set_max_length(ta, 127);
     lv_textarea_set_text(ta, text);
-    if (secret) lv_textarea_set_password_mode(ta, 1);
     lv_obj_set_width(ta, UI_PX(300));
     lv_obj_add_event_cb(ta, pw_click_cb, LV_EVENT_CLICKED, NULL);
     ui_focus_style(ta);
     ui_popup_focus_add(ta);
-    if (row_out) *row_out = r;
+    lv_obj_t *e = secret ? ui_secret(ta) : NULL;
+    if (e) ui_popup_focus_add(e);
+    if (eye) *eye = e;
     return ta;
 }
 
+/* The new password shown: typing it again is not needed. */
 static void pw_eye_cb(lv_event_t *e)
 {
     (void)e;
-    int show = lv_textarea_get_password_mode(g_pw.newpw);
-    lv_textarea_set_password_mode(g_pw.newpw, !show);
-    if (show) lv_obj_add_state(g_pw.confirm, LV_STATE_DISABLED);
+    if (!lv_textarea_get_password_mode(g_pw.newpw)) lv_obj_add_state(g_pw.confirm, LV_STATE_DISABLED);
     else lv_obj_remove_state(g_pw.confirm, LV_STATE_DISABLED);
-    lv_label_set_text(ui_btn_label(g_pw.eye), show ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_EYE_OPEN);
 }
 
 static void pw_results(void)
@@ -3514,11 +3513,9 @@ static void setpw_open(chans_t *c)
     lv_obj_t *hl = ui_label(panel, about, VG_FONT_SM_LV, UI_C(TEXT2));
     lv_label_set_long_mode(hl, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(hl, LV_PCT(100));
-    lv_obj_t *nr;
-    g_pw.newpw = pw_field(panel, _("New password"), "", 1, &nr);
-    g_pw.eye = ui_btn(nr, LV_SYMBOL_EYE_OPEN, NULL);
-    lv_obj_add_event_cb(g_pw.eye, pw_eye_cb, LV_EVENT_CLICKED, NULL);
-    ui_popup_focus_add(g_pw.eye);
+    lv_obj_t *eye;
+    g_pw.newpw = pw_field(panel, _("New password"), "", 1, &eye);
+    lv_obj_add_event_cb(eye, pw_eye_cb, LV_EVENT_CLICKED, NULL);
     g_pw.confirm = pw_field(panel, _("Confirm"), "", 1, NULL);
     lv_obj_t *pr = row_box(panel, VG_SPACE_MD);
     lv_obj_t *pl = ui_label(pr, _("Protocol"), VG_FONT_MD_LV, UI_C(TEXT));

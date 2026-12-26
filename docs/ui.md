@@ -2415,6 +2415,9 @@ The password shows as dots for the stored "***": left so, Test and Save use
 the camera's stored password, whatever else changed (a new address, port,
 protocol or user: the password is not typed again, and goes to the new
 address); what is typed takes its place; cleared, the camera has none.
+Every password's field, here and on the other pages but the login, has an
+eye in it that shows what is typed (`ui_secret`; the web's `secret()`); not
+over a stored "***", which the recorder does not tell.
 Save rewrites the address only when a field of the window changed (an
 ONVIF camera is then asked for its streams again), else only the name;
 every other setting of the camera (enabled, events, ONVIF port and path,

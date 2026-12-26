@@ -160,6 +160,13 @@ input.tfield, .row .ctl input.tfield { width: 8em !important; } .h12 input.tfiel
 .dfield input[type=text], .row .ctl .dfield input[type=text] { width: 7.5em; }
 .dfield input[type=date] { position: absolute; left: 0; bottom: 0; width: 100% !important; height: 0; min-height: 0 !important; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 input.bad { border-color: var(--vg-color-bad) !important; }
+/* A password with its eye in the field (settings.js secret). */
+.pw { position: relative; display: inline-flex; width: 100%; max-width: min(320px, 100%) !important; }
+.pw > input { width: 100%; padding-right: 34px; }
+.pw > input::-ms-reveal { display: none; }
+.pw > .eye { position: absolute; right: 2px; top: 0; bottom: 0; width: 30px; min-height: 0; padding: 0; border: 0; background: none; color: var(--vg-color-text2); }
+.pw > .eye:hover { color: var(--vg-color-text); } .pw > .eye .icon { width: 17px; height: 17px; }
+.wform .pw { max-width: none !important; } .inl > .pw { width: 150px; }
 /* A drop-down is as wide as its longest choice, in the language in use. */
 .row .ctl > select { min-width: min(192px, 100%); max-width: 100%; }
 /* !important: the rule above names more and would win. */

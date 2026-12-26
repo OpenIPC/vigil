@@ -1304,6 +1304,7 @@ uw	Heartbeat (s)	Latido (s)	Heartbeat (с)	心跳（秒）
 uw	Heatmap	Mapa de calor	Тепловая карта	热力图
 uw	Help train the cameras' models	Ayude a entrenar los modelos de las cámaras	Помочь обучать модели камер	帮助训练摄像机模型
 uw	Here	Aquí	Здесь	此处
+w	Hide	Ocultar	Скрыть	隐藏
 uw	High	Alto	Высокий	高
 w	High (8/s)	Alta (8/s)	Высокая (8/с)	高（8/秒）
 uw	Higher is better; with a variable bitrate.	Cuanto más alto, mejor; con tasa de bits variable.	Чем выше, тем лучше; при переменном битрейте.	越高越好；用于变码率。

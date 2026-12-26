@@ -133,7 +133,7 @@
     top.appendChild(h('div.phead', h('h3', icon('search'), T('Search')), h('span.rel', protoBtn, protoBox), searchBtn, h('span.sp'),
       addBtn, ipBtn, autoBtn, pwBtn, setBtn));
     top.appendChild(h('div.phead', allBtn, h('label.inl', T('Show '), showSel), hint, status,
-      h('label.inl', T('Add with user '), user), h('label.inl', T('password '), pass)));
+      h('label.inl', T('Add with user '), user), h('label.inl', T('password '), F.secret(pass))));
     top.appendChild(setBox);
     const devBox = h('div.scroll');
     top.appendChild(devBox);
@@ -302,18 +302,17 @@
         (u, p) => VG.api('POST', '/discovery/autoadd', { user: u, password: p }), T('Add all'));
     }
     function setPassword(l) {
-      const w = win(T.n(l.length, 'Set password: {0} device', 'Set password: {0} devices', l.length), { modal: true });
+      const w = win(T.n(l.length, 'Set password: {0} device', 'Set password: {0} devices', l.length), { modal: true, form: 'wide' });
       w.body.appendChild(h('p.muted', T('The user\'s password on the devices checked, signed in to with the password they have now. A channel using one of them with that user takes the new password too.')));
       const np = h('input', { type: 'password', autocomplete: 'new-password' }), cf = h('input', { type: 'password', autocomplete: 'new-password' });
-      const eye = h('button.icon-btn', { type: 'button', title: T('Show'), on: { click: () => { np.type = cf.type = np.type === 'password' ? 'text' : 'password'; } } }, icon('search'));
       const pr = h('select', [['auto', T('Auto (by preference)')], ['netip', 'NETIP'], ['dhip', T('DHIP (Dahua)')], ['onvif', 'ONVIF']].map(([v, t]) => h('option', { value: v }, t)));
       const u = h('input', { value: user.value, autocomplete: 'off', spellcheck: 'false' }), p = h('input', { type: 'password', autocomplete: 'new-password', value: pass.value });
-      w.body.appendChild(h('div.panel', F.row(T('New password'), h('span', np, ' ', eye)), F.row(T('Confirm'), cf), F.row(T('Protocol'), pr), F.row(T('User'), u), F.row(T('Password now'), p)));
-      const out = h('div'), state = h('span.muted');
+      w.body.appendChild(h('div.panel', F.row(T('New password'), F.secret(np, (on) => { cf.disabled = on; })), F.row(T('Confirm'), cf), F.row(T('Protocol'), pr), F.row(T('User'), u), F.row(T('Password now'), p)));
+      const out = h('div'), state = h('p.wres.muted', { role: 'status' });
       const go = h('button.primary', { type: 'button' }, T('Set password'));
       go.onclick = async () => {
         if (!np.value) { VG.toast(T('Type the new password'), 'bad'); return; }
-        if (np.value !== cf.value) { VG.toast(T('The new password and its confirmation differ'), 'bad'); return; }
+        if (!cf.disabled && np.value !== cf.value) { VG.toast(T('The new password and its confirmation differ'), 'bad'); return; }
         go.disabled = true;
         const j = await follow(await VG.api('POST', '/discovery/password', { devices: l.map((d) => d.device), protocol: pr.value, user: u.value, password: p.value, new_password: np.value }),
           (x) => { state.textContent = (x.running ? '⟳ ' : '') + (x.message || ''); out.textContent = ''; out.appendChild(resultsTable(x, 'pw')); });
@@ -321,7 +320,8 @@
         go.disabled = false;
       };
       w.body.appendChild(out);
-      w.body.appendChild(h('div.acts', state, h('button', { type: 'button', on: { click: () => { np.value = cf.value = p.value = ''; w.close(); } } }, T('Close')), go));
+      w.body.appendChild(state);
+      w.body.appendChild(h('div.acts', h('span.grow'), h('button', { type: 'button', on: { click: () => { np.value = cf.value = p.value = ''; w.close(); } } }, T('Close')), go));
     }
     // Preview: the device's own picture with the login Add would use.
     function preview(d) {

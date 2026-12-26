@@ -5446,8 +5446,9 @@ static void test_channels_discovery(void)
         run(100);
         CHECK(g_pw.calls == 0 && find("differ", 1), "a confirmation that differs: not sent");
         lv_obj_t *eye = find_in(lv_layer_top(), LV_SYMBOL_EYE_OPEN, 0);
-        if (eye) click_obj(lv_obj_get_parent(eye));
+        if (eye) click_obj(eye);
         run(50);
+        shot("channels_setpw_shown");
         CHECK(!lv_textarea_get_password_mode(pt[0]) && lv_obj_has_state(pt[1], LV_STATE_DISABLED),
               "the eye: the new password shown, the confirmation greyed");
         lv_textarea_set_text(pt[3], "pw-now");

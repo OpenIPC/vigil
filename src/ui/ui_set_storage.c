@@ -3616,12 +3616,12 @@ static lv_obj_t *win_text(nas_win_t *w, lv_obj_t *box, const char *value, int ma
     lv_textarea_set_one_line(ta, 1);
     lv_textarea_set_max_length(ta, (uint32_t)max_len);
     lv_textarea_set_text(ta, value);
-    lv_textarea_set_password_mode(ta, password);
     lv_obj_set_width(ta, LV_PCT(100));
     lv_obj_add_event_cb(ta, win_ta_click_cb, LV_EVENT_CLICKED, w);
     lv_obj_add_event_cb(ta, win_ta_ready_cb, LV_EVENT_READY, w);
     ui_focus_style(ta);
     ui_popup_focus_add(ta);
+    if (password) ui_popup_focus_add(ui_secret(ta));
     return ta;
 }
 

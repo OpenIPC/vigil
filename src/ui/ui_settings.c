@@ -478,7 +478,7 @@ lv_obj_t *ui_set_text(ui_set_t *s, lv_obj_t *box, const char *value, int max_len
 lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w)
 {
     lv_obj_t *ta = textarea(s, box, "", max_len, w);
-    lv_textarea_set_password_mode(ta, 1);
+    lv_group_add_obj(s->page->group, ui_secret(ta));
     return ta;
 }
 

@@ -142,6 +142,7 @@ FOUND = """(() => { if (!window.__api) { window.__api = VG.api; const d = (n) =>
     const b = [...document.querySelectorAll('#main button')].find((x) => x.textContent.trim() === T(%s).trim()); if (b) b.click(); }
   const w = document.querySelector('.win'); if (w && %d === 2) { const b = [...w.querySelectorAll('button')].find((x) => x.textContent === T('Preview')); if (b) b.click(); }
   return !!w; })()"""
+OPEN += [(ADD, "set password", FOUND % (2, "'Set password'", 1) + " && [...document.querySelectorAll('.win .eye')].slice(0, 1).every((x) => (x.click(), true))")]
 OPEN += [(ADD, "change ip", FOUND % (1, "' Change IP...'", 1)), (ADD, "mass change", FOUND % (2, "' Change IP...'", 2)),
          (ADD, "auto add", FOUND % (0, "'Auto add all'", 0))]
 OPEN += [(p, "add", btn(b)) for p, b in (
