@@ -28,7 +28,7 @@ static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
 
 static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd", "light", "params" };
 static const char *const DNS[CS_DN_N] = { "auto", "day", "night", "smart", "white", "ir" };
-static const char *const CODECS[CS_CODEC_N] = { "h264", "h265" };
+static const char *const CODECS[CS_CODEC_N] = { "h264", "h264+", "h265", "h265+", "h265++" };
 static const char *const RCS[CS_RC_N] = { "cbr", "vbr" };
 static const char *const PROFS[CS_PROF_N] = { "baseline", "main", "high" };
 static const char *const POSS[CS_POS_N] = { "top_left", "top_right", "bottom_left", "bottom_right", "custom" };
@@ -181,6 +181,7 @@ void cs_set_none(cs_set_t *s)
     s->image.daynight = -1;
     for (int i = 0; i < CS_STREAMS; ++i) {
         s->stream[i].codec = s->stream[i].rc = s->stream[i].profile = -1;
+        s->stream[i].on = 1;
     }
     s->osd.title.pos = s->osd.time.pos = -1;
 }
@@ -288,6 +289,17 @@ static int check_stream(const char *sn, const cs_stream_caps_t *c, const cs_stre
         *s = *cur;
         return 0;
     }
+    s->on = c->enable == CS_EN_SET ? !!s->on : c->enable == CS_EN_FIXED ? cur->on : 1;
+    s->audio = c->audio ? !!s->audio : cur->audio;
+    if (!s->on) {
+        /* Off: nothing else of it means anything, its sound goes with it. */
+        *s = *cur;
+        s->on = 0;
+        if (c->audio) s->audio = 0;
+        return 0;
+    }
+    /* Switched on with no rate kept: a usual one, not the range's least. */
+    if (!cur->on && s->fps <= 0) s->fps = CS_FPS_USUAL;
     if (!c->codecs) s->codec = cur->codec;
     else if (s->codec < 0 || s->codec >= CS_CODEC_N || !(c->codecs & 1u << s->codec))
         return fail(why, cap, "%s stream: a codec the camera does not offer", sn);
@@ -310,18 +322,51 @@ static int check_stream(const char *sn, const cs_stream_caps_t *c, const cs_stre
     if (!c->rcs) s->rc = cur->rc;
     else if (s->rc < 0 || s->rc >= CS_RC_N || !(c->rcs & 1u << s->rc))
         return fail(why, cap, "%s stream: a bitrate mode the camera does not offer", sn);
-    unsigned pm = s->codec >= 0 && s->codec < CS_CODEC_N ? c->profiles[s->codec] : 0;
+    unsigned pm = s->codec >= 0 && s->codec < CS_CODEC_N ? c->profiles[cs_codec_base(s->codec)] : 0;
     if (!pm) {
-        s->profile = s->codec == cur->codec ? cur->profile : -1;
+        s->profile = cs_codec_base(s->codec) == cs_codec_base(cur->codec) ? cur->profile : -1;
     } else if (s->profile < 0 || s->profile >= CS_PROF_N || !(pm & 1u << s->profile)) {
         /* A new codec without its own profile asked for: its main one. */
         if (s->profile != cur->profile && s->profile >= 0)
             return fail(why, cap, "%s stream: a profile the camera does not offer for %s", sn,
-                        s->codec == CS_CODEC_H265 ? "H.265" : "H.264");
+                        cs_codec_base(s->codec) == CS_CODEC_H265 ? "H.265" : "H.264");
         int p = pm & 1u << CS_PROF_MAIN ? CS_PROF_MAIN : __builtin_ctz(pm);
         if (s->profile >= 0) said(rc, why, cap, "%s stream: profile %s for the new codec", sn, cs_prof_name(p));
         s->profile = p;
     }
+    return 0;
+}
+
+/* The streams against each other and their own bitrate (camset_enc.c). */
+static int check_together(const cs_caps_t *caps, const cs_set_t *cur, cs_set_t *s, int *rc, char *why, size_t cap)
+{
+    const cs_stream_caps_t *c = &caps->stream[1];
+    const cs_stream_t *a = &s->stream[1];
+    int k = c->present && c->n_res ? cs_res_find(c, &a->res) : -1;
+    char t[32], m[32];
+    if (k >= 0 && a->on && !same_res(&a->res, &cur->stream[1].res) && !(cs_res_ok(caps, s, 1) & 1u << k)) {
+        cs_res_text(&a->res, t, sizeof t);
+        cs_res_text(&s->stream[0].res, m, sizeof m);
+        return fail(why, cap, "sub stream: not %s with a main stream of %s", t, m);
+    }
+    /* The stream whose load changed gives way; both: the main one. */
+    const cs_stream_t *x = &s->stream[0], *z = &cur->stream[0];
+    int main_moved = x->on != z->on || x->fps != z->fps || !same_res(&x->res, &z->res);
+    int asked[CS_STREAMS] = { x->bitrate, a->bitrate };
+    unsigned did = cs_enc_fit(caps, cur, s, main_moved ? 0 : 1);
+    if (did & CS_FIT_RES) {
+        cs_res_text(&s->stream[1].res, t, sizeof t);
+        cs_res_text(&s->stream[0].res, m, sizeof m);
+        said(rc, why, cap, "sub resolution %s with a main stream of %s", t, m);
+    }
+    for (int i = 0; i < CS_STREAMS; ++i)
+        if (did & (i ? CS_FIT_FPS_SUB : CS_FIT_FPS_MAIN))
+            said(rc, why, cap, "%s frame rate %d: the most the camera encodes with these resolutions", STREAMS[i],
+                 s->stream[i].fps);
+    /* A bitrate asked for in VBR: not dropped without a word. */
+    for (int i = 0; i < CS_STREAMS; ++i)
+        if (asked[i] != s->stream[i].bitrate && asked[i] != cur->stream[i].bitrate)
+            said(rc, why, cap, "%s bitrate %d: the quality's, in VBR", STREAMS[i], s->stream[i].bitrate);
     return 0;
 }
 
@@ -375,6 +420,7 @@ int cs_check(const cs_caps_t *caps, const cs_set_t *cur, unsigned parts, cs_set_
         else if (check_stream(STREAMS[i], &caps->stream[i], &cur->stream[i], &s->stream[i], &rc, why, cap) < 0)
             return -1;
     }
+    if ((parts & CS_PART_ENC) && check_together(caps, cur, s, &rc, why, cap) < 0) return -1;
     if (!(parts & CS_PART_OSD)) {
         s->osd = cur->osd;
         return rc;
@@ -448,6 +494,10 @@ static int compare(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, 
             const cs_stream_t *a = &want->stream[s], *b = &got->stream[s], *z = base ? &base->stream[s] : NULL;
             if (!c->present) continue;
             const char *sn = STREAMS[s];
+            if (c->enable == CS_EN_SET && ASKED(a->on != z->on) && a->on != b->on)
+                addf(w, "%s stream %s", sn, b->on ? "on" : "off");
+            if (c->audio && ASKED(a->audio != z->audio) && a->audio != b->audio)
+                addf(w, "%s sound %s", sn, b->audio ? "on" : "off");
             if (c->codecs && ASKED(a->codec != z->codec) && a->codec != b->codec)
                 addf(w, "%s codec %s -> %s", sn, cs_codec_name(a->codec), cs_codec_name(b->codec));
             if (c->n_res && ASKED(!same_res(&a->res, &z->res)) && !same_res(&a->res, &b->res)) {
@@ -458,12 +508,14 @@ static int compare(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, 
             }
             for (int i = 0; i < N_STR_NUM; ++i) {
                 size_t f = STR_NUM[i].v;
+                /* VBR's bitrate follows the quality: a camera may round it its own way. */
+                if (f == offsetof(cs_stream_t, bitrate) && cs_vbr_fixed(caps, s, a) && a->rc == b->rc) continue;
                 if (CS_OFFERED(RNG(c, STR_NUM[i].c)) && ASKED(CVAL(a, f) != CVAL(z, f)) && CVAL(a, f) != CVAL(b, f))
                     addf(w, "%s %s %d -> %d", sn, STR_NUM[i].words, CVAL(a, f), CVAL(b, f));
             }
             if (c->rcs && ASKED(a->rc != z->rc) && a->rc != b->rc)
                 addf(w, "%s bitrate mode %s -> %s", sn, cs_rc_name(a->rc), cs_rc_name(b->rc));
-            if (a->codec >= 0 && a->codec < CS_CODEC_N && c->profiles[a->codec] && ASKED(a->profile != z->profile) &&
+            if (a->codec >= 0 && a->codec < CS_CODEC_N && c->profiles[cs_codec_base(a->codec)] && ASKED(a->profile != z->profile) &&
                 a->profile != b->profile)
                 addf(w, "%s profile %s -> %s", sn, cs_prof_name(a->profile), cs_prof_name(b->profile));
         }
@@ -642,6 +694,8 @@ static void take_part(cs_info_t *i, int p, const cs_caps_t *c, const cs_set_t *s
     } else if (p == CS_ENC) {
         memcpy(i->caps.stream, c->stream, sizeof i->caps.stream);
         memcpy(i->set.stream, s->stream, sizeof i->set.stream);
+        i->caps.power = c->power;
+        i->caps.vbr_fps = c->vbr_fps;
     } else if (p == CS_OSD) {
         i->caps.osd = c->osd;
         i->set.osd = s->osd;
@@ -780,7 +834,8 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
                  cs_part_name(__builtin_ctz(parts & ~offered)));
         goto done;
     }
-    if (cs_check(&before->caps, &before->set, parts, w, why, sizeof why) < 0) {
+    int chk = cs_check(&before->caps, &before->set, parts, w, why, sizeof why);
+    if (chk < 0) {
         *out = *before;
         snprintf(out->error, sizeof out->error, "%s", why);
         goto done;
@@ -818,6 +873,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         *out = *before;
         out->written = 0;
         out->verified = 1;
+        snprintf(out->adjusted, sizeof out->adjusted, "%s", chk > 0 ? why : "");
         rc = 0;
         goto done;
     }
@@ -841,6 +897,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         out->error[0] = 0;
     }
     out->written = written;
+    snprintf(out->adjusted, sizeof out->adjusted, "%s", chk > 0 ? why : "");
     out->n_refused = n_refused < CS_REFUSED ? n_refused : CS_REFUSED;
     memcpy(out->refused, refused, sizeof out->refused);
     for (int k = 0; k < out->n_refused; ++k)
@@ -1003,9 +1060,12 @@ static cJSON *image_json(const cs_image_caps_t *c, const cs_image_t *v)
     return o;
 }
 
-static cJSON *stream_json(const cs_stream_caps_t *c, const cs_stream_t *v)
+static cJSON *stream_json(const cs_stream_caps_t *c, const cs_stream_t *v, const cs_stream_caps_t *main)
 {
     cJSON *o = cJSON_CreateObject();
+    bool_json(o, "enabled", c->enable != CS_EN_NONE, v->on);
+    if (c->enable == CS_EN_FIXED) cJSON_AddBoolToObject(cJSON_GetObjectItemCaseSensitive(o, "enabled"), "fixed", 1);
+    bool_json(o, "audio", c->audio, v->audio);
     choice_json(o, "codec", v->codec, c->codecs, cs_codec_name, CS_CODEC_N);
     if (c->n_res) {
         cJSON *r = cJSON_AddObjectToObject(o, "resolution");
@@ -1017,12 +1077,26 @@ static cJSON *stream_json(const cs_stream_caps_t *c, const cs_stream_t *v)
             cs_res_text(&c->res[i], t, sizeof t);
             cJSON_AddItemToArray(a, cJSON_CreateString(t));
         }
+        a = cJSON_AddArrayToObject(r, "names");
+        for (int i = 0; i < c->n_res; ++i) cJSON_AddItemToArray(a, cJSON_CreateString(c->res[i].name));
+        cJSON *by = NULL;
+        for (int m = 0; m < main->n_res; ++m) {
+            if (!c->with_main[m]) continue;
+            if (!by) by = cJSON_AddObjectToObject(r, "with_main");
+            cs_res_text(&main->res[m], t, sizeof t);
+            cJSON *l = cJSON_AddArrayToObject(by, t);
+            for (int i = 0; i < c->n_res; ++i) {
+                if (!(c->with_main[m] & 1u << i)) continue;
+                cs_res_text(&c->res[i], t, sizeof t);
+                cJSON_AddItemToArray(l, cJSON_CreateString(t));
+            }
+        }
     }
     num_json(o, "fps", v->fps, c->fps, NULL);
     num_json(o, "bitrate", v->bitrate, c->bitrate, "kbit/s");
     choice_json(o, "bitrate_mode", v->rc, c->rcs, cs_rc_name, CS_RC_N);
     num_json(o, "gop", v->gop, c->gop, c->gop_secs ? "s" : "frames");
-    unsigned pm = v->codec >= 0 && v->codec < CS_CODEC_N ? c->profiles[v->codec] : 0;
+    unsigned pm = v->codec >= 0 && v->codec < CS_CODEC_N ? c->profiles[cs_codec_base(v->codec)] : 0;
     choice_json(o, "profile", v->profile, pm, cs_prof_name, CS_PROF_N);
     num_json(o, "quality", v->quality, c->quality, NULL);
     return o;
@@ -1088,6 +1162,27 @@ static cJSON *osd_json(const cs_osd_caps_t *c, const cs_osd_t *v)
     return o;
 }
 
+/* What the page works the rest out from as something is chosen: the power
+ * the streams share, and VBR's bitrates (camset_enc.c's rule). */
+static void enc_rules_json(cJSON *e, const cs_caps_t *c)
+{
+    if (c->power > 0) cJSON_AddNumberToObject(e, "power", (double)c->power);
+    if (c->vbr_fps <= 0) return;
+    cJSON *v = cJSON_AddObjectToObject(e, "vbr");
+    cJSON_AddNumberToObject(v, "fps", c->vbr_fps);
+    cJSON_AddNumberToObject(v, "h265_pct", CS_VBR_H265);
+    cJSON_AddNumberToObject(v, "i_frame", CS_VBR_I);
+    cJSON *r = cJSON_AddObjectToObject(v, "rates");
+    for (int s = 0; s < CS_STREAMS; ++s)
+        for (int i = 0; i < c->stream[s].n_res; ++i) {
+            char t[32];
+            cs_res_text(&c->stream[s].res[i], t, sizeof t);
+            if (cJSON_GetObjectItemCaseSensitive(r, t) || !cs_vbr_rate(&c->stream[s].res[i], 1)) continue;
+            cJSON *a = cJSON_AddArrayToObject(r, t);
+            for (int q = 1; q <= 6; ++q) cJSON_AddItemToArray(a, cJSON_CreateNumber(cs_vbr_rate(&c->stream[s].res[i], q)));
+        }
+}
+
 cJSON *cs_info_json(int ch, const cs_info_t *i)
 {
     cJSON *o = cJSON_CreateObject();
@@ -1104,7 +1199,8 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
         cJSON *e = cJSON_AddObjectToObject(o, "encoding");
         for (int s = 0; s < CS_STREAMS; ++s)
             if (i->caps.stream[s].present)
-                cJSON_AddItemToObject(e, STREAMS[s], stream_json(&i->caps.stream[s], &i->set.stream[s]));
+                cJSON_AddItemToObject(e, STREAMS[s], stream_json(&i->caps.stream[s], &i->set.stream[s], &i->caps.stream[0]));
+        enc_rules_json(e, &i->caps);
     }
     if (parts & CS_PART_OSD) cJSON_AddItemToObject(o, "osd", osd_json(&i->caps.osd, &i->set.osd));
     if (parts & CS_PART_LIGHT) cJSON_AddItemToObject(o, "light", x_json(CS_LIGHT, &i->caps.x, &i->set.x));
@@ -1117,6 +1213,7 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
         for (int k = 0; k < i->n_refused && k < CS_REFUSED; ++k) cJSON_AddItemToArray(r, cJSON_CreateString(i->refused[k]));
         cJSON_AddBoolToObject(o, "verified", i->verified);
         cJSON_AddStringToObject(o, "mismatch", i->mismatch);
+        if (i->adjusted[0]) cJSON_AddStringToObject(o, "adjusted", i->adjusted);
     }
     return o;
 }
@@ -1201,7 +1298,11 @@ static int stream_from(const cJSON *o, cs_stream_t *s, char *why, size_t cap)
                 done = 1;
             }
         if (done) continue;
-        if (!strcmp(k, "codec")) {
+        if (!strcmp(k, "enabled")) {
+            if (get_bool(it, k, &s->on, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "audio")) {
+            if (get_bool(it, k, &s->audio, why, cap) < 0) return -1;
+        } else if (!strcmp(k, "codec")) {
             if (get_choice(it, k, cs_codec_parse, &s->codec, why, cap) < 0) return -1;
         } else if (!strcmp(k, "resolution")) {
             if (res_from(it, &s->res, why, cap) < 0) return -1;

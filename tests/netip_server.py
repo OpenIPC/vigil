@@ -363,8 +363,10 @@ class Detect:
 class CamSet:
     """A one-channel XM camera's image, encoding and OSD configuration."""
     NAMES = ("AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode", "AVEnc.VideoWidget",
-             "Camera.WhiteLight", "Camera.ClearFog")
+             "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2", "General.Location")
     MAIN_RES, SUB_RES = ("D1", "720P", "1080P"), ("D1", "CIF")
+    # 1920x1080 at 25 and 720x576 at 15, pixels a second
+    POWER = 1920 * 1080 * 25 + 720 * 576 * 15
 
     def __init__(self, args):
         self.lock = threading.Lock()
@@ -392,6 +394,9 @@ class CamSet:
                                   "WorkMode": "Intelligent" if self.dual else "Auto",
                                   "WorkPeriod": {"EHour": 6, "EMinute": 0, "Enable": 1, "SHour": 18, "SMinute": 0}},
             "Camera.ClearFog": [{"enable": False, "level": 50}],
+            "AVEnc.SmartH264V2": [{"Smart264V2": [{"SmartH264": False}, {"SmartH264": False}],
+                                   "Smart264PlusV2": [{"SmartH264Plus": 0}, {"SmartH264Plus": 0}]}],
+            "General.Location": {"VideoFormat": "PAL"},
             "Simplify.Encode": [{"MainFormat": {"AudioEnable": False, "VideoEnable": True, "Video": {
                                      "BitRate": 4096, "BitRateControl": "VBR", "Compression": "H.264", "FPS": 25,
                                      "GOP": 2, "Quality": 4, "Resolution": "1080P"}},
@@ -413,6 +418,11 @@ class CamSet:
                                     "ResolutionMask": "0x00000009", "StreamType": "ExtraStream"}],
                     "ImageSizePerChannel": ["0x00004801"], "ExImageSizePerChannel": ["0x00000009"],
                     "MaxEncodePower": 0, "ChannelMaxSetSync": 0}
+        if self.kind == "xm":
+            # the sub-stream's sizes under each main one (by its bit): CIF alone under D1
+            under = ["0x00000000"] * 19
+            under[0], under[11], under[14] = "0x00000008", "0x00000009", "0x00000009"
+            self.cap.update({"MaxEncodePowerPerChannel": ["0x%08X" % self.POWER], "ExImageSizePerChannelEx": [under]})
 
     def has(self, name):
         if self.kind == "none":
@@ -438,6 +448,8 @@ class CamSet:
             if v.get("Resolution") not in names or v.get("Compression") not in ("H.264", "H.265") or \
                     not 1 <= int(v.get("FPS", 0)) <= 25:
                 return fmt
+        if self.kind == "xm" and not value[0]["MainFormat"]["VideoEnable"]:
+            return "MainFormat"
         return None
 
     def set(self, peer, name, value):
@@ -776,6 +788,7 @@ class Client(threading.Thread):
             if CAMSET[0].kind == "xm":
                 fn.setdefault("OtherFunction", {}).update({"SupportCameraWhiteLight": True, "SupportCamareStyle": True,
                                                            "SupportCorridorMode": False, "SupportLowLuxMode": True})
+                fn.setdefault("EncodeFunction", {}).update({"SmartH264": True, "SmartH264V2": True})
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
         elif name in ("EncodeCapability", "Camera"):
             ret, cap = CAMSET[0].get(name)
@@ -783,6 +796,9 @@ class Client(threading.Thread):
             if cap is not None:
                 ans[name] = cap
             self.send(1361, ans)
+        elif name == "Encode264ability" and CAMSET[0].kind == "xm":
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, name: {
+                "uIntel264": ["0x00000001", "0x00000001"], "uIntel264Plus": ["0x00000001", "0x00000000"]}})
         elif name == "TalkAudioFormat":
             enc = "G711_ULAW" if self.args.talk_codec == "ulaw" else "G711_ALAW"
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "TalkAudioFormat": {"TalkAudio": [
@@ -867,7 +883,8 @@ class Client(threading.Thread):
                     if self.args.iframe_req != "ignore":
                         self.send(1563, {"Name": "OPForceIframe", "Ret": 100 if self.args.iframe_req == "answer"
                                          else 101, "SessionID": "0x%08X" % self.session})
-                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability", "Camera"):
+                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability", "Camera",
+                                                              "Encode264ability"):
                     self.ability(req)
                 elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
                     name = req.get("Name")

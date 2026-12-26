@@ -41,6 +41,7 @@ button.on { background: var(--vg-color-accent); border-color: var(--vg-color-acc
 input, select, textarea { background: var(--vg-color-panel2); border: 1px solid var(--vg-color-line);
          border-radius: var(--vg-radius-sm); padding: 4px 8px; min-height: 28px; min-width: 0; }
 input::placeholder { color: var(--vg-color-text2); opacity: .7; }
+input:disabled, select:disabled, textarea:disabled { opacity: .5; cursor: default; }
 input[type=checkbox] { width: 18px; height: 18px; min-height: 0; accent-color: var(--vg-color-accent); }
 input[type=radio] { accent-color: var(--vg-color-accent); min-height: 0; }
 input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible {

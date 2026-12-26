@@ -19,7 +19,7 @@ _Static_assert(EQ(UI_CS_STREAMS, CS_STREAMS) && EQ(UI_CS_RES_MAX, CS_RES_MAX) &&
                EQ(UI_CS_PART_OSD, CS_PART_OSD) && EQ(UI_CS_PART_LIGHT, CS_PART_LIGHT) &&
                EQ(UI_CS_PART_PARAM, CS_PART_PARAM) && EQ(UI_CSX_N, CS_X_N) && EQ(UI_CSX_DN_LEVEL, CS_X_DN_LEVEL) &&
                EQ(UI_CSX_GAIN, CS_X_GAIN) && EQ(UI_CSX_DEFOG, CS_X_DEFOG) && EQ(UI_CS_SHUTTERS, CS_SHUTTERS) && EQ(UI_CS_READY, CS_READY) && EQ(UI_CS_ERROR, CS_ERROR) &&
-               EQ(UI_DN_N, CS_DN_N) && EQ(UI_CODEC_N, CS_CODEC_N) && EQ(UI_RC_N, CS_RC_N) && EQ(UI_PROF_N, CS_PROF_N) &&
+               EQ(UI_DN_N, CS_DN_N) && EQ(UI_CODEC_N, CS_CODEC_N) && EQ(UI_CODEC_H265PP, CS_CODEC_H265PP) && EQ(UI_CS_EN_SET, CS_EN_SET) && EQ(UI_RC_N, CS_RC_N) && EQ(UI_PROF_N, CS_PROF_N) &&
                EQ(UI_CSPOS_N, CS_POS_N) && EQ(UI_CSPOS_CUSTOM, CS_POS_CUSTOM),
                "ui_cs_t's constants follow camset.h");
 _Static_assert(SAME(ui_range_t, cs_range_t) && SAME(ui_cs_image_caps_t, cs_image_caps_t) &&
@@ -27,6 +27,8 @@ _Static_assert(SAME(ui_range_t, cs_range_t) && SAME(ui_cs_image_caps_t, cs_image
                SAME(ui_cs_image_t, cs_image_t) && AT(ui_cs_image_t, cs_image_t, daynight) &&
                AT(ui_cs_image_t, cs_image_t, wdr_level) && SAME(ui_cs_res_t, cs_res_t) &&
                SAME(ui_cs_stream_caps_t, cs_stream_caps_t) && AT(ui_cs_stream_caps_t, cs_stream_caps_t, fps) &&
+               AT(ui_cs_stream_caps_t, cs_stream_caps_t, with_main) && AT(ui_cs_stream_t, cs_stream_t, codec) &&
+               AT(ui_cs_caps_t, cs_caps_t, power) && AT(ui_cs_caps_t, cs_caps_t, vbr_fps) &&
                AT(ui_cs_stream_caps_t, cs_stream_caps_t, profiles) && SAME(ui_cs_stream_t, cs_stream_t) &&
                AT(ui_cs_stream_t, cs_stream_t, fps) && AT(ui_cs_stream_t, cs_stream_t, quality) &&
                SAME(ui_cs_osd_caps_t, cs_osd_caps_t) && SAME(ui_cs_osd_item_t, cs_osd_item_t) &&
@@ -86,6 +88,54 @@ static int maint_log_ui(int from, ui_cm_log_t *out, int max)
     return n;
 }
 
-static const ui_camset_t k_cs = { read_ui, write_ui, get_ui, cm_request, maint_get_ui, maint_log_ui, cm_forget };
+/* The encoding's rules: the core's, on its own copies of the structures. */
+typedef struct {
+    cs_caps_t c;
+    cs_set_t  s;
+} pair_t;
+
+static pair_t core_of(const ui_cs_caps_t *c, const ui_cs_set_t *s)
+{
+    pair_t p;
+    memcpy(&p.c, c, sizeof p.c);
+    memcpy(&p.s, s, sizeof p.s);
+    return p;
+}
+
+static int fps_max_ui(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st)
+{
+    pair_t p = core_of(c, s);
+    return cs_fps_max(&p.c, &p.s, st);
+}
+
+static unsigned res_ok_ui(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st)
+{
+    pair_t p = core_of(c, s);
+    return cs_res_ok(&p.c, &p.s, st);
+}
+
+static unsigned codec_profiles_ui(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st)
+{
+    int v = s->stream[st].codec;
+    return v >= 0 && v < UI_CODEC_N ? c->stream[st].profiles[cs_codec_base(v)] : 0;
+}
+
+static int rate_by_quality_ui(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st)
+{
+    pair_t p = core_of(c, s);
+    return cs_vbr_fixed(&p.c, st, &p.s.stream[st]);
+}
+
+static void fit_ui(const ui_cs_caps_t *c, const ui_cs_set_t *cur, ui_cs_set_t *s, int st)
+{
+    pair_t p = core_of(c, s);
+    cs_set_t was;
+    memcpy(&was, cur, sizeof was);
+    cs_enc_fit(&p.c, &was, &p.s, st);
+    memcpy(s, &p.s, sizeof *s);
+}
+
+static const ui_camset_t k_cs = { read_ui, write_ui, get_ui, fps_max_ui, res_ok_ui, codec_profiles_ui, rate_by_quality_ui,
+                                  fit_ui, cm_request, maint_get_ui, maint_log_ui, cm_forget };
 
 const ui_camset_t *ui_camset_model(void) { return &k_cs; }

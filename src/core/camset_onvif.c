@@ -315,6 +315,7 @@ void cs_onvif_venc(const char *cfg, size_t clen, const char *opts, size_t olen, 
 {
     if (!cfg || !clen) return;
     c->present = 1;
+    v->on = 1;
     venc_values(cfg, clen, v);
     const char *h;
     size_t hl;
@@ -362,6 +363,7 @@ void cs_onvif_venc2(const char *cfg, size_t clen, const char *opts, size_t olen,
 {
     if (!cfg || !clen) return;
     c->present = 1;
+    v->on = 1;
     venc_values(cfg, clen, v);
     char t[64];
     /* The configuration's own attributes: on its first element. */

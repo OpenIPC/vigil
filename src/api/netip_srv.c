@@ -965,11 +965,11 @@ static cJSON *xc_format(const cs_stream_caps_t *cp, const cs_stream_t *s)
     }
     char res[32];
     xc_res_text(&s->res, res, sizeof res);
-    cJSON_AddBoolToObject(f, "AudioEnable", 0);
-    cJSON_AddBoolToObject(f, "VideoEnable", cp->present);
+    cJSON_AddBoolToObject(f, "AudioEnable", cp->audio && s->audio);
+    cJSON_AddBoolToObject(f, "VideoEnable", cp->present && s->on);
     cJSON_AddNumberToObject(v, "BitRate", s->bitrate);
     cJSON_AddStringToObject(v, "BitRateControl", s->rc == CS_RC_CBR ? "CBR" : "VBR");
-    cJSON_AddStringToObject(v, "Compression", s->codec == CS_CODEC_H265 ? "H.265" : "H.264");
+    cJSON_AddStringToObject(v, "Compression", cs_codec_base(s->codec) == CS_CODEC_H265 ? "H.265" : "H.264");
     cJSON_AddNumberToObject(v, "FPS", s->fps);
     cJSON_AddNumberToObject(v, "GOP", gop_xm(cp, s));
     cJSON_AddNumberToObject(v, "Quality", CS_OFFERED(cp->quality) ? to_xm(s->quality, cp->quality, 5) + 1 : 4);
@@ -1089,14 +1089,20 @@ static int xc_stream_put(const cJSON *f, const cs_stream_caps_t *cp, cs_stream_t
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(f, "Video");
     if (!cJSON_IsObject(v) || !cp->present) return 0;
+    /* What cannot be switched is left alone by cs_check. */
+    const cJSON *b = cJSON_GetObjectItemCaseSensitive(f, "VideoEnable");
+    if (cJSON_IsBool(b)) s->on = cJSON_IsTrue(b);
+    b = cJSON_GetObjectItemCaseSensitive(f, "AudioEnable");
+    if (cJSON_IsBool(b)) s->audio = cJSON_IsTrue(b);
     const char *t = jstr(v, "Compression");
     if (t) {
-        if (!strcmp(t, "H.264")) s->codec = CS_CODEC_H264;
-        else if (!strcmp(t, "H.265")) s->codec = CS_CODEC_H265;
-        else {
+        int c = !strcmp(t, "H.264") ? CS_CODEC_H264 : !strcmp(t, "H.265") ? CS_CODEC_H265 : -1;
+        if (c < 0) {
             snprintf(why, cap, "compression %s: not one vigil sets", t);
             return -1;
         }
+        /* The client does not see the smart mode: kept where the codec is. */
+        if (cs_codec_base(s->codec) != c) s->codec = c;
     }
     if ((t = jstr(v, "Resolution"))) {
         int found = -1;

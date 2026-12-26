@@ -666,6 +666,7 @@ uw	Be an ONVIF device for video management software and other recorders: a profi
 uw	Bearer	Bearer	Bearer	Bearer
 w	Before	Antes	До	之前
 uw	Before an event (s)	Antes de un evento (s)	До события (с)	事件前（秒）
+uw	Best	Máximo	Максимальный	最高
 uw	Between an event's pictures.	Entre las imágenes de un evento.	Между снимками события.	同一事件各图片之间的间隔。
 uw	Bit rate, kbit/s	Tasa de bits, kbit/s	Битрейт, кбит/с	码率，kbit/s
 uw	Bitrate	Tasa de bits	Битрейт	码率
@@ -1573,6 +1574,7 @@ u	Low (1/s)\nNormal (4/s)\nHigh (8/s)	Bajo (1/s)\nNormal (4/s)\nAlto (8/s)	Ни�
 uw	Low light mode	Modo poca luz	Режим слабого света	低照度模式
 u	Lower its resolution below to show the main stream: 	Baje su resolución abajo para mostrar el flujo principal: 	Уменьшите разрешение ниже, чтобы показывать основной поток: 	在下方调低其分辨率以显示主码流： 
 w	Lower its resolution below to show the main stream: {0}.	Baje su resolución abajo para mostrar el flujo principal: {0}.	Уменьшите разрешение ниже, чтобы показывать основной поток: {0}.	在下方调低其分辨率以显示主码流：{0}。
+uw	Lowest	Mínimo	Минимальный	最低
 uw	MAC address	Dirección MAC	MAC-адрес	MAC地址
 uw	MANAGEMENT	GESTIÓN	НАСТРОЙКИ	管理
 uw	MB	MB	МБ	MB
@@ -4010,6 +4012,7 @@ w	stopped at {0} %; {1} changes found.	detenido en el {0} %; se encontraron {1} 
 uw	stream: main, sub or auto	flujo: main, sub o auto	stream: main, sub или auto	stream：main、sub或auto
 uw	stretch (the default, as recorders show it): the whole picture fills its tile or the full screen, whatever its shape, no bars. fit: each picture keeps its shape, with black bars where the shapes differ; a sub-stream (704x576, 800x448, ...) is shown at its main stream's shape. fill: the picture keeps its shape and covers the whole tile, what overflows cut off (a 4:3 camera in a 16:9 tile loses a strip at the top and at the bottom). The web interface's Live and Playback follow it.	stretch (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda o la pantalla completa, sea cual sea su forma, sin barras. fit: cada imagen mantiene su forma, con barras negras donde las formas difieren; un subflujo (704x576, 800x448, ...) se muestra con la forma de su flujo principal. fill: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (una cámara 4:3 en una celda 16:9 pierde una franja arriba y abajo). Vista en vivo y Reproducción de la interfaz web lo siguen.	stretch (по умолчанию, как у регистраторов): всё изображение заполняет ячейку или полный экран при любых пропорциях, без полос. fit: каждое изображение сохраняет пропорции, с чёрными полосами там, где они различаются; доп. поток (704x576, 800x448, ...) показывается в пропорциях основного. fill: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (камера 4:3 в ячейке 16:9 теряет полосу сверху и снизу). Так же ведут себя «Онлайн» и «Воспроизведение» в веб-интерфейсе.	stretch（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口或全屏，无黑边。fit：画面保持原比例，比例不同处显示黑边；子码流（704x576、800x448...）按主码流比例显示。fill：画面保持比例并铺满整个窗口，超出部分裁掉（16:9窗口中的4:3摄像机上下各裁一条）。Web界面的实时预览和回放同样遵循。
 uw	sub	sub	доп.	子
+uw	sub stream	subflujo	доп. поток	子码流
 uw	system	sistema	система	系统
 uw	sysupgrade (pid {0}) is still running	sysupgrade (pid {0}) sigue en marcha	sysupgrade (pid {0}) ещё выполняется	sysupgrade（pid {0}）仍在运行
 uw	sysupgrade is already running (pid {0})	sysupgrade ya está en marcha (pid {0})	sysupgrade уже выполняется (pid {0})	sysupgrade已在运行（pid {0}）

@@ -849,7 +849,7 @@
 
   // ---- IPC Settings (ui_camset.c): a camera's own settings, in a window over the page -------------------
   const DN = { auto: T('Auto'), day: T('Day (colour)'), night: T('Night (black and white)'), smart: T('Smart light'), white: T('White light'), ir: T('Infrared') };
-  const CODEC = { h264: 'H.264', h265: 'H.265' };
+  const CODEC = { h264: 'H.264', 'h264+': 'H.264+', h265: 'H.265', 'h265+': 'H.265+', 'h265++': 'H.265++' };
   const BRM = { cbr: T('Constant (CBR)'), vbr: T('Variable (VBR)') };
   const PROF = { baseline: T('Baseline'), main: T('Main'), high: T('High') };
   const POS = { top_left: T('Top left'), top_right: T('Top right'), bottom_left: T('Bottom left'), bottom_right: T('Bottom right'), custom: T('Where the camera has it') };
@@ -974,7 +974,8 @@
           if (my === gen && c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; if (!changed()) draw(); }
         });
       }
-      const now = (part, k) => { const s = ((cam && cam[part]) || {})[k]; return k in want[part] ? want[part][k] : s && s.value; };
+      const src = (part) => (cam && (/^(main|sub)$/.test(part) ? cam.encoding : cam)[part]) || {};
+      const now = (part, k) => { const s = src(part)[k]; return k in want[part] ? want[part][k] : s && s.value; };
       // What has no effect as the others stand cannot be changed.
       const sync = () => {
         const dead = (part, k, on) => { if (els[part + '.' + k]) els[part + '.' + k].disabled = on; };
@@ -983,16 +984,60 @@
         ['exposure_min', 'exposure_max'].forEach((k) => dead('params', k, sh > 0));
         dead('params', 'defog_level', now('params', 'defog') === false);
         dead('image', 'wdr_level', now('image', 'wdr') === false);
+        if (tab === 'encode' && cam && cam.encoding) ['main', 'sub'].forEach((p) => {
+          const e = cam.encoding[p]; if (!e) return;
+          const on = now(p, 'enabled') !== false, vbr = now(p, 'bitrate_mode');
+          Object.keys(e).forEach((k) => dead(p, k, !on));
+          dead(p, 'enabled', !!(e.enabled && e.enabled.fixed));
+          dead(p, 'bitrate', !on || rate(p) != null);
+          dead(p, 'quality', !on || !!(cam.encoding.vbr && vbr === 'cbr'));
+        });
       };
+      // Encode: what a choice leaves of the others, by the rules the camera's
+      // answer came with (the core's camset_enc.c, which checks them again).
+      const QUAL = ['', T('Lowest'), T('Low'), T('Medium'), T('Good'), T('High'), T('Best')];
+      const fpsList = (min, max) => max - min < 60 ? Array.from({ length: max - min + 1 }, (_, i) => min + i)
+        : [1, 2, 3, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60, 90, 100, 120].filter((f) => f >= min && f <= max);
+      const resNames = (r) => { const m = {}; if (r) r.options.forEach((o, i) => { const n = (r.names || [])[i]; m[o] = n && n !== o ? o + ' (' + n + ')' : o; }); return m; };
+      const px = (p, o) => { const r = src(p).resolution, m = /^(\d+)x(\d+)$/.exec(o); return r && (r.names || [])[r.options.indexOf(o)] === 'D1' ? 720 * 576 : m ? m[1] * m[2] : 0; };
+      const fpsMax = (p) => {
+        const o = p === 'main' ? 'sub' : 'main', r = src(p).fps, w = cam.encoding.power, one = px(p, now(p, 'resolution'));
+        if (!w || !one) return r.max;
+        const other = src(o).fps && now(o, 'enabled') !== false ? px(o, now(o, 'resolution')) * now(o, 'fps') : 0;
+        return Math.min(r.max, Math.max(r.min, Math.floor((w - other) / one)));
+      };
+      const rate = (p) => {
+        const v = cam.encoding.vbr, t = v && v.rates[now(p, 'resolution')], f = now(p, 'fps'), g = now(p, 'gop'), r = src(p).bitrate;
+        if (!t || !r || !(f > 0) || !(g > 0) || now(p, 'bitrate_mode') !== 'vbr') return null;
+        let b = t[now(p, 'quality') - 1];
+        if (!b) return null;
+        if (/^h265/.test(now(p, 'codec'))) b = Math.floor(b * v.h265_pct / 100);
+        return Math.min(r.max, Math.max(r.min, Math.floor(b * (g * f + v.i_frame) / (g * v.fps + v.i_frame))));
+      };
+      function encFit(part) {
+        const e = cam.encoding, put = (p, k, v) => { if (v === src(p)[k].value) delete want[p][k]; else want[p][k] = v; const el = els[p + '.' + k]; if (el) el.value = v; };
+        const fill = (p, k, list, words) => { const el = els[p + '.' + k], v = now(p, k); el.textContent = '';
+          list.forEach((o) => el.appendChild(h('option', { value: o }, (words && words[o]) || o))); el.value = v; };
+        const w = e.sub && e.sub.resolution && e.sub.resolution.with_main;
+        if (w) {
+          const ok = w[now('main', 'resolution')] || e.sub.resolution.options, r = now('sub', 'resolution'), d = (o) => Math.abs(px('sub', o) - px('sub', r));
+          if (!ok.includes(r)) put('sub', 'resolution', ok.slice().sort((a, b) => d(a) - d(b))[0]);
+          fill('sub', 'resolution', ok, resNames(e.sub.resolution));
+        }
+        const both = [part, part === 'main' ? 'sub' : 'main'].filter((p) => e[p] && e[p].fps);
+        both.forEach((p) => { if (now(p, 'enabled') === false) return; const m = fpsMax(p), f = now(p, 'fps'); if (f > m || !(f > 0)) put(p, 'fps', f > 0 ? m : Math.min(m, 25)); });
+        both.forEach((p) => { const l = fpsList(e[p].fps.min, fpsMax(p)), f = now(p, 'fps'); fill(p, 'fps', l.includes(f) ? l : [f, ...l]); });
+        both.forEach((p) => { const b = rate(p); if (b != null) put(p, 'bitrate', ['codec', 'resolution', 'fps', 'gop', 'quality', 'bitrate_mode'].some((k) => k in want[p] && !(k === 'codec' && want[p][k].replace(/\++$/, '') === src(p)[k].value.replace(/\++$/, ''))) ? b : src(p).bitrate.value); });
+      }
       // Setting `k` of `s0` (its part's JSON), kept in want[part].
       const ctl = (s0, part, k, label, words) => {
         const s = (s0 || {})[k];
         if (!s) return null;
-        const set = (v) => { if (v === s.value) delete want[part][k]; else want[part][k] = v; sync(); };
+        const set = (v) => { if (v === s.value) delete want[part][k]; else want[part][k] = v; if (tab === 'encode') encFit(part); sync(); };
         let c;
         if (s.options) {
-          const num = s.unit === 'us';
-          c = h('select', s.options.map((o) => h('option', { value: o, disabled: o === 'custom' }, num ? shutter(o) : (words && words[o]) || o)));
+          const num = typeof s.options[0] === 'number';
+          c = h('select', s.options.map((o) => h('option', { value: o, disabled: o === 'custom' }, s.unit === 'us' ? shutter(o) : (words && words[o]) || o)));
           if (s.value == null || !s.options.includes(s.value)) c.insertBefore(h('option', { value: '', disabled: true }, '-'), c.firstChild);
           c.value = s.value == null ? '' : s.value;
           c.onchange = () => set(num ? Number(c.value) : c.value);
@@ -1032,9 +1077,13 @@
             const fit = ((en.main.resolution || {}).options || []).filter((o) => { const m = /^(\d+)x(\d+)/.exec(o); return m && m[1] * m[2] <= capped.r.width * capped.r.height; }).slice(0, 4);
             body.appendChild(h('p.warn', T('⚠ {0} mode (Operation > Mode): this camera\'s {1}x{2} main stream is over it, so full screen and playback show its sub-stream. {3}', capped.r.name, capped.w, capped.h, fit.length ? T('Lower its resolution below to show the main stream: {0}.', fit.join(', ')) : T('Its resolutions are all over it.'))));
           }
-          const stream = (k, title) => { const e = en[k], v = (kk, label, words) => ctl(e, k, kk, label, words);
-            return e ? sec(title, [v('codec', T('Codec'), CODEC), v('resolution', T('Resolution')), v('fps', T('Frame rate')), v('bitrate_mode', T('Bitrate mode'), BRM),
-              v('bitrate', T('Bitrate, kbit/s')), v('gop', e.gop && e.gop.unit === 's' ? T('GOP, s') : T('GOP, frames')), v('profile', T('Profile'), PROF), v('quality', T('Quality'))]) : []; };
+          // the frame rate, and XM's qualities, are chosen; the resolution told with its name
+          const stream = (k, title) => { const e = en[k]; if (!e) return [];
+            const pick = (s, a) => s && { value: s.value, options: a };
+            const q = e.quality, e2 = Object.assign({}, e, { fps: pick(e.fps, e.fps && fpsList(e.fps.min, e.fps.max)), quality: q && q.min === 1 && q.max === 6 ? pick(q, [1, 2, 3, 4, 5, 6]) : q });
+            const v = (kk, label, words) => ctl(e2, k, kk, label, words);
+            return sec(title, [v('enabled', T('Enabled')), v('audio', T('Sound')), v('codec', T('Codec'), CODEC), v('resolution', T('Resolution'), resNames(e.resolution)), v('fps', T('Frame rate')),
+              v('bitrate_mode', T('Bitrate mode'), BRM), v('quality', T('Quality'), QUAL), v('bitrate', T('Bitrate, kbit/s')), v('gop', e.gop && e.gop.unit === 's' ? T('GOP, s') : T('GOP, frames')), v('profile', T('Profile'), PROF)]); };
           c = [stream('main', T('Main stream')), stream('sub', T('Sub-stream'))];
         } else if (tab === 'light') {
           c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'day_night_threshold', 'ir_cut', 'ir_cut_swap')]),
@@ -1064,6 +1113,7 @@
         }
         if (c.some((x) => x.length)) body.appendChild(cols(...c));
         else body.appendChild(h('p.muted', T('This camera has none of these settings.')));
+        if (tab === 'encode' && cam.encoding) encFit('main');
         sync();
       }
       async function load(cached) {

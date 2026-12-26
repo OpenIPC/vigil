@@ -3,7 +3,8 @@
  * the page that opened it (docs/ui.md, IPC Settings). The camera is
  * chosen in the header; the sub-pages: Encode, Light, Image, Parameters
  * and OSD, each built from what the camera offers (ui_camset_t: its
- * ranges, its choices; nothing it lacks shown), Detection (ui_detect.c),
+ * ranges, its choices; nothing it lacks shown; on Encode, what each
+ * choice leaves of the others), Detection (ui_detect.c),
  * Maintenance (its log, a newer firmware, a reboot) and Info.
  *
  * The camera is read when the window opens and when another is chosen (a
@@ -26,7 +27,8 @@
 
 #define POLL_MS   200
 #define BINDS_MAX 48
-#define MAP_MAX   (UI_CS_SHUTTERS + 2)
+#define MAP_MAX   64
+#define FPS_ALL   60                    /* a longer range of frame rates: the usual ones only */
 
 enum { B_NUM, B_SW, B_DD, B_TEXT, B_RES, B_ROT, B_TIME };
 
@@ -43,11 +45,17 @@ typedef struct {
     lv_obj_t *w;
     int       kind;
     void     *v;                        /* int *, char * (B_TEXT), ui_cs_stream_t * (B_RES) */
-    int       map[MAP_MAX];             /* B_DD: option -> value */
+    int       map[MAP_MAX];             /* B_DD: option -> value; B_RES: -> the camera's res[] */
     int       n_map;
     int       x;                        /* UI_CSX_*, or -1 */
     size_t    cap;                      /* B_TEXT */
 } bind_t;
+
+/* A stream's widgets on Encode, by what they set; NULL: none. */
+enum { E_ON, E_AUDIO, E_CODEC, E_RES, E_FPS, E_RC, E_BITRATE, E_GOP, E_PROFILE, E_QUALITY, E_N };
+typedef struct {
+    lv_obj_t *w[E_N];
+} enc_t;
 
 typedef struct {
     ui_set_t   *s;
@@ -56,7 +64,8 @@ typedef struct {
     bind_t      b[BINDS_MAX];
     int         n;
     int         bad_time;               /* a time typed is not one */
-    lv_obj_t   *prof[UI_CS_STREAMS], *codec[UI_CS_STREAMS];
+    enc_t       enc[UI_CS_STREAMS];
+    int         filling;                /* the page sets its own widgets */
 } page_t;
 
 /* The camera of the window, across its sub-pages. */
@@ -79,7 +88,8 @@ static const ui_camset_t *CS(void) { return ui_model()->camset; }
 static const char *const DN_WORDS[UI_DN_N] = {
     N_("Auto"), N_("Day (colour)"), N_("Night (black and white)"), N_("Smart light"), N_("White light"), N_("Infrared"),
 };
-static const char *const CODEC_WORDS[UI_CODEC_N] = { "H.264", "H.265" };
+static const char *const CODEC_WORDS[UI_CODEC_N] = { "H.264", "H.264+", "H.265", "H.265+", "H.265++" };
+static const char *const QUALITY_WORDS[7] = { "-", N_("Lowest"), N_("Low"), N_("Medium"), N_("Good"), N_("High"), N_("Best") };
 static const char *const RC_WORDS[UI_RC_N] = { N_("Constant (CBR)"), N_("Variable (VBR)") };
 static const char *const PROF_WORDS[UI_PROF_N] = { N_("Baseline"), N_("Main"), N_("High") };
 static const char *const POS_WORDS[UI_CSPOS_N] = { N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right"),
@@ -183,7 +193,7 @@ static void collect(page_t *p)
             ui_cs_stream_t *st = b->v;
             const ui_cs_stream_caps_t *c = &g.cur.caps.stream[st == &g.edit.stream[0] ? 0 : 1];
             int k = (int)lv_dropdown_get_selected(b->w);
-            if (k >= 0 && k < c->n_res) st->res = c->res[k];
+            if (k >= 0 && k < b->n_map && b->map[k] >= 0 && b->map[k] < c->n_res) st->res = c->res[b->map[k]];
             break;
         }
         case B_TIME: {
@@ -269,6 +279,18 @@ static lv_obj_t *sect(sect_t *t)
 
 static int on(ui_cs_x_t *v, int id) { return offered(g.cur.caps.x.r[id]) ? v->v[id] : -1; }
 
+static void set_dead(const bind_t *b, int dead)
+{
+    /* a number's - and + with it */
+    lv_obj_t *box = b->kind == B_NUM ? lv_obj_get_parent(b->w) : NULL;
+    int n = box ? (int)lv_obj_get_child_count(box) : 1;
+    for (int k = 0; k < n; ++k) {
+        lv_obj_t *w = box ? lv_obj_get_child(box, k) : b->w;
+        if (dead) lv_obj_add_state(w, LV_STATE_DISABLED);
+        else lv_obj_remove_state(w, LV_STATE_DISABLED);
+    }
+}
+
 /* What has no effect as the others stand cannot be changed. */
 static void sync_x(page_t *p)
 {
@@ -285,14 +307,7 @@ static void sync_x(page_t *p)
         case UI_CSX_N: dead = g.cur.caps.image.wdr && !g.edit.image.wdr; break;     /* WDR's level */
         default: continue;
         }
-        /* a number's - and + with it */
-        lv_obj_t *box = b->kind == B_NUM ? lv_obj_get_parent(b->w) : NULL;
-        int n = box ? (int)lv_obj_get_child_count(box) : 1;
-        for (int k = 0; k < n; ++k) {
-            lv_obj_t *w = box ? lv_obj_get_child(box, k) : b->w;
-            if (dead) lv_obj_add_state(w, LV_STATE_DISABLED);
-            else lv_obj_remove_state(w, LV_STATE_DISABLED);
-        }
+        set_dead(b, dead);
     }
 }
 
@@ -438,7 +453,7 @@ static int stream_same(const ui_cs_stream_t *a, const ui_cs_stream_t *b)
 {
     int res = a->res.w > 0 && b->res.w > 0 ? a->res.w == b->res.w && a->res.h == b->res.h
                                            : !strcmp(a->res.name, b->res.name);
-    return res && a->codec == b->codec && a->fps == b->fps && a->bitrate == b->bitrate && a->rc == b->rc &&
+    return res && a->on == b->on && a->audio == b->audio && a->codec == b->codec && a->fps == b->fps && a->bitrate == b->bitrate && a->rc == b->rc &&
            a->gop == b->gop && a->profile == b->profile && a->quality == b->quality;
 }
 
@@ -637,72 +652,182 @@ static void *params_open(ui_set_t *s, lv_obj_t *pane)
     return p;
 }
 
-/* The profiles of the codec chosen. */
-static void profiles_fill(page_t *p, int s)
+/* ---- Encode ------------------------------------------------------------------------------- */
+
+static bind_t *bind_of(page_t *p, const lv_obj_t *w)
 {
-    lv_obj_t *d = p->prof[s];
-    if (!d) return;
-    ui_cs_stream_t *v = &g.edit.stream[s];
-    unsigned m = v->codec >= 0 && v->codec < UI_CODEC_N ? g.cur.caps.stream[s].profiles[v->codec] : 0;
-    if (m && (v->profile < 0 || v->profile >= UI_PROF_N || !(m & 1u << v->profile)))
-        v->profile = m & 1u << UI_PROF_MAIN ? UI_PROF_MAIN : __builtin_ctz(m);
-    for (int i = 0; i < p->n; ++i) {
-        bind_t *b = &p->b[i];
-        if (b->w != d) continue;
-        char opts[128] = "";
-        b->n_map = 0;
-        int sel = 0;
-        for (int k = 0; k < UI_PROF_N; ++k)
-            if (m & 1u << k) {
-                if (k == v->profile) sel = b->n_map;
-                snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", opts[0] ? "\n" : "", _(PROF_WORDS[k]));
-                b->map[b->n_map++] = k;
-            }
-        lv_dropdown_set_options(d, m ? opts : "-");
-        lv_dropdown_set_selected(d, (uint32_t)sel);
-        if (m) lv_obj_remove_state(d, LV_STATE_DISABLED);
-        else lv_obj_add_state(d, LV_STATE_DISABLED);
-    }
+    for (int i = 0; w && i < p->n; ++i)
+        if (p->b[i].w == w) return &p->b[i];
+    return NULL;
 }
 
-static void codec_cb(lv_event_t *e)
+/* A drop-down's options again: `n` of them, each one's value and text. */
+typedef struct {
+    int    map[MAP_MAX], n;
+    char   text[2048];
+} opts_t;
+
+static void opt(opts_t *o, int value, const char *text)
+{
+    size_t l = strlen(o->text);
+    if (o->n >= MAP_MAX || l + strlen(text) + 2 > sizeof o->text) return;
+    snprintf(o->text + l, sizeof o->text - l, "%s%s", o->n ? "\n" : "", text);
+    o->map[o->n++] = value;
+}
+
+/* `now` selected; one that is none of them stays first, as `other`. */
+static void refill(page_t *p, lv_obj_t *w, const opts_t *o, int now, const char *other)
+{
+    bind_t *b = bind_of(p, w);
+    if (!b) return;
+    opts_t all = { { 0 }, 0, "" };
+    int sel = -1;
+    for (int i = 0; i < o->n; ++i)
+        if (o->map[i] == now) sel = i;
+    if (sel < 0 && other) {
+        opt(&all, now, other);
+        sel = 0;
+        for (const char *t = o->text; all.n <= o->n && all.n < MAP_MAX;) {
+            const char *e = strchr(t, '\n');
+            char one[64];
+            snprintf(one, sizeof one, "%.*s", e ? (int)(e - t) : (int)strlen(t), t);
+            opt(&all, o->map[all.n - 1], one);
+            if (!e) break;
+            t = e + 1;
+        }
+        o = &all;
+    }
+    memcpy(b->map, o->map, sizeof b->map);
+    b->n_map = o->n;
+    if (strcmp(lv_dropdown_get_options(w), o->text)) lv_dropdown_set_options(w, o->text);
+    lv_dropdown_set_selected(w, (uint32_t)(sel < 0 ? 0 : sel));
+}
+
+/* The frame rates up to `max`: each, or of a long range the usual ones. */
+static void fps_options(opts_t *o, int min, int max)
+{
+    static const int usual[] = { 1, 2, 3, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60, 90, 100, 120 };
+    char t[16];
+    if (max - min < FPS_ALL) {
+        for (int f = min; f <= max; ++f) {
+            snprintf(t, sizeof t, "%d", f);
+            opt(o, f, t);
+        }
+        return;
+    }
+    for (size_t i = 0; i < sizeof usual / sizeof usual[0]; ++i)
+        if (usual[i] >= min && usual[i] <= max) {
+            snprintf(t, sizeof t, "%d", usual[i]);
+            opt(o, usual[i], t);
+        }
+}
+
+/* The widgets after what was chosen: what each may still be, what has no
+ * effect as the others stand greyed. */
+static void enc_show(page_t *p)
+{
+    char t[48];
+    const ui_cs_caps_t *caps = &g.cur.caps;
+    p->filling = 1;
+    for (int s = 0; s < UI_CS_STREAMS; ++s) {
+        const ui_cs_stream_caps_t *c = &caps->stream[s];
+        ui_cs_stream_t *v = &g.edit.stream[s];
+        lv_obj_t *const *w = p->enc[s].w;
+        if (!c->present) continue;
+        if (w[E_RES]) {
+            opts_t o = { { 0 }, 0, "" };
+            unsigned ok = CS()->res_ok(caps, &g.edit, s);
+            for (int i = 0; i < c->n_res; ++i)
+                if (ok & 1u << i) {
+                    res_text(&c->res[i], t, sizeof t);
+                    opt(&o, i, t);
+                }
+            res_text(&v->res, t, sizeof t);
+            refill(p, w[E_RES], &o, res_index(c, &v->res), t);
+        }
+        if (w[E_FPS]) {
+            opts_t o = { { 0 }, 0, "" };
+            fps_options(&o, c->fps.min, CS()->fps_max(caps, &g.edit, s));
+            snprintf(t, sizeof t, "%d", v->fps);
+            refill(p, w[E_FPS], &o, v->fps, t);
+        }
+        if (w[E_PROFILE]) {
+            opts_t o = { { 0 }, 0, "" };
+            unsigned m = CS()->codec_profiles(caps, &g.edit, s);
+            if (m && (v->profile < 0 || v->profile >= UI_PROF_N || !(m & 1u << v->profile)))
+                v->profile = m & 1u << UI_PROF_MAIN ? UI_PROF_MAIN : __builtin_ctz(m);
+            for (int k = 0; k < UI_PROF_N; ++k)
+                if (m & 1u << k) opt(&o, k, _(PROF_WORDS[k]));
+            if (!m) opt(&o, v->profile, "-");
+            refill(p, w[E_PROFILE], &o, v->profile, "-");
+        }
+        int fixed = CS()->rate_by_quality(caps, &g.edit, s);
+        if (w[E_BITRATE] && fixed) {
+            snprintf(t, sizeof t, "%d", v->bitrate);
+            if (strcmp(lv_textarea_get_text(w[E_BITRATE]), t)) lv_textarea_set_text(w[E_BITRATE], t);
+        }
+        for (int k = 0; k < E_N; ++k) {
+            const bind_t *b = bind_of(p, w[k]);
+            if (!b) continue;
+            int dead = k == E_ON ? c->enable != UI_CS_EN_SET : !v->on;
+            if (k == E_BITRATE) dead |= fixed;
+            if (k == E_QUALITY) dead |= caps->vbr_fps > 0 && v->rc == UI_RC_CBR;
+            if (k == E_PROFILE) dead |= !CS()->codec_profiles(caps, &g.edit, s);
+            set_dead(b, dead);
+        }
+    }
+    p->filling = 0;
+}
+
+static void enc_cb(lv_event_t *e)
 {
     page_t *p = lv_event_get_user_data(e);
+    if (p->filling) return;
     collect(p);
-    for (int s = 0; s < UI_CS_STREAMS; ++s)
-        if (p->codec[s] == lv_event_get_target(e)) profiles_fill(p, s);
+    const lv_obj_t *t = lv_event_get_target(e);
+    int s = 0;
+    for (int k = 0; k < E_N; ++k)
+        if (p->enc[1].w[k] == t) s = 1;
+    CS()->fit(&g.cur.caps, &g.cur.set, &g.edit, s);
+    enc_show(p);
 }
 
 static void stream_section(page_t *p, lv_obj_t *pane, int s)
 {
     const ui_cs_stream_caps_t *c = &g.cur.caps.stream[s];
     ui_cs_stream_t *v = &g.edit.stream[s];
+    lv_obj_t **w = p->enc[s].w;
     if (!c->present) return;
     lv_obj_t *sec = ui_set_section(pane, s ? _("Sub-stream") : _("Main stream"));
-    if (c->codecs) {
-        p->codec[s] = choices(p, ui_set_row(sec, _("Codec"), NULL), CODEC_WORDS, UI_CODEC_N, c->codecs, &v->codec, 160);
-        lv_obj_add_event_cb(p->codec[s], codec_cb, LV_EVENT_VALUE_CHANGED, p);
-    }
-    if (c->n_res) {
-        char opts[UI_CS_RES_MAX * 32] = "", t[48];
-        for (int i = 0; i < c->n_res; ++i) {
-            res_text(&c->res[i], t, sizeof t);
-            snprintf(opts + strlen(opts), sizeof opts - strlen(opts), "%s%s", i ? "\n" : "", t);
+#define ROW(l) ui_set_row(sec, l, NULL)
+    if (c->enable != UI_CS_EN_NONE) bind(p, w[E_ON] = ui_set_switch(p->s, ROW(_("Enabled")), v->on), B_SW, &v->on);
+    if (c->audio) bind(p, w[E_AUDIO] = ui_set_switch(p->s, ROW(_("Sound")), v->audio), B_SW, &v->audio);
+    if (c->codecs) w[E_CODEC] = choices(p, ROW(_("Codec")), CODEC_WORDS, UI_CODEC_N, c->codecs, &v->codec, 160);
+    /* These three filled by enc_show. */
+    if (c->n_res) bind(p, w[E_RES] = ui_set_dropdown(p->s, ROW(_("Resolution")), "-", 0, 200), B_RES, v);
+    if (offered(c->fps)) bind(p, w[E_FPS] = ui_set_dropdown(p->s, ROW(_("Frame rate")), "-", 0, 100), B_DD, &v->fps);
+    if (c->rcs) w[E_RC] = choices(p, ROW(_("Bitrate mode")), RC_WORDS, UI_RC_N, c->rcs, &v->rc, 200);
+    if (offered(c->quality)) {
+        if (c->quality.min == 1 && c->quality.max == 6) {
+            w[E_QUALITY] = choices(p, ROW(_("Quality")), QUALITY_WORDS, 7, 0x7E, &v->quality, 160);
+        } else {
+            number_row(p, sec, _("Quality"), NULL, c->quality, &v->quality);
+            w[E_QUALITY] = p->b[p->n - 1].w;
         }
-        lv_obj_t *d = ui_set_dropdown(p->s, ui_set_row(sec, _("Resolution"), NULL), opts, res_index(c, &v->res), 200);
-        bind(p, d, B_RES, v);
     }
-    number_row(p, sec, _("Frame rate"), NULL, c->fps, &v->fps);
-    if (c->rcs) choices(p, ui_set_row(sec, _("Bitrate mode"), NULL), RC_WORDS, UI_RC_N, c->rcs, &v->rc, 200);
-    number_row(p, sec, _("Bitrate, kbit/s"), NULL, c->bitrate, &v->bitrate);
-    number_row(p, sec, c->gop_secs ? _("GOP, s") : _("GOP, frames"), NULL, c->gop, &v->gop);
-    if (c->profiles[0] || c->profiles[1]) {
-        lv_obj_t *box = ui_set_row(sec, _("Profile"), NULL);
-        p->prof[s] = ui_set_dropdown(p->s, box, "-", 0, 160);
-        bind(p, p->prof[s], B_DD, &v->profile);
-        profiles_fill(p, s);
+    if (offered(c->bitrate)) {
+        number_row(p, sec, _("Bitrate, kbit/s"), NULL, c->bitrate, &v->bitrate);
+        w[E_BITRATE] = p->b[p->n - 1].w;
     }
-    number_row(p, sec, _("Quality"), NULL, c->quality, &v->quality);
+    if (offered(c->gop)) {
+        number_row(p, sec, c->gop_secs ? _("GOP, s") : _("GOP, frames"), NULL, c->gop, &v->gop);
+        w[E_GOP] = p->b[p->n - 1].w;
+    }
+    if (c->profiles[UI_CODEC_H264] || c->profiles[UI_CODEC_H265])
+        bind(p, w[E_PROFILE] = ui_set_dropdown(p->s, ROW(_("Profile")), "-", 0, 160), B_DD, &v->profile);
+#undef ROW
+    for (int k = 0; k < E_N; ++k)
+        if (w[k]) lv_obj_add_event_cb(w[k], enc_cb, LV_EVENT_VALUE_CHANGED, p);
 }
 
 static void *enc_open(ui_set_t *s, lv_obj_t *pane)
@@ -739,6 +864,7 @@ static void *enc_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_columns(pane, col);
     stream_section(p, col[0], 0);
     stream_section(p, col[1], 1);
+    enc_show(p);
     return p;
 }
 

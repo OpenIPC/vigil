@@ -2535,9 +2535,14 @@ camera whose settings can be set (the toolbar's button opens on the first
 one checked, else the first there is; another one chosen keeps the
 sub-page), Read again, Cancel and Save, and Close. The sub-pages:
 
-- **Encode**: the main and the sub-stream side by side: codec, resolution,
-  frame rate, bitrate mode, bitrate, GOP in the camera's unit, profile for
-  the codec chosen, quality.
+- **Encode**: the main and the sub-stream side by side: enabled (greyed
+  on a camera that never switches its main one off), its sound, codec with
+  the camera's smart modes (H.265+, H.265++), resolution, frame rate,
+  bitrate mode, quality, bitrate, GOP in the camera's unit, profile for
+  the codec chosen. Each choice is followed by the rest (`enc_show`, the
+  rules in `src/core/camset_enc.c`): the frame rates the camera's encoding
+  power leaves, the sub-stream's resolutions under the main one, in VBR the
+  bitrate the quality means, shown and not set; in CBR the quality greyed.
 - **Light**: day and night (auto, colour, black and white; on a camera with
   a white and an infrared light also smart, white only, infrared only), when
   it switches, the IR-cut filter; backlight compensation, the overexposure

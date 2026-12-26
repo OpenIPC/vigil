@@ -183,7 +183,11 @@ def main():
               img.get("day_night", {}).get("options") == ["auto", "day", "night"] and val(img, "mirror") is False and
               val(img, "wdr") is False and val(img, "wdr_level") == 50, "CAM1 image: %s" % json.dumps(img)[:300])
         m = enc.get("main", {})
-        check(val(m, "codec") == "h264" and m["codec"]["options"] == ["h264", "h265"] and
+        check(val(m, "codec") == "h264" and m["codec"]["options"] == ["h264", "h264+", "h265", "h265+", "h265++"] and
+              val(m, "enabled") is True and m["enabled"].get("fixed") is True and val(m, "audio") is False and
+              enc["sub"]["codec"]["options"] == ["h264", "h264+", "h265", "h265+"] and
+              "fixed" not in enc["sub"]["enabled"] and m["fps"]["max"] == 25 and enc.get("vbr", {}).get("fps") == 25 and
+              enc["sub"]["resolution"].get("with_main", {}).get("704x576") == ["352x288"] and
               val(m, "resolution") == "1920x1080" and m["resolution"]["options"] == ["704x576", "1280x720", "1920x1080"]
               and val(m, "bitrate") == 4096 and val(m, "bitrate_mode") == "vbr" and val(m, "gop") == 2 and
               m["gop"]["unit"] == "s" and "profile" not in m and val(enc, "sub", "resolution") == "704x576",
@@ -231,8 +235,23 @@ def main():
               "Simplify.Encode alone, the sub-stream and the GOP as they were")
         live = stream_of(api_port, 1, 20, lambda c: c.get("live") and c.get("codec") == "H.265")
         check(live and live.get("codec") == "H.265", "CAM1's session took the H.265 stream (%s)" % live)
+        # The smart mode, the sub-stream's sound and more pictures than the power has.
+        n_sets = len(jlines(nlog))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
+                    {"encoding": {"main": {"codec": "h265++"}, "sub": {"audio": True, "fps": 25}}})
+        sets = jlines(nlog)[n_sets:]
+        check(st == 200 and d.get("verified") is True and val(d, "encoding", "main", "codec") == "h265++" and
+              val(d, "encoding", "sub", "fps") == 15 and "sub frame rate 15" in d.get("adjusted", "") and val(d, "encoding", "sub", "audio") is True and
+              [x["name"] for x in sets] == ["Simplify.Encode", "AVEnc.SmartH264V2"] and
+              sets[1]["value"][0]["Smart264V2"][0]["SmartH264"] is True and
+              sets[1]["value"][0]["Smart264PlusV2"][0]["SmartH264Plus"] == 1,
+              "CAM1: H.265++, the sub's sound on, its rate held to the camera's power (%s)" % (json.dumps(d)[:300] if d else st))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera", {"encoding": {"main": {"enabled": False}}})
+        check(st == 200 and val(d, "encoding", "main", "enabled") is True and d.get("written") in ([], None),
+              "CAM1's main stream stays on: nothing written (%s)" % (json.dumps(d.get("written")) if d else st))
         st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
                     {"encoding": {"main": {"codec": "h264", "resolution": "704x576"}}})
+        check(val(d, "encoding", "sub", "resolution") == "352x288", "a D1 main stream: the sub-stream CIF")
         check(st == 200 and d.get("verified") is True and val(d, "encoding", "main", "resolution") == "704x576",
               "CAM1: H.264 D1 (%s)" % (d.get("mismatch") if d else st))
         live = stream_of(api_port, 1, 20, lambda c: c.get("live") and c.get("width") == 704 and c.get("codec") == "H.264")

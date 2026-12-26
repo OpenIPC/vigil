@@ -74,27 +74,30 @@
 #define XM_COORD    8192
 #define XM_NAME_MAX 31
 #define N_BASE      5                   /* cs_netip_apply's: the bits of its result */
-#define N_OBJ       7
+#define N_OBJ       8
 
-enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG };
+enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG, O_SMART };
 static const char *const CFG[N_OBJ] = { "AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode",
-                                        "AVEnc.VideoWidget", "Camera.WhiteLight", "Camera.ClearFog" };
+                                        "AVEnc.VideoWidget", "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2" };
 
 /* ---- XM's resolutions ---------------------------------------------------------------------- */
 
 /* The capture sizes in the order of the masks' bits (Xiongmai's SDK). */
 static const char *const XM_BITS[] = {
-    "D1", "HD1", "BCIF", "CIF", "QCIF", "VGA", "QVGA", "SVCD", "QQVGA", "ND1", "960H", "720P", "960P", "UXGA",
+    "D1", "HD1", "BCIF", "CIF", "QCIF", "VGA", "QVGA", "SVCD", "QQVGA", "ND1", "650TVL", "720P", "1_3M", "UXGA",
     "1080P", "WUXGA", "2_5M", "3M", "5M", "1080N", "4M", "6M", "8M", "12M", "4K", "720N", "WSVGA", "NHD", "3M_N",
     "4M_N", "5M_N", "4K_N",
 };
 
 static const struct { const char *n; int w, h; } XM_SIZES[] = {
-    { "D1", 704, 576 },     { "HD1", 704, 288 },     { "BCIF", 352, 576 },   { "CIF", 352, 288 },
+    { "D1", 704, 576 },     { "HD1", 800, 448 },     { "BCIF", 720, 288 },   { "CIF", 352, 288 },
     { "QCIF", 176, 144 },   { "VGA", 640, 480 },     { "QVGA", 320, 240 },   { "SVCD", 480, 480 },
-    { "QQVGA", 160, 128 },  { "960H", 960, 576 },    { "720P", 1280, 720 },  { "960P", 1280, 960 },
-    { "UXGA", 1600, 1200 }, { "1080P", 1920, 1080 }, { "WUXGA", 1920, 1200 }, { "3M", 2048, 1536 },
-    { "5M", 2592, 1944 },   { "1080N", 960, 1080 },  { "4M", 2560, 1440 },   { "8M", 3840, 2160 },
+    { "QQVGA", 160, 128 },  { "ND1", 240, 192 },     { "650TVL", 960, 576 }, { "960H", 960, 576 },
+    { "720P", 1280, 720 },  { "1_3M", 1280, 960 },   { "960P", 1280, 960 },
+    { "UXGA", 1600, 1200 }, { "1080P", 1920, 1080 }, { "WUXGA", 1920, 1200 }, { "2_5M", 1872, 1408 },
+    { "3M", 2048, 1536 },
+    { "5M", 2592, 1944 },   { "1080N", 960, 1080 },  { "4M", 2560, 1440 },   { "6M", 3072, 2048 },
+    { "8M", 3264, 2448 },   { "12M", 4000, 3000 },
     { "4K", 3840, 2160 },   { "720N", 640, 720 },    { "WSVGA", 1024, 576 }, { "NHD", 640, 360 },
 };
 
@@ -180,9 +183,13 @@ static int codec_of(const char *s)
 static void add_res(cs_stream_caps_t *c, const char *name)
 {
     if (!name || !name[0] || c->n_res >= CS_RES_MAX) return;
-    for (int i = 0; i < c->n_res; ++i)
-        if (!strcmp(c->res[i].name, name)) return;
-    res_named(&c->res[c->n_res++], name);
+    cs_res_t r;
+    res_named(&r, name);
+    int i = 0;
+    /* One size under two names ("960P", "1_3M"): the last one, the camera's own word for it now. */
+    while (i < c->n_res && strcmp(c->res[i].name, name) && !(r.w > 0 && c->res[i].w == r.w && c->res[i].h == r.h)) ++i;
+    c->res[i] = r;
+    if (i == c->n_res) ++c->n_res;
 }
 
 /* EncodeCapability's EncodeInfo for a stream type ("MainStream", "Extra..."). */
@@ -203,6 +210,9 @@ static void stream_parse(const cJSON *fmt, const cJSON *cap, int ch, int sub, cs
     const cJSON *vid = item(fmt, "Video");
     if (!cJSON_IsObject(vid)) return;
     c->present = 1;
+    v->on = !item(fmt, "VideoEnable") || on(item(fmt, "VideoEnable"));
+    /* Its main stream stays on (cs_netip_parse_enc: not every camera's). */
+    if (item(fmt, "VideoEnable")) c->enable = sub ? CS_EN_SET : CS_EN_FIXED;
     const cJSON *comp = item(vid, "Compression");
     v->codec = codec_of(cJSON_IsString(comp) ? comp->valuestring : NULL);
     const cJSON *info = enc_info(cap, sub);
@@ -210,6 +220,10 @@ static void stream_parse(const cJSON *fmt, const cJSON *cap, int ch, int sub, cs
         unsigned m = mask_of(item(info, "CompressionMask"));
         if (m & 1u << 7) c->codecs |= 1u << CS_CODEC_H264;
         if (m & 1u << 8) c->codecs |= 1u << CS_CODEC_H265;
+    }
+    if (item(fmt, "AudioEnable") && (!item(info, "HaveAudio") || on(item(info, "HaveAudio")))) {
+        c->audio = 1;
+        v->audio = on(item(fmt, "AudioEnable"));
     }
     if (comp && !c->codecs) c->codecs = 1u << CS_CODEC_H264 | 1u << CS_CODEC_H265;
     if (v->codec >= 0) c->codecs |= 1u << v->codec;
@@ -324,6 +338,85 @@ void cs_netip_parse(const cJSON *color, const cJSON *param, const cJSON *paramex
     caps->osd.positions = p1 & p2;
 }
 
+/* The encoding's smart modes, the sub's resolutions under each main one,
+ * the power, and what the camera's make changes. */
+void cs_netip_parse_enc(const cs_netip_enc_t *o, int ch, cs_caps_t *caps, cs_set_t *s)
+{
+    if (!caps->stream[0].present) return;
+    const cJSON *si = item(o->sysinfo, "SystemInfo") ? item(o->sysinfo, "SystemInfo") : o->sysinfo;
+    const cJSON *hw = item(si, "HardWare");
+    int openipc = cJSON_IsString(hw) && !strncasecmp(hw->valuestring, "OpenIPC", 7);
+    const cJSON *vf = item(o->location, "VideoFormat");
+    int pal = !cJSON_IsString(vf) || strcasecmp(vf->valuestring, "NTSC") != 0;
+    /* XM's firmware cuts what is over the TV standard's rate without a word. */
+    if (!openipc && cJSON_IsString(vf) && pal)
+        for (int i = 0; i < CS_STREAMS; ++i)
+            if (caps->stream[i].fps.max > 25) caps->stream[i].fps.max = s->stream[i].fps > 25 ? s->stream[i].fps : 25;
+    if (openipc && caps->stream[0].enable) caps->stream[0].enable = CS_EN_SET;
+
+    /* The smart modes: "+" where it says it has it, "++" by its ability alone. */
+    const cJSON *fn = item(o->sysfn, "EncodeFunction");
+    for (int i = 0; i < CS_STREAMS; ++i) {
+        cs_stream_caps_t *c = &caps->stream[i];
+        cs_stream_t *v = &s->stream[i];
+        const cJSON *plus = cJSON_GetArrayItem(item(o->smart, "Smart264V2"), i);
+        const cJSON *pp = cJSON_GetArrayItem(item(o->smart, "Smart264PlusV2"), i);
+        if (!c->present || !c->codecs || !item(plus, "SmartH264")) continue;
+        const cJSON *a = cJSON_GetArrayItem(item(o->h264, "uIntel264"), i);
+        const cJSON *b = cJSON_GetArrayItem(item(o->h264, "uIntel264Plus"), i);
+        int has1 = a ? (mask_of(a) >> (ch & 31) & 1u) != 0 : on(item(fn, "SmartH264"));
+        int has2 = has1 && b && (mask_of(b) >> (ch & 31) & 1u) && item(pp, "SmartH264Plus");
+        int now = has2 && on(item(pp, "SmartH264Plus")) ? 2 : on(item(plus, "SmartH264"));
+        for (int k = 0; k < CS_CODEC_N; ++k)
+            if ((c->codecs & 1u << cs_codec_base(k)) && (cs_codec_smart(k) == 1 ? has1 : cs_codec_smart(k) == 2 && has2))
+                c->codecs |= 1u << k;
+        if (v->codec >= 0) v->codec = cs_codec_with(cs_codec_base(v->codec), now);
+        if (v->codec >= 0) c->codecs |= 1u << v->codec;
+    }
+
+    /* ExImageSizePerChannelEx[channel][main's mask bit]: the sub's mask. */
+    const cJSON *ex = cJSON_GetArrayItem(item(o->enc_cap, "ExImageSizePerChannelEx"), ch);
+    cs_stream_caps_t *mc = &caps->stream[0], *sc = &caps->stream[1];
+    for (int b = 0; sc->present && b < 32 && b < cJSON_GetArraySize(ex); ++b) {
+        unsigned m = mask_of(cJSON_GetArrayItem(ex, b)), ok = 0;
+        int k = -1;
+        for (int i = 0; i < mc->n_res; ++i)
+            if (!strcmp(mc->res[i].name, cs_xm_res_bit(b))) k = i;
+        if (k < 0 || !m) continue;
+        for (int j = 0; j < 32; ++j)
+            for (int i = 0; (m & 1u << j) && i < sc->n_res; ++i)
+                if (!strcmp(sc->res[i].name, cs_xm_res_bit(j))) ok |= 1u << i;
+        /* What it is set to now goes with what it is set to. */
+        if (!strcmp(mc->res[k].name, s->stream[0].res.name)) {
+            int i = cs_res_find(sc, &s->stream[1].res);
+            if (i >= 0) ok |= 1u << i;
+        }
+        sc->with_main[k] = ok;
+    }
+
+    /* The power. OpenIPC answers a constant that is not its limit; nor is
+     * one that the camera is over as it stands. */
+    const cJSON *per = cJSON_GetArrayItem(item(o->enc_cap, "MaxEncodePowerPerChannel"), ch);
+    long long p = mask_of(per);
+    if (!p) p = num(item(o->enc_cap, "MaxEncodePower"), 0);
+    caps->power = openipc ? 0 : p;
+    for (int i = 0; i < CS_STREAMS && caps->power > 0; ++i)
+        if (caps->stream[i].present && s->stream[i].on && s->stream[i].fps > cs_fps_max(caps, s, i)) caps->power = 0;
+
+    /* VBR's bitrates: OpenIPC keeps the bitrate and answers quality 6 to
+     * all of them, so its quality is the nearest to it. */
+    if (CS_OFFERED(caps->stream[0].quality) && caps->stream[0].gop_secs) {
+        caps->vbr_fps = pal ? 25 : 30;
+        for (int i = 0; openipc && i < CS_STREAMS; ++i) {
+            cs_stream_t v = s->stream[i];
+            if (!caps->stream[i].present) continue;
+            if (v.fps <= 0) v.fps = CS_FPS_USUAL;
+            int q = cs_vbr_quality(caps, i, &v);
+            if (q) s->stream[i].quality = q;
+        }
+    }
+}
+
 /* ---- writing --------------------------------------------------------------------------------- */
 
 /* A field in the type it had: a hex string stays one, a boolean one. */
@@ -351,8 +444,10 @@ static void stream_apply(cJSON *fmt, const cs_stream_caps_t *c, const cs_stream_
 {
     cJSON *vid = fmt ? cJSON_GetObjectItemCaseSensitive(fmt, "Video") : NULL;
     if (!c->present || !cJSON_IsObject(vid)) return;
+    if (c->enable == CS_EN_SET && w->on != cur->on) put_like(fmt, "VideoEnable", w->on);
+    if (c->audio && w->audio != cur->audio) put_like(fmt, "AudioEnable", w->audio);
     if (c->codecs && w->codec != cur->codec && w->codec >= 0)
-        put_str(vid, "Compression", w->codec == CS_CODEC_H265 ? "H.265" : "H.264");
+        put_str(vid, "Compression", cs_codec_base(w->codec) == CS_CODEC_H265 ? "H.265" : "H.264");
     if (c->n_res && strcmp(w->res.name, cur->res.name) && w->res.name[0]) put_str(vid, "Resolution", w->res.name);
     if (CS_OFFERED(c->fps) && w->fps != cur->fps) put_like(vid, "FPS", w->fps);
     if (CS_OFFERED(c->bitrate) && w->bitrate != cur->bitrate) put_like(vid, "BitRate", w->bitrate);
@@ -416,6 +511,20 @@ unsigned cs_netip_apply(cJSON *color, cJSON *param, cJSON *paramex, cJSON *encod
     for (int i = 0; i < N_BASE; ++i) {
         if (o[i] && !cJSON_Compare(before[i], o[i], 1)) changed |= 1u << i;
         cJSON_Delete(before[i]);
+    }
+    return changed;
+}
+
+int cs_netip_apply_smart(cJSON *smart, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want)
+{
+    int changed = 0;
+    for (int i = 0; i < CS_STREAMS; ++i) {
+        int a = cs_codec_smart(cur->stream[i].codec), b = cs_codec_smart(want->stream[i].codec);
+        if (!caps->stream[i].present || !want->stream[i].on || a == b) continue;
+        /* "++" is on top of "+": both on */
+        put_like(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(smart, "Smart264V2"), i), "SmartH264", b > 0);
+        put_like(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(smart, "Smart264PlusV2"), i), "SmartH264Plus", b > 1);
+        changed = 1;
     }
     return changed;
 }
@@ -623,7 +732,8 @@ unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs
 typedef struct {
     netip_ctl_t c;
     cJSON      *cfg[N_OBJ];             /* as read: the whole values, every channel */
-    cJSON      *enc_cap, *cam_cap, *sysfn;  /* abilities */
+    cJSON      *enc_cap, *cam_cap, *sysfn, *h264;  /* abilities */
+    cJSON      *sysinfo, *location;     /* the make; the TV standard */
 } raw_t;
 
 static void raw_free(raw_t *r)
@@ -632,6 +742,9 @@ static void raw_free(raw_t *r)
     cJSON_Delete(r->enc_cap);
     cJSON_Delete(r->cam_cap);
     cJSON_Delete(r->sysfn);
+    cJSON_Delete(r->h264);
+    cJSON_Delete(r->sysinfo);
+    cJSON_Delete(r->location);
     netip_ctl_close(&r->c);
 }
 
@@ -651,7 +764,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
 #define XPARTS (CS_PART_LIGHT | CS_PART_PARAM)
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE | XPARTS, CS_PART_IMAGE | XPARTS, CS_PART_ENC,
-                                             CS_PART_OSD, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM };
+                                             CS_PART_OSD, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM, 0 };
     int ret, any = 0, silent = 0;
     char e[160];
     for (int i = 0; i < N_OBJ; ++i) {
@@ -673,7 +786,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     const struct { const char *name; unsigned parts; cJSON **to; } ABILITY[] = {
         { "EncodeCapability", CS_PART_ENC, &r->enc_cap },
         { "Camera", CS_PART_IMAGE | XPARTS, &r->cam_cap },
-        { "SystemFunction", XPARTS, &r->sysfn },
+        { "SystemFunction", XPARTS | CS_PART_ENC, &r->sysfn },
     };
     for (int i = 0; any && i < 3; ++i) {
         if (!(parts & ABILITY[i].parts) || (silent && i)) continue;
@@ -686,6 +799,20 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
             snprintf(err, cap, "%s", e);
             return -1;
         }
+    }
+    /* The encoding's rest: the smart modes only of a camera that says it
+     * has them. One that does not answer is not asked for more. */
+    int smart = on(item(item(r->sysfn, "EncodeFunction"), "SmartH264"));
+    const struct { int id; const char *name; int ask; cJSON **to; } ENC[] = {
+        { NETIP_SYSINFO, "SystemInfo", 1, &r->sysinfo },
+        { NETIP_CONFIG_GET, "General.Location", 1, &r->location },
+        { NETIP_CONFIG_GET, CFG[O_SMART], smart, &r->cfg[O_SMART] },
+        { NETIP_ABILITY_GET, "Encode264ability", smart, &r->h264 },
+    };
+    for (size_t i = 0; i < sizeof ENC / sizeof ENC[0] && (parts & CS_PART_ENC) && !silent; ++i) {
+        if (!ENC[i].ask || !of_channel(r->cfg[O_ENCODE], r->c.channel)) continue;
+        *ENC[i].to = netip_ctl_get(&r->c, ENC[i].id, ENC[i].name, &ret, e, sizeof e);
+        if (ret < 0 && r->c.fd < 0) silent = 1;
     }
     if (!any) {
         snprintf(err, cap, "the camera answers none of its image, encoding or OSD settings over NETIP");
@@ -706,6 +833,8 @@ static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)
     int c = r->c.channel;
     cs_netip_parse(of_channel(r->cfg[O_COLOR], c), of_channel(r->cfg[O_PARAM], c), of_channel(r->cfg[O_PARAMEX], c),
                    of_channel(r->cfg[O_ENCODE], c), of_channel(r->cfg[O_WIDGET], c), r->enc_cap, c, caps, set);
+    cs_netip_enc_t e = { of_channel(r->cfg[O_SMART], c), r->enc_cap, r->sysfn, r->h264, r->sysinfo, r->location };
+    cs_netip_parse_enc(&e, c, caps, set);
     cs_netip_x_t x = x_of(r);
     cs_netip_parse_x(&x, caps, set);
 }
@@ -766,6 +895,7 @@ static int nwrite(const cs_camera_t *cam, const volatile int *quit, unsigned par
     unsigned changed = cs_netip_apply(of_channel(r.cfg[O_COLOR], c), of_channel(r.cfg[O_PARAM], c),
                                       of_channel(r.cfg[O_PARAMEX], c), of_channel(r.cfg[O_ENCODE], c),
                                       of_channel(r.cfg[O_WIDGET], c), caps, now, want);
+    if (cs_netip_apply_smart(of_channel(r.cfg[O_SMART], c), caps, now, want)) changed |= 1u << O_SMART;
     cs_netip_x_t x = x_of(&r);
     changed |= cs_netip_apply_x(&x, caps, now, want);
     for (int i = 0; i < N_OBJ; ++i) {

@@ -108,7 +108,9 @@ comments; options override the file.
   `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
   one protocol lacks asked of the other; written only when asked, read
-  back after; an encoding change makes the channel connect again.
+  back after; an encoding change makes the channel connect again;
+  `camset_enc.c`: what one encoding setting leaves of the others (power,
+  smart codecs, VBR's bitrate by quality), pure.
   `cam_maint*.c`: what a camera is, its log, a newer firmware looked for
   (never installed), a reboot, behind `cm_ops_t` (NETIP so far).
 - `src/core/plate*.c` — the licence plates the cameras read: the hub

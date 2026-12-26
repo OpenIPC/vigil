@@ -16762,7 +16762,7 @@ static void fcs_reset(void)
     for (int i = 0; i < 2; ++i) {
         cs_stream_caps_t *m = &c->stream[i];
         m->present = 1;
-        m->codecs = 3;
+        m->codecs = 1u << CS_CODEC_H264 | 1u << CS_CODEC_H265;
         m->n_res = 2;
         m->res[0] = (cs_res_t){ i ? 640 : 1920, i ? 360 : 1080, "" };
         m->res[1] = (cs_res_t){ i ? 352 : 1280, i ? 288 : 720, "" };
@@ -16773,7 +16773,7 @@ static void fcs_reset(void)
         m->rcs = 3;
         m->profiles[CS_CODEC_H264] = 7;
         m->profiles[CS_CODEC_H265] = 1u << CS_PROF_MAIN;
-        s->stream[i] = (cs_stream_t){ CS_CODEC_H264, m->res[0], i ? 15 : 25, i ? 512 : 4096, CS_RC_VBR, 50,
+        s->stream[i] = (cs_stream_t){ 1, 0, CS_CODEC_H264, m->res[0], i ? 15 : 25, i ? 512 : 4096, CS_RC_VBR, 50,
                                       CS_PROF_HIGH, 4 };
     }
     c->osd.name_len = 31;
@@ -16805,30 +16805,38 @@ static void fcs_reset(void)
     s = &g_fcs_ns;
     cs_caps_none(c);
     cs_set_none(s);
-    cs_stream_caps_t *m = &c->stream[0];
-    m->present = 1;
-    m->codecs = 3;
-    m->n_res = 3;
-    m->res[0] = (cs_res_t){ 704, 576, "D1" };
-    m->res[1] = (cs_res_t){ 1280, 720, "720P" };
-    m->res[2] = (cs_res_t){ 1920, 1080, "1080P" };
-    m->fps = (cs_range_t){ 1, 30 };
-    m->bitrate = (cs_range_t){ 32, 16384 };
-    m->gop = (cs_range_t){ 1, 12 };
-    m->gop_secs = 1;
-    m->quality = (cs_range_t){ 1, 6 };
-    m->rcs = 3;
-    s->stream[0] = (cs_stream_t){ CS_CODEC_H265, m->res[2], 25, 2662, CS_RC_VBR, 2, -1, 4 };
+    for (int i = 0; i < 2; ++i) {
+        cs_stream_caps_t *m = &c->stream[i];
+        m->present = m->audio = m->gop_secs = 1;
+        m->enable = i ? CS_EN_SET : CS_EN_FIXED;
+        m->codecs = i ? (1u << CS_CODEC_H265PP) - 1 : (1u << CS_CODEC_N) - 1;
+        m->n_res = 3;
+        m->res[0] = i ? (cs_res_t){ 352, 288, "CIF" } : (cs_res_t){ 1280, 720, "720P" };
+        m->res[1] = i ? (cs_res_t){ 800, 448, "HD1" } : (cs_res_t){ 1920, 1080, "1080P" };
+        m->res[2] = i ? (cs_res_t){ 704, 576, "D1" } : (cs_res_t){ 2560, 1440, "4M" };
+        m->fps = (cs_range_t){ 1, 25 };
+        m->bitrate = (cs_range_t){ 32, 16384 };
+        m->gop = (cs_range_t){ 1, 12 };
+        m->quality = (cs_range_t){ 1, 6 };
+        m->rcs = 3;
+    }
+    c->stream[1].with_main[2] = 3;              /* no D1 under 4M */
+    c->power = 1920LL * 1080 * 45;              /* 4M at 25 or less, whatever the sub leaves */
+    c->vbr_fps = 25;
+    s->stream[0] = (cs_stream_t){ 1, 1, CS_CODEC_H265P, c->stream[0].res[1], 25, 2662, CS_RC_VBR, 2, -1, 4 };
+    s->stream[1] = (cs_stream_t){ 1, 0, CS_CODEC_H264, c->stream[1].res[2], 25, 1275, CS_RC_CBR, 2, -1, 3 };
     g_fcs_writes = g_fcs_refuse_osd = 0;
 }
 
-static int fcs_fits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
+static int g_fcs_xm;                    /* every camera as the NETIP one (the shots) */
+static int fcs_nc(const cs_camera_t *cam) { return g_fcs_xm || cam_is(&cam->addr, "netip"); }
+static int fcs_fits(const cs_camera_t *cam) { return fcs_nc(cam) ? 2 : 1; }
 
 static int fcs_read(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
                    size_t cap)
 {
     (void)quit, (void)err, (void)cap;
-    int netip = cam_is(&cam->addr, "netip");
+    int netip = fcs_nc(cam);
     *caps = netip ? g_fcs_nc : g_fcs_oc;
     *set = netip ? g_fcs_ns : g_fcs_os;
     return 0;
@@ -16841,7 +16849,7 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
     ++g_fcs_writes;
     g_fcs_parts = parts;
     g_fcs_last = *want;
-    cs_set_t *s = cam_is(&cam->addr, "netip") ? &g_fcs_ns : &g_fcs_os;
+    cs_set_t *s = fcs_nc(cam) ? &g_fcs_ns : &g_fcs_os;
     if (parts & CS_PART_IMAGE) s->image = want->image;
     if (parts & CS_PART_ENC) memcpy(s->stream, want->stream, sizeof s->stream);
     if ((parts & CS_PART_OSD) && g_fcs_refuse_osd == 2) {
@@ -16971,7 +16979,7 @@ static void test_camset_page(void)
     shot("camset_encoding");
     /* H.265: its profiles are Main alone. */
     lv_obj_t *codec = in_row("Codec", &lv_dropdown_class);
-    dd_pick(codec, 1);
+    dd_pick(codec, 1);                  /* of its two */
     lv_obj_t *prof = in_row("Profile", &lv_dropdown_class);
     CHECK(prof && !strcmp(lv_dropdown_get_options(prof), "Main"), "H.265: Main alone (%s)",
           prof ? lv_dropdown_get_options(prof) : "-");
@@ -17095,10 +17103,33 @@ static void test_camset_page(void)
     lv_obj_t *res = wait_text("GOP, s", 3000) ? in_row("Resolution", &lv_dropdown_class) : NULL;
     sel[0] = 0;
     if (res) lv_dropdown_get_selected_str(res, sel, sizeof sel);
-    CHECK(res && !row_with("Profile") && !find("Sub-stream", 0) && !strcmp(sel, "1920x1080 (1080P)") &&
-              strstr(lv_dropdown_get_options(res), "704x576 (D1)"),
-          "Yard over NETIP: 1080P of XM's names, GOP in seconds, no profile, no sub-stream (%s)", sel);
+    CHECK(res && !row_with("Profile") && !strcmp(sel, "1920x1080 (1080P)") &&
+              strstr(lv_dropdown_get_options(res), "2560x1440 (4M)"),
+          "Yard over NETIP: 1080P of XM's names, GOP in seconds, no profile (%s)", sel);
+    lv_obj_t *q = in_row("Quality", &lv_dropdown_class), *br = in_row("Bitrate, kbit/s", &lv_textarea_class),
+             *cd = in_row("Codec", &lv_dropdown_class), *fr = in_row("Frame rate", &lv_dropdown_class);
+    CHECK(cd && !strcmp(lv_dropdown_get_options(cd), "H.264\nH.264+\nH.265\nH.265+\nH.265++"), "its codecs with their smart modes");
+    CHECK(greyed(in_row("Enabled", &lv_switch_class)) && in_row("Sound", &lv_switch_class) && q && br && fr,
+          "the main stream's switch shown, always on; its sound; quality and rate drop-downs");
+    CHECK(greyed(br) && !strcmp(lv_textarea_get_text(br), "2662"), "VBR: the bitrate shown, not set");
     shot("camset_netip");
+    dd_pick(q, 5);
+    CHECK(!strcmp(lv_textarea_get_text(br), "5324") && lv_dropdown_get_option_count(fr) == 25,
+          "Best: 5324 kbit/s (%s)", lv_textarea_get_text(br));
+    dd_pick(res, 2);
+    run(50);
+    sel[0] = 0;
+    lv_dropdown_get_selected_str(fr, sel, sizeof sel);
+    CHECK(lv_dropdown_get_option_count(fr) == 22 && !strcmp(sel, "22"),
+          "4M: the power left by the sub-stream gives 22 pictures a second, not 25 (%s of %u)", sel,
+          (unsigned)lv_dropdown_get_option_count(fr));
+    lv_obj_t *sub = find("Sub-stream", 0);
+    CHECK(sub && !find("704x576 (D1)", 1), "D1 does not go with it");
+    dd_pick(in_row("Bitrate mode", &lv_dropdown_class), 0);
+    CHECK(!greyed(br) && greyed(q), "CBR: the bitrate set, the quality without effect");
+    CHECK(camset_save_wait("Written to CAM2 and read back") && g_fcs_last.stream[0].fps == 22 &&
+              g_fcs_last.stream[1].res.w == 800 && g_fcs_last.stream[0].rc == CS_RC_CBR && g_fcs_last.stream[0].quality == 6,
+          "written as shown (%d fps, the sub %d wide)", g_fcs_last.stream[0].fps, g_fcs_last.stream[1].res.w);
     while (ui_page_top()) button(BTN_RIGHT);
     run(100);
 }
@@ -17107,7 +17138,13 @@ static void shots_camset(void)
 {
     click_text("IPC Settings");
     wait_text("Main stream", 3000);
+    g_fcs_xm = 1;
+    dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 1);
+    wait_text("GOP, s", 3000);
     shot("ipc-encode");
+    g_fcs_xm = 0;
+    dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 0);
+    wait_text("GOP, frames", 3000);
     static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" }, { "Parameters", "ipc-params" },
                                         { "OSD", "ipc-osd" }, { "Detection", "ipc-detection" },
                                         { "Maintenance", "ipc-maintenance" }, { "Info", "ipc-info" } };

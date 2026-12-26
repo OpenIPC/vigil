@@ -6,8 +6,10 @@
  *   image     brightness, contrast, saturation, sharpness, hue, day/night
  *             (the IR-cut filter: auto, day, night), mirror, flip, WDR
  *             and its level
- *   encoding  per stream (main, sub): codec, resolution, frame rate,
- *             bitrate and its mode (CBR, VBR), GOP, profile, quality
+ *   encoding  per stream (main, sub): on or off, its sound, codec (its
+ *             smart modes with it), resolution, frame rate, bitrate and its
+ *             mode (CBR, VBR), GOP, profile, quality; and what one leaves
+ *             of the others (camset_enc.c)
  *   OSD       the name the camera draws on its picture, whether it and
  *             the time are drawn, and in which corner
  *   light     the white light, backlight compensation, the IR-cut filter
@@ -50,7 +52,7 @@
 
 #define CS_CH_MAX    CHANNEL_MAX
 #define CS_STREAMS   2                  /* main, sub */
-#define CS_RES_MAX   24
+#define CS_RES_MAX   32
 #define CS_COORD     10000              /* OSD positions: 0..CS_COORD from the top left */
 #define CS_NAME_MAX  64
 #define CS_REFUSED   4
@@ -63,12 +65,15 @@ const char *cs_part_name(int part);     /* "image", "encoding", "osd", "light", 
 /* SMART, WHITE, IR: a camera with both lights, at night: infrared until
  * something moves, then white; white; infrared only. */
 enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_SMART, CS_DN_WHITE, CS_DN_IR, CS_DN_N };
-enum { CS_CODEC_H264, CS_CODEC_H265, CS_CODEC_N };
+/* With the smart modes some cameras have ("H.265+": still parts of the
+ * picture cost next to nothing; "H.265++": more so): a way of encoding,
+ * the stream is H.264 or H.265 (cs_codec_base). */
+enum { CS_CODEC_H264, CS_CODEC_H264P, CS_CODEC_H265, CS_CODEC_H265P, CS_CODEC_H265PP, CS_CODEC_N };
 enum { CS_RC_CBR, CS_RC_VBR, CS_RC_N };
 enum { CS_PROF_BASELINE, CS_PROF_MAIN, CS_PROF_HIGH, CS_PROF_N };
 enum { CS_POS_UL, CS_POS_UR, CS_POS_LL, CS_POS_LR, CS_POS_CUSTOM, CS_POS_N };
 
-/* Their names in the API ("auto", "h265", "vbr", "main", "top_left");
+/* Their names in the API ("auto", "h265+", "vbr", "main", "top_left");
  * cs_*_parse: the index, -1 for another. */
 const char *cs_dn_name(int v);
 const char *cs_codec_name(int v);
@@ -112,18 +117,24 @@ typedef struct {
     char name[16];                      /* the camera's word for it (XM "1080P"); "" none */
 } cs_res_t;
 
+enum { CS_EN_NONE, CS_EN_FIXED, CS_EN_SET };    /* not said; always on; can be set */
+
 typedef struct {
     int        present;                 /* the camera has this stream and says how it is set */
+    int        enable;                  /* CS_EN_*: whether it can be switched off */
+    int        audio;                   /* its sound can be switched */
     unsigned   codecs;                  /* CS_CODEC_* bits */
     int        n_res;
     cs_res_t   res[CS_RES_MAX];
+    unsigned   with_main[CS_RES_MAX];   /* the sub's: which of res[] go with the main's res[i]; 0 all */
     cs_range_t fps, bitrate, gop, quality;  /* bitrate kbit/s */
     int        gop_secs;                /* the GOP is set in seconds (XM's), else in frames */
     unsigned   rcs;                     /* CS_RC_* bits */
-    unsigned   profiles[CS_CODEC_N];    /* CS_PROF_* bits per codec */
+    unsigned   profiles[CS_CODEC_N];    /* CS_PROF_* bits per codec (cs_codec_base) */
 } cs_stream_caps_t;
 
 typedef struct {
+    int      on, audio;                 /* sent at all; with its sound */
     int      codec;                     /* CS_CODEC_*; -1 another (MJPEG...) */
     cs_res_t res;
     int      fps, bitrate, rc, gop, profile, quality;   /* rc, profile: -1 not known */
@@ -197,6 +208,8 @@ typedef struct {
     cs_stream_caps_t stream[CS_STREAMS];
     cs_osd_caps_t    osd;
     cs_x_caps_t      x;
+    long long        power;             /* pixels a second its streams have between them; 0 not said */
+    int              vbr_fps;           /* VBR: the quality sets the bitrate (cs_vbr_bitrate); 0 it does not */
 } cs_caps_t;
 
 typedef struct {
@@ -236,6 +249,7 @@ typedef struct {
     char       refused[CS_REFUSED][160];
     int        verified;
     char       mismatch[256];
+    char       adjusted[160];           /* what of a write cs_check changed, in words; "" nothing */
     unsigned   gen;                     /* moves with every result */
 } cs_info_t;
 
@@ -301,6 +315,38 @@ unsigned cs_differ(const cs_caps_t *caps, unsigned parts, const cs_set_t *a, con
  * to keep it. Their number; 0 none. */
 int cs_diff(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, const cs_set_t *want, const cs_set_t *got,
             char *out, size_t cap);
+
+/* ---- what one encoding setting leaves of the others (camset_enc.c, pure) ---------------------- */
+
+/* The codec without its smart mode, and that mode: 0 none, 1 "+", 2
+ * "++"; the codec of the two (the nearest below where there is none). */
+int cs_codec_base(int v);
+int cs_codec_smart(int v);
+int cs_codec_with(int base, int smart);
+
+/* Stream `st`'s highest frame rate with the rest of `s` as it is. */
+int cs_fps_max(const cs_caps_t *caps, const cs_set_t *s, int st);
+/* Which of its resolutions (bits) can be chosen likewise. */
+unsigned cs_res_ok(const cs_caps_t *caps, const cs_set_t *s, int st);
+
+/* The bitrate, kbit/s, that `v`'s quality means in VBR (0: not known), the
+ * table's figure behind it (H.264, vbr_fps pictures a second), and the
+ * quality 1..6 nearest to the bitrate it has. */
+#define CS_VBR_H265 65                  /* % of H.264's */
+#define CS_VBR_I    9                   /* what an I-frame costs over the others, in them */
+int cs_vbr_bitrate(const cs_caps_t *caps, int st, const cs_stream_t *v);
+int cs_vbr_rate(const cs_res_t *r, int quality);
+int cs_vbr_quality(const cs_caps_t *caps, int st, const cs_stream_t *v);
+/* `v`'s bitrate is its quality's: not set apart. */
+int cs_vbr_fixed(const cs_caps_t *caps, int st, const cs_stream_t *v);
+
+/* Make `s` hold together after stream `st` was changed: the sub's
+ * resolution one the main's allows, the frame rates within the camera's
+ * power (`st`'s gives way first), VBR's bitrates the qualities' (`cur`'s
+ * where nothing they come from changed). What it had to change: CS_FIT_*. */
+#define CS_FPS_USUAL 25
+enum { CS_FIT_RES = 1u, CS_FIT_FPS_MAIN = 2u, CS_FIT_FPS_SUB = 4u };
+unsigned cs_enc_fit(const cs_caps_t *caps, const cs_set_t *cur, cs_set_t *s, int st);
 
 /* A resolution in words: "1920x1080", or the camera's name when that is
  * all there is. */
@@ -378,6 +424,16 @@ typedef struct {
 void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s);
 /* The differences into them, as cs_netip_apply: bits 1 param, 2 paramex, 5 white, 6 fog. */
 unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
+/* The encoding's rest, after cs_netip_parse: AVEnc.SmartH264V2's object of
+ * the channel (NULL: none) and the answers it is known from. */
+typedef struct {
+    struct cJSON       *smart;
+    const struct cJSON *enc_cap, *sysfn, *h264;     /* EncodeCapability, SystemFunction, Encode264ability */
+    const struct cJSON *sysinfo, *location;         /* SystemInfo, General.Location */
+} cs_netip_enc_t;
+void cs_netip_parse_enc(const cs_netip_enc_t *o, int ch, cs_caps_t *caps, cs_set_t *s);
+/* The smart modes into it: 1 changed. */
+int cs_netip_apply_smart(struct cJSON *smart, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
 /* XM's resolution names: the size of one (0 unknown), the name of mask bit `bit` ("" none). */
 int cs_xm_res_size(const char *name, int *w, int *h);
 const char *cs_xm_res_bit(int bit);

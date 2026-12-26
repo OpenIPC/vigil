@@ -1865,12 +1865,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
 # made up here): GET and PUT of /channels/<n>/camera; the last PUT in __put.
 IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value: v, min: 0, max: max || 100, unit: u }), on = (v) => ({ value: v });
   const ch = (v, ...o) => ({ value: v, options: o }), us = [20000, 8333, 4000, 2000, 1000, 500, 250, 100];
-  const st = (w, sub) => ({ codec: ch('h265', 'h264', 'h265'), resolution: ch(w, w, '704x576'), fps: num(sub ? 15 : 25, 30), bitrate_mode: ch('vbr', 'cbr', 'vbr'),
-    bitrate: num(sub ? 512 : 4096, 16384, 'kbit/s'), gop: num(2, 12, 's'), profile: ch('main', 'main'), quality: num(4, 6) });
+  const st = (w, sub) => ({ enabled: sub ? on(true) : { value: true, fixed: true }, audio: on(!sub), codec: ch('h265+', 'h264', 'h264+', 'h265', 'h265+', 'h265++'),
+    resolution: sub ? { value: w, options: [w, '704x576', '352x288'], names: ['HD1', 'D1', 'CIF'], with_main: { '2560x1440': [w, '352x288'] } } : { value: w, options: [w, '1920x1080'], names: ['4M', '1080P'] },
+    fps: { value: sub ? 15 : 20, min: 1, max: 25 }, bitrate_mode: ch('vbr', 'cbr', 'vbr'),
+    bitrate: num(sub ? 426 : 3316, 16384, 'kbit/s'), gop: num(2, 12, 's'), profile: ch('main', 'main'), quality: { value: 4, min: 1, max: 6 } });
   const cam = window.__cam = { channel: 1, state: 'ready', error: '', backend: { image: 'netip', encoding: 'netip', osd: 'netip', light: 'netip', params: 'netip' },
     image: { brightness: num(50), contrast: num(50), saturation: num(50), sharpness: num(50), hue: num(50), mirror: on(false), flip: on(false), wdr: on(false), wdr_level: num(50),
       day_night: ch('smart', 'auto', 'day', 'night', 'smart', 'white', 'ir') },
-    encoding: { main: st('2560x1440'), sub: st('640x360', true) },
+    encoding: { main: st('2560x1440'), sub: st('800x448', true), power: 1920 * 1080 * 45, vbr: { fps: 25, h265_pct: 65, i_frame: 9,
+      rates: { '2560x1440': [1536, 3072, 4096, 6144, 8192, 10240], '1920x1080': [1024, 2048, 3072, 4096, 6144, 8192], '800x448': [384, 512, 768, 1024, 1536, 2048], '704x576': [512, 768, 1024, 1536, 2048, 2560], '352x288': [64, 192, 384, 512, 768, 1024] } } },
     osd: { name: { value: 'Gate', max_length: 31 }, name_shown: on(true), name_position: ch('top_left', 'top_left', 'top_right'), time_shown: on(true), time_position: ch('top_right', 'top_left', 'top_right') },
     light: { white_light: ch('auto', 'auto', 'on', 'timer', 'off'), white_light_from: { value: '18:00' }, white_light_to: { value: '06:00' }, white_light_brightness: num(50),
       white_light_seconds: num(60, 600, 's'), white_light_sensitivity: num(3, 5), backlight: ch('off', 'off', 'on', 'auto'), over_exposure_guard: on(false), highlight: num(0),
@@ -1923,6 +1926,25 @@ def ipc_settings(c):
                " const w = document.querySelector('.ipc').getBoundingClientRect();"
                " return a.top === b.top && b.left >= a.right && w.width < innerWidth && w.height < innerHeight; })()") is True,
           "browser: ... the main and the sub-stream side by side, the page around the window")
+    # Encode: what one choice leaves of the others.
+    col = "(k => [...document.querySelectorAll('.ipc .cols > div')[%d].querySelectorAll('.row')].find(r => r.firstChild.textContent === k).querySelector('select, input'))('%s')"
+    choose = "(() => { const s = " + col + "; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"
+    check(c.js(col % (0, "Enabled") + ".disabled") is True and c.js(col % (1, "Enabled") + ".disabled") is False and
+          c.js(col % (0, "Bitrate, kbit/s") + ".disabled") is True and
+          c.js("[..." + col % (0, "Codec") + ".options].map(o => o.textContent).join()") == "H.264,H.264+,H.265,H.265+,H.265++" and
+          c.js("[..." + col % (1, "Resolution") + ".options].map(o => o.textContent).join()") == "800x448 (HD1),352x288 (CIF)",
+          "browser: ... Encode: the smart codecs, the sub-stream's own sizes, the main stream always on, VBR's bitrate shown")
+    c.js(choose % (0, "Quality", "6"))
+    check(c.js(col % (0, "Bitrate, kbit/s") + ".value") == "5527", "browser: ... the best quality: its bitrate (%s)"
+          % c.js(col % (0, "Bitrate, kbit/s") + ".value"))
+    check(c.js(col % (0, "Frame rate") + ".options.length") == 23, "browser: ... frame rates up to what the camera can (%s)"
+          % c.js(col % (0, "Frame rate") + ".options.length"))
+    c.js(choose % (0, "Resolution", "1920x1080"))
+    check(c.js(col % (0, "Frame rate") + ".options.length") == 25 and c.js(col % (1, "Resolution") + ".options.length") == 3,
+          "browser: ... a smaller main stream: more of both")
+    c.js("(() => { const s = " + col % (1, "Enabled") + "; s.checked = false; s.dispatchEvent(new Event('change')); })()")
+    check(c.js(col % (1, "Codec") + ".disabled") is True, "browser: ... a stream switched off: the rest of it grey")
+    c.js(btn % (".ipc", "Cancel"))
     check(c.js("/^CAM1/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) &&"
                " document.querySelectorAll('.ipc .shead select option').length >= 2") is True, "browser: ... the camera in its header")
     c.js(tab % "Light")

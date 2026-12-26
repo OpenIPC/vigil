@@ -3310,10 +3310,14 @@ goes back through it.
   metering, corridor, style, low light),
   `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
   `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
-  seconds, `Quality` 1..6), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
+  seconds, `Quality` 1..6, `VideoEnable`, `AudioEnable`),
+  `AVEnc.SmartH264V2` (the smart modes, of a camera whose `SystemFunction`
+  has `SmartH264`; `Encode264ability` says which), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
   title's and the time's `EncodeBlend` and `RelativePos`), and the
-  `EncodeCapability` ability (1360) for the resolutions and codecs each
-  stream offers. Each object is written back whole as it was read, with
+  `EncodeCapability` ability (1360) for the resolutions, codecs and power
+  each stream offers. `AVEnc.DefinitionCfgTable`, the camera's table of
+  bitrates, is never asked for: the question makes some cameras restart.
+  Each object is written back whole as it was read, with
   only what changed. XM's encoding has no profile; its GOP is in seconds.
 - **ONVIF**: Imaging (`GetImagingSettings`, `GetOptions`,
   `SetImagingSettings` with only what changed; the IR-cut filter `ON` is
@@ -3347,14 +3351,19 @@ seconds; the request waits for it. Permission `cameras`.
            "mirror": {"value": false}, "flip": {"value": false},
            "wdr": {"value": false}, "wdr_level": {"value": 50, "min": 0, "max": 100}},
  "encoding": {
-   "main": {"codec": {"value": "h264", "options": ["h264", "h265"]},
-            "resolution": {"value": "1920x1080", "options": ["704x576", "1280x720", "1920x1080"]},
-            "fps": {"value": 25, "min": 1, "max": 30},
-            "bitrate": {"value": 4096, "min": 32, "max": 16384, "unit": "kbit/s"},
+   "main": {"enabled": {"value": true, "fixed": true}, "audio": {"value": false},
+            "codec": {"value": "h265+", "options": ["h264", "h264+", "h265", "h265+", "h265++"]},
+            "resolution": {"value": "1920x1080", "options": ["704x576", "1280x720", "1920x1080"],
+                           "names": ["D1", "720P", "1080P"]},
+            "fps": {"value": 25, "min": 1, "max": 25},
+            "bitrate": {"value": 2662, "min": 32, "max": 16384, "unit": "kbit/s"},
             "bitrate_mode": {"value": "vbr", "options": ["cbr", "vbr"]},
             "gop": {"value": 2, "min": 1, "max": 12, "unit": "s"},
             "quality": {"value": 4, "min": 1, "max": 6}},
-   "sub": {"...": "the same"}},
+   "sub": {"...": "the same"},
+   "power": 62208000,
+   "vbr": {"fps": 25, "h265_pct": 65, "i_frame": 9,
+           "rates": {"1920x1080": [1024, 2048, 3072, 4096, 6144, 8192]}}},
  "osd": {"name": {"value": "Gate", "max_length": 31}, "name_shown": {"value": true},
          "name_position": {"value": "bottom_right",
                            "options": ["top_left", "top_right", "bottom_left", "bottom_right"]},
@@ -3378,6 +3387,18 @@ name for one whose size vigil does not know. `profile` (`baseline`,
 camera has that is not a corner reads `custom`: kept, not chosen.
 `?cached=1`: what was read last, without asking the camera.
 
+Of `encoding`: `enabled` with `fixed` is a stream the camera never
+switches off (XM's main one). A codec's `+` and `++` are the camera's
+smart modes, listed where it has them. The sub-stream's `resolution` may
+have `with_main`: under each main resolution, the sub-stream's that go
+with it (all of them under one that is not listed). `power`: the pixels a
+second (width x height x `fps`, a D1 counted 720 wide) that the streams
+switched on may have together; the highest frame rate follows from it.
+`vbr`: in VBR the `quality` (1 the lowest to 6) sets the bitrate, which is
+then read only: `rates` of the resolution, `h265_pct` percent of it for
+H.265, times `(gop x fps + i_frame) / (gop x vbr.fps + i_frame)`, each step
+rounded down.
+
 ### `PUT /api/v1/channels/<n>/camera`
 
 The parts to write, each with the settings to change (plain values, the
@@ -3394,7 +3415,9 @@ curl -u root:pw -X PUT http://nvr:8080/api/v1/channels/1/camera -d '{
 The camera is read first and the values checked against what it offers
 now: `400` with the reason, nothing sent, for a resolution, codec or
 choice it does not offer, a name longer than it takes, an unknown key;
-a number outside its range is brought into it. `200`: the camera's state
+a number outside its range is brought into it, and so are a frame rate
+over the camera's `power`, a sub-stream resolution that does not go with a
+new main one, and a bitrate in VBR: `adjusted` says which. `200`: the camera's state
 after it, with `written` (the parts sent), `refused`, `verified` and
 `mismatch`. `409` for a part the camera has none of, `502` when it cannot
 be read or refuses everything, `404` for an empty channel.

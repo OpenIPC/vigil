@@ -68,6 +68,141 @@ static const char k_enccap[] =
     " \"0x00000009\", \"StreamType\": \"ExtraStream\"}], \"ImageSizePerChannel\": [\"0x00004801\"],"
     " \"ExImageSizePerChannel\": [\"0x00000009\"]}";
 
+#define K2 (1u << CS_CODEC_H264 | 1u << CS_CODEC_H265)
+#define K_ALL ((1u << CS_CODEC_N) - 1)
+
+/* The encoding's rest: smart modes, the switches, the power, the sub's
+ * sizes under the main's, VBR's bitrates; and OpenIPC's difference. */
+static void test_enc(void)
+{
+    static const char cap_s[] =
+        "{\"EncodeInfo\": [{\"CompressionMask\": \"0x00000180\", \"HaveAudio\": true, \"ResolutionMask\": \"0x00004801\"},"
+        " {\"CompressionMask\": \"0x00000180\", \"HaveAudio\": true, \"ResolutionMask\": \"0x00000009\"}],"
+        " \"ImageSizePerChannel\": [\"0x00004801\"], \"ExImageSizePerChannel\": [\"0x00000009\"],"
+        " \"ExImageSizePerChannelEx\": [[\"0x00000008\",0,0,0,0,0,0,0,0,0,0,\"0x00000009\",0,0,\"0x00000009\"]],"
+        " \"MaxEncodePowerPerChannel\": [\"0x03B53800\"]}";     /* 1080P x 25 + 720x576 x 25 */
+    cJSON *enc = cJSON_Parse(k_encode), *cap = cJSON_Parse(cap_s), *e0 = cJSON_GetArrayItem(enc, 0),
+          *smart = cJSON_Parse("{\"Smart264V2\": [{\"SmartH264\": true}, {\"SmartH264\": false}],"
+                               " \"Smart264PlusV2\": [{\"SmartH264Plus\": 1}, {\"SmartH264Plus\": 0}]}"),
+          *fn = cJSON_Parse("{\"EncodeFunction\": {\"SmartH264\": true}}"),
+          *ab = cJSON_Parse("{\"uIntel264\": [\"0x1\", \"0x1\"], \"uIntel264Plus\": [\"0x1\", \"0x0\"]}"),
+          *loc = cJSON_Parse("{\"VideoFormat\": \"PAL\"}"), *oipc = cJSON_Parse("{\"HardWare\": \"OpenIPC\"}");
+    cs_caps_t c;
+    cs_set_t s, w;
+    char why[256];
+    cs_netip_enc_t e = { smart, cap, fn, ab, NULL, loc };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.stream[0].codecs == K_ALL && c.stream[1].codecs == (K_ALL & ~(1u << CS_CODEC_H265PP)) &&
+              s.stream[0].codec == CS_CODEC_H265PP && s.stream[1].codec == CS_CODEC_H265,
+          "main H.265++ of all five, the sub H.265, no ++ (%#x %#x)", c.stream[0].codecs, c.stream[1].codecs);
+    CHECK(c.stream[0].enable == CS_EN_FIXED && c.stream[1].enable == CS_EN_SET && s.stream[0].on && s.stream[1].on &&
+              c.stream[0].audio && !s.stream[0].audio, "the main stream stays on, the sub can go off; both have sound");
+    CHECK(c.stream[0].fps.max == 25 && c.vbr_fps == 25 && c.power == 62208000, "PAL: 25 fps; the power (%lld)", c.power);
+    CHECK(cs_fps_max(&c, &s, 0) == 25 && cs_fps_max(&c, &s, 1) == 25, "both at 25 fit");
+
+    /* The bitrates cameras keep, by their quality. */
+    static const struct { const char *res; int w, h, codec, fps, gop, q, kbps; } R[] = {
+        { "5M", 2592, 1944, CS_CODEC_H265PP, 20, 2, 4, 3316 }, { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 4, 552 },
+        { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 3, 414 },     { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 5, 828 },
+        { "1080P", 1920, 1080, CS_CODEC_H265, 25, 2, 4, 2662 },
+    };
+    for (size_t i = 0; i < sizeof R / sizeof R[0]; ++i) {
+        cs_stream_t v = { 1, 0, R[i].codec, { R[i].w, R[i].h, "" }, R[i].fps, 0, CS_RC_VBR, R[i].gop, -1, R[i].q };
+        snprintf(v.res.name, sizeof v.res.name, "%s", R[i].res);
+        int b = cs_vbr_bitrate(&c, 0, &v);
+        CHECK(b == R[i].kbps, "%s quality %d: %d kbit/s (%d)", R[i].res, R[i].q, R[i].kbps, b);
+    }
+
+    /* The quality sets the bitrate; what was not touched keeps its own. */
+    w = s;
+    w.stream[0].quality = 6;
+    w.stream[0].bitrate = 9999;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[0].bitrate == 5324 &&
+              w.stream[1].bitrate == s.stream[1].bitrate, "quality 6: 5324 kbit/s, not the 9999 asked (%d %s)",
+          w.stream[0].bitrate, why);
+    w = s;
+    w.stream[0].codec = CS_CODEC_H265;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && w.stream[0].bitrate == s.stream[0].bitrate,
+          "the smart mode alone: the bitrate as it was");
+    CHECK(cs_netip_apply_smart(smart, &c, &s, &w) && cs_netip_apply(NULL, NULL, NULL, e0, NULL, &c, &s, &w) == 0 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(smart, "Smart264V2"), 0), "SmartH264")) &&
+              cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(smart, "Smart264PlusV2"), 0), "SmartH264Plus")->valueint == 0,
+          "written to the smart modes' object alone");
+
+    /* The sub's sizes under the main one: taken along, or refused if asked for. */
+    w = s;
+    w.stream[0].res = c.stream[0].res[0];       /* D1: the sub CIF alone */
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[1].res.w == 352 && strstr(why, "sub resolution"),
+          "a D1 main stream takes the sub to CIF, said (%s)", why);
+    w = s;
+    s.stream[1].res = c.stream[1].res[1];
+    w.stream[0].res = c.stream[0].res[0];
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) < 0, "D1 asked for under D1: refused (%s)", why);
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+
+    /* The power: the stream changed gives way, and off costs nothing. */
+    c.power = 1920LL * 1080 * 25 + 720 * 576 * 20;
+    w = s;
+    w.stream[1].fps = 25;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[1].fps == 20 && w.stream[0].fps == 25,
+          "the sub at 25: 20, the main as it was (%s)", why);
+    w = s;
+    w.stream[1].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && !w.stream[1].on &&
+              cs_differ(&c, CS_PART_ENC, &s, &w) == CS_PART_ENC &&
+              cs_netip_apply(NULL, NULL, NULL, e0, NULL, &c, &s, &w) == 1u << 3 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(e0, "ExtraFormat"), "VideoEnable")),
+          "the sub switched off (%s)", why);
+    w = s;
+    w.stream[0].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && w.stream[0].on, "the main one of this camera stays on");
+    s.stream[1].on = s.stream[1].fps = 0;
+    w = s;
+    w.stream[1].on = 1;
+    cs_enc_fit(&c, &s, &w, 1);
+    CHECK(w.stream[1].fps == 20, "switched on with no rate kept: what fits (%d)", w.stream[1].fps);
+    w = s;
+    w.stream[1].on = 1;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) >= 0 && w.stream[1].on && w.stream[1].fps == 20,
+          "... likewise with nothing but the switch asked for (%d %s)", w.stream[1].fps, why);
+
+    /* What JSON tells the page. */
+    cs_info_t i;
+    memset(&i, 0, sizeof i);
+    i.state = CS_READY;
+    i.caps = c;
+    i.set = s;
+    i.verified = -1;
+    cJSON *o = cs_info_json(1, &i);
+    char *t = cJSON_PrintUnformatted(o);
+    CHECK(t && strstr(t, "\"enabled\":{\"value\":true,\"fixed\":true}") && strstr(t, "\"with_main\":{\"704x576\":[\"352x288\"]") &&
+              strstr(t, "\"names\":[\"D1\",\"720P\",\"1080P\"]") && strstr(t, "\"power\":60134400") &&
+              strstr(t, "\"rates\":{\"704x576\":[512,768,1024,1536,2048,2560]"), "the rules in JSON: %s", t ? t : "(null)");
+    free(t);
+    cJSON_Delete(o);
+
+    /* OpenIPC: the main one can go off, no power, the quality from the bitrate. */
+    e = (cs_netip_enc_t){ NULL, cap, NULL, NULL, oipc, NULL };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    s.stream[0].quality = 6;
+    s.stream[0].bitrate = 4000;
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.stream[0].enable == CS_EN_SET && c.power == 0 && s.stream[0].quality == 5 && c.stream[0].codecs == K2,
+          "OpenIPC: 4000 kbit/s is quality 5, the main stream can go off (%d)", s.stream[0].quality);
+    w = s;
+    w.stream[0].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && !w.stream[0].on, "... and does");
+    /* Over its own limit as it stands: the limit is not one. */
+    cJSON_SetValuestring(cJSON_GetArrayItem(cJSON_GetObjectItem(cap, "MaxEncodePowerPerChannel"), 0), "0x00000010");
+    e = (cs_netip_enc_t){ NULL, cap, NULL, NULL, NULL, loc };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.power == 0, "a camera over the power it states: none");
+    cJSON_Delete(enc); cJSON_Delete(cap); cJSON_Delete(smart); cJSON_Delete(fn); cJSON_Delete(ab); cJSON_Delete(loc); cJSON_Delete(oipc);
+}
+
 static void test_netip(void)
 {
     cJSON *color = cJSON_Parse(k_color), *param = cJSON_Parse(k_param), *pex = cJSON_Parse(k_paramex),
@@ -87,7 +222,7 @@ static void test_netip(void)
           "mirror on, flip off, each its own");
     CHECK(c.image.wdr && s.image.wdr == 0 && s.image.wdr_level == 50, "WDR off, level 50");
     const cs_stream_caps_t *m = &c.stream[0];
-    CHECK(m->present && s.stream[0].codec == CS_CODEC_H265 && m->codecs == 3, "main: H.265 of H.264 and H.265");
+    CHECK(m->present && s.stream[0].codec == CS_CODEC_H265 && m->codecs == K2, "main: H.265 of H.264 and H.265");
     CHECK(m->n_res == 3 && !strcmp(m->res[0].name, "D1") && !strcmp(m->res[1].name, "720P") &&
               !strcmp(m->res[2].name, "1080P"), "main: D1, 720P, 1080P (%d)", m->n_res);
     CHECK(s.stream[0].res.w == 1920 && s.stream[0].res.h == 1080 && !strcmp(s.stream[0].res.name, "1080P"), "1080P is 1920x1080");
@@ -157,10 +292,12 @@ static void test_netip(void)
 
     /* A camera with only some of them (majestic): the rest not offered. */
     cs_netip_parse(NULL, NULL, NULL, e0, NULL, NULL, 0, &c, &s);
-    CHECK(cs_parts_offered(&c) == CS_PART_ENC && c.stream[0].codecs == 3 && c.stream[0].n_res == 1,
+    CHECK(cs_parts_offered(&c) == CS_PART_ENC && c.stream[0].codecs == K2 && c.stream[0].n_res == 1,
           "Simplify.Encode alone: encoding only, H.264/H.265, its resolution");
     int wd, ht;
-    CHECK(cs_xm_res_size("1080P", &wd, &ht) && wd == 1920 && !cs_xm_res_size("2_5M", &wd, &ht) &&
+    CHECK(cs_xm_res_size("1080P", &wd, &ht) && wd == 1920 && !cs_xm_res_size("7M", &wd, &ht) &&
+              cs_xm_res_size("HD1", &wd, &ht) && wd == 800 && ht == 448 && cs_xm_res_size("VGA", &wd, &ht) && wd == 640 && ht == 480 &&
+              !strcmp(cs_xm_res_bit(10), "650TVL") && !strcmp(cs_xm_res_bit(12), "1_3M") &&
               !strcmp(cs_xm_res_bit(14), "1080P") && !strcmp(cs_xm_res_bit(0), "D1") && !cs_xm_res_bit(99)[0],
           "XM's resolution names");
     cJSON_Delete(color);
@@ -499,7 +636,7 @@ static void test_onvif(void)
 
     cs_onvif_venc2(k_venc2, strlen(k_venc2), k_venc2opt, strlen(k_venc2opt), &c.stream[1], &s.stream[1]);
     m = &c.stream[1];
-    CHECK(m->codecs == 3 && s.stream[1].codec == CS_CODEC_H265 && s.stream[1].rc == CS_RC_CBR && m->rcs == 3,
+    CHECK(m->codecs == K2 && s.stream[1].codec == CS_CODEC_H265 && s.stream[1].rc == CS_RC_CBR && m->rcs == 3,
           "Media2: H.265 CBR, both codecs and modes");
     CHECK(m->n_res == 2 && s.stream[1].res.w == 2560 && m->profiles[CS_CODEC_H264] == 7 &&
               m->profiles[CS_CODEC_H265] == 1u << CS_PROF_MAIN && s.stream[1].profile == CS_PROF_MAIN,
@@ -543,7 +680,7 @@ static void fake_caps(cs_caps_t *c, cs_set_t *s)
     for (int i = 0; i < 2; ++i) {
         cs_stream_caps_t *m = &c->stream[i];
         m->present = 1;
-        m->codecs = 3;
+        m->codecs = K2;
         m->n_res = 2;
         m->res[0] = (cs_res_t){ i ? 704 : 1920, i ? 576 : 1080, "" };
         m->res[1] = (cs_res_t){ i ? 352 : 1280, i ? 288 : 720, "" };
@@ -551,9 +688,9 @@ static void fake_caps(cs_caps_t *c, cs_set_t *s)
         m->bitrate = (cs_range_t){ 64, 8192 };
         m->gop = (cs_range_t){ 1, 100 };
         m->rcs = 3;
-        m->profiles[0] = 7;
-        m->profiles[1] = 2;
-        s->stream[i] = (cs_stream_t){ CS_CODEC_H264, m->res[0], 25, i ? 512 : 4096, CS_RC_VBR, 50, CS_PROF_HIGH, 0 };
+        m->profiles[CS_CODEC_H264] = 7;
+        m->profiles[CS_CODEC_H265] = 2;
+        s->stream[i] = (cs_stream_t){ 1, 0, CS_CODEC_H264, m->res[0], 25, i ? 512 : 4096, CS_RC_VBR, 50, CS_PROF_HIGH, 0 };
     }
     c->osd.name_len = 31;
     c->osd.name_switch = c->osd.time_switch = 1;
@@ -624,7 +761,7 @@ static void test_check_json(void)
     CHECK(t && strstr(t, "\"backend\":{\"image\":\"onvif\",\"encoding\":\"netip\",\"osd\":\"netip\"}") &&
               strstr(t, "\"brightness\":{\"value\":50,\"min\":0,\"max\":100}") && !strstr(t, "saturation") &&
               strstr(t, "\"day_night\":{\"value\":\"auto\",\"options\":[\"auto\",\"day\",\"night\"]}") &&
-              strstr(t, "\"resolution\":{\"value\":\"1920x1080\",\"options\":[\"1920x1080\",\"1280x720\"]}") &&
+              strstr(t, "\"resolution\":{\"value\":\"1920x1080\",\"options\":[\"1920x1080\",\"1280x720\"],\"names\":") &&
               strstr(t, "\"gop\":{\"value\":50,\"min\":1,\"max\":100,\"unit\":\"frames\"}") &&
               strstr(t, "\"profile\":{\"value\":\"high\",\"options\":[\"baseline\",\"main\",\"high\"]}") &&
               strstr(t, "\"name\":{\"value\":\"Gate\",\"max_length\":31}") && !strstr(t, "verified"),
@@ -863,6 +1000,7 @@ static void test_channels(void)
 int main(void)
 {
     test_netip();
+    test_enc();
     test_netip_x();
     test_maint();
     test_onvif();
