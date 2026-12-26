@@ -171,7 +171,7 @@ def scan_schema(found):
 # events. One with a text in it (%s) is not known whole, so stays as it is; one
 # with numbers is a row with {0}, {1} for them (numbered).
 MSG = re.compile(r'(?:snprintf\(\s*[\w.>\-\[\]]*(?:err|why|msg|error|reason|result|note)\w*\s*,[^,]+,|events_pushk?f?\([^,]+,|'
-                 r'\{ \d+, "[a-z][\w -]+",|(?:err|why|msg|error|result)\w* = |set_err\([^"]*|fail\([^"]*|refuse\([^"]*|return |'
+                 r'\{ \d+, "[a-z][\w -]+",|(?:err|why|msg|error|result)\w* = |set_err\([^"]*|fail\([^"]*|refuse\([^"]*|return |job_msg\(|'
                  r'WARN_ADD\(|set_state\([^"]*|set_listening\([^"]*"",\s*|\bstate\(|api_server_state\([^"]*"",\s*|"(?:note|why|error|message|reason)",\s*)\s*(?=")')
 # The API's answers about the recorder's state, which the web shows; a 400 or
 # a 405 is about the request itself, the pages' own doing.

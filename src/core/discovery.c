@@ -1042,7 +1042,7 @@ static void run_ip(job_args_t *a)
             snprintf(r.msg, sizeof r.msg, "%s -> %s", r.ip, r.new_ip);
             job_result(i, &r);
         }
-        job_msg("plan for %d device%s", n, n == 1 ? "" : "s");
+        job_msg("addresses planned: %d", n);
         goto out;
     }
 
@@ -1598,7 +1598,7 @@ static void run_autoadd(job_args_t *a)
             goto out;
         }
     }
-    job_msg("%d added", added);
+    job_msg("cameras added: %d", added);
 out:
     if (cams) wipe(cams, strlen(cams));
     free(cams);

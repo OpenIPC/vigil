@@ -3170,7 +3170,7 @@ static void sub_results(sub_t *s)
         lv_label_set_long_mode(why, LV_LABEL_LONG_WRAP);        /* a refusal's reason, whole */
         lv_obj_set_height(why, LV_SIZE_CONTENT);
         lv_obj_set_height(row, LV_SIZE_CONTENT);
-        lv_obj_set_style_min_height(row, UI_PX(36), 0);
+        lv_obj_set_style_pad_ver(row, (UI_PX(36) - lv_font_get_line_height(VG_FONT_SM_LV)) / 2, 0);
     }
 }
 

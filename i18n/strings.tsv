@@ -3189,6 +3189,8 @@ uw	active (cooldown)	activa (en pausa)	активна (пауза)	进行中（�
 uw	active now	activa ahora	активна	进行中
 uw	active, acknowledged	activa, confirmada	активна, подтверждена	进行中，已确认
 uw	active, not armed	activa, no armada	активна, не на охране	进行中，未布防
+uwk	adding {0}.{1}.{2}.{3} to channel {4}	añadiendo {0}.{1}.{2}.{3} al canal {4}	добавление {0}.{1}.{2}.{3} на канал {4}	正在将{0}.{1}.{2}.{3}添加到通道{4}
+uw	addresses planned	direcciones previstas	адресов в плане	计划的地址
 u	after %d min without use	tras %d min sin uso	через %d мин бездействия	%d分钟无操作后
 u	again in %d s: %s	de nuevo en %d s: %s	снова через %d с: %s	%d秒后重试：%s
 w	again in {0} s:	de nuevo en {0} s:	снова через {0} с:	{0}秒后重试：
@@ -3233,6 +3235,7 @@ uw	applying the mode again (Operation -> Mode) sets {0} MB of video memory and {
 uw	around the event	alrededor del evento	вокруг события	事件前后
 uw	around the plate	alrededor de la matrícula	вокруг номера	车牌周围
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
+uw	asking for the channel's name	preguntando el nombre del canal	запрос названия канала	正在查询通道名称
 u	at	a las	в	于
 uw	at least one window	al menos una ventana	хотя бы одно окно	至少一个窗口
 uw	at most {0} bytes	{0} bytes como máximo	не более {0} байт	最多{0}字节
@@ -3268,6 +3271,7 @@ w	camera	cámara	камера	摄像机
 uw	camera and a box inside the picture needed	se necesitan la cámara y un recuadro dentro de la imagen	нужны камера и рамка внутри изображения	需要摄像机和画面内的框
 uw	camera's output	salida de la cámara	выход камеры	摄像机输出
 uw	camera: the camera's sound, as AAC (a camera's AAC as it is; G.711 or Opus encoded to AAC 48 kHz), silence while it has none; silent: silence, for services that want a sound track; off: no sound track.	camera: el sonido de la cámara, como AAC (el AAC de la cámara tal cual; G.711 u Opus codificados a AAC 48 kHz), silencio mientras no lo haya; silent: silencio, para servicios que quieren pista de sonido; off: sin pista de sonido.	camera: звук камеры в AAC (AAC камеры как есть; G.711 или Opus перекодируются в AAC 48 кГц), тишина, пока его нет; silent: тишина для служб, требующих звуковую дорожку; off: без звуковой дорожки.	camera：摄像机声音，编码为AAC（摄像机的AAC原样；G.711或Opus转为AAC 48kHz），无声音时静音；silent：静音，用于要求带音轨的服务；off：无音轨。
+uw	cameras added	cámaras añadidas	камер добавлено	已添加摄像机
 uw	cameras are {0} to {1}	las cámaras van de {0} a {1}	камеры от {0} до {1}	摄像机编号为 {0} 到 {1}
 uw	camex ended (exit status {0})	camex terminó (código de salida {0})	camex завершился (код выхода {0})	camex已结束（退出码{0}）
 uw	cancelled	cancelado	отменено	已取消
@@ -3316,6 +3320,7 @@ uw	changed	cambiado	изменено	已更改
 uw	changed (the request was not answered)	cambiado (la petición no se respondió)	изменено (запрос остался без ответа)	已更改（请求未得到应答）
 uw	changed; another device answers there too	cambiado; allí responde también otro dispositivo	изменено; по этому адресу отвечает и другое устройство	已更改；该地址另有设备应答
 uw	changed; not seen at the new address yet	cambiado; aún no se ve en la nueva dirección	изменено; по новому адресу пока не отвечает	已更改；在新地址尚未发现
+uwk	channel {0}	canal {0}	канал {0}	通道{0}
 uw	channel {0} has a camera	el canal {0} tiene cámara	на канале {0} уже есть камера	通道{0}已有摄像机
 uw	channel {0} has no camera	el canal {0} no tiene cámara	на канале {0} нет камеры	通道{0}没有摄像机
 uw	channel {0} or {1} is a local input, which stays where the mode puts it	el canal {0} o {1} es una entrada local, que se queda donde la pone el modo	канал {0} или {1} — локальный вход, его место задаётся режимом	通道{0}或{1}是本地输入，其位置由模式决定
@@ -3465,6 +3470,7 @@ uw	its JPEG is one the screen cannot decode	su JPEG es uno que la pantalla no pu
 uw	its MAC address cannot be read	no se puede leer su dirección MAC	не удаётся прочитать MAC-адрес	无法读取其MAC地址
 uw	its array is what is mounted (Storage > RAID)	lo montado es su matriz (Almacenamiento > RAID)	монтируется его массив (Хранилище > RAID)	挂载的是其所在阵列（存储 > RAID）
 uw	its camera's settings cannot be read now	los ajustes de su cámara no se pueden leer ahora	настройки камеры сейчас не читаются	当前无法读取其摄像机设置
+uw	its channel {0}	su canal {0}	его канал {0}	其通道{0}
 uw	its data would be lost	se perderían sus datos	данные на нём были бы потеряны	其数据将丢失
 uw	its disks	sus discos	его диски	其硬盘
 uw	its events come from no protocol vigil can ask	sus eventos no llegan por ningún protocolo que vigil pueda consultar	события приходят по протоколу, который vigil не умеет запрашивать	其事件不是来自vigil可查询的协议
@@ -3502,6 +3508,7 @@ u	loitering	merodeo	праздношатание	徘徊
 uw	look again	mire otra vez	проверьте снова	请重新查看
 w	looking closer at {0} change...	examinando de cerca {0} cambio...	уточнение изменений: {0}...	正在仔细查看{0}处变化...
 w	looking closer at {0} changes...	examinando de cerca {0} cambios...	уточнение изменений: {0}...	正在仔细查看{0}处变化...
+uwk	looking for {0}.{1}.{2}.{3}	buscando {0}.{1}.{2}.{3}	поиск {0}.{1}.{2}.{3}	正在查找{0}.{1}.{2}.{3}
 uw	looking up the recordings	buscando las grabaciones	поиск записей	正在查找录像
 uw	main	principal	основной	主码流
 uw	main + sub	principal + sub	осн. + доп.	主+子码流
@@ -3620,6 +3627,7 @@ uw	no free md device	no hay dispositivo md libre	нет свободного у�
 uw	no greeting from an FTP server	sin saludo de un servidor FTP	нет приветствия FTP-сервера	未收到FTP服务器问候
 uw	no host name to update	no hay nombre de host que actualizar	нет имени хоста для обновления	没有要更新的主机名
 w	no interface to announce on	no hay interfaz en la que anunciar	нет интерфейса для отправки объявлений	没有可通告的接口
+uw	no interface to search on	no hay interfaz donde buscar	нет интерфейса для поиска	没有可用于搜索的接口
 uw	no lease	sin concesión	нет аренды	无租约
 w	no likeness kept of that face (no face embedding model then)	no se guardó el parecido de ese rostro (entonces no había modelo de rostros)	для этого лица нет данных сходства (тогда не было модели лиц)	该人脸没有保存相似度数据（当时没有人脸模型）
 uw	no limit	sin límite	без ограничения	不限制
@@ -3677,6 +3685,7 @@ uw	no sound from the talker for {0} s	sin sonido del interlocutor durante {0} s	
 uw	no sound output on this board	esta placa no tiene salida de sonido	на этой плате нет звукового выхода	本主板无声音输出
 uw	no spaces or control characters	sin espacios ni caracteres de control	без пробелов и управляющих символов	不能含空格或控制字符
 uw	no spaces or control characters (write a space as %{0})	sin espacios ni caracteres de control (escriba un espacio como %{0})	без пробелов и управляющих символов (пробел записывается как %{0})	不能有空格或控制字符（空格写作%{0}）
+uw	no start address	falta la dirección inicial	нет начального адреса	没有起始地址
 uw	no stream yet	aún no hay flujo	потока пока нет	尚无码流
 uw	no stream: the address needs an application and a stream (rtmp://host/live/name)	sin flujo: la dirección necesita una aplicación y un flujo (rtmp://host/live/name)	нет потока: в адресе нужны приложение и поток (rtmp://host/live/name)	无码流：地址需要包含应用和流名（rtmp://host/live/name）
 w	no such alarm waiting to be acknowledged	no hay tal alarma por confirmar	нет такой тревоги, ожидающей подтверждения	没有这个待确认的报警
@@ -3899,6 +3908,7 @@ w	s	s	с	秒
 w	saved	guardado	сохранено	已保存
 uw	saved, but the reboot was refused	guardado, pero se rechazó el reinicio	сохранено, но в перезагрузке отказано	已保存，但重启被拒绝
 w	saves it; vigild does not reboot this system, so restart vigild for the new channels.	lo guarda; vigild no reinicia este sistema, así que reinicie vigild para los nuevos canales.	сохраняет; vigild не перезагружает эту систему, поэтому для появления новых каналов перезапустите vigild.	保存它；vigild不会重启本系统，请重启vigild使新通道生效。
+uw	saving channel {0}	guardando el canal {0}	сохранение канала {0}	正在保存通道{0}
 uw	scan failed	la búsqueda falló	сбой поиска	扫描失败
 uw	scanning	examinando	проверка	扫描中
 uw	schedule	horario	расписание	计划
@@ -3906,6 +3916,7 @@ uw	schedule off	horario desactivado	вне расписания	计划关闭
 uw	scheduled reboot held	reinicio programado aplazado	плановая перезагрузка отложена	定时重启已推迟
 uw	scheduled reboot skipped	reinicio programado omitido	плановая перезагрузка пропущена	定时重启已跳过
 uw	sealed with another key, or for another setting	sellado con otra clave, o para otro ajuste	зашифровано другим ключом или для другой настройки	用其他密钥加密，或属于其他设置项
+uwk	searching	buscando	поиск	正在搜索
 w	searching... {0} %	buscando... {0} %	поиск... {0} %	搜索中... {0} %
 uw	send failed	falló el envío	ошибка отправки	发送失败
 uw	sensitivity: a kind and 0..100	sensibilidad: un tipo y 0..100	sensitivity: вид и 0..100	sensitivity：类型和0..100
@@ -4355,6 +4366,7 @@ w	{0} cameras	{0} cámaras	Камер: {0}	{0}台摄像机
 w	{0} cameras do not report animals	Las cámaras {0} no informan de animales	Камеры {0} не сообщают о животных	{0}摄像机不上报动物
 w	{0} cannot run here: {1}	{0} no puede ejecutarse aquí: {1}	{0} здесь не запустится: {1}	{0}无法在此运行：{1}
 w	{0} change found, surest first.	{0} cambio encontrado, los más seguros primero.	Найдено изменений: {0}, самые вероятные первыми.	发现{0}处变化，最确定的在前。
+uw	{0} changed, {1} failed	{0} cambiadas, {1} con error	изменено: {0}, ошибок: {1}	已更改{0}个，失败{1}个
 w	{0} changes found, surest first.	{0} cambios encontrados, los más seguros primero.	Найдено изменений: {0}, самые вероятные первыми.	发现{0}处变化，最确定的在前。
 w	{0} channel in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	{0} canal en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: {0}. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	{0}个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 w	{0} channels	{0} canales	Каналов: {0}	{0}个通道

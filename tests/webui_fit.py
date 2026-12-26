@@ -134,7 +134,7 @@ OPEN += [(ADD + "/add/2", "window", "!!document.querySelector('.win')")]
 FOUND = """(() => { if (!window.__api) { window.__api = VG.api; const d = (n) => ({ device: 'a' + n, ip: '192.168.100.' + n, mask: '255.255.255.0',
   gateway: '192.168.100.1', mac: '3c:ef:8c:12:34:' + n, protocols: ['netip', 'onvif'], vendor: 'Xiongmai', model: 'IPC-HFW1230S', name: 'Gate', ports: {}, answered: true });
   VG.api = (m, p, b) => p === '/discovery' ? Promise.resolve({ ok: true, status: 200, data: { running: false, count: 2, generation: 77, devices: [d(20), d(21)] } })
-  : p === '/discovery/ip' ? Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, dry_run: true, message: 'plan for 2 devices',
+  : p === '/discovery/ip' ? Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, dry_run: true, message: 'addresses planned: 2',
     results: [20, 21].map((n) => ({ device: 'a' + n, ip: '192.168.100.' + n, new_ip: '192.168.100.' + (n + 100), protocol: 'netip', done: true, ok: true,
       message: '192.168.100.' + n + ' -> 192.168.100.' + (n + 100) })) } }) : window.__api(m, p, b); VG.route(); return false; }
   const c = () => [...document.querySelectorAll('table.devs tbody input[type=checkbox]')]; if (c().length < 2) return false;

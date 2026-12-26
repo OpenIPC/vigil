@@ -911,7 +911,7 @@ static int fake_disc_ip(const ui_disc_ip_t *items, int n, const char *start, con
         else snprintf(r->msg, sizeof r->msg, "%s", r->ok ? "changed" : "GetNetworkInterfaces: not authorized");
     }
     g_dj.n = n;
-    snprintf(g_dj.msg, sizeof g_dj.msg, dry_run ? "plan for %d devices" : "%d changed", n);
+    snprintf(g_dj.msg, sizeof g_dj.msg, dry_run ? "addresses planned: %d" : "%d changed, 1 failed", dry_run ? n : n - 1);
     return id;
 }
 
@@ -958,7 +958,7 @@ static int fake_disc_autoadd(const char *user, const char *pass, char *err, size
         snprintf(r->msg, sizeof r->msg, "%s", R[i].msg);
     }
     g_dj.n = (int)(sizeof R / sizeof R[0]);
-    snprintf(g_dj.msg, sizeof g_dj.msg, "2 added, 2 not");
+    snprintf(g_dj.msg, sizeof g_dj.msg, "cameras added: 2");
     return id;
 }
 
@@ -5418,11 +5418,11 @@ static void test_channels_discovery(void)
     lv_textarea_set_text(textarea(0), "192.168.0.20");
     click_text(LV_SYMBOL_EYE_OPEN "  Preview");
     run(400);
-    CHECK(find("plan for 5 devices", 0) && find("192.168.0.21", 0) && find("192.168.0.24", 0), "the preview");
+    CHECK(find("addresses planned: 5", 0) && find("192.168.0.21", 0) && find("192.168.0.24", 0), "the preview");
     shot("channels_mass_preview");
     click_text(LV_SYMBOL_OK "  Apply");
     run(400);
-    CHECK(find("5 changed", 0) && find("not authorized", 1), "applied: one refused");
+    CHECK(find("4 changed, 1 failed", 0) && find("not authorized", 1), "applied: one refused");
     button(BTN_RIGHT);
     run(100);
 
@@ -5470,7 +5470,7 @@ static void test_channels_discovery(void)
     CHECK(find("new devices, 2 empty channels", 1), "Auto add: what it will do");
     click_text(LV_SYMBOL_OK "  Add all");
     run(400);
-    CHECK(find("2 added, 2 not", 0) && find("no empty channel left", 0), "Auto add: the results");
+    CHECK(find("cameras added: 2", 0) && find("no empty channel left", 0), "Auto add: the results");
     shot("channels_autoadd");
     button(BTN_RIGHT);
     run(100);
