@@ -408,7 +408,7 @@ static void test_netip_x(void)
     CHECK(cs_check(&c, &s, parts, &w, why, sizeof why) == 1 || w.x.v[CS_X_WB] == 2, "unchanged stays, offered or not");
 
     /* What only some have, as the abilities say: the box with both lights
-     * hides the plain modes, switches by its own sensitivity or the clock,
+     * wants the plain modes hidden, switches by its own sensitivity or the clock,
      * and has a loudspeaker. */
     {
         cs_netip_x_t b = { cJSON_Parse(P), cJSON_Parse(X), cJSON_Parse(W), NULL,
@@ -426,7 +426,7 @@ static void test_netip_x(void)
 #define BPARSE() (cs_netip_parse(NULL, b.param, b.paramex, NULL, NULL, NULL, 0, &bc, &bs), cs_netip_parse_x(&b, &bc, &bs))
         BPARSE();
         const int *y = bs.x.v;
-        CHECK(bc.image.daynight == (1u << CS_DN_SMART | 1u << CS_DN_WHITE | 1u << CS_DN_IR), "the lights' modes only (%#x)",
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_SMART | 1u << CS_DN_WHITE | 1u << CS_DN_IR), "the plain modes, hidden or not, and the lights' (%#x)",
               bc.image.daynight);
         CHECK(y[CS_X_DN_SWITCH] == 3 && y[CS_X_DAY_FROM] == 420 && y[CS_X_DAY_TO] == 1110 && y[CS_X_DN_SENS] == 4 &&
                   !CS_OFFERED(bc.x.r[CS_X_DN_LEVEL]) && y[CS_X_SPECIAL_NIGHT] == 1 && y[CS_X_VOLUME] == 70 &&
@@ -453,7 +453,7 @@ static void test_netip_x(void)
         CHECK(bc.image.daynight == (7u | 1u << CS_DN_SMART | 1u << CS_DN_PLATE), "plain, smart and plates (%#x)", bc.image.daynight);
         b.dn_modes = cJSON_Parse("[{\"value\": 1}, {\"value\": 4}, {\"value\": 77}]");
         BPARSE();
-        CHECK(bc.image.daynight == (1u << CS_DN_DAY | 1u << CS_DN_WHITE | 1u << CS_DN_SMART), "its own list, and the one it is in (%#x)",
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_WHITE | 1u << CS_DN_SMART), "its own list, the plain ones and the one it is in (%#x)",
               bc.image.daynight);
         cJSON_ReplaceItemInObject(dn, "KeepDayPeriod", cJSON_CreateString("whenever"));
         BPARSE();

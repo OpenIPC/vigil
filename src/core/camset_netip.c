@@ -651,18 +651,22 @@ static int x_has(const cs_netip_x_t *o, unsigned dn, int id)
     }
 }
 
-/* The day/night modes a camera has. */
+/* The day/night modes a camera has. Automatic, colour and black and white
+ * always: newer firmware asks its clients to hide them where there are two
+ * lights (SupportHideNormalDLMode, or a CameraDayLightModes without them),
+ * and there are places that need the one or the other all day. */
 static unsigned dn_modes(const cs_netip_x_t *o)
 {
     const cJSON *fn = item(o->sysfn, "OtherFunction"), *soft = item(fn, "SupportSoftPhotosensitive"), *it;
+    const unsigned plain = 1u << CS_DN_AUTO | 1u << CS_DN_DAY | 1u << CS_DN_NIGHT;
     unsigned m = 0;
     cJSON_ArrayForEach(it, o->dn_modes) {
         int v = num(item(it, "value"), -1);
         if (v >= 0 && v < CS_DN_N) m |= 1u << v;        /* the same order */
     }
-    if (m) return m;
+    if (m) return m | plain;
     int both = on(item(o->cam_cap, "SupportIntellDoubleLight")) || on(item(fn, "SupportDoubleLightBoxCamera"));
-    if (!on(item(fn, "SupportHideNormalDLMode"))) m = 1u << CS_DN_AUTO | 1u << CS_DN_DAY | 1u << CS_DN_NIGHT;
+    m = plain;
     if (both) m |= 1u << CS_DN_SMART;
     if (soft ? on(soft) : both) m |= 1u << CS_DN_WHITE | 1u << CS_DN_IR;
     if (on(item(fn, "SupportPlateDetect"))) m |= 1u << CS_DN_PLATE;

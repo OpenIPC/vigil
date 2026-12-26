@@ -3327,7 +3327,8 @@ goes back through it.
   switching's sensitivity), `Camera.SpecialNight` and `fVideo.Volume` (the
   speaker's), each where the abilities `Camera` and `SystemFunction` say the
   camera has it, and the day/night modes they name (or the ability
-  `CameraDayLightModes` lists),
+  `CameraDayLightModes` lists; `auto`, `day` and `night` always, also where
+  `SupportHideNormalDLMode` asks clients not to show them),
   `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
   `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
   seconds, `Quality` 1..6, `VideoEnable`, `AudioEnable`),

@@ -797,7 +797,7 @@ class Client(threading.Thread):
                 fn.setdefault("OtherFunction", {}).update({"SupportCameraWhiteLight": True, "SupportCamareStyle": True,
                                                            "SupportCorridorMode": False, "SupportLowLuxMode": True})
                 if CAMSET[0].dual:
-                    fn["OtherFunction"].update({"SupportSoftPhotosensitive": True, "SupportPlateDetect": True,
+                    fn["OtherFunction"].update({"SupportHideNormalDLMode": True, "SupportSoftPhotosensitive": True, "SupportPlateDetect": True,
                                                 "SupportCorridorMode": True, "SpecialNight": True, "SupportSetVolume": True})
                 fn.setdefault("EncodeFunction", {}).update({"SmartH264": True, "SmartH264V2": True})
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
