@@ -485,6 +485,31 @@ table.wk th.on { color: var(--vg-color-accent); }
    per line as wide as the rest, the buttons in one row. */
 .ask.wform { width: min(500px, 96vw); }
 .ask.wform.wide { width: min(720px, 96vw); }
+.ask.ipc { width: min(1500px, 94vw); max-width: none; height: 92vh; max-height: 92vh; padding: 0; overflow: hidden; }
+.ipc .set { height: 100%; }
+.ipc .set .pane { min-height: 0; }
+.ipc .shead h3 { font-size: 17px; white-space: nowrap; }
+.ipc .shead select { max-width: 280px; }
+.ipc .shead .grow { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ipc .pane > .acts.sticky, .ipc .pane > div > .acts.sticky { right: 52px; }
+.ipc .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--vg-space-lg); }
+.ipc .cols .row { grid-template-columns: 168px minmax(0, 1fr); }
+.ipc .cols .inl input[type=number] { width: 100px; }
+.ipc h4:first-child { margin-top: 0; }
+.ipc .mrow { display: flex; align-items: center; gap: var(--vg-space-sm); padding: 4px 0; flex-wrap: wrap; }
+.ipc .mrow .grow { flex: 1 1 200px; white-space: pre-line; }
+.ipc .pos { min-width: 110px; text-align: center; }
+.ipc td:not(:last-child) { white-space: nowrap; width: 1%; padding-right: var(--vg-space-lg); }
+.ipc .inl { display: inline-flex; align-items: center; gap: var(--vg-space-sm); }
+@media (max-width: 720px) {
+  .veil:has(> .ipc) { padding: 0; } .ipc .shead .grow:empty { display: none; }
+  .ask.ipc { width: 100vw; height: 100vh; max-height: 100vh; border: 0; border-radius: 0; }
+  .ipc .shead { flex-wrap: wrap; padding: 6px var(--vg-space-sm); } .ipc .shead .grow { order: 9; flex-basis: 100%; }
+  .ipc .shead .x { margin-left: auto; } .ipc .shead select { flex: 1 1 120px; min-width: 0; }
+  .ipc .set .pane { padding: var(--vg-space-sm); } .ipc .cols .row { grid-template-columns: 118px minmax(0, 1fr); }
+  .ipc td:not(:last-child) { padding-right: var(--vg-space-sm); }
+  .ipc .cols { grid-template-columns: minmax(0, 1fr); } .ipc .cols > div + div { margin-top: var(--vg-space-md); }
+}
 .wform .panel { border: 0; padding: 0; margin: 0; }
 .wform .row { grid-template-columns: 148px minmax(0, 1fr); padding: 4px 0; border: 0; align-items: center; }
 .wform .row > label { padding-top: 0; }

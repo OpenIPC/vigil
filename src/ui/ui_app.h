@@ -106,6 +106,7 @@ struct ui_page {
     lv_obj_t *save;                 /* Ctrl+S clicks it (NULL: none) */
     lv_obj_t *header;
     lv_obj_t *title;
+    lv_obj_t *tools;                /* ui_page_push_win's: header, after the title */
     lv_obj_t *actions;              /* header, right: add buttons here */
     lv_obj_t *body;                 /* below the header, scrolls */
     /* Back was asked for: return 1 when handled here (a keyboard closed, a
@@ -116,6 +117,10 @@ struct ui_page {
 };
 
 ui_page_t *ui_page_push(const char *title);
+/* A page in a window over the one shown (all but its edge of the screen;
+ * the page under it stays in sight, out of reach): a page in all else, so
+ * a question or another page opens over it. */
+ui_page_t *ui_page_push_win(const char *title);
 /* A page without the header: `body` is the whole screen, laid out by the
  * caller (the main menu). */
 ui_page_t *ui_page_push_plain(void);

@@ -10,6 +10,10 @@
  *             bitrate and its mode (CBR, VBR), GOP, profile, quality
  *   OSD       the name the camera draws on its picture, whether it and
  *             the time are drawn, and in which corner
+ *   light     the white light, backlight compensation, the IR-cut filter
+ *   params    exposure, gain, white balance, noise reduction, ... (both a
+ *             table, cs_x_def: a new one is a line there and one in the
+ *             backend)
  *
  * What a camera offers is read with its values (cs_caps_t): ranges in the
  * camera's own units, the choices it lists, and nothing it does not have,
@@ -20,7 +24,7 @@
  * configuration) and ONVIF (camset_onvif.c: Media, Media2, Imaging). A
  * camera is read with the backend that fits it best (the channel's own
  * protocol: NETIP for a netip:// URL, ONVIF for the others); a part
- * (image, encoding, OSD) that one does not offer is read with the next
+ * (image, encoding, ...) that one does not offer is read with the next
  * backend that does, and written back through the same one.
  *
  * Writing changes the camera: only when asked (the API's PUT, the page's
@@ -52,11 +56,13 @@
 #define CS_REFUSED   4
 
 /* The parts, written separately. */
-enum { CS_PART_IMAGE = 1u, CS_PART_ENC = 2u, CS_PART_OSD = 4u, CS_PARTS = 7u };
-enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_NPARTS = 3 };
-const char *cs_part_name(int part);     /* "image", "encoding", "osd" */
+enum { CS_PART_IMAGE = 1u, CS_PART_ENC = 2u, CS_PART_OSD = 4u, CS_PART_LIGHT = 8u, CS_PART_PARAM = 16u, CS_PARTS = 31u };
+enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_LIGHT = 3, CS_PARAM = 4, CS_NPARTS = 5 };
+const char *cs_part_name(int part);     /* "image", "encoding", "osd", "light", "params" */
 
-enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_N };
+/* SMART, WHITE, IR: a camera with both lights, at night: infrared until
+ * something moves, then white; white; infrared only. */
+enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_SMART, CS_DN_WHITE, CS_DN_IR, CS_DN_N };
 enum { CS_CODEC_H264, CS_CODEC_H265, CS_CODEC_N };
 enum { CS_RC_CBR, CS_RC_VBR, CS_RC_N };
 enum { CS_PROF_BASELINE, CS_PROF_MAIN, CS_PROF_HIGH, CS_PROF_N };
@@ -142,18 +148,62 @@ typedef struct {
     cs_osd_item_t title, time;
 } cs_osd_t;
 
+/* ---- light and parameters -------------------------------------------------------------- */
+
+/* The settings most cameras have few of: one table (cs_x_def) says each
+ * one's name, kind and part, and drives its check, comparison and JSON. */
+enum {
+    /* light */
+    CS_X_WHITE, CS_X_WHITE_FROM, CS_X_WHITE_TO, CS_X_WHITE_LEVEL, CS_X_WHITE_SECS, CS_X_WHITE_SENS,
+    CS_X_BACKLIGHT, CS_X_OVEREXPOSURE, CS_X_HIGHLIGHT, CS_X_IRCUT, CS_X_IRCUT_SWAP, CS_X_DN_LEVEL,
+    /* params */
+    CS_X_EXPOSURE, CS_X_EXP_MIN, CS_X_EXP_MAX, CS_X_EXP_LEVEL, CS_X_AE_SPEED, CS_X_METERING, CS_X_AGC, CS_X_GAIN,
+    CS_X_SLOW, CS_X_IRIS, CS_X_WB, CS_X_FLICKER, CS_X_NR_DAY, CS_X_NR_NIGHT, CS_X_DEFOG, CS_X_DEFOG_LEVEL,
+    CS_X_DIS, CS_X_LDC, CS_X_LOW_LIGHT, CS_X_CORRIDOR, CS_X_STYLE,
+    CS_X_N
+};
+/* A number in its range; off/on; one of the names `opts`; a shutter time
+ * in microseconds (0: automatic) of the camera's; minutes into the day. */
+typedef enum { CS_K_NUM, CS_K_BOOL, CS_K_CHOICE, CS_K_SHUTTER, CS_K_TIME } cs_kind_t;
+typedef struct {
+    const char        *key, *words;     /* in the API; in a mismatch */
+    int                part;            /* CS_LIGHT, CS_PARAM */
+    cs_kind_t          kind;
+    const char *const *opts;            /* CHOICE: their names */
+    int                n_opts;
+} cs_x_def_t;
+const cs_x_def_t *cs_x_def(int id);
+
+#define CS_SHUTTERS 24
+typedef struct {
+    cs_range_t r[CS_X_N];               /* min > max: not offered (every kind) */
+    unsigned   opts[CS_X_N];            /* CHOICE: the bits offered */
+    /* The shutter times: the first n_fixed can be the exposure itself,
+     * all n_shutters its limits. */
+    int        n_fixed, n_shutters, shutter[CS_SHUTTERS];
+} cs_x_caps_t;
+
+typedef struct {
+    int v[CS_X_N];                      /* -1: another than vigil names */
+} cs_x_t;
+
+/* Shutter time `us` can be setting `id` (0, automatic: the exposure only). */
+int cs_x_shutter_ok(const cs_x_caps_t *c, int id, int us);
+
 /* ---- the whole ------------------------------------------------------------------------- */
 
 typedef struct {
     cs_image_caps_t  image;
     cs_stream_caps_t stream[CS_STREAMS];
     cs_osd_caps_t    osd;
+    cs_x_caps_t      x;
 } cs_caps_t;
 
 typedef struct {
     cs_image_t  image;
     cs_stream_t stream[CS_STREAMS];
     cs_osd_t    osd;
+    cs_x_t      x;
 } cs_set_t;
 
 /* The parts `c` offers anything of (CS_PART_* bits). */
@@ -224,6 +274,11 @@ void cs_poll(int ch, cs_info_t *out);
  * sets it: channels_reconnect). NULL: nothing. */
 void cs_set_reconnect(void (*fn)(int ch, unsigned streams));
 
+/* Channel `ch`'s camera as cs_apply had it: 0, or -1 (none, or disabled).
+ * The caller wipes it (it has the password). For the calls beside its
+ * settings (cam_maint.h). */
+int cs_camera(int ch, cs_camera_t *out);
+
 /* Stop the worker (waiting for a call in flight to give up). */
 void cs_shutdown(void);
 
@@ -257,7 +312,8 @@ int cs_res_find(const cs_stream_caps_t *c, const cs_res_t *r);
 
 struct cJSON;
 /* { "channel", "state", "error", "backend": {part: name}, "image": {...},
- *   "encoding": {"main": {...}, "sub": {...}}, "osd": {...}, and after a
+ *   "encoding": {"main": {...}, "sub": {...}}, "osd": {...}, "light":
+ *   {...}, "params": {...}, and after a
  *   write "written", "refused", "verified", "mismatch" }: each setting
  *   {"value", and "min"/"max" or "options"}. */
 struct cJSON *cs_info_json(int ch, const cs_info_t *i);
@@ -286,6 +342,7 @@ typedef struct {
                 size_t cap);
     int (*write)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
                  const cs_set_t *want, char refused[][160], int max, int *n_refused);
+    unsigned parts;                     /* the parts it can ever offer (0: any): not asked for others */
 } cs_ops_t;
 
 extern const cs_ops_t cs_netip_ops, cs_onvif_ops;
@@ -310,6 +367,17 @@ void cs_netip_parse(const struct cJSON *color, const struct cJSON *param, const 
  * changed: bits 0 color, 1 param, 2 paramex, 3 encode, 4 widget. */
 unsigned cs_netip_apply(struct cJSON *color, struct cJSON *param, struct cJSON *paramex, struct cJSON *encode,
                         struct cJSON *widget, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
+/* The light and the parameters, and what they add to the image (day_night's
+ * two-light modes): one channel's objects, any NULL. */
+typedef struct {
+    struct cJSON       *param, *paramex;    /* as above */
+    struct cJSON       *white, *fog;        /* Camera.WhiteLight, Camera.ClearFog */
+    const struct cJSON *cam_cap, *sysfn;    /* the abilities "Camera" and "SystemFunction" */
+} cs_netip_x_t;
+/* Into `caps` and `s` as cs_netip_parse left them. */
+void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s);
+/* The differences into them, as cs_netip_apply: bits 1 param, 2 paramex, 5 white, 6 fog. */
+unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
 /* XM's resolution names: the size of one (0 unknown), the name of mask bit `bit` ("" none). */
 int cs_xm_res_size(const char *name, int *w, int *h);
 const char *cs_xm_res_bit(int bit);

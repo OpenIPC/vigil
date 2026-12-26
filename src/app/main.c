@@ -29,7 +29,7 @@
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
  *      ptz_shutdown (every move stopped), talk_shutdown (every talk
- *      ended), det_shutdown, cs_shutdown,
+ *      ended), det_shutdown, cm_shutdown, cs_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -97,6 +97,7 @@
 #include "ptz.h"
 #include "talk.h"
 #include "talk_local.h"
+#include "cam_maint.h"
 #include "camset.h"
 #include "detect.h"
 #include "cam_io.h"
@@ -1543,6 +1544,7 @@ int main(int argc, char **argv)
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
         cam_io_shutdown();
+        cm_shutdown();
         cs_shutdown();
         snapshot_stop();
         nas_up_stop();                  /* before the store goes: a clip may be reading it */

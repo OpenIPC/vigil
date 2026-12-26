@@ -77,14 +77,15 @@ FIT = r"""(() => {
     const g = document.createRange(); g.selectNodeContents(n);
     const r = g.getBoundingClientRect(); if (!r.width) continue;
     const beside = (b) => r.right <= b.left || r.left >= b.right;        // put outside its box on purpose
-    let scroll = false;
+    let scroll = false, down = false;
     for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
       const s = getComputedStyle(x), b = x.getBoundingClientRect(), blk = s.display !== 'inline' && s.display !== 'contents';
       if (/auto|scroll/.test(s.overflowX) && x.scrollWidth > x.clientWidth) scroll = true;
       if (scroll) break;
+      if (/auto|scroll/.test(s.overflowY) && x.scrollHeight > x.clientHeight) down = true;    // reached by scrolling down
       if (/hidden|clip/.test(s.overflowX) && blk) {
         if (r.right > b.right + 1 || r.left < b.left - 1) { add(x.title || e.title ? 'dots' : 'cut', x, t, r.width, b.width); break; }
-        if (/hidden|clip/.test(s.overflowY) && (r.bottom > b.bottom + 3 || r.top < b.top - 3)) { add('cut-below', x, t, r.height, b.height); break; }
+        if (!down && /hidden|clip/.test(s.overflowY) && (r.bottom > b.bottom + 3 || r.top < b.top - 3)) { add('cut-below', x, t, r.height, b.height); break; }
       }
       // a box one can see the edge of: its text stays inside
       const edge = parseFloat(s.borderRightWidth) > 0 || (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && x !== document.body);
@@ -150,6 +151,9 @@ OPEN += [(p, "add", btn(b)) for p, b in (
     ("#/settings/storage/nas", " Add"), ("#/settings/storage/quota", " Add quota"),
     ("#/settings/account/users", " Add user"), ("#/settings/account/groups", " Add group"), ("#/settings/alarm/camera", "Copy to..."),
     ("#/settings/alarm/recorder", "Copy to..."))]
+# IPC Settings, a camera with everything (webui_test's answers), each tab.
+OPEN += [(ADD, "ipc " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => r(!!document.querySelector('.ipc .pane *')), 700))" % k)
+         for k in ("encode", "light", "image", "params", "osd", "maintenance", "info")]
 # Ethernet on a board (webui_test's answers): the VLAN form, and the way to a new address.
 ETHERNET = "#/settings/network/ethernet"
 OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
@@ -167,7 +171,7 @@ OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setT
           " document.querySelector('.acts.sticky button.primary').click();"
           " setTimeout(() => document.querySelector('.netapply button.primary').click(), 200);"
           " setTimeout(() => r(!!document.querySelector('.netmove a')), 900); }, 900))")]
-CLOSE = "if (window.__api) VG.api = window.__api; document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
+CLOSE = "if (window.__api) VG.api = window.__api; if (window.__ipc) { VG.api = window.__ipc; delete window.__ipc; } document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
 
 SETTLED = """(() => { const m = document.getElementById('main'); if (!m) return ''; const n = m.querySelectorAll('*').length;
   const s = location.hash + n + ':' + m.textContent.length; const same = window.__fit === s; window.__fit = s;

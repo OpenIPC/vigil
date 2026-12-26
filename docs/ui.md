@@ -27,7 +27,7 @@ takes that capability (`ui_set_chan_pick`, `ui_set_chan_btn`,
 ([Operation](#settings-screens), Mode), is greyed and struck through and
 cannot be chosen, and its reason shows under it while the pointer is on it
 or it has the keyboard's focus, and on a click ("CAM2: analog input, no
-camera events"). Camera settings, PTZ and talk from a tile say the same
+camera events"). IPC Settings, PTZ and talk from a tile say the same
 in a toast for an analog input. AI's Event search, Licence plates, Day
 summary, Heatmap and Activity offer an analog input as any camera: its
 video loss and what the recorder's own detection finds on it are its
@@ -2079,7 +2079,7 @@ as it moves (at most every 250 ms each), **Default** puts them all at 50,
 and they are saved (`cameras[].brightness` ...) when the panel closes.
 Keys: Tab moves between them, the arrows change the focused one. It asks
 for the `cameras` permission. (An IP camera's image settings are the
-camera's own: Camera settings.)
+camera's own: IPC Settings.)
 
 ![Color](../tests/ui/color_panel.png)
 
@@ -2144,7 +2144,7 @@ src/ui/ui_live.c        live view, clock, navigation bar, context menu, events a
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
-src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
+src/ui/ui_camset.c      Channels -> IPC Settings: a camera's own settings, log, reboot, versions (src/app/ui_cam_bridge.c, camset.h, cam_maint.h)
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
@@ -2474,7 +2474,7 @@ showing vigil's name for the channel or else the camera's; the others are
 greyed with why (empty, off, offline, its title cannot be set). Save
 writes each changed name as vigil's name for the channel and as the
 camera's own title, the one it draws on its picture (the OSD name, as
-Camera settings writes it); the cameras are written one at a time after
+IPC Settings writes it); the cameras are written one at a time after
 the window closes, and say how it went in a toast. A name longer than the
 camera takes (in bytes: a letter past ASCII is two or three) is refused
 before anything is saved. A button that does not apply is greyed. Deleting empties the slot: the cameras after it keep
@@ -2525,31 +2525,57 @@ local input has no Diag.
 
 ![Diag: a camera's link](../tests/ui/channels_diag.png)
 
-**Camera** (S on the keyboard) opens the camera's own settings, "CAM*n*
-camera settings", a settings screen with **Image** (brightness,
-contrast, saturation, sharpness, hue; day and night: the IR-cut filter
-auto, day or night; mirror and flip, or "Turned 180 degrees" on a camera
-that only turns its picture; WDR and its level), **Encoding** (the main
-and the sub-stream: codec, resolution, frame rate, bitrate mode, bitrate,
-GOP in the camera's unit, profile for the codec chosen, quality) and
-**OSD** (the name the camera draws, whether it and the date and time are
-drawn, in which corner) and **Detection** (below). Each is built from what the camera offers, in
-its own ranges and choices; what it lacks is not shown, and a sub-page it
-offers nothing of says so. The camera is read when the screen opens and
-with **Read again** (the line beside the camera says from which protocol,
-NETIP or ONVIF: `camset.h` asks the channel's own first, and the other
-for a part the first lacks), through the core's worker (`cs_request_*`,
-`ui_camset_t` in `ui_model.h`): nothing is editable while it is out.
-**Save** writes the sub-page shown, after asking ("Write these encoding
-settings to CAM1? The camera's own settings change"), only what differs,
-and reads it back: the toast says it was taken, or what the camera
-refused, or what reads back otherwise, and the line under the camera
-keeps saying it. An encoding change makes the channel connect again, so
-the recording and the tiles take the new stream at once. Saving needs
-the cameras permission. A local input has none.
+**IPC Settings** (the toolbar's button; **Camera** in a channel's row, S on
+the keyboard, for that one) opens the camera's own settings in a window
+over the page (`ui_page_push_win`: 92 % of the screen, the page under it in
+sight and out of reach). Its header has the camera, a drop-down of every
+camera whose settings can be set (the toolbar's button opens on the first
+one checked, else the first there is; another one chosen keeps the
+sub-page), Read again, Cancel and Save, and Close. The sub-pages:
 
-**Detection** (`ui_detect.c`) is the camera's own, as Image and OSD are:
-the camera is the screen's (no camera to pick); Events > Camera events'
+- **Encode**: the main and the sub-stream side by side: codec, resolution,
+  frame rate, bitrate mode, bitrate, GOP in the camera's unit, profile for
+  the codec chosen, quality.
+- **Light**: day and night (auto, colour, black and white; on a camera with
+  a white and an infrared light also smart, white only, infrared only), when
+  it switches, the IR-cut filter; backlight compensation, the overexposure
+  guard, highlight suppression; the white light (auto, on, by time, off, how
+  bright, how long, how sensitive).
+- **Image**: brightness, contrast, saturation, sharpness, hue, the colour
+  style; mirror and flip, or "Turned 180 degrees" on a camera that only
+  turns its picture; corridor mode.
+- **Parameters**: the shutter and its limits, exposure, metering, slow
+  shutter, iris, anti-flicker; gain; WDR; noise reduction; white balance,
+  defog, stabilization, lens correction, low light mode.
+- **OSD**: the name the camera draws, whether it and the date and time are
+  drawn, in which corner.
+- **Detection** (below).
+- **Maintenance**: whether the camera's maker has a newer firmware (the
+  camera looks on its own server; nothing is installed), a reboot, asked
+  first, and the camera's log of today, 3, 7 or 30 days, 50 lines at a time,
+  the newest first (at most 500).
+- **Info**: model, hardware, firmware and its build date, serial number,
+  address, MAC, the camera's clock and how long it has run.
+
+Each is built from what the camera offers, in its own ranges and choices;
+what it lacks is not shown, a sub-page it offers nothing of says so, and
+what has no effect as the others stand (the white light's times when it is
+not by time, the limits of a fixed shutter) is greyed. Light and Parameters
+come over NETIP so far, and Maintenance and Info are asked over it alone.
+The camera is read when the window opens, when another is chosen and with
+Read again (`camset.h` asks the channel's own protocol first, and the other
+for a part the first lacks), through the core's worker (`cs_request_*`,
+`cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
+editable while it is out. **Save** writes what the sub-page shown changed,
+after asking ("Write these settings to CAM1?"), and reads it back: the
+toast says it was taken, or what the camera refused, or what reads back
+otherwise, and a line over the settings keeps saying it. An encoding change
+makes the channel connect again, so the recording and the tiles take the
+new stream at once. Saving and a reboot need the cameras permission. A
+local input has none.
+
+**Detection** (`ui_detect.c`) is the camera's own, as Image and OSD are,
+of the camera in the window's header; Events > Camera events'
 **Area** links (on Motion, Line crossing and Intrusion) open it for the
 camera chosen there. It is read from the camera
 (`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
@@ -2583,15 +2609,19 @@ returns to what the camera has; Read again with changes asks to discard
 them. Changing a camera's detection needs the
 cameras permission; without it the page says so.
 
-![Camera settings, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![IPC Settings, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
 ![Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
 ![Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
 
-![Camera settings: Image, from an ONVIF camera](../tests/ui/camset_image.png)
-![Encoding: H.264 or H.265, the profiles of the codec chosen](../tests/ui/camset_encoding.png)
+![IPC Settings: Encode, the streams side by side](../tests/ui/camset_encoding.png)
+![Light](../tests/ui/camset_light.png)
+![Image](../tests/ui/camset_image.png)
+![Parameters](../tests/ui/camset_params.png)
 ![OSD: the name and the time](../tests/ui/camset_osd.png)
 ![A refusal, said on the page](../tests/ui/camset_refused.png)
 ![A NETIP camera's encoding: XM's resolutions, GOP in seconds](../tests/ui/camset_netip.png)
+![Maintenance: a newer firmware, the camera's log](../tests/ui/camset_maint.png)
+![Info](../tests/ui/camset_info.png)
 ![Every channel checked from the header](../tests/ui/channels_check_all.png)
 
 ![A search running: the first two devices](../tests/ui/channels_searching.png)

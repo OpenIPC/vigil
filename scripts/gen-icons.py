@@ -121,6 +121,7 @@ ICONS = [
     ("nav_ethernet", "network.svg", 22, 2),
     ("nav_image", "aperture.svg", 22, 2),
     ("nav_encoding", "gauge.svg", 22, 2),
+    ("nav_light", "bulb.svg", 22, 2),
     ("nav_wifi", "wifi.svg", 22, 2),
     ("nav_lte", "antenna-bars-5.svg", 22, 2),
     ("nav_ddns", "world-www.svg", 22, 2),

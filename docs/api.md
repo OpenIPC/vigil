@@ -1560,8 +1560,12 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | WebSocket `/api/v1/channels/<n>/talk` | Talk to channel n's camera: PCM in, its state out ([Talk](#talk)). |
 | `GET /api/v1/channels/<n>/detection` | What channel n's camera detects and how it is set, read from the camera ([Detection](#detection)). |
 | `PUT /api/v1/channels/<n>/detection` | Write detection settings to channel n's camera, then read them back. |
-| `GET /api/v1/channels/<n>/camera` | Channel n's camera's own image, encoding and OSD settings and what it offers, read from it ([Camera settings](#camera-settings)). |
+| `GET /api/v1/channels/<n>/camera` | Channel n's camera's own image, encoding, OSD, light and exposure settings and what it offers, read from it ([Camera settings](#camera-settings)). |
 | `PUT /api/v1/channels/<n>/camera` | Write some of them to the camera, then read them back. |
+| `GET /api/v1/channels/<n>/camera/info` | What the camera is: model, firmware, build date, addresses, its clock ([Camera maintenance](#camera-maintenance)). |
+| `GET /api/v1/channels/<n>/camera/log?days=` | The camera's own log, the newest first. |
+| `GET /api/v1/channels/<n>/camera/update` | Whether its maker has a newer firmware for it; nothing is installed. |
+| `POST /api/v1/channels/<n>/camera/reboot` | Restart the camera. |
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
 | `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
@@ -3279,14 +3283,17 @@ itself, as a recorder's "camera parameters" pages do: the **image**
 (brightness, contrast, saturation, sharpness, hue, day/night: the IR-cut
 filter, mirror, flip, WDR and its level), the **encoding** of each stream
 (codec, resolution, frame rate, bitrate and its mode, GOP, profile,
-quality) and the **OSD** (the name the camera draws on its picture, and
-whether it and the time are drawn, in which corner). Each camera offers
+quality), the **OSD** (the name the camera draws on its picture, and
+whether it and the time are drawn, in which corner), its **light** (white
+light, backlight compensation, IR-cut filter) and its **params** (shutter,
+gain, noise reduction, white balance, defog and the like; both over NETIP
+so far). Each camera offers
 some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
 vigild speaks the channel's own protocol first (NETIP for a netip
 camera, ONVIF for the others), and asks the other one for a part (image,
-encoding, OSD) the first does not offer — a NETIP camera with few
+encoding, OSD, light, params) the first does not offer — a NETIP camera with few
 configurations whose ONVIF has its picture settings — with the same user
 and password; `backend` says which answered for each part, and a write
 goes back through it.
@@ -3295,8 +3302,12 @@ goes back through it.
   camera's `channel` its index): `AVEnc.VideoColor` (the enabled time section's
   `Brightness`, `Contrast`, `Saturation`, `Hue` 0..100 and `Acutance`,
   two 0..15 sharpnesses set alike), `Camera.Param` (`DayNightColor` 0 auto,
-  1 colour, 2 black and white; `PictureMirror`, `PictureFlip`),
-  `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level),
+  1 colour, 2 black and white, and with two lights 3 smart, 4 white, 5
+  infrared; `PictureMirror`, `PictureFlip`; exposure, gain, backlight, slow
+  shutter and the rest of light and params), `Camera.WhiteLight` and
+  `Camera.ClearFog` where the camera has them,
+  `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level;
+  metering, corridor, style, low light),
   `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
   `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
   seconds, `Quality` 1..6), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
@@ -3329,7 +3340,7 @@ seconds; the request waits for it. Permission `cameras`.
 
 ```json
 {"channel": 1, "state": "ready", "error": "",
- "backend": {"image": "netip", "encoding": "netip", "osd": "netip"},
+ "backend": {"image": "netip", "encoding": "netip", "osd": "netip", "light": "netip", "params": "netip"},
  "image": {"brightness": {"value": 50, "min": 0, "max": 100},
            "sharpness": {"value": 12, "min": 0, "max": 15},
            "day_night": {"value": "auto", "options": ["auto", "day", "night"]},
@@ -3347,7 +3358,14 @@ seconds; the request waits for it. Permission `cameras`.
  "osd": {"name": {"value": "Gate", "max_length": 31}, "name_shown": {"value": true},
          "name_position": {"value": "bottom_right",
                            "options": ["top_left", "top_right", "bottom_left", "bottom_right"]},
-         "time_shown": {"value": true}, "time_position": {"value": "top_left", "options": ["..."]}}}
+         "time_shown": {"value": true}, "time_position": {"value": "top_left", "options": ["..."]}},
+ "light": {"white_light": {"value": "auto", "options": ["auto", "on", "timer", "off"]},
+           "white_light_from": {"value": "18:00"}, "white_light_to": {"value": "06:00"},
+           "backlight": {"value": "off", "options": ["off", "on", "auto"]},
+           "day_night_threshold": {"value": 30, "min": 10, "max": 50}},
+ "params": {"exposure": {"value": 0, "options": [0, 20000, 8333, 4000], "unit": "us"},
+            "auto_gain": {"value": true}, "gain": {"value": 50, "min": 0, "max": 100},
+            "slow_shutter": {"value": "low", "options": ["off", "low", "medium", "high"]}}}
 ```
 
 `state`: `ready`; `none` (the camera has no settings vigil can set:
@@ -3380,6 +3398,31 @@ a number outside its range is brought into it. `200`: the camera's state
 after it, with `written` (the parts sent), `refused`, `verified` and
 `mismatch`. `409` for a part the camera has none of, `502` when it cannot
 be read or refuses everything, `404` for an empty channel.
+
+`light` and `params` are written the same way: `true` or `false`, a number,
+one of the `options` (a shutter time in microseconds, `0` automatic), a time
+of day `"HH:MM"`. `light`: `white_light`, `white_light_from`, `_to`,
+`_brightness`, `_seconds`, `_sensitivity`, `backlight`,
+`over_exposure_guard`, `highlight`, `ir_cut`, `ir_cut_swap`,
+`day_night_threshold`. `params`: `exposure`, `exposure_min`, `_max`,
+`_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
+`auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
+`defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
+`corridor`, `style`.
+
+## Camera maintenance
+
+Asked of the camera over NETIP, whatever its channel's protocol, with the
+channel's user and password: a camera that does not speak it answers `502`
+with the reason. Each request waits for the camera (seconds). Permission
+`cameras`; `404` for an empty channel.
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/channels/<n>/camera/info` | `{"model", "hardware", "firmware", "built", "serial", "mac", "ip", "time" (the camera's clock, "YYYY-MM-DD HH:MM:SS"), "run_minutes"}`, those it says. |
+| `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
+| `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
+| `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
 
 ## Event images
 

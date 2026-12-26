@@ -101,11 +101,14 @@ comments; options override the file.
   picture searched for in the camera's recording (`docs/recording.md`,
   "Lost things"); its keyframes decoded and read at the box in
   `src/app/lost_src.c` and `lost_pic.c`.
-- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
-  read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
+- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD,
+  light, exposure and the like), read and written in its protocol behind
+  `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
   one protocol lacks asked of the other; written only when asked, read
   back after; an encoding change makes the channel connect again.
+  `cam_maint*.c`: what a camera is, its log, a newer firmware looked for
+  (never installed), a reboot, behind `cm_ops_t` (NETIP so far).
 - `src/core/plate*.c` — the licence plates the cameras read: the hub
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC

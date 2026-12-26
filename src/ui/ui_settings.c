@@ -14,7 +14,9 @@
 #include "ui_theme.h"
 
 #define NAV_W     UI_PX(260)
+#define NAV_WIN_W UI_PX(224)
 #define LABEL_W   UI_PX(280)
+#define LABEL_COL_W UI_PX(160)           /* in two columns */
 #define ITEMS_MAX 16
 #define JOB_MS    300
 
@@ -28,7 +30,13 @@ struct ui_set {
     int                  want;          /* after "discard?": the item to show, -1 close */
     int                  go;            /* ui_set_goto's, -1 none */
     int                  no_actions;    /* set by the sub-page's open() */
+    int                  win;           /* in a window */
+    void               (*ask_go)(void *user);
+    void                *ask_user;
 };
+
+/* The label column of the rows made now (ui_set_columns). */
+static int32_t g_label_w;
 
 lv_group_t *ui_set_group(ui_set_t *s) { return s->page->group; }
 lv_obj_t   *ui_set_save_btn(ui_set_t *s) { return s->save; }
@@ -152,12 +160,13 @@ static void show(ui_set_t *s, int i)
         if (k != i && s->nav_btn[k]) lv_obj_remove_state(s->nav_btn[k], LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
     lv_obj_add_state(s->nav_btn[i], LV_STATE_CHECKED);
     ui_gridnav_focus(s->nav, s->nav_btn[i]);
+    g_label_w = LABEL_W;
     char title[96];
     snprintf(title, sizeof title, "%s  " LV_SYMBOL_RIGHT "  %s", lv_obj_get_user_data(s->page->title)
                                                                      ? (const char *)lv_obj_get_user_data(s->page->title)
                                                                      : "",
              _(item(s)->label));
-    lv_label_set_text(s->page->title, title);
+    if (!s->win) lv_label_set_text(s->page->title, title);
     s->no_actions = 0;
     s->st = item(s)->open ? item(s)->open(s, s->pane) : NULL;
     actions_sync(s);
@@ -184,6 +193,28 @@ static void leave(ui_set_t *s, int i)
     }
     if (i < 0) ui_page_close(s->page);
     else show(s, i);
+}
+
+static void ask_yes(void *user)
+{
+    ui_set_t *s = user;
+    if (s->st && item(s)->cancel) item(s)->cancel(s->st);
+    if (s->ask_go) s->ask_go(s->ask_user);
+}
+
+void ui_set_ask(ui_set_t *s, void (*go)(void *user), void *user)
+{
+    s->ask_go = go;
+    s->ask_user = user;
+    if (dirty(s)) ui_confirm(TR(S_DISCARD_Q), TR(S_DISCARD), ask_yes, s);
+    else go(user);
+}
+
+void ui_set_pane_size(ui_set_t *s, int32_t *w, int32_t *h)
+{
+    lv_obj_update_layout(s->pane);
+    if (w) *w = lv_obj_get_content_width(s->pane);
+    if (h) *h = lv_obj_get_content_height(s->pane);
 }
 
 static void goto_cb(void *user)
@@ -246,17 +277,20 @@ static void on_close(ui_page_t *p)
 
 static void kb_cb(lv_event_t *e) { kb_hide(lv_event_get_user_data(e)); }
 
-void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first)
+static ui_set_t *settings_open(const char *title, const ui_set_item_t *items, int n, int first, int win,
+                               void (*head)(ui_set_t *s, lv_obj_t *box))
 {
-    if (n < 1 || n > ITEMS_MAX) return;
+    if (n < 1 || n > ITEMS_MAX) return NULL;
     ui_set_t *s = calloc(1, sizeof *s);
-    if (!s) return;
-    ui_page_t *p = ui_page_push(title);
+    if (!s) return NULL;
+    ui_page_t *p = win ? ui_page_push_win(title) : ui_page_push(title);
     if (!p) {
         free(s);
-        return;
+        return NULL;
     }
     s->page = p;
+    s->win = win;
+    if (head) head(s, p->tools);
     s->go = -1;
     s->items = items;
     s->n = n;
@@ -280,7 +314,7 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
 
     s->nav = lv_obj_create(b);
     ui_plain(s->nav);
-    lv_obj_set_size(s->nav, NAV_W, LV_PCT(100));
+    lv_obj_set_size(s->nav, win ? NAV_WIN_W : NAV_W, LV_PCT(100));
     lv_obj_set_style_bg_color(s->nav, UI_C(PANEL), 0);
     lv_obj_set_style_bg_opa(s->nav, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(s->nav, UI_C(LINE), 0);
@@ -331,6 +365,18 @@ void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int 
     ui_page_ready(p);
     s->cur = 0;
     show(s, first >= 0 && first < n ? first : 0);
+    return s;
+}
+
+void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first)
+{
+    settings_open(title, items, n, first, 0, NULL);
+}
+
+ui_set_t *ui_settings_open_win(const char *title, const ui_set_item_t *items, int n, int first,
+                               void (*head)(ui_set_t *s, lv_obj_t *box))
+{
+    return settings_open(title, items, n, first, 1, head);
 }
 
 /* ---- building blocks ---------------------------------------------------------------- */
@@ -344,6 +390,25 @@ static lv_obj_t *column(lv_obj_t *parent)
     lv_obj_set_layout(c, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
     return c;
+}
+
+void ui_set_columns(lv_obj_t *pane, lv_obj_t *col[2])
+{
+    g_label_w = LABEL_COL_W;
+    lv_obj_t *r = lv_obj_create(pane);
+    ui_plain(r);
+    ui_ring_room(r);
+    lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(r, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(r, VG_SPACE_LG, 0);
+    for (int i = 0; i < 2; ++i) {
+        col[i] = column(r);
+        lv_obj_set_width(col[i], 0);
+        lv_obj_set_flex_grow(col[i], 1);
+        lv_obj_set_style_pad_row(col[i], VG_SPACE_MD, 0);
+    }
 }
 
 lv_obj_t *ui_set_section(lv_obj_t *pane, const char *title)
@@ -373,9 +438,9 @@ lv_obj_t *ui_set_row(lv_obj_t *sect, const char *label, const char *help)
     lv_obj_set_layout(row, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_column(row, VG_SPACE_XL, 0);
+    lv_obj_set_style_pad_column(row, g_label_w < LABEL_W ? VG_SPACE_MD : VG_SPACE_XL, 0);
     lv_obj_t *l = ui_label(row, label, VG_FONT_MD_LV, UI_C(TEXT));
-    lv_obj_set_width(l, LABEL_W);
+    lv_obj_set_width(l, g_label_w ? g_label_w : LABEL_W);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_pad_top(l, VG_SPACE_SM, 0);
     lv_obj_t *right = column(row);

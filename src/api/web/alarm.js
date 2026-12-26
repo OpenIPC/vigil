@@ -602,7 +602,7 @@
           // as the screen's: on a row that is available, for a camera with its analytics and settings
           const area = !rec && !system && !why && cam >= 0 && ch.has(cam) && !analog(cam) && ['motion', 'line_crossing', 'intrusion'].includes(src) &&
             !VG.lacks(cam + 1, 'analytics') && !VG.lacks(cam + 1, 'camset')
-            ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', title: T('Where CAM{0} looks for it (its Detection)', cam + 1) }, T('Area ›')) : null;
+            ? h('a.ev-area', { href: '#/camset/' + (cam + 1) + '/detection', on: { click: (e) => { e.preventDefault(); VG.camset(cam + 1, 'detection'); } }, title: T('Where CAM{0} looks for it (its Detection)', cam + 1) }, T('Area ›')) : null;
           const row = h('div.evrow' + (why ? '.na' : ''), { dataset: { src } }, sw, h('span.evname', name, area));
           if (why) row.appendChild(h('span.muted', why));
           else if (!on) row.appendChild(h('span.muted', rec ? T('Off: not looked for') : T('Off: shown and listed only')));

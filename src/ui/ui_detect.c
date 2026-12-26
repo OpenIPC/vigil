@@ -22,17 +22,16 @@
 #include "ui_settings.h"
 #include "ui_theme.h"
 
-/* The picture to draw on, 16:9: 576 x 324 at 100 %, larger at a smaller
- * UI size, where the column beside it (KINDS_W) and the rows under it
- * (BOX_ROOM) take less (det_box). */
-#define BOX_W100   576
-#define KINDS_W    UI_PX(372)
-#define BOX_ROOM   UI_PX(720 - 324)
+/* The picture to draw on, 16:9: as large as the window lets it, beside
+ * the column at its right (KINDS_W) and with the rows over and under it
+ * (BOX_ROOM) in sight (det_box). */
+#define BOX_MIN    UI_PX(400)
+#define KINDS_W    UI_PX(360)
+#define BOX_ROOM   UI_PX(270)           /* over and under the picture */
 #define POLL_MS    250
 #define HIT_END    UI_PX(16)            /* px: a press this near an end or corner takes it */
 #define HIT_LINE   UI_PX(10)
 #define LINE_MIN   UI_PX(20)            /* px: a shorter new line is a slip */
-#define NAV_W      UI_PX(260)           /* ui_settings.c's left pane */
 
 static const ui_ai_t *AI(void) { return ui_model()->ai; }
 
@@ -951,11 +950,11 @@ static lv_obj_t *tool_btn(det_t *d, lv_obj_t *row, const char *sym, const char *
  * above the rows under the picture, 16:9; 576 x 324 at 100 %. */
 static void det_box(det_t *d)
 {
-    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
-    int w = sw - NAV_W - 2 * VG_SPACE_XL - VG_SPACE_XL - KINDS_W;
-    int hmax = sh - BOX_ROOM;
+    int32_t pw, ph;
+    ui_set_pane_size(d->s, &pw, &ph);
+    int w = pw - VG_SPACE_XL - KINDS_W, hmax = ph - BOX_ROOM;
     if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
-    if (w < BOX_W100) w = BOX_W100;
+    if (w < BOX_MIN) w = BOX_MIN;
     d->box_w = w & ~1;
     d->box_h = d->box_w * 9 / 16;
 }

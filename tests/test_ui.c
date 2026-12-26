@@ -48,6 +48,7 @@
 #include "config_mode.h"
 #include "nvr_budget.h"
 #include "nvr_fixtures.h"
+#include "cam_maint.h"
 #include "camset.h"
 #include "detect.h"
 #include "cam_io.h"
@@ -112,6 +113,14 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
 #define W 1280
 #define H 720
 
+
+/* What the user can reach: the screen, or the window over it
+ * (ui_page_push_win), which covers the page under it. */
+static lv_obj_t *front(void)
+{
+    ui_page_t *p = ui_page_top();
+    return p && lv_obj_get_parent(p->scr) ? p->scr : lv_screen_active();
+}
 
 static const char *onvif_s(const cam_addr_t *a)
 {
@@ -1733,7 +1742,7 @@ static int lint_related(lv_obj_t *a, lv_obj_t *b)
 static void lint(const char *shot_name)
 {
     g_lint_n = 0;
-    lint_obj(shot_name, lv_screen_active());
+    lint_obj(shot_name, front());
     lint_obj(shot_name, lv_layer_top());
     for (int i = 0; i < g_lint_n; ++i)
         for (int j = i + 1; j < g_lint_n; ++j) {
@@ -1972,13 +1981,13 @@ static void gap_rules(lv_obj_t *o)
 static int gaps(const char *shot_name)
 {
     g_gap_n = 0;
-    gap_collect(lv_screen_active());
+    gap_collect(front());
     gap_collect(lv_layer_top());
     int found = 0, min = VG_SPACE_XS;
     /* A text against a ruled line: a note squeezed under a table's header
      * (a list's rows against each other are meant to touch). */
     g_rule_n = 0;
-    gap_rules(lv_screen_active());
+    gap_rules(front());
     gap_rules(lv_layer_top());
     for (int r = 0; r < g_rule_n; ++r)
         for (int i = 0; i < g_gap_n; ++i) {
@@ -3720,7 +3729,7 @@ static lv_obj_t *find_in(lv_obj_t *o, const char *text, int contains)
 static lv_obj_t *find(const char *text, int contains)
 {
     lv_obj_t *o = find_in(lv_layer_top(), text, contains);
-    return o ? o : find_in(lv_screen_active(), text, contains);
+    return o ? o : find_in(front(), text, contains);
 }
 
 /* The nth (0-based) visible label with exactly this text, in tree order. */
@@ -3761,7 +3770,7 @@ static lv_obj_t *icon_btn_in(lv_obj_t *o, const void *img)
     return NULL;
 }
 
-static lv_obj_t *icon_btn(const void *img) { return icon_btn_in(lv_screen_active(), img); }
+static lv_obj_t *icon_btn(const void *img) { return icon_btn_in(front(), img); }
 
 /* Click the widget showing `text` (a button's label clicks the button). */
 static int click_text(const char *text)
@@ -3811,7 +3820,7 @@ static lv_obj_t *textarea(int nth)
         if (seen) return o;
     }
     seen = 0;
-    return find_textarea(lv_screen_active(), nth, &seen);
+    return find_textarea(front(), nth, &seen);
 }
 
 static lv_obj_t *dd_near(const char *label);
@@ -5611,7 +5620,7 @@ static lv_obj_t *row_ctl_in(lv_obj_t *root, const char *label, const lv_obj_clas
     return c;
 }
 
-static lv_obj_t *row_ctl(const char *label, const lv_obj_class_t *cls) { return row_ctl_in(lv_screen_active(), label, cls); }
+static lv_obj_t *row_ctl(const char *label, const lv_obj_class_t *cls) { return row_ctl_in(front(), label, cls); }
 
 static lv_obj_t *dd_near(const char *label)
 {
@@ -5842,7 +5851,7 @@ static lv_obj_t *btn_in(lv_obj_t *o, const char *text)
 static lv_obj_t *btn(const char *text)
 {
     lv_obj_t *b = btn_in(lv_layer_top(), text);
-    return b ? b : btn_in(lv_screen_active(), text);
+    return b ? b : btn_in(front(), text);
 }
 
 /* btn's, where a local hides it. */
@@ -8559,7 +8568,7 @@ static lv_obj_t *nth_of_in(lv_obj_t *o, const lv_obj_class_t *cls, int nth, int 
 static lv_obj_t *nth_of(const lv_obj_class_t *cls, int nth)
 {
     int seen = 0;
-    return nth_of_in(lv_screen_active(), cls, nth, &seen);
+    return nth_of_in(front(), cls, nth, &seen);
 }
 
 static void dd_pick(lv_obj_t *dd, int sel)
@@ -12063,7 +12072,7 @@ static lv_obj_t *img_in(lv_obj_t *o, const void *src, int *nth)
 /* The button showing icon `src` (the `nth`), its middle in x, y. */
 static lv_obj_t *icon_button(const void *src, int nth, int *x, int *y)
 {
-    lv_obj_t *i = img_in(lv_screen_active(), src, &nth);
+    lv_obj_t *i = img_in(front(), src, &nth);
     lv_obj_t *b = i ? lv_obj_get_parent(i) : NULL;
     if (b && x) center_of(b, x, y);
     return b;
@@ -16288,8 +16297,8 @@ static void test_ai_pages(void)
      * settings > Detection (and Events > Camera events' Area links). */
     ui_camset_open(0, UI_CAMSET_DETECTION);
     run(100);
-    CHECK(ui_page_top() && find("Image", 0) && find("Encoding", 0) && find("OSD", 0) && find("Detection", 0),
-          "the camera's settings: Image, Encoding, OSD, Detection");
+    CHECK(ui_page_top() && find("Image", 0) && find("Encode", 0) && find("OSD", 0) && find("Detection", 0),
+          "IPC Settings, Detection among its sub-pages");
     CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's detection read (ONVIF: an RTSP camera)");
     CHECK(wait_text("Drag across the cells", 500) && find("Motion area", 0) && find("Lines", 0) && find("Fields", 0),
           "the motion area, lines and fields can be drawn");
@@ -16773,6 +16782,24 @@ static void fcs_reset(void)
     snprintf(s->osd.name, sizeof s->osd.name, "Gate");
     s->osd.title = (cs_osd_item_t){ 1, CS_POS_UL, 0, 0 };
     s->osd.time = (cs_osd_item_t){ 1, CS_POS_UR, 0, 0 };
+    /* Light and parameters, as a NETIP camera has them. */
+    cs_x_caps_t *x = &c->x;
+    static const int us[] = { 20000, 8333, 4000, 2000, 1000, 500, 250, 100, 65536, 256 };
+    x->n_fixed = 8;
+    x->n_shutters = 10;
+    memcpy(x->shutter, us, sizeof us);
+    for (int i = 0; i < CS_X_N; ++i) {
+        const cs_x_def_t *d = cs_x_def(i);
+        if (i == CS_X_CORRIDOR || i == CS_X_LDC || i == CS_X_IRCUT_SWAP) continue;
+        x->r[i] = (cs_range_t){ 0, d->kind == CS_K_BOOL ? 1 : d->kind == CS_K_CHOICE ? d->n_opts - 1
+                                      : d->kind == CS_K_TIME ? 1439 : d->kind == CS_K_SHUTTER ? 65536 : 100 };
+        if (d->kind == CS_K_CHOICE) x->opts[i] = (1u << d->n_opts) - 1;
+        s->x.v[i] = d->kind == CS_K_NUM ? 50 : d->kind == CS_K_BOOL ? i == CS_X_AGC : 0;
+    }
+    s->x.v[CS_X_WHITE_FROM] = 18 * 60;
+    s->x.v[CS_X_WHITE_TO] = 6 * 60;
+    s->x.v[CS_X_EXP_MIN] = 100;
+    s->x.v[CS_X_EXP_MAX] = 65536;
     /* The NETIP one: encoding only, as XM names it. */
     c = &g_fcs_nc;
     s = &g_fcs_ns;
@@ -16828,16 +16855,63 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
         return 1;
     }
     if (parts & CS_PART_OSD) s->osd = want->osd;
+    if (parts & (CS_PART_LIGHT | CS_PART_PARAM)) s->x = want->x;
     return 0;
 }
 
-static const cs_ops_t k_fcs = { "onvif", fcs_fits, fcs_read, fcs_write };
+static const cs_ops_t k_fcs = { "onvif", fcs_fits, fcs_read, fcs_write, 0 };
+
+/* Its maintenance: 120 lines of log, a newer firmware, a reboot counted. */
+static int g_fcm_reboots, g_fcm_fail;
+
+static int fcm_info(const cs_camera_t *cam, const volatile int *quit, cm_info_t *o, char *err, size_t cap)
+{
+    (void)cam, (void)quit;
+    if (g_fcm_fail) {
+        snprintf(err, cap, "no answer");
+        return -1;
+    }
+    *o = (cm_info_t){ "IPC-DM-G6S", "GK7205V300", "V5.00.R02.000A", "2026-05-25 14:45:45", "0123456789abcdef",
+                      "02:00:5e:00:53:01", "192.0.2.10", "2026-12-26 12:00:00", 9842 };
+    return 0;
+}
+
+static int fcm_log(const cs_camera_t *cam, const volatile int *quit, const char *from, const char *to,
+                   int (*line)(void *u, const cm_log_t *l), void *u, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)from, (void)to, (void)err, (void)cap;
+    for (int i = 0; i < 120; ++i) {
+        cm_log_t l = { "", "LogIn", "admin", "" };
+        snprintf(l.time, sizeof l.time, "2026-11-26 00:%02d:%02d", i / 60, i % 60);
+        if (i % 5 == 0) snprintf(l.type, sizeof l.type, "SaveConfig");
+        snprintf(l.text, sizeof l.text, "line %d", i + 1);
+        if (!line(u, &l)) break;
+    }
+    return 0;
+}
+
+static int fcm_update(const cs_camera_t *cam, const volatile int *quit, cm_update_t *o, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)err, (void)cap;
+    *o = (cm_update_t){ 1, "V5.00.R03", "2026-11-02", "Night picture improved.", 8388608 };
+    return 0;
+}
+
+static int fcm_reboot(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)err, (void)cap;
+    ++g_fcm_reboots;
+    return 0;
+}
+
+static const cm_ops_t k_fcm = { "netip", fcm_info, fcm_log, fcm_update, fcm_reboot };
 
 static void fake_camset(ui_model_t *m)
 {
     fcs_reset();
     static const cs_ops_t *const ops[] = { &k_fcs };
     cs_set_ops_for_tests(ops, 1);
+    cm_set_ops_for_tests(&k_fcm);
     static vigil_config_t c;
     config_get(&c);
     cs_camera_t cams[CS_CH_MAX];
@@ -16864,6 +16938,8 @@ static int camset_save_wait(const char *expect)
     return wait_text(expect, 3000);
 }
 
+static int greyed(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
+
 static void test_camset_page(void)
 {
     while (ui_page_top()) button(BTN_RIGHT);
@@ -16874,27 +16950,24 @@ static void test_camset_page(void)
     click_text("Main menu");
     click_text("CAMERA");
     run(300);
-    click_chan_icon(0, CH_CAMSET, 0);
-    CHECK(wait_text("Read from the camera over ONVIF", 3000), "Gate's settings read (an RTSP camera: ONVIF)");
-    CHECK(find("CAM1 camera settings", 1) && find("Image", 0) && find("Encoding", 0) && find("OSD", 0),
-          "the screen: Image, Encoding, OSD");
-    CHECK(row_with("Brightness") && row_with("Sharpness") && !row_with("Hue") && row_with("Turned 180 degrees") &&
-              !row_with("Mirror") && row_with("WDR"),
-          "the image as the camera offers it: no hue, mirror and flip as one turn");
-    shot("camset_image");
-    lv_obj_t *ta = in_row("Brightness", &lv_textarea_class);
-    if (ta) lv_textarea_set_text(ta, "70");
-    dd_pick(in_row("Day and night", &lv_dropdown_class), 2);
-    set_switch(in_row("Turned 180 degrees", &lv_switch_class), 1);
-    int w = g_fcs_writes;
-    CHECK(camset_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
-    CHECK(g_fcs_writes == w + 1 && g_fcs_parts == CS_PART_IMAGE && g_fcs_last.image.brightness == 70 &&
-              g_fcs_last.image.daynight == CS_DN_NIGHT && g_fcs_last.image.mirror && g_fcs_last.image.flip,
-          "the image only: 70, night, turned (%u %d)", g_fcs_parts, g_fcs_last.image.brightness);
-
-    nav_to("Encoding");
-    CHECK(find("Main stream", 0) && find("Sub-stream", 0) && row_with("Bitrate mode") && row_with("Profile") &&
-              find("Frames between keyframes.", 0), "both streams, the bitrate mode, the profile, GOP in frames");
+    ui_page_t *under = ui_page_top();
+    click_text("IPC Settings");
+    CHECK(wait_text("Main stream", 3000) && find("IPC Settings", 0) && find("Encode", 0) && find("Light", 0) &&
+              find("Image", 0) && find("Parameters", 0) && find("OSD", 0) && find("Maintenance", 0) && find("Info", 0),
+          "the toolbar's IPC Settings: the first camera, its sub-pages");
+    CHECK(ui_page_top() != under && lv_screen_active() == under->scr && !find("Reorder", 1),
+          "a window: the Channels page still under it, out of reach");
+    lv_obj_t *cam = first_of(ui_page_top()->tools, &lv_dropdown_class);
+    char sel[64] = "";
+    if (cam) lv_dropdown_get_selected_str(cam, sel, sizeof sel);
+    CHECK(cam && !strncmp(sel, "CAM1", 4),
+          "the header's camera: %s of %s", sel, cam ? lv_dropdown_get_options(cam) : "-");
+    CHECK(row_with("Bitrate mode") && row_with("Profile") && row_with("GOP, frames") && find("Sub-stream", 0),
+          "both streams, the bitrate mode, the profile, GOP in frames");
+    lv_area_t a, b;
+    lv_obj_get_coords(find("Main stream", 0), &a);
+    lv_obj_get_coords(find("Sub-stream", 0), &b);
+    CHECK(a.y1 == b.y1 && b.x1 > a.x2, "side by side");
     shot("camset_encoding");
     /* H.265: its profiles are Main alone. */
     lv_obj_t *codec = in_row("Codec", &lv_dropdown_class);
@@ -16908,6 +16981,56 @@ static void test_camset_page(void)
               g_fcs_last.stream[0].profile == CS_PROF_MAIN && g_fcs_last.stream[0].res.w == 1280 &&
               g_fcs_last.stream[1].res.w == 640,
           "main: H.265 Main 1280x720; the sub-stream as it was");
+
+    nav_to("Light");
+    CHECK(row_with("Mode") && row_with("Backlight mode") && row_with("White light") && row_with("On from") &&
+              !row_with("IR-cut reversed"), "the light as the camera offers it");
+    CHECK(greyed(in_row("On from", &lv_textarea_class)), "its times only with By time");
+    shot("camset_light");
+    dd_pick(in_row("Mode", &lv_dropdown_class), 2);
+    dd_pick(in_row("White light", &lv_dropdown_class), 2);
+    lv_obj_t *ta = in_row("On from", &lv_textarea_class);
+    CHECK(ta && !greyed(ta), "By time: they can be set");
+    if (ta) lv_textarea_set_text(ta, "25:99");
+    click_btn(TR(S_SAVE));
+    run(100);
+    CHECK(find("Enter the time as", 1) && !find("Write these", 1), "not a time: said, nothing written");
+    if (ta) lv_textarea_set_text(ta, "19:30");
+    int w = g_fcs_writes;
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
+    CHECK(g_fcs_writes == w + 1 && g_fcs_parts == (CS_PART_IMAGE | CS_PART_LIGHT) &&
+              g_fcs_last.image.daynight == CS_DN_NIGHT && g_fcs_last.x.v[CS_X_WHITE] == 2 &&
+              g_fcs_last.x.v[CS_X_WHITE_FROM] == 19 * 60 + 30 && g_fcs_last.x.v[CS_X_WHITE_TO] == 6 * 60,
+          "night, the white light from 19:30 (%u)", g_fcs_parts);
+
+    nav_to("Image");
+    CHECK(row_with("Brightness") && row_with("Sharpness") && !row_with("Hue") && row_with("Turned 180 degrees") &&
+              !row_with("Mirror") && row_with("Style"),
+          "the image as the camera offers it: no hue, mirror and flip as one turn");
+    shot("camset_image");
+    ta = in_row("Brightness", &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "70");
+    set_switch(in_row("Turned 180 degrees", &lv_switch_class), 1);
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "the image written");
+    CHECK(g_fcs_parts == CS_PART_IMAGE && g_fcs_last.image.brightness == 70 && g_fcs_last.image.mirror &&
+              g_fcs_last.image.flip, "the image only: 70, turned (%u %d)", g_fcs_parts, g_fcs_last.image.brightness);
+
+    nav_to("Parameters");
+    CHECK(row_with("Slow shutter") && row_with("Auto gain (AGC)") && row_with("WDR") && row_with("Defog") &&
+              !row_with("Lens correction"), "the parameters as the camera offers them");
+    lv_obj_t *ex = in_row("Shutter", &lv_dropdown_class);
+    CHECK(ex && !strncmp(lv_dropdown_get_options(ex), "Auto\n1/50 s\n1/120 s\n", 20) &&
+              !strstr(lv_dropdown_get_options(ex), "1/15 s"), "shutter times in words: %s",
+          ex ? lv_dropdown_get_options(ex) : "-");
+    CHECK(!greyed(in_row("Longest", &lv_dropdown_class)) && greyed(in_row("Defog level", &lv_textarea_class)),
+          "automatic: its limits can be set; no defog: its level not");
+    shot("camset_params");
+    dd_pick(ex, 2);
+    CHECK(greyed(in_row("Longest", &lv_dropdown_class)), "a fixed time has no limits");
+    set_switch(in_row("Defog", &lv_switch_class), 1);
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "the parameters written");
+    CHECK(g_fcs_parts == CS_PART_PARAM && g_fcs_last.x.v[CS_X_EXPOSURE] == 8333 && g_fcs_last.x.v[CS_X_DEFOG] == 1 &&
+              g_fcs_last.x.v[CS_X_EXP_MAX] == 65536, "1/120 s, defog, the rest as it was (%u)", g_fcs_parts);
 
     nav_to("OSD");
     CHECK(row_with("Name") && find("Channel name", 0) && find("Date and time", 0), "the name and the time");
@@ -16925,33 +17048,78 @@ static void test_camset_page(void)
     CHECK(find("The camera refused: DeleteOSD: the OSD cannot be changed", 1), "and the page too");
     shot("camset_refused");
     g_fcs_refuse_osd = 0;
-    while (ui_page_top()) button(BTN_RIGHT);
+
+    nav_to("Maintenance");
+    CHECK(wait_text("line 120", 3000) && find("line 71", 0) && !find("line 70", 0) && find("1-50 of 120", 0),
+          "the camera's log, the newest first, a page of it");
+    click_btn("Older " LV_SYMBOL_RIGHT);
     run(100);
+    CHECK(find("line 70", 0) && !find("line 71", 0) && find("51-100 of 120", 0), "Older: the next page");
+    click_btn("Check updates");
+    CHECK(wait_text("Newer firmware: V5.00.R03", 3000) && find("Night picture improved.", 1), "a newer firmware: said");
+    shot("camset_maint");
+    click_btn("Reboot");
+    run(100);
+    CHECK(find("Reboot the camera CAM1?", 0) && !g_fcm_reboots, "a reboot is asked about");
+    click_btn("Reboot");
+    CHECK(wait_text("The camera restarts", 3000) && g_fcm_reboots == 1, "yes: sent once (%d)", g_fcm_reboots);
+
+    nav_to("Info");
+    CHECK(wait_text("IPC-DM-G6S", 3000) && find("V5.00.R02.000A", 0) && find("6 d 20 h", 0) && row_with("Build date"),
+          "the model, the versions, how long it has run");
+    shot("camset_info");
+
+    button(BTN_RIGHT);
+    run(100);
+    CHECK(ui_page_top() == under && lv_screen_active() == under->scr, "closed: the Channels page as it was");
+
+    /* Another camera chosen in the header, with changes: asked first, the
+     * choice as it was meanwhile. */
+    ui_camset_open(1, UI_CAMSET_IMAGE);
+    CHECK(wait_text("This camera has none of these settings.", 3000), "Yard: no image settings: said");
+    cam = first_of(ui_page_top()->tools, &lv_dropdown_class);
+    CHECK(cam && lv_dropdown_get_selected(cam) == 1 && !strncmp(lv_dropdown_get_options(cam), "CAM1  ", 6),
+          "CAM2 chosen of %s", cam ? lv_dropdown_get_options(cam) : "-");
+    dd_pick(cam, 0);
+    CHECK(wait_text("Brightness", 3000) && lv_dropdown_get_selected(cam) == 0, "CAM1 chosen: the same sub-page of it");
+    ta = in_row("Brightness", &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "33");
+    dd_pick(cam, 1);
+    CHECK(ui_popup_is_open() && find("Discard", 1) && lv_dropdown_get_selected(cam) == 0, "changes: asks first");
+    click_btn("Discard");
+    CHECK(wait_text("This camera has none of these settings.", 3000) && lv_dropdown_get_selected(cam) == 1,
+          "discarded: the other camera");
 
     /* The NETIP camera: XM's names, GOP in seconds, no profile. */
-    ui_camset_open(1, UI_CAMSET_ENCODING);
-    lv_obj_t *res = wait_text("Seconds between keyframes.", 3000) ? in_row("Resolution", &lv_dropdown_class) : NULL;
-    char sel[48] = "";
+    nav_to("Encode");
+    lv_obj_t *res = wait_text("GOP, s", 3000) ? in_row("Resolution", &lv_dropdown_class) : NULL;
+    sel[0] = 0;
     if (res) lv_dropdown_get_selected_str(res, sel, sizeof sel);
     CHECK(res && !row_with("Profile") && !find("Sub-stream", 0) && !strcmp(sel, "1920x1080 (1080P)") &&
               strstr(lv_dropdown_get_options(res), "704x576 (D1)"),
           "Yard over NETIP: 1080P of XM's names, GOP in seconds, no profile, no sub-stream (%s)", sel);
     shot("camset_netip");
-    nav_to("Image");
-    CHECK(find("The camera offers no picture settings over NETIP or ONVIF.", 0), "no image settings: said");
     while (ui_page_top()) button(BTN_RIGHT);
     run(100);
 }
 
 static void shots_camset(void)
 {
-    click_chan_icon(0, CH_CAMSET, 0);
-    wait_text("Read from the camera", 3000);
-    shot("camset-image");
-    nav_to("Encoding");
-    shot("camset-encoding");
-    nav_to("OSD");
-    shot("camset-osd");
+    click_text("IPC Settings");
+    wait_text("Main stream", 3000);
+    shot("ipc-encode");
+    static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" }, { "Parameters", "ipc-params" },
+                                        { "OSD", "ipc-osd" }, { "Detection", "ipc-detection" },
+                                        { "Maintenance", "ipc-maintenance" }, { "Info", "ipc-info" } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        nav_to(k[i][0]);
+        for (int t = 0; t < 20; ++t) {          /* its worker's answer */
+            run(50);
+            struct timespec ts = { 0, 5 * 1000000L };
+            nanosleep(&ts, NULL);
+        }
+        shot(k[i][1]);
+    }
     button(BTN_RIGHT);
     run(100);
 }

@@ -932,7 +932,17 @@ static void diag_cb(lv_event_t *e) { diag_open(lv_event_get_user_data(e), btn_ch
 static void camset_cb(lv_event_t *e)
 {
     (void)lv_event_get_user_data(e);
-    ui_camset_open(btn_ch(e), UI_CAMSET_IMAGE);
+    ui_camset_open(btn_ch(e), UI_CAMSET_ENCODING);
+}
+
+/* The toolbar's: the camera checked first, else the first there is. */
+static void ipc_cb(lv_event_t *e)
+{
+    chans_t *c = lv_event_get_user_data(e);
+    int ch = -1;
+    for (int i = 0; i < n_channels() && ch < 0; ++i)
+        if (c->ch_checked[i] && !slot_empty(c, i) && !slot_local(c, i)) ch = i;
+    ui_camset_open(ch, UI_CAMSET_ENCODING);
 }
 
 /* Order: the channel's camera trades places with the one above or below
@@ -1037,7 +1047,7 @@ static void chan_key_cb(lv_event_t *e)
     else if (k == LV_KEY_DEL) rm_one(c, ch);
     else if (k == 'a' || k == 'A' || k == '+') plus_on(c, ch);
     else if ((k == 'd' || k == 'D') && !slot_empty(c, ch)) diag_open(c, ch);
-    else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_IMAGE);
+    else if ((k == 's' || k == 'S') && !slot_empty(c, ch) && M()->camset) ui_camset_open(ch, UI_CAMSET_ENCODING);
     else if (k == 'u' || k == 'U') move_ch(c, ch, ch - 1);
     else if (k == 'j' || k == 'J') move_ch(c, ch, ch + 1);
 }
@@ -2957,9 +2967,11 @@ void ui_channels_open_at(int target)
     c->ttl = toolbar_btn(r3, c, LV_SYMBOL_KEYBOARD, _("Title"), title_cb);
     c->reorder = toolbar_btn(r3, c, LV_SYMBOL_SHUFFLE, _("Reorder"), reorder_cb);
     if (!M()->chan_reorder) lv_obj_add_state(c->reorder, LV_STATE_DISABLED);
+    lv_obj_t *ipc = toolbar_btn(r3, c, LV_SYMBOL_SETTINGS, _("IPC Settings"), ipc_cb);
+    if (!M()->camset) lv_obj_add_state(ipc, LV_STATE_DISABLED);
     /* A little lower than the search pane's: four channels without scrolling. */
-    lv_obj_t *cb[] = { c->clr, c->del, c->ttl, c->reorder };
-    for (int i = 0; i < 4; ++i) lv_obj_set_height(cb[i], UI_PX(32));
+    lv_obj_t *cb[] = { c->clr, c->del, c->ttl, c->reorder, ipc };
+    for (int i = 0; i < 5; ++i) lv_obj_set_height(cb[i], UI_PX(32));
     lv_obj_t *ch_h = header(cp, k_ch_cols, sizeof k_ch_cols / sizeof k_ch_cols[0]);
     lv_obj_set_width(lv_obj_get_child(ch_h, CH_STATE), state_px());
     /* Its check box: every channel, or none. */

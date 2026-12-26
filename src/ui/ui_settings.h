@@ -44,6 +44,18 @@ typedef struct {
 /* Open the screen `title` with `n` sub-pages, showing `first`. The items
  * must outlive the screen (static tables). */
 void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first);
+/* The same in a window over the page shown (ui_page_push_win); `head`
+ * adds to its header, after the title (NULL: nothing). NULL: not opened. */
+ui_set_t *ui_settings_open_win(const char *title, const ui_set_item_t *items, int n, int first,
+                               void (*head)(ui_set_t *s, lv_obj_t *box));
+/* The sub-page's room, in pixels, its padding left out. */
+void ui_set_pane_size(ui_set_t *s, int32_t *w, int32_t *h);
+/* Do `go(user)`, asking first when the sub-page shown has changes (which
+ * are then dropped). */
+void ui_set_ask(ui_set_t *s, void (*go)(void *user), void *user);
+/* Two columns in `pane`, side by side, for sections (ui_set_section):
+ * their rows' labels narrower (until the next sub-page). */
+void ui_set_columns(lv_obj_t *pane, lv_obj_t *col[2]);
 
 /* The management row's screens (ui_set_*.c). `first`: the sub-page. */
 void ui_network_open(int first);
@@ -95,10 +107,15 @@ int  ui_ai_area_open(void);
 void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const char *hint,
                      void (*done)(void *user, const ui_ai_area_t *a), void *user);
 
-/* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
- * encoding, OSD and detection, read from the camera and written to it;
- * `first` the sub-page. Saving needs the cameras permission. */
-enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD, UI_CAMSET_DETECTION };
+/* IPC Settings (ui_camset.c), a window: channel `ch`'s (0-based; -1: the
+ * first camera's) own settings, read from the camera and written to it,
+ * its log, reboot and versions; `first` the sub-page. Another camera is
+ * chosen in its header. Saving needs the cameras permission. */
+enum {
+    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_PARAMS, UI_CAMSET_OSD, UI_CAMSET_DETECTION,
+    UI_CAMSET_MAINT, UI_CAMSET_INFO,
+    UI_CAMSET_N
+};
 void ui_camset_open(int ch, int first);
 
 /* The camera settings' Detection (ui_detect.c): channel `ch`'s own

@@ -106,7 +106,7 @@ def stream_of(port, ch, secs, want):
 def main():
     vigild, clip, clip265, clip_d1 = sys.argv[1:5]
     tmp = tempfile.mkdtemp(prefix="vigil-camset-", dir=os.getcwd())
-    api_port, n1, n4, n5 = free_port(), free_port(), free_port(), free_port()
+    api_port, n1, n4, n5, n6 = free_port(), free_port(), free_port(), free_port(), free_port()
     o2, o3 = free_port(), free_port()
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
@@ -123,9 +123,10 @@ def main():
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Bare\n    events: \"off\"\n"
                 "    onvif_url: \"http://127.0.0.1:9/onvif/device_service\"\n"
+                "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Lights\n    events: \"off\"\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (n1, o2, o3, n4, o3, n5, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
+                % (n1, o2, o3, n4, o3, n5, n6, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
     nlog, olog = os.path.join(tmp, "netip.log"), [os.path.join(tmp, "onvif%d.log" % i) for i in (2, 3)]
     netip = os.path.join(HERE, "netip_server.py")
     procs = [
@@ -136,6 +137,9 @@ def main():
                          stdout=open(os.path.join(tmp, "cam4.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n5), "--password", "cam", "--camset", "none"],
                          stdout=open(os.path.join(tmp, "cam5.log"), "w"), stderr=subprocess.STDOUT),
+        subprocess.Popen([sys.executable, netip, clip, "--port", str(n6), "--password", "cam", "--camset-dual",
+                          "--camset-log", nlog + "6", "--update", "newer"],
+                         stdout=open(os.path.join(tmp, "cam6.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o2),
                           "--password", "onv", "--log", olog[0]],
                          stdout=open(os.path.join(tmp, "onvif2.out"), "w"), stderr=subprocess.STDOUT),
@@ -143,7 +147,7 @@ def main():
                           "--password", "onv", "--log", olog[1], "--no-media2", "--stubborn"],
                          stdout=open(os.path.join(tmp, "onvif3.out"), "w"), stderr=subprocess.STDOUT),
     ]
-    for port in (n1, n4, n5, o2, o3):
+    for port in (n1, n4, n5, n6, o2, o3):
         if not listening(port):
             for pr in procs:
                 pr.kill()
@@ -171,7 +175,8 @@ def main():
         check(live and live.get("codec") == "H.264", "CAM1 live: H.264 640x360 (%s)" % live)
         st, d = api(api_port, "GET", "/api/v1/channels/1/camera")
         check(st == 200 and d["state"] == "ready" and d.get("backend") == {"image": "netip", "encoding": "netip",
-                                                                         "osd": "netip"},
+                                                                         "osd": "netip", "light": "netip",
+                                                                         "params": "netip"},
               "CAM1: every part over NETIP (%s %s)" % (st, d.get("backend") if d else ""))
         img, enc, osd = d.get("image", {}), d.get("encoding", {}), d.get("osd", {})
         check(val(img, "brightness") == 50 and img["brightness"]["max"] == 100 and val(img, "sharpness") == 12 and
@@ -235,6 +240,77 @@ def main():
         with open(vlog) as f:
             check("encoding changed: connecting again" in f.read(), "vigild connected again for it")
 
+        # The light and the parameters.
+        lt, pr = d.get("light", {}), d.get("params", {})
+        check(val(lt, "white_light") == "auto" and lt["white_light"]["options"] == ["auto", "on", "timer", "off"] and
+              val(lt, "white_light_from") == "18:00" and val(lt, "white_light_brightness") == 50 and
+              val(lt, "backlight") == "off" and val(lt, "over_exposure_guard") is False and
+              val(lt, "day_night_threshold") == 30, "CAM1 light: %s" % json.dumps(lt)[:400])
+        check(val(pr, "exposure") == 0 and pr["exposure"]["options"][:3] == [0, 20000, 8333] and
+              pr["exposure"]["options"][-1] == 100 and val(pr, "exposure_max") == 65536 and
+              65536 in pr["exposure_max"]["options"] and val(pr, "slow_shutter") == "low" and
+              val(pr, "auto_gain") is True and val(pr, "style") == "style1" and "corridor" not in pr and
+              val(pr, "low_light") is True and val(pr, "defog_level") == 50,
+              "CAM1 params: %s" % json.dumps(pr)[:400])
+        n_sets = len(jlines(nlog))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
+                    {"light": {"white_light": "timer", "white_light_from": "19:30", "backlight": "auto"},
+                     "params": {"exposure": 8333, "gain": 70, "auto_gain": False, "defog": True}})
+        check(st == 200 and d.get("verified") is True and sorted(d.get("written", [])) == ["light", "params"] and
+              val(d, "light", "white_light_from") == "19:30" and val(d, "params", "exposure") == 8333,
+              "CAM1: light and params written and read back (%s)" % (json.dumps(d)[:300] if d else st))
+        sets = jlines(nlog)[n_sets:]
+        check([x["name"] for x in sets] == ["Camera.Param", "Camera.WhiteLight", "Camera.ClearFog"],
+              "each object once: %s" % [x["name"] for x in sets])
+        if len(sets) == 3:
+            p, w = sets[0]["value"][0], sets[1]["value"]
+            check(p["ExposureParam"] == {"LeastTime": "0x00000064", "Level": 2, "MostTime": "0x00010000"} and
+                  p["GainParam"] == {"AutoGain": 0, "Gain": 70} and p["BLCMode"] == "0x00000002" and p["DncThr"] == 30,
+                  "Camera.Param: Level 2, gain 70 by hand, backlight auto: %s" % p)
+            check(w["WorkMode"] == "Timing" and w["WorkPeriod"] == {"EHour": 6, "EMinute": 0, "Enable": 1, "SHour": 19,
+                                                                    "SMinute": 30} and w["Brightness"] == 50,
+                  "Camera.WhiteLight: the timer from 19:30: %s" % w)
+
+        # Both lights: the day/night mode says which is lit.
+        st, d = api(api_port, "GET", "/api/v1/channels/6/camera")
+        check(st == 200 and val(d, "image", "day_night") == "smart" and d["image"]["day_night"]["options"] ==
+              ["auto", "day", "night", "smart", "white", "ir"] and "white_light" not in d["light"] and
+              val(d, "light", "white_light_seconds") == 60, "CAM6: both lights, smart (%s)" % json.dumps(d)[:200])
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"image": {"day_night": "ir"}})
+        sets = jlines(nlog + "6")
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] == ["Camera.Param",
+              "Camera.WhiteLight"] and sets[0]["value"][0]["DayNightColor"] == "0x00000005" and
+              sets[1]["value"]["WorkMode"] == "Close", "CAM6: infrared only, the white light closed (%s)" %
+              [x["name"] for x in sets])
+
+        # What it is, its log, updates, a reboot.
+        base = "/api/v1/channels/6/camera/"
+        st, d = api(api_port, "GET", base + "info")
+        check(st == 200 and d.get("model") == "IPC_TEST_G6S" and d.get("hardware") == "TEST_HW" and
+              d.get("firmware") == "V1.00.T01" and d.get("built") == "2026-05-25 14:45:45" and
+              d.get("run_minutes") == 9842 and d.get("ip") == "192.0.2.10" and d.get("mac") == "02:00:5e:00:53:01" and
+              len(d.get("time", "")) == 19, "CAM6 info: %s" % d)
+        st, d = api(api_port, "GET", base + "log")
+        lines = (d or {}).get("lines", [])
+        check(st == 200 and len(lines) >= 250 and lines[0]["text"] == "\u043a\u0430\u043c\u0435\u0440\u0430ok" and
+              lines[0]["time"] > lines[-1]["time"], "CAM6 log: today's, the newest first (%d, %s)" % (len(lines), lines[:1]))
+        st, d = api(api_port, "GET", base + "log?days=7")
+        check(st == 200 and len(d["lines"]) == 300, "a week of it: all 300 (%s)" % (len(d["lines"]) if st == 200 else d))
+        check(api(api_port, "GET", base + "log?days=0")[0] == 400, "days=0: 400")
+        st, d = api(api_port, "GET", base + "update")
+        check(st == 200 and d.get("newer") is True and d.get("version") == "V1.00.T02" and d.get("size") == 8388608,
+              "CAM6: a newer firmware (%s)" % d)
+        st, d = api(api_port, "GET", "/api/v1/channels/1/camera/update")
+        check(st == 200 and d.get("newer") is False, "CAM1: none (%s)" % d)
+        check(api(api_port, "GET", base + "reboot")[0] == 405 and api(api_port, "POST", base + "reboot")[0] == 200,
+              "a reboot: POST only")
+        with open(os.path.join(tmp, "cam6.log")) as f:
+            check("machine: Reboot" in f.read(), "the camera got it")
+        st, d = api(api_port, "GET", "/api/v1/channels/2/camera/info")
+        check(st == 502 and "NETIP only" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
+        check(api(api_port, "GET", "/api/v1/channels/30/camera/info")[0] == 404 and
+              api(api_port, "GET", base + "nothing")[0] == 404, "no camera there, no such page: 404")
+
         # Bad values: nothing sent.
         n_sets = len(jlines(nlog))
         for body, why in (({"encoding": {"main": {"resolution": "3840x2160"}}}, "a resolution it lacks"),
@@ -242,6 +318,10 @@ def main():
                           ({"image": {"day_night": "dusk"}}, "a mode that is not one"),
                           ({"osd": {"name": "x" * 40}}, "a name too long"),
                           ({"osd": {"time_position": "custom"}}, "custom chosen"),
+                          ({"params": {"exposure": 777}}, "a shutter time it lacks"),
+                          ({"params": {"style": "red"}}, "a style that is not one"),
+                          ({"light": {"white_light_to": "25:00"}}, "a time that is not one"),
+                          ({"light": {"gain": 5}}, "a setting of another part"),
                           ({"audio": {}}, "a part that is not one")):
             st, d = api(api_port, "PUT", "/api/v1/channels/1/camera", body)
             check(st == 400, "%s: 400 (%s)" % (why, d.get("error") if d else st))

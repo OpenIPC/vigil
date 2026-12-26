@@ -179,7 +179,8 @@ cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, si
         hangup(c);
         return NULL;
     }
-    time_t deadline = time(NULL) + CALL_SECS;
+    int secs = c->wait > 0 ? c->wait : CALL_SECS;
+    time_t deadline = time(NULL) + secs;
     char *acc = NULL;
     size_t alen = 0;
     int first = finish_part(c, deadline);
@@ -207,7 +208,7 @@ cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, si
         if (rc < 0) {
             free(acc);
             snprintf(err, cap, rc == -2 ? "no answer from the camera within %d s" : "the camera closed the connection",
-                     CALL_SECS);
+                     secs);
             hangup(c);
             return NULL;
         }

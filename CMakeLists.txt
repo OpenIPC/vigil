@@ -155,6 +155,8 @@ add_library(vigil_core STATIC
   src/core/audio_out.c
   src/core/bak_jobs.c
   src/core/bak_rec.c
+  src/core/cam_maint.c
+  src/core/cam_maint_netip.c
   src/core/camset.c
   src/core/camset_netip.c
   src/core/camset_onvif.c

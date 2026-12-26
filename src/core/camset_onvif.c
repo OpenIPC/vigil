@@ -1167,4 +1167,4 @@ static int owrite(const cs_camera_t *cam, const volatile int *quit, unsigned par
     return sent && bad >= sent ? -1 : bad;
 }
 
-const cs_ops_t cs_onvif_ops = { "onvif", ofits, oread, owrite };
+const cs_ops_t cs_onvif_ops = { "onvif", ofits, oread, owrite, CS_PART_IMAGE | CS_PART_ENC | CS_PART_OSD };

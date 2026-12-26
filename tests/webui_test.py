@@ -1199,22 +1199,19 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("((document.querySelector('.ask h3') || {}).textContent || '') === 'Delete the camera of channel 1? It is removed at once.'", 5),
               "browser: Delete CAM1 asks as the screen does")
         c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
-        c.js("location.hash = '#/camset/1/image'")
-        check(c.wait("/CAM1 camera settings/.test(document.querySelector('.shead h1').textContent) &&"
-                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD,Detection'", 15),
-              "browser: CAM1's camera settings: Image, Encoding, OSD, Detection")
-        check(c.wait("/Read from the camera over (NETIP|ONVIF)|cannot be read|no settings vigil can set/.test(document.querySelector('.pane').textContent) &&"
-                     " !/needs the cameras permission/.test(document.querySelector('.pane').textContent)", 20),
-              "browser: ... the screen's line on how it was read; no permission warning for admin")
+        ipc_settings(c)
         c.js("location.hash = '#/camset/1/detection'")
-        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent) &&"
-                     " !document.querySelector('.pane select')", 20),
+        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test((document.querySelector('.ipc .pane') || {}).textContent) &&"
+                     " !document.querySelector('.ipc .pane select')", 20),
               "browser: CAM1's Detection in its camera form, no camera picker")
-        check(c.wait("!/WHAT IT DETECTS/.test(document.querySelector('.pane').textContent) ||"
-                     " /\\u2713  Read from the camera over (NETIP|ONVIF)/.test(document.querySelector('.pane').textContent)", 10),
+        check(c.wait("!/WHAT IT DETECTS/.test(document.querySelector('.ipc .pane').textContent) ||"
+                     " /\\u2713  Read from the camera over (NETIP|ONVIF)/.test(document.querySelector('.ipc .pane').textContent)", 10),
               "browser: ... read: the screen's \"✓  Read from the camera over NETIP\"")
         c.js("location.hash = '#/settings/ai/detection'")
-        check(c.wait("location.hash === '#/camset/1/detection'", 10), "browser: the old AI > Detection lands on the camera form")
+        check(c.wait("location.hash === '#/settings/camera/channels/ipc/1/detection' && document.querySelectorAll('.ipc').length === 1", 10),
+              "browser: the old AI > Detection lands on the camera's")
+        c.js("document.querySelector('.ipc .x').click()")
+        check(c.wait("!document.querySelector('.ipc') && location.hash === '#/settings/camera/channels'", 5), "browser: ... closed: the Channels page")
         # Backup, the screen's Search and Jobs (backup.js)
         c.js("location.hash = '#/backup'")
         check(c.wait("location.hash === '#/settings/backup/search' && document.querySelectorAll('.bk .cal .days button').length >= 28", 10),
@@ -1865,6 +1862,111 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
     finally:
         c.close()
+
+
+# A camera with every light and parameter, its log, an update (the answers
+# made up here): GET and PUT of /channels/<n>/camera; the last PUT in __put.
+IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value: v, min: 0, max: max || 100, unit: u }), on = (v) => ({ value: v });
+  const ch = (v, ...o) => ({ value: v, options: o }), us = [20000, 8333, 4000, 2000, 1000, 500, 250, 100];
+  const st = (w, sub) => ({ codec: ch('h265', 'h264', 'h265'), resolution: ch(w, w, '704x576'), fps: num(sub ? 15 : 25, 30), bitrate_mode: ch('vbr', 'cbr', 'vbr'),
+    bitrate: num(sub ? 512 : 4096, 16384, 'kbit/s'), gop: num(2, 12, 's'), profile: ch('main', 'main'), quality: num(4, 6) });
+  const cam = window.__cam = { channel: 1, state: 'ready', error: '', backend: { image: 'netip', encoding: 'netip', osd: 'netip', light: 'netip', params: 'netip' },
+    image: { brightness: num(50), contrast: num(50), saturation: num(50), sharpness: num(50), hue: num(50), mirror: on(false), flip: on(false), wdr: on(false), wdr_level: num(50),
+      day_night: ch('smart', 'auto', 'day', 'night', 'smart', 'white', 'ir') },
+    encoding: { main: st('2560x1440'), sub: st('640x360', true) },
+    osd: { name: { value: 'Gate', max_length: 31 }, name_shown: on(true), name_position: ch('top_left', 'top_left', 'top_right'), time_shown: on(true), time_position: ch('top_right', 'top_left', 'top_right') },
+    light: { white_light: ch('auto', 'auto', 'on', 'timer', 'off'), white_light_from: { value: '18:00' }, white_light_to: { value: '06:00' }, white_light_brightness: num(50),
+      white_light_seconds: num(60, 600, 's'), white_light_sensitivity: num(3, 5), backlight: ch('off', 'off', 'on', 'auto'), over_exposure_guard: on(false), highlight: num(0),
+      ir_cut: ch('with_light', 'with_light', 'auto'), ir_cut_swap: on(false), day_night_threshold: num(30) },
+    params: { exposure: { value: 0, options: [0, ...us], unit: 'us' }, exposure_min: { value: 100, options: us, unit: 'us' }, exposure_max: { value: 65536, options: [...us, 65536], unit: 'us' },
+      exposure_level: num(50), exposure_sensitivity: num(5, 10), metering: ch('average', 'average', 'center'), auto_gain: on(true), gain: num(50), slow_shutter: ch('low', 'off', 'low', 'medium', 'high'),
+      auto_iris: on(false), white_balance: ch('auto', 'auto', 'indoor', 'outdoor'), anti_flicker: on(false), noise_day: num(3, 5), noise_night: num(3, 5), defog: on(false), defog_level: num(50),
+      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: on(false), style: ch('style1', 'default', 'style1', 'style2') } };
+  const ok = (data) => Promise.resolve({ ok: true, status: 200, data }), real = window.__ipc = VG.api;
+  VG.api = (m, p, b) => {
+    const q = /^[/]channels[/](\\d+)[/]camera(?:[/](\\w+))?/.exec(p);
+    if (!q) return real(m, p, b);
+    if (q[2] === 'info') return ok({ model: 'IPC-DM-G6S', hardware: 'GK7205V300', firmware: 'V5.00.R02', built: '2026-05-25 14:45:45', serial: '0123456789abcdef', ip: '192.0.2.10', mac: '02:00:5e:00:53:01', time: '2026-12-26 12:00:00', run_minutes: 9842 });
+    if (q[2] === 'log') return ok({ lines: [...Array(120).keys()].map((i) => ({ time: '2026-12-26 11:' + String(59 - i % 60).padStart(2, '0') + ':00', type: i % 5 ? 'LogIn' : 'SaveConfig', user: 'admin', text: 'line ' + (120 - i) })) });
+    if (q[2] === 'update') return ok({ newer: true, version: 'V5.00.R03', date: '2026-11-02', notes: 'Night picture improved.', size: 8388608 });
+    if (q[2] === 'reboot') { window.__rebooted = (window.__rebooted || 0) + 1; return ok({ rebooting: true }); }
+    if (m === 'PUT') {
+      window.__put = b;
+      const into = (o, w) => Object.keys(w).forEach((k) => { if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
+      into(cam, b);
+      return ok(Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] }));
+    }
+    return ok(JSON.parse(JSON.stringify(cam)));
+  }; })()"""
+
+
+def ipc_settings(c):
+    """IPC Settings: the window over the Channels page, its tabs, a write, the log, a reboot."""
+    row = ("[...document.querySelectorAll('.ipc .pane .row')].find(r => r.firstChild.textContent === '%s')"
+           ".querySelector('select, input')")
+    pick = "(() => { const s = " + row + "; s.value = '%s'; s.dispatchEvent(new Event('%s')); })()"
+    tab = "[...document.querySelectorAll('.ipc aside a')].find(a => a.textContent === '%s').click()"
+    btn = "[...document.querySelectorAll('%s button')].find(b => b.textContent.trim() === '%s').click()"
+    text = "document.querySelector('.ipc .pane').textContent"
+    c.js(IPC)
+    c.js(btn % ("#main", "IPC Settings"))
+    check(c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2 && location.hash === '#/settings/camera/channels' &&"
+                 " [...document.querySelectorAll('.ipc aside a')].map(a => a.textContent).join() ==="
+                 " 'Encode,Light,Image,Parameters,OSD,Detection,Maintenance,Info'", 15),
+          "browser: IPC Settings: a window over Channels, the screen's sub-pages")
+    check(c.js("(() => { const [a, b] = [...document.querySelectorAll('.ipc .cols > div')].map(x => x.getBoundingClientRect());"
+               " const w = document.querySelector('.ipc').getBoundingClientRect();"
+               " return a.top === b.top && b.left >= a.right && w.width < innerWidth && w.height < innerHeight; })()") is True,
+          "browser: ... the main and the sub-stream side by side, the page around the window")
+    check(c.js("/^CAM1/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) &&"
+               " document.querySelectorAll('.ipc .shead select option').length >= 2") is True, "browser: ... the camera in its header")
+    c.js(tab % "Light")
+    check(c.wait("/On from/.test(%s)" % text, 5) and c.js(row % "On from" + ".disabled") is True,
+          "browser: ... Light: the white light's times only with By time")
+    c.js(pick % ("White light", "timer", "change"))
+    c.js(pick % ("On from", "25:99", "input"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("/Enter the time as/.test(document.getElementById('toast').textContent)", 5) and c.js("!window.__put") is True,
+          "browser: ... not a time: said, nothing written")
+    c.js(pick % ("On from", "19:30", "input"))
+    c.js(tab % "Image")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5),
+          "browser: ... another tab with changes: asked first")
+    c.js(btn % (".ask:not(.ipc)", "Cancel"))
+    c.js(btn % (".ipc", "Save"))
+    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
+    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"light\":{\"white_light\":\"timer\",\"white_light_from\":\"19:30\"}}'", 5),
+          "browser: ... written: what was changed, no more (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.js(tab % "Parameters")
+    c.wait("/Slow shutter/.test(%s)" % text, 5)
+    check(c.js("[...%s.options].slice(0, 3).map(o => o.textContent).join() === 'Auto,1/50 s,1/120 s'" % (row % "Shutter")) is True and
+          c.js(row % "Defog level" + ".disabled") is True, "browser: ... Parameters: shutter times in words")
+    c.js(pick % ("Shutter", "8333", "change"))
+    check(c.js(row % "Longest" + ".disabled") is True, "browser: ... a fixed time has no limits")
+    c.js(btn % (".ipc", "Save"))
+    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
+    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"params\":{\"exposure\":8333}}'", 5), "browser: ... written as microseconds")
+    c.js(tab % "Maintenance")
+    check(c.wait("/line 120/.test(%s) && !/line 70/.test(%s) && /1-50 of 120/.test(%s)" % (text, text, text), 5),
+          "browser: ... Maintenance: the camera's log, a page of it")
+    c.js(btn % (".ipc", "Older"))
+    c.js(btn % (".ipc", "Check updates"))
+    check(c.wait("/line 70/.test(%s) && /Newer firmware: V5.00.R03/.test(%s)" % (text, text), 5), "browser: ... older lines, a newer firmware")
+    c.js(btn % (".ipc", "Reboot"))
+    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
+    check(c.js("!window.__rebooted") is True, "browser: ... a reboot is asked about")
+    c.js(btn % (".ask:not(.ipc)", "Reboot"))
+    check(c.wait("window.__rebooted === 1 && /The camera restarts/.test(%s)" % text, 5), "browser: ... and sent once")
+    c.js(tab % "Info")
+    check(c.wait("/IPC-DM-G6S/.test(%s) && /6 d 20 h/.test(%s)" % (text, text), 5), "browser: ... Info: the model, how long it has run")
+    c.js("(() => { const s = document.querySelector('.ipc .shead select'); s.selectedIndex = 1; s.dispatchEvent(new Event('change')); })()")
+    check(c.wait("/^CAM2/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) && /IPC-DM-G6S/.test(%s)" % text, 5),
+          "browser: ... another camera, the same tab")
+    c.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    check(c.wait("!document.querySelector('.ipc')", 5), "browser: ... Escape closes it")
+    c.js("VG.api = window.__ipc; delete window.__ipc; delete window.__put")
 
 
 def custom_views(c, file_config, shots):

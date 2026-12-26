@@ -26,8 +26,8 @@ static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
 
 /* ---- names --------------------------------------------------------------------------- */
 
-static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd" };
-static const char *const DNS[CS_DN_N] = { "auto", "day", "night" };
+static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd", "light", "params" };
+static const char *const DNS[CS_DN_N] = { "auto", "day", "night", "smart", "white", "ir" };
 static const char *const CODECS[CS_CODEC_N] = { "h264", "h265" };
 static const char *const RCS[CS_RC_N] = { "cbr", "vbr" };
 static const char *const PROFS[CS_PROF_N] = { "baseline", "main", "high" };
@@ -58,6 +58,83 @@ const char *cs_state_name(cs_state_t s)
 {
     static const char *const n[] = { "off", "idle", "busy", "ready", "none", "error" };
     return (unsigned)s < sizeof n / sizeof n[0] ? n[s] : "error";
+}
+
+/* ---- light and parameters ------------------------------------------------------------- */
+
+static const char *const WHITE[] = { "auto", "on", "timer", "off", "smart" };
+static const char *const BACKLIGHT[] = { "off", "on", "auto" };
+static const char *const IRCUT[] = { "with_light", "auto" };
+static const char *const METERING[] = { "average", "center" };
+static const char *const SLOW[] = { "off", "low", "medium", "high" };
+static const char *const WB[] = { "auto", "indoor", "outdoor" };
+static const char *const STYLE[] = { "default", "style1", "style2" };
+
+#define OPTS(a) a, (int)(sizeof a / sizeof a[0])
+static const cs_x_def_t X[CS_X_N] = {
+    [CS_X_WHITE] = { "white_light", "white light", CS_LIGHT, CS_K_CHOICE, OPTS(WHITE) },
+    [CS_X_WHITE_FROM] = { "white_light_from", "white light from", CS_LIGHT, CS_K_TIME, NULL, 0 },
+    [CS_X_WHITE_TO] = { "white_light_to", "white light to", CS_LIGHT, CS_K_TIME, NULL, 0 },
+    [CS_X_WHITE_LEVEL] = { "white_light_brightness", "white light brightness", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_WHITE_SECS] = { "white_light_seconds", "white light seconds", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_WHITE_SENS] = { "white_light_sensitivity", "white light sensitivity", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_BACKLIGHT] = { "backlight", "backlight", CS_LIGHT, CS_K_CHOICE, OPTS(BACKLIGHT) },
+    [CS_X_OVEREXPOSURE] = { "over_exposure_guard", "over-exposure guard", CS_LIGHT, CS_K_BOOL, NULL, 0 },
+    [CS_X_HIGHLIGHT] = { "highlight", "highlight suppression", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_IRCUT] = { "ir_cut", "IR-cut filter", CS_LIGHT, CS_K_CHOICE, OPTS(IRCUT) },
+    [CS_X_IRCUT_SWAP] = { "ir_cut_swap", "IR-cut filter reversed", CS_LIGHT, CS_K_BOOL, NULL, 0 },
+    [CS_X_DN_LEVEL] = { "day_night_threshold", "day/night threshold", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_EXPOSURE] = { "exposure", "exposure", CS_PARAM, CS_K_SHUTTER, NULL, 0 },
+    [CS_X_EXP_MIN] = { "exposure_min", "shortest exposure", CS_PARAM, CS_K_SHUTTER, NULL, 0 },
+    [CS_X_EXP_MAX] = { "exposure_max", "longest exposure", CS_PARAM, CS_K_SHUTTER, NULL, 0 },
+    [CS_X_EXP_LEVEL] = { "exposure_level", "exposure level", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_AE_SPEED] = { "exposure_sensitivity", "exposure sensitivity", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_METERING] = { "metering", "metering", CS_PARAM, CS_K_CHOICE, OPTS(METERING) },
+    [CS_X_AGC] = { "auto_gain", "automatic gain", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_GAIN] = { "gain", "gain", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_SLOW] = { "slow_shutter", "slow shutter", CS_PARAM, CS_K_CHOICE, OPTS(SLOW) },
+    [CS_X_IRIS] = { "auto_iris", "automatic iris", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_WB] = { "white_balance", "white balance", CS_PARAM, CS_K_CHOICE, OPTS(WB) },
+    [CS_X_FLICKER] = { "anti_flicker", "anti-flicker", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_NR_DAY] = { "noise_day", "noise reduction by day", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_NR_NIGHT] = { "noise_night", "noise reduction by night", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_DEFOG] = { "defog", "defog", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_DEFOG_LEVEL] = { "defog_level", "defog level", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_DIS] = { "stabilise", "stabilisation", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_LDC] = { "lens_correction", "lens correction", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_LOW_LIGHT] = { "low_light", "low light mode", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_CORRIDOR] = { "corridor", "corridor mode", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_STYLE] = { "style", "style", CS_PARAM, CS_K_CHOICE, OPTS(STYLE) },
+};
+
+const cs_x_def_t *cs_x_def(int id) { return id >= 0 && id < CS_X_N ? &X[id] : NULL; }
+
+int cs_x_shutter_ok(const cs_x_caps_t *c, int id, int us)
+{
+    if (id == CS_X_EXPOSURE && us == 0) return 1;
+    int n = id == CS_X_EXPOSURE ? c->n_fixed : c->n_shutters;
+    for (int i = 0; i < n && i < CS_SHUTTERS; ++i)
+        if (c->shutter[i] == us) return 1;
+    return 0;
+}
+
+static int x_offered(const cs_x_caps_t *c, int part)
+{
+    for (int i = 0; i < CS_X_N; ++i)
+        if (X[i].part == part && CS_OFFERED(c->r[i])) return 1;
+    return 0;
+}
+
+/* A value in words, as the API has it. */
+static const char *x_text(int id, int v, char *out, size_t cap)
+{
+    const cs_x_def_t *d = &X[id];
+    if (d->kind == CS_K_BOOL) snprintf(out, cap, "%s", v ? "on" : "off");
+    else if (d->kind == CS_K_CHOICE) snprintf(out, cap, "%s", v >= 0 && v < d->n_opts ? d->opts[v] : "?");
+    else if (d->kind == CS_K_TIME) snprintf(out, cap, "%02d:%02d", v / 60 % 24, v % 60);
+    else if (d->kind == CS_K_SHUTTER && !v) snprintf(out, cap, "auto");
+    else snprintf(out, cap, "%d%s", v, d->kind == CS_K_SHUTTER ? " us" : "");
+    return out;
 }
 
 /* ---- the model ------------------------------------------------------------------------ */
@@ -95,6 +172,7 @@ void cs_caps_none(cs_caps_t *c)
     for (int i = 0; i < N_IMG_NUM; ++i) *(cs_range_t *)((char *)&c->image + IMG_NUM[i].c) = NONE_RANGE;
     for (int s = 0; s < CS_STREAMS; ++s)
         for (int i = 0; i < N_STR_NUM; ++i) *(cs_range_t *)((char *)&c->stream[s] + STR_NUM[i].c) = NONE_RANGE;
+    for (int i = 0; i < CS_X_N; ++i) c->x.r[i] = NONE_RANGE;
 }
 
 void cs_set_none(cs_set_t *s)
@@ -122,6 +200,8 @@ unsigned cs_parts_offered(const cs_caps_t *c)
     if (image_offered(&c->image)) p |= CS_PART_IMAGE;
     if (c->stream[0].present || c->stream[1].present) p |= CS_PART_ENC;
     if (osd_offered(&c->osd)) p |= CS_PART_OSD;
+    if (x_offered(&c->x, CS_LIGHT)) p |= CS_PART_LIGHT;
+    if (x_offered(&c->x, CS_PARAM)) p |= CS_PART_PARAM;
     return p;
 }
 
@@ -260,10 +340,34 @@ static int check_item(const char *what, const cs_osd_caps_t *c, int sw, const cs
     return 0;
 }
 
+static int check_x(const cs_x_caps_t *c, const cs_x_t *cur, unsigned parts, cs_x_t *s, int *rc, char *why, size_t cap)
+{
+    for (int i = 0; i < CS_X_N; ++i) {
+        const cs_x_def_t *d = &X[i];
+        /* A value vigil has no name for stays as it is, whatever it is. */
+        if (!(parts & 1u << d->part) || !CS_OFFERED(c->r[i]) || s->v[i] == cur->v[i]) {
+            s->v[i] = cur->v[i];
+            continue;
+        }
+        if (d->kind == CS_K_BOOL) {
+            s->v[i] = !!s->v[i];
+        } else if (d->kind == CS_K_CHOICE) {
+            if (s->v[i] < 0 || s->v[i] >= d->n_opts || !(c->opts[i] & 1u << s->v[i]))
+                return fail(why, cap, "%s: not a choice the camera offers", d->key);
+        } else if (d->kind == CS_K_SHUTTER) {
+            if (!cs_x_shutter_ok(c, i, s->v[i])) return fail(why, cap, "%s: not a time the camera offers", d->key);
+        } else {
+            clamp_num(&c->r[i], &s->v[i], cur->v[i], d->words, rc, why, cap);
+        }
+    }
+    return 0;
+}
+
 int cs_check(const cs_caps_t *caps, const cs_set_t *cur, unsigned parts, cs_set_t *s, char *why, size_t cap)
 {
     int rc = 0;
     if (why && cap) why[0] = 0;
+    if (check_x(&caps->x, &cur->x, parts, &s->x, &rc, why, cap) < 0) return -1;
     if (!(parts & CS_PART_IMAGE)) s->image = cur->image;
     else if (check_image(&caps->image, &cur->image, &s->image, &rc, why, cap) < 0) return -1;
     for (int i = 0; i < CS_STREAMS; ++i) {
@@ -377,6 +481,12 @@ static int compare(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, 
             addf(w, "name at %s", cs_pos_name(b->title.pos));
         if (c->positions && ASKED(a->time.pos != z->time.pos) && a->time.pos != b->time.pos)
             addf(w, "time at %s", cs_pos_name(b->time.pos));
+    }
+    for (int i = 0; i < CS_X_N; ++i) {
+        int a = want->x.v[i], b = got->x.v[i];
+        if (!(parts & 1u << X[i].part) || !CS_OFFERED(caps->x.r[i]) || a == b || !ASKED(a != base->x.v[i])) continue;
+        char x[24], y[24];
+        addf(w, "%s %s -> %s", X[i].words, x_text(i, a, x, sizeof x), x_text(i, b, y, sizeof y));
     }
 #undef ASKED
     return w->n - n0;
@@ -532,9 +642,21 @@ static void take_part(cs_info_t *i, int p, const cs_caps_t *c, const cs_set_t *s
     } else if (p == CS_ENC) {
         memcpy(i->caps.stream, c->stream, sizeof i->caps.stream);
         memcpy(i->set.stream, s->stream, sizeof i->set.stream);
-    } else {
+    } else if (p == CS_OSD) {
         i->caps.osd = c->osd;
         i->set.osd = s->osd;
+    } else {
+        for (int k = 0; k < CS_X_N; ++k)
+            if (X[k].part == p) {
+                i->caps.x.r[k] = c->x.r[k];
+                i->caps.x.opts[k] = c->x.opts[k];
+                i->set.x.v[k] = s->x.v[k];
+            }
+        if (p == CS_PARAM) {
+            i->caps.x.n_fixed = c->x.n_fixed;
+            i->caps.x.n_shutters = c->x.n_shutters;
+            memcpy(i->caps.x.shutter, c->x.shutter, sizeof i->caps.x.shutter);
+        }
     }
     snprintf(i->backend[p], sizeof i->backend[p], "%s", backend);
 }
@@ -551,6 +673,7 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
     cs_caps_t *c = malloc(sizeof *c);
     cs_set_t *s = malloc(sizeof *s);
     for (int k = 0; c && s && k < n && have != CS_PARTS && !g_quit; ++k) {
+        if (b[k]->parts && !(b[k]->parts & ~have)) continue;
         cs_caps_none(c);
         cs_set_none(s);
         why[0] = 0;
@@ -578,8 +701,7 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
     }
 }
 
-/* The camera of channel `ch` now: 0, or -1 (none, off). */
-static int camera(int ch, cs_camera_t *out)
+int cs_camera(int ch, cs_camera_t *out)
 {
     pthread_mutex_lock(&g_mu);
     int ok = ch >= 0 && ch < g_n && cam_addr_set(&g_ch[ch].cam.addr) && g_ch[ch].cam.enabled;
@@ -606,7 +728,7 @@ int cs_read(int ch, cs_info_t *out)
     info_init(out);
     if (ch < 0 || ch >= CS_CH_MAX) return -1;
     cs_camera_t cam;
-    if (camera(ch, &cam) < 0) {
+    if (cs_camera(ch, &cam) < 0) {
         out->state = CS_OFF;
         snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
         return 0;
@@ -684,7 +806,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
             ++failed;
             if (!first_err[0] && n_refused > k && k < CS_REFUSED) snprintf(first_err, sizeof first_err, "%s", refused[k]);
         }
-        char what[40] = "";
+        char what[64] = "";
         for (int q = 0; q < CS_NPARTS; ++q)
             if (mine & 1u << q)
                 snprintf(what + strlen(what), sizeof what - strlen(what), "%s%s", what[0] ? ", " : "", PARTS[q]);
@@ -743,7 +865,7 @@ int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
     info_init(out);
     if (ch < 0 || ch >= CS_CH_MAX) return -2;
     cs_camera_t cam;
-    if (camera(ch, &cam) < 0) {
+    if (cs_camera(ch, &cam) < 0) {
         out->state = CS_OFF;
         snprintf(out->error, sizeof out->error, "no camera on this channel, or it is disabled");
         return -1;
@@ -906,6 +1028,45 @@ static cJSON *stream_json(const cs_stream_caps_t *c, const cs_stream_t *v)
     return o;
 }
 
+static cJSON *x_json(int part, const cs_x_caps_t *c, const cs_x_t *s)
+{
+    cJSON *o = cJSON_CreateObject();
+    for (int i = 0; i < CS_X_N; ++i) {
+        const cs_x_def_t *d = &X[i];
+        int v = s->v[i];
+        if (d->part != part || !CS_OFFERED(c->r[i])) continue;
+        if (d->kind == CS_K_NUM) {
+            num_json(o, d->key, v, c->r[i], i == CS_X_WHITE_SECS ? "s" : NULL);
+            continue;
+        }
+        if (d->kind == CS_K_BOOL) {
+            bool_json(o, d->key, 1, v);
+            continue;
+        }
+        cJSON *n = cJSON_AddObjectToObject(o, d->key);
+        if (d->kind == CS_K_TIME) {
+            char t[8];
+            snprintf(t, sizeof t, "%02d:%02d", v / 60 % 24, v % 60);
+            cJSON_AddStringToObject(n, "value", t);
+            continue;
+        }
+        if (v < 0) cJSON_AddNullToObject(n, "value");
+        else if (d->kind == CS_K_CHOICE) cJSON_AddStringToObject(n, "value", v < d->n_opts ? d->opts[v] : "");
+        else cJSON_AddNumberToObject(n, "value", v);
+        cJSON *a = cJSON_AddArrayToObject(n, "options");
+        if (d->kind == CS_K_CHOICE) {
+            for (int k = 0; k < d->n_opts; ++k)
+                if (c->opts[i] & 1u << k) cJSON_AddItemToArray(a, cJSON_CreateString(d->opts[k]));
+            continue;
+        }
+        cJSON_AddStringToObject(n, "unit", "us");
+        if (i == CS_X_EXPOSURE) cJSON_AddItemToArray(a, cJSON_CreateNumber(0));
+        for (int k = 0; k < c->n_shutters; ++k)
+            if (cs_x_shutter_ok(c, i, c->shutter[k])) cJSON_AddItemToArray(a, cJSON_CreateNumber(c->shutter[k]));
+    }
+    return o;
+}
+
 static cJSON *osd_json(const cs_osd_caps_t *c, const cs_osd_t *v)
 {
     cJSON *o = cJSON_CreateObject();
@@ -946,6 +1107,8 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
                 cJSON_AddItemToObject(e, STREAMS[s], stream_json(&i->caps.stream[s], &i->set.stream[s]));
     }
     if (parts & CS_PART_OSD) cJSON_AddItemToObject(o, "osd", osd_json(&i->caps.osd, &i->set.osd));
+    if (parts & CS_PART_LIGHT) cJSON_AddItemToObject(o, "light", x_json(CS_LIGHT, &i->caps.x, &i->set.x));
+    if (parts & CS_PART_PARAM) cJSON_AddItemToObject(o, "params", x_json(CS_PARAM, &i->caps.x, &i->set.x));
     if (i->verified >= 0) {
         cJSON *w = cJSON_AddArrayToObject(o, "written");
         for (int p = 0; p < CS_NPARTS; ++p)
@@ -1077,6 +1240,33 @@ static int osd_from(const cJSON *o, cs_osd_t *s, char *why, size_t cap)
     return 0;
 }
 
+static int x_from(const cJSON *o, int part, cs_x_t *s, char *why, size_t cap)
+{
+    const cJSON *it;
+    cJSON_ArrayForEach(it, o) {
+        int i = 0;
+        while (i < CS_X_N && (X[i].part != part || strcmp(X[i].key, it->string))) ++i;
+        if (i == CS_X_N) return fail(why, cap, "%s.%s: no such setting", PARTS[part], it->string);
+        const cs_x_def_t *d = &X[i];
+        if (d->kind == CS_K_BOOL) {
+            if (get_bool(it, d->key, &s->v[i], why, cap) < 0) return -1;
+        } else if (d->kind == CS_K_CHOICE) {
+            int k = cJSON_IsString(it) ? parse_of(d->opts, d->n_opts, it->valuestring) : -1;
+            if (k < 0) return fail(why, cap, "%s: not one of its options", d->key);
+            s->v[i] = k;
+        } else if (d->kind == CS_K_TIME) {
+            int h, m, n = 0;
+            if (!cJSON_IsString(it) || sscanf(it->valuestring, "%2d:%2d%n", &h, &m, &n) != 2 || it->valuestring[n] ||
+                h < 0 || h > 23 || m < 0 || m > 59)
+                return fail(why, cap, "%s: \"HH:MM\"", d->key);
+            s->v[i] = h * 60 + m;
+        } else if (get_int(it, d->key, &s->v[i], why, cap) < 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 int cs_set_from_json(const cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigned *parts, char *why, size_t cap)
 {
     (void)caps;
@@ -1100,10 +1290,16 @@ int cs_set_from_json(const cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigne
         } else if (!strcmp(k, "osd")) {
             if (osd_from(it, &s->osd, why, cap) < 0) return -1;
             *parts |= CS_PART_OSD;
+        } else if (!strcmp(k, "light")) {
+            if (x_from(it, CS_LIGHT, &s->x, why, cap) < 0) return -1;
+            *parts |= CS_PART_LIGHT;
+        } else if (!strcmp(k, "params")) {
+            if (x_from(it, CS_PARAM, &s->x, why, cap) < 0) return -1;
+            *parts |= CS_PART_PARAM;
         } else {
-            return fail(why, cap, "%s: not a part of the camera's settings (image, encoding, osd)", k);
+            return fail(why, cap, "%s: not a part of the camera's settings (image, encoding, osd, light, params)", k);
         }
     }
-    if (!*parts) return fail(why, cap, "nothing to write: image, encoding or osd");
+    if (!*parts) return fail(why, cap, "nothing to write: image, encoding, osd, light or params");
     return 0;
 }

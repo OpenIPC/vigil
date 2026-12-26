@@ -1501,9 +1501,9 @@ typedef struct {
 #define UI_CS_RES_MAX 24
 #define UI_CS_NAME    64
 #define UI_CS_REFUSED 4
-enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u };
+enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u, UI_CS_PART_LIGHT = 8u, UI_CS_PART_PARAM = 16u };
 enum { UI_CS_OFF, UI_CS_IDLE, UI_CS_BUSY, UI_CS_READY, UI_CS_NONE, UI_CS_ERROR };
-enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_N };
+enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_SMART, UI_DN_WHITE, UI_DN_IR, UI_DN_N };
 enum { UI_CODEC_H264, UI_CODEC_H265, UI_CODEC_N };
 enum { UI_RC_CBR, UI_RC_VBR, UI_RC_N };
 enum { UI_PROF_BASELINE, UI_PROF_MAIN, UI_PROF_HIGH, UI_PROF_N };
@@ -1560,21 +1560,45 @@ typedef struct {
     ui_cs_osd_item_t title, time;
 } ui_cs_osd_t;
 
+/* Light and parameters (camset.h, CS_X_*: the same order). */
+enum {
+    UI_CSX_WHITE, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS, UI_CSX_WHITE_SENS,
+    UI_CSX_BACKLIGHT, UI_CSX_OVEREXPOSURE, UI_CSX_HIGHLIGHT, UI_CSX_IRCUT, UI_CSX_IRCUT_SWAP, UI_CSX_DN_LEVEL,
+    UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING, UI_CSX_AGC,
+    UI_CSX_GAIN, UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_WB, UI_CSX_FLICKER, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT, UI_CSX_DEFOG,
+    UI_CSX_DEFOG_LEVEL, UI_CSX_DIS, UI_CSX_LDC, UI_CSX_LOW_LIGHT, UI_CSX_CORRIDOR, UI_CSX_STYLE,
+    UI_CSX_N
+};
+enum { UI_WHITE_AUTO, UI_WHITE_ON, UI_WHITE_TIMER, UI_WHITE_OFF, UI_WHITE_SMART, UI_WHITE_N };
+#define UI_CS_SHUTTERS 24
+typedef struct {
+    ui_range_t r[UI_CSX_N];         /* min > max: not offered (every kind) */
+    unsigned   opts[UI_CSX_N];      /* a choice's bits */
+    int        n_fixed, n_shutters; /* the exposure's own; its limits' too */
+    int        shutter[UI_CS_SHUTTERS]; /* us */
+} ui_cs_x_caps_t;
+
+typedef struct {
+    int v[UI_CSX_N];
+} ui_cs_x_t;
+
 typedef struct {
     ui_cs_image_caps_t  image;
     ui_cs_stream_caps_t stream[UI_CS_STREAMS];
     ui_cs_osd_caps_t    osd;
+    ui_cs_x_caps_t      x;
 } ui_cs_caps_t;
 
 typedef struct {
     ui_cs_image_t  image;
     ui_cs_stream_t stream[UI_CS_STREAMS];
     ui_cs_osd_t    osd;
+    ui_cs_x_t      x;
 } ui_cs_set_t;
 
 typedef struct {
     int          state;             /* UI_CS_* */
-    char         backend[3][8];     /* per part: "netip", "onvif", "" */
+    char         backend[5][8];     /* per part: "netip", "onvif", "" */
     ui_cs_caps_t caps;
     ui_cs_set_t  set;
     char         error[160];
@@ -1588,6 +1612,36 @@ typedef struct {
     unsigned     gen;               /* moves with every result */
 } ui_cs_t;
 
+/* What a camera is, its own log, a newer firmware for it, a reboot
+ * (cam_maint.h, the same layout). */
+enum { UI_CM_INFO = 1, UI_CM_LOG, UI_CM_UPDATE, UI_CM_REBOOT };
+enum { UI_CM_IDLE, UI_CM_BUSY, UI_CM_DONE, UI_CM_FAILED };
+typedef struct {
+    char model[64], hardware[64], firmware[80], built[32], serial[48];
+    char mac[24], ip[48];
+    char time[24];                  /* "YYYY-MM-DD HH:MM:SS" */
+    long long run_min;              /* -1 not said */
+} ui_cm_info_t;
+
+typedef struct {
+    char time[20], type[24], user[24], text[128];
+} ui_cm_log_t;
+
+typedef struct {
+    int       newer;
+    char      version[96], date[32], notes[512];
+    long long size;                 /* bytes, 0 not said */
+} ui_cm_update_t;
+
+typedef struct {
+    unsigned       id;
+    int            ch, what, state;
+    char           error[160];
+    ui_cm_info_t   info;
+    ui_cm_update_t update;
+    int            n_log;
+} ui_cm_t;
+
 typedef struct {
     /* Read channel `ch`'s (0-based) camera again, or write the parts
      * `parts` (UI_CS_PART_*) of `want` to it (only from Save, after the
@@ -1596,6 +1650,13 @@ typedef struct {
     int  (*read)(int ch);
     int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);
     void (*get)(int ch, ui_cs_t *out);
+    /* UI_CM_* asked of the camera (the log of `days` days): its id, 0
+     * when it cannot be; how it is going; the log's lines from `from`,
+     * newest first; nobody looks any more. */
+    unsigned (*maint)(int ch, int what, int days);
+    void     (*maint_get)(ui_cm_t *out);
+    int      (*maint_log)(int from, ui_cm_log_t *out, int max);
+    void     (*maint_forget)(void);
 } ui_camset_t;
 
 /* ---- Operation -> Status ------------------------------------------------------------ */

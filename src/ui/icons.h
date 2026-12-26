@@ -58,6 +58,7 @@ extern const lv_image_dsc_t ui_icon_row_down;    /* 18 px, arrow-down.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
 extern const lv_image_dsc_t ui_icon_nav_image;    /* 22 px, aperture.svg */
 extern const lv_image_dsc_t ui_icon_nav_encoding;    /* 22 px, gauge.svg */
+extern const lv_image_dsc_t ui_icon_nav_light;    /* 22 px, bulb.svg */
 extern const lv_image_dsc_t ui_icon_nav_wifi;    /* 22 px, wifi.svg */
 extern const lv_image_dsc_t ui_icon_nav_lte;    /* 22 px, antenna-bars-5.svg */
 extern const lv_image_dsc_t ui_icon_nav_ddns;    /* 22 px, world-www.svg */
