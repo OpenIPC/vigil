@@ -3136,7 +3136,13 @@ netip camera, ONVIF for the others):
   per row, 22 columns x 18 rows honoured), `Detect.HumanDetection`
   (`Enable`, `Sensitivity`, `PedRule`: line and area rules sharing the
   slots), `Detect.FaceDetection`, `Detect.CarShapeDetection`; `SystemFunction`
-  (1360) `AlarmFunction` says which exist. Each object is written back
+  (1360) `AlarmFunction` says which exist. What the camera does itself on
+  motion is `Detect.MotionDetect`'s `EventHandler` (`VoiceEnable`,
+  `VoiceType`, `VoiceTipInterval`, `TipEnable`), offered where
+  `SystemFunction` says it can (`SupportAlarmVoiceTips`,
+  `SupportAlarmVoiceTipInterval`, `SupportAlarmLinkLight`), its sounds in
+  `Ability.VoiceTipType`; the traces are `Detect.HumanDetection`'s
+  `ShowTrack`. Each object is written back
   whole, as it was read, with only these fields changed.
 - **ONVIF** (the Analytics service): `GetSupportedRules`,
   `GetAnalyticsModules` (the `tt:CellMotionEngine`'s `Sensitivity` and
@@ -3147,8 +3153,8 @@ netip camera, ONVIF for the others):
   is drawn); a vendor's people or vehicle rule shows as supported, not set
   here.
 
-A camera is changed only by a `PUT` (or the screen's Save, after its
-question), never by vigild on its own. Every write is read back and
+A camera is changed only by a `PUT` (or the screen's
+Save), never by vigild on its own. Every write is read back and
 compared: `verified: false` with `mismatch` when the camera answered OK
 and kept its own values (XM's ONVIF does: its `ModifyRules` and
 `CreateRules` change nothing). Reading or writing takes a few seconds; the
@@ -3163,12 +3169,17 @@ request waits for it. Permission `cameras`.
               "sensitivity": {"motion": 20, "human": 50},
               "motion_region": {"columns": 22, "rows": 18},
               "lines": 4, "line_direction": true, "fields": 4, "field_points": 8,
-              "lines_and_fields": 4},
+              "lines_and_fields": 4,
+              "alarm": {"siren": true, "sounds": [{"id": 520, "name": "Please leave"}],
+                        "repeat": 3600, "light": true},
+              "traces": true},
  "settings": {"enabled": ["motion", "line_crossing"],
               "sensitivity": {"motion": 40, "human": 50},
               "motion_region": ["1111111111111111111111", "..."],
               "lines": [{"a": [0.1, 0.75], "b": [0.9, 0.75], "direction": "both"}],
-              "fields": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]}}
+              "fields": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]],
+              "alarm": {"siren": false, "sound": 520, "repeat": 0, "light": false},
+              "traces": false}}
 ```
 
 `state`: `ready`; `none` (the camera has no detection to set this way:
@@ -3181,7 +3192,11 @@ camera's rules), whether a line's direction can be set. Points are `[x,
 y]` from the picture's top left, 0..1; a row of `motion_region` is a
 column per character, `1` watched. A line's `direction`: `both`, `a_to_b`
 (crossing from its left to its right as seen walking from `a` to `b`),
-`b_to_a`. `?cached=1`: what was read last, without asking the camera.
+`b_to_a`. `alarm`: what the camera does itself on motion: sounds its siren
+(`sound`: which, of `sounds`; `repeat`: how often, in seconds, up to
+`editable`'s, 0 there when it cannot be set) and lights its lamp; `traces`:
+it draws the targets' traces on its picture. Only those the camera has.
+`?cached=1`: what was read last, without asking the camera.
 
 ### `PUT /api/v1/channels/<n>/detection`
 
@@ -3348,11 +3363,12 @@ goes back through it.
   (H.264 and H.265, CBR or VBR, profiles per codec), else Media's (H.264
   only, no bitrate mode), and the OSDs (`GetOSDs`, `GetOSDOptions`,
   `SetOSD`, `CreateOSD`, `DeleteOSD`: hiding the name or the time deletes
-  its OSD, showing it creates one). The main stream is the first
+  its OSD, showing it creates one; the plain texts after the name are
+  `texts`, as many as `GetOSDOptions` allows). The main stream is the first
   profile's encoder, the sub-stream the next profile's other one.
 
-A camera is changed only by a `PUT` (or the screen's Save, after its
-question), never by vigild on its own. A write sends only what differs
+A camera is changed only by a `PUT` (or the screen's
+Save), never by vigild on its own. A write sends only what differs
 from what the camera has now, and reads it back: `refused` lists what the
 camera answered with an error (`"Camera.ParamEx: Ret 605 (feature not
 supported)"`, an ONVIF fault's text), `verified` false with `mismatch`
@@ -3365,7 +3381,8 @@ seconds; the request waits for it. Permission `cameras`.
 
 ```json
 {"channel": 1, "state": "ready", "error": "",
- "backend": {"image": "netip", "encoding": "netip", "osd": "netip", "light": "netip", "params": "netip"},
+ "backend": {"image": "netip", "encoding": "netip", "osd": "netip", "light": "netip", "params": "netip",
+             "masks": "netip", "roi": "netip", "texts": "onvif"},
  "image": {"brightness": {"value": 50, "min": 0, "max": 100},
            "sharpness": {"value": 12, "min": 0, "max": 15},
            "day_night": {"value": "auto", "options": ["auto", "day", "night"]},
@@ -3395,7 +3412,12 @@ seconds; the request waits for it. Permission `cameras`.
            "day_night_threshold": {"value": 30, "min": 10, "max": 50}},
  "params": {"exposure": {"value": 0, "options": [0, 20000, 8333, 4000], "unit": "us"},
             "auto_gain": {"value": true}, "gain": {"value": 50, "min": 0, "max": 100},
-            "slow_shutter": {"value": "low", "options": ["off", "low", "medium", "high"]}}}
+            "slow_shutter": {"value": "low", "options": ["off", "low", "medium", "high"]}},
+ "masks": {"max": 4, "areas": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.25}]},
+ "roi": {"max": 4, "level": {"min": 0, "max": 5},
+         "areas": [{"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.3, "level": 4}]},
+ "texts": {"max": 2, "max_length": 31, "positions": ["top_left", "top_right", "bottom_left", "bottom_right"],
+           "lines": [{"text": "Dock 3", "position": "bottom_left"}]}}
 ```
 
 `state`: `ready`; `none` (the camera has no settings vigil can set:
@@ -3465,6 +3487,19 @@ in the others), `special_night`. `params`: `exposure`, `exposure_min`, `_max`,
 `corridor` (`off`, `corridor1`, `mirrored`, `corridor2`), `style`,
 `speaker_volume`.
 
+`masks` (privacy masks: covered in the camera, before it encodes), `roi`
+(regions of interest: encoded better than the rest, `level` the higher the
+better) and `texts` (lines drawn on the picture beside the name) are lists,
+written whole: `{"masks": {"areas": [...]}}`, `{"texts": {"lines": [...]}}`,
+an empty list removing them all. An area is in fractions of the picture
+from its top left; one smaller than a hundredth of it is made that, one
+over its edge is moved in (`adjusted`), one outside it is refused, and so
+are more than `max`. A line without a `position` goes to the first corner
+the camera offers. Masks and regions come over NETIP (`AVEnc.VideoWidget`'s
+`Covers`, as many as its `BlindCapability` says; `AVEnc.ROI`, where its
+`SystemFunction` has `SupportROI`), texts over ONVIF. A camera running
+OpenIPC lists masks over NETIP and does not draw them: none are offered.
+
 ## Camera maintenance
 
 Asked of the camera over NETIP, whatever its channel's protocol, with the
@@ -3478,6 +3513,7 @@ with the reason. Each request waits for the camera (seconds). Permission
 | `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
 | `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
 | `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
+| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
 
 ## Event images
 

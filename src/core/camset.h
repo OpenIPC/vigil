@@ -12,6 +12,9 @@
  *             of the others (camset_enc.c)
  *   OSD       the name the camera draws on its picture, whether it and
  *             the time are drawn, and in which corner
+ *   texts     more lines of text on the picture
+ *   masks     rectangles of the picture the camera blacks out
+ *   roi       rectangles it encodes better than the rest
  *   light     the white light, backlight compensation, the IR-cut filter
  *   params    exposure, gain, white balance, noise reduction, ... (both a
  *             table, cs_x_def: a new one is a line there and one in the
@@ -59,9 +62,11 @@
 #define CS_REFUSED   4
 
 /* The parts, written separately. */
-enum { CS_PART_IMAGE = 1u, CS_PART_ENC = 2u, CS_PART_OSD = 4u, CS_PART_LIGHT = 8u, CS_PART_PARAM = 16u, CS_PARTS = 31u };
-enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_LIGHT = 3, CS_PARAM = 4, CS_NPARTS = 5 };
-const char *cs_part_name(int part);     /* "image", "encoding", "osd", "light", "params" */
+enum { CS_PART_IMAGE = 1u, CS_PART_ENC = 2u, CS_PART_OSD = 4u, CS_PART_LIGHT = 8u, CS_PART_PARAM = 16u,
+       CS_PART_MASKS = 32u, CS_PART_ROI = 64u, CS_PART_TEXTS = 128u, CS_PARTS = 255u };
+enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_LIGHT = 3, CS_PARAM = 4, CS_MASKS = 5, CS_ROI = 6, CS_TEXTS = 7,
+       CS_NPARTS = 8 };
+const char *cs_part_name(int part);     /* "image", "encoding", "osd", "light", "params", "masks", "roi", "texts" */
 
 /* SMART, WHITE, IR: a camera with both lights, at night: infrared until
  * something moves, then white; white; infrared only. PLATE: exposed for
@@ -161,6 +166,40 @@ typedef struct {
     cs_osd_item_t title, time;
 } cs_osd_t;
 
+/* Lines of text beside the name: "" is none, and those there are come first. */
+#define CS_TEXTS_MAX 4
+typedef struct {
+    int      max;                       /* how many it can draw; 0 none */
+    int      len;                       /* a line's most bytes */
+    unsigned positions;                 /* CS_POS_* bits */
+} cs_texts_caps_t;
+
+typedef struct {
+    struct {
+        char s[CS_NAME_MAX];
+        int  pos;                       /* CS_POS_* */
+    } t[CS_TEXTS_MAX];
+} cs_texts_t;
+
+/* ---- areas: the privacy masks, the regions of interest ----------------------------------- */
+
+#define CS_AREAS     8
+#define CS_AREA_MIN  100                /* a side's least: 1 % of the picture's */
+typedef struct {
+    int        max;                     /* how many the camera can have; 0 none */
+    cs_range_t level;                   /* ROI: how much better; min > max: not said */
+} cs_areas_caps_t;
+
+typedef struct {
+    int x, y, w, h;                     /* 0..CS_COORD from the top left */
+    int level;
+} cs_area_t;
+
+typedef struct {
+    int       n;
+    cs_area_t a[CS_AREAS];
+} cs_areas_t;
+
 /* ---- light and parameters -------------------------------------------------------------- */
 
 /* The settings most cameras have few of: one table (cs_x_def) says each
@@ -213,6 +252,8 @@ typedef struct {
     cs_stream_caps_t stream[CS_STREAMS];
     cs_osd_caps_t    osd;
     cs_x_caps_t      x;
+    cs_areas_caps_t  masks, roi;
+    cs_texts_caps_t  texts;
     long long        power;             /* pixels a second its streams have between them; 0 not said */
     int              vbr_fps;           /* VBR: the quality sets the bitrate (cs_vbr_bitrate); 0 it does not */
 } cs_caps_t;
@@ -222,6 +263,8 @@ typedef struct {
     cs_stream_t stream[CS_STREAMS];
     cs_osd_t    osd;
     cs_x_t      x;
+    cs_areas_t  masks, roi;
+    cs_texts_t  texts;
 } cs_set_t;
 
 /* The parts `c` offers anything of (CS_PART_* bits). */
@@ -301,6 +344,10 @@ int cs_camera(int ch, cs_camera_t *out);
 /* Stop the worker (waiting for a call in flight to give up). */
 void cs_shutdown(void);
 
+/* Channel `ch`'s camera was put back to its defaults: what was read of it
+ * counts no more, and its streams connect again (they may be others). */
+void cs_forget(int ch);
+
 /* ---- the model -------------------------------------------------------------------------------- */
 
 /* Make the parts `parts` of `s` something `caps` can take: what is not
@@ -367,7 +414,8 @@ int cs_res_find(const cs_stream_caps_t *c, const cs_res_t *r);
 struct cJSON;
 /* { "channel", "state", "error", "backend": {part: name}, "image": {...},
  *   "encoding": {"main": {...}, "sub": {...}}, "osd": {...}, "light":
- *   {...}, "params": {...}, and after a
+ *   {...}, "params": {...}, "masks" and "roi": {"max", "areas": [{"x",
+ *   "y", "width", "height" in 0..1}]}, "texts": {"max", "lines"}, and after a
  *   write "written", "refused", "verified", "mismatch" }: each setting
  *   {"value", and "min"/"max" or "options"}. */
 struct cJSON *cs_info_json(int ch, const cs_info_t *i);
@@ -382,7 +430,8 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
  * *quit is set.
  *   fits   2 the camera's own protocol (its URL's), 1 it may answer it
  *          too, 0 never tried
- *   read   0 with what it offers in `caps` and the values in `set` (a
+ *   read   the parts `parts`, others too if it likes:
+ *          0 with what it offers in `caps` and the values in `set` (a
  *          part it has nothing of left as cs_caps_none has it), 1 none
  *          at all (`err`), -1 failed (`err`)
  *   write  the parts `parts` of `want` (checked; `cur` is what read gave):
@@ -397,8 +446,8 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
 typedef struct {
     const char *name;                   /* "netip", "onvif": the API's "backend" */
     int (*fits)(const cs_camera_t *cam);
-    int (*read)(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
-                size_t cap);
+    int (*read)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set,
+                char *err, size_t cap);
     int (*write)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
                  const cs_set_t *want, char refused[][160], int max, int *n_refused);
     unsigned parts;                     /* the parts it can ever offer (0: any): not asked for others */
@@ -453,6 +502,17 @@ typedef struct {
 void cs_netip_parse_enc(const cs_netip_enc_t *o, int ch, cs_caps_t *caps, cs_set_t *s);
 /* The smart modes into it: 1 changed. */
 int cs_netip_apply_smart(struct cJSON *smart, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
+/* The masks and the regions of interest: AVEnc.VideoWidget's and AVEnc.ROI's
+ * objects of the channel, the abilities "BlindCapability" and
+ * "ROIRuleLimitAbility", SystemInfo; any may be NULL. */
+typedef struct {
+    struct cJSON       *widget, *roi;
+    const struct cJSON *blind, *roi_cap, *sysinfo;
+} cs_netip_areas_t;
+void cs_netip_parse_areas(const cs_netip_areas_t *o, cs_caps_t *caps, cs_set_t *s);
+/* Bits 4 widget, 10 roi. */
+unsigned cs_netip_apply_areas(const cs_netip_areas_t *o, const cs_caps_t *caps, const cs_set_t *cur,
+                              const cs_set_t *want);
 /* XM's resolution names: the size of one (0 unknown), the name of mask bit `bit` ("" none). */
 int cs_xm_res_size(const char *name, int *w, int *h);
 const char *cs_xm_res_bit(int bit);
@@ -473,5 +533,7 @@ void cs_onvif_venc2(const char *cfg, size_t clen, const char *opts, size_t olen,
                     cs_stream_t *v);
 /* GetOSDs and GetOSDOptions into the OSD part. */
 void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, cs_osd_caps_t *c, cs_osd_t *v);
+/* ... and the texts past the first, which is the name. */
+void cs_onvif_texts(const char *osds, size_t len, const char *opts, size_t olen, cs_texts_caps_t *c, cs_texts_t *v);
 
 #endif /* CAMSET_H */

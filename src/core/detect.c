@@ -146,6 +146,24 @@ int det_check(const det_caps_t *caps, const det_set_t *cur, det_set_t *s, char *
         if (why && cap) snprintf(why, cap, "the camera takes %d lines and fields together", caps->max_shapes);
         return -1;
     }
+    static const det_alarm_t none;
+    const det_alarm_t *was = cur ? &cur->alarm : &none;
+    det_alarm_t *al = &s->alarm;
+    al->siren = caps->siren ? al->siren != 0 : was->siren;
+    al->light = caps->light ? al->light != 0 : was->light;
+    al->traces = caps->traces ? al->traces != 0 : was->traces;
+    if (!caps->repeat) al->repeat = was->repeat;
+    else if (al->repeat != clampi(al->repeat, 0, DET_REPEAT_MAX)) {
+        al->repeat = clampi(al->repeat, 0, DET_REPEAT_MAX);
+        said(&rc, why, cap, "the warning's repeat put in its range");
+    }
+    int known = al->sound == was->sound;
+    for (int i = 0; i < caps->n_sounds; ++i) known |= caps->sounds[i].id == al->sound;
+    if (!caps->n_sounds) al->sound = was->sound;
+    else if (!known) {
+        if (why && cap) snprintf(why, cap, "the camera has no such sound");
+        return -1;
+    }
     int most = caps->field_pts > 0 && caps->field_pts <= DET_PTS_MAX ? caps->field_pts : DET_PTS_MAX;
     for (int i = 0; caps->max_fields > 0 && i < s->n_fields; ++i) {
         det_field_t *f = &s->fields[i];
@@ -223,6 +241,12 @@ int det_diff(const det_caps_t *caps, const det_set_t *want, const det_set_t *got
             }
         }
     }
+    const det_alarm_t *wa = &want->alarm, *ga = &got->alarm;
+    if (caps->siren && wa->siren != ga->siren) addf(out, cap, &o, &n, "siren %s", ga->siren ? "on" : "off");
+    if (caps->n_sounds && wa->sound != ga->sound) addf(out, cap, &o, &n, "sound %d -> %d", wa->sound, ga->sound);
+    if (caps->repeat && wa->repeat != ga->repeat) addf(out, cap, &o, &n, "repeat %d -> %d", wa->repeat, ga->repeat);
+    if (caps->light && wa->light != ga->light) addf(out, cap, &o, &n, "light %s", ga->light ? "on" : "off");
+    if (caps->traces && wa->traces != ga->traces) addf(out, cap, &o, &n, "traces %s", ga->traces ? "on" : "off");
     return n;
 }
 
@@ -278,6 +302,21 @@ void det_apply(const det_camera_t *cams, int n)
         }
     }
     g_n = n;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void det_forget(int ch)
+{
+    if (ch < 0 || ch >= DET_CH_MAX) return;
+    pthread_mutex_lock(&g_mu);
+    det_info_t *i = &g_ch[ch].info;
+    if (i->state != DET_OFF) {
+        unsigned gen = i->gen;
+        memset(i, 0, sizeof *i);
+        i->state = DET_IDLE;
+        i->verified = -1;
+        i->gen = gen + 1;
+    }
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -563,6 +602,14 @@ cJSON *det_set_json(const det_caps_t *caps, const det_set_t *s)
             cJSON_AddItemToArray(a, f);
         }
     }
+    if (caps->siren || caps->light) {
+        cJSON *a = cJSON_AddObjectToObject(o, "alarm");
+        if (caps->siren) cJSON_AddBoolToObject(a, "siren", s->alarm.siren);
+        if (caps->n_sounds) cJSON_AddNumberToObject(a, "sound", s->alarm.sound);
+        if (caps->repeat) cJSON_AddNumberToObject(a, "repeat", s->alarm.repeat);
+        if (caps->light) cJSON_AddBoolToObject(a, "light", s->alarm.light);
+    }
+    if (caps->traces) cJSON_AddBoolToObject(o, "traces", s->alarm.traces);
     return o;
 }
 
@@ -591,6 +638,20 @@ cJSON *det_info_json(int ch, const det_info_t *i)
     cJSON_AddNumberToObject(e, "fields", c->max_fields);
     cJSON_AddNumberToObject(e, "field_points", c->max_fields > 0 ? c->field_pts : 0);
     if (c->max_shapes > 0) cJSON_AddNumberToObject(e, "lines_and_fields", c->max_shapes);
+    if (c->siren || c->light) {
+        cJSON *a = cJSON_AddObjectToObject(e, "alarm");
+        cJSON_AddBoolToObject(a, "siren", c->siren);
+        cJSON *l = cJSON_AddArrayToObject(a, "sounds");
+        for (int k = 0; k < c->n_sounds; ++k) {
+            cJSON *n = cJSON_CreateObject();
+            cJSON_AddNumberToObject(n, "id", c->sounds[k].id);
+            cJSON_AddStringToObject(n, "name", c->sounds[k].name);
+            cJSON_AddItemToArray(l, n);
+        }
+        cJSON_AddNumberToObject(a, "repeat", c->repeat ? DET_REPEAT_MAX : 0);
+        cJSON_AddBoolToObject(a, "light", c->light);
+    }
+    cJSON_AddBoolToObject(e, "traces", c->traces);
     cJSON_AddItemToObject(o, "settings", det_set_json(c, &i->set));
     if (i->verified >= 0) {
         cJSON_AddBoolToObject(o, "verified", i->verified);
@@ -608,6 +669,28 @@ static int pt_from(const cJSON *a, det_pt_t *p)
         return -1;
     p->x = (int)(x->valuedouble * DET_COORD + 0.5);
     p->y = (int)(y->valuedouble * DET_COORD + 0.5);
+    return 0;
+}
+
+static int bool_from(const cJSON *o, const char *k, int *v, char *why, size_t cap)
+{
+    const cJSON *b = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (b && !cJSON_IsBool(b)) {
+        snprintf(why, cap, "%s: true or false", k);
+        return -1;
+    }
+    if (b) *v = cJSON_IsTrue(b);
+    return 0;
+}
+
+static int count_from(const cJSON *o, const char *k, int max, int *v, char *why, size_t cap)
+{
+    const cJSON *n = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (n && (!cJSON_IsNumber(n) || !(n->valuedouble >= 0 && n->valuedouble <= max))) {
+        snprintf(why, cap, "alarm.%s: a number in 0..%d", k, max);
+        return -1;
+    }
+    if (n) *v = (int)n->valuedouble;
     return 0;
 }
 
@@ -724,5 +807,15 @@ int det_set_from_json(const cJSON *o, const det_caps_t *caps, det_set_t *s, char
         }
         s->n_fields = n;
     }
-    return 0;
+    if ((v = cJSON_GetObjectItemCaseSensitive(o, "alarm"))) {
+        if (!cJSON_IsObject(v)) {
+            snprintf(why, cap, "alarm: an object");
+            return -1;
+        }
+        if (bool_from(v, "siren", &s->alarm.siren, why, cap) < 0 || bool_from(v, "light", &s->alarm.light, why, cap) < 0 ||
+            count_from(v, "sound", 0xFFFF, &s->alarm.sound, why, cap) < 0 ||
+            count_from(v, "repeat", DET_REPEAT_MAX, &s->alarm.repeat, why, cap) < 0)
+            return -1;
+    }
+    return bool_from(o, "traces", &s->alarm.traces, why, cap);
 }

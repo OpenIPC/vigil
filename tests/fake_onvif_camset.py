@@ -383,7 +383,7 @@ class Handler(BaseHTTPRequestHandler):
                               % "".join(STATE.osd_xml(t, "trt:OSDs") for t in sorted(STATE.osds)))
         if op == "GetOSDOptions":
             return self.reply(200, '<trt:GetOSDOptionsResponse><trt:OSDOptions><tt:MaximumNumberOfOSDs Total="4" '
-                                   'PlainText="2" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>UpperLeft'
+                                   'PlainText="3" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>UpperLeft'
                                    '</tt:PositionOption><tt:PositionOption>UpperRight</tt:PositionOption>'
                                    '<tt:PositionOption>LowerLeft</tt:PositionOption><tt:PositionOption>LowerRight'
                                    '</tt:PositionOption><tt:PositionOption>Custom</tt:PositionOption><tt:TextOption>'

@@ -991,11 +991,13 @@ uw	Decoders	Decodificadores	Декодеры	解码器
 uw	Decoding	Decodificación	Декодирование	解码
 w	Decrease	Reducir	Уменьшить	减少
 uw	Default	Predeterminado	По умолчанию	默认
+uw	Defaults restored	Valores restaurados	Настройки сброшены	已恢复默认设置
 uw	Defog	Antiniebla	Антитуман	去雾
 uw	Defog level	Nivel antiniebla	Уровень антитумана	去雾强度
 uw	Delete	Eliminar	Удалить	删除
 u	Delete %s? Everything on it is lost, its recordings too; %s become free disks.	¿Eliminar %s? Se pierde todo su contenido, también las grabaciones; %s quedan como discos libres.	Удалить %s? Всё на нём будет потеряно, записи тоже; %s станут свободными дисками.	删除%s？其上所有内容都将丢失，包括录像；%s变为空闲硬盘。
 w	Delete CAM{0}	Eliminar CAM{0}	Удалить CAM{0}	删除CAM{0}
+uw	Delete all	Borrar todo	Удалить все	全部删除
 u	Delete preset %s?	¿Eliminar preajuste %s?	Удалить предустановку %s?	删除预置点%s？
 u	Delete the camera of channel %d? It is removed at once.	¿Eliminar la cámara del canal %d? Se quita de inmediato.	Удалить камеру канала %d? Она будет удалена сразу.	删除通道%d的摄像机？将立即移除。
 w	Delete the camera of channel {0}? It is removed at once.	¿Eliminar la cámara del canal {0}? Se quita de inmediato.	Удалить камеру канала {0}? Она будет удалена сразу.	删除通道{0}的摄像机？将立即移除。
@@ -1069,6 +1071,7 @@ uw	Drag across the picture from A to B.	Arrastre sobre la imagen de A a B.	Пр�
 uw	Drag across the picture to draw the area	Arrastre sobre la imagen para dibujar el área	Проведите по изображению, чтобы нарисовать зону	在画面上拖动绘制区域
 uw	Drag across the picture: a person counts by where their feet are, a vehicle by its middle.	Arrastre sobre la imagen: una persona cuenta por donde están sus pies, un vehículo por su centro.	Проведите по изображению: человек учитывается по положению ног, транспорт — по середине.	在画面上拖动：人按脚的位置判定，车辆按中心判定。
 uw	Drag across the picture: only the events whose detections were in the box are listed.	Arrastre sobre la imagen: solo se listan los eventos cuyas detecciones estaban en el recuadro.	Проведите по изображению: в списке будут только события, объекты которых были в рамке.	在画面上拖动：仅列出检测目标位于框内的事件。
+uw	Drag over the picture to add an area; drag one to move it, its corner to size it.	Arrastre sobre la imagen para añadir un área; arrástrela para moverla, su esquina para cambiar el tamaño.	Проведите по картинке, чтобы добавить область; тяните её, чтобы сдвинуть, за угол - изменить размер.	在画面上拖动可添加区域；拖动区域可移动，拖动其角可调整大小。
 uw	Drag over the picture to mark or clear cells.	Arrastre sobre la imagen para marcar o borrar celdas.	Проведите по картинке, чтобы отметить или снять клетки.	在画面上拖动以标记或清除格子。
 uw	Draw	Dibujar	Рисовать	绘制
 uw	Draw on the picture	Dibuje en la imagen	Нарисовать на кадре	在画面上绘制
@@ -1516,9 +1519,11 @@ uw	Licence plates that raise the alarm "plate" (Listed plate) when a camera read
 uw	Light	Luz	Свет	灯光
 uw	Limits on what channels keep, each shared by its channels; a channel in none is limited only by the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, named CAMN.	Límites a lo que conservan los canales, cada uno compartido por sus canales; un canal que no está en ninguno solo está limitado por el disco. Una entrada de un archivo antiguo, {camera: N, ...}, se lee como una cuota solo de ese canal, llamada CAMN.	Ограничения на хранение записей, каждое общее для своих каналов; канал вне квот ограничен только диском. Запись из старого файла, {camera: N, ...}, читается как квота только этого канала с именем CAMN.	通道保留量的限制，各由所含通道共享；不属于任何配额的通道仅受硬盘限制。旧版文件中的条目{camera: N, ...}视为仅含该通道的配额，名为CAMN。
 w	Line	Línea	Линия	线
+u	Line %d	Línea %d	Строка %d	第%d行
 uw	Line crossed	Línea cruzada	Линия пересечена	已越线
 uw	Line crossing	Cruce de línea	Пересечение линии	越界侦测
 uw	Line crossings by the hour of the day	Cruces de línea por hora del día	Пересечения линии по часам суток	按一天中小时统计的越界次数
+w	Line {0}	Línea {0}	Строка {0}	第{0}行
 uw	Lines	Líneas	Линии	线
 uw	Lines and fields	Líneas y zonas	Линии и зоны	线与区域
 uw	Lines between tiles	Líneas entre celdas	Линии между ячейками	画面间分隔线
@@ -2011,6 +2016,8 @@ u	Older 	Más antiguo 	Старее 	更早 
 uw	On	Sí	Вкл.	开
 uw	On GitHub	En GitHub	На GitHub	在GitHub上
 uw	On from	Encendida desde	Включать с	开启时间
+uw	On motion	Con movimiento	При движении	移动时
+uw	On the picture	En la imagen	На картинке	画面上
 u	On the picture: hold to move, wheel to zoom.	En la imagen: mantener para mover, rueda para zoom.	На изображении: удерживайте кнопку для поворота камеры, колесо — зум.	在画面上：按住移动，滚轮变倍。
 u	On the picture: the wheel zooms.	En la imagen: la rueda hace zoom.	На изображении: колесо — зум.	在画面上：滚轮变倍。
 uw	On until	Encendida hasta	Выключать в	关闭时间
@@ -2136,6 +2143,7 @@ w	Previous cameras	Cámaras anteriores	Пред. камеры	前面的摄像机
 w	Previous month	Mes anterior	Предыдущий месяц	上个月
 u	Previous, next page	Página anterior, siguiente	Предыдущая, следующая страница	上一页、下一页
 w	Previous: the recording or event before	Anterior: la grabación o evento previo	Предыдущая запись или событие	上一个：之前的录像或事件
+uw	Privacy masks	Máscaras	Маски	隐私遮挡
 uw	Profile	Perfil	Профиль	配置文件
 uw	Protocol	Protocolo	Протокол	协议
 uw	Protocol order	Orden de protocolos	Порядок протоколов	协议顺序
@@ -2169,6 +2177,7 @@ uw	REC icon	Icono REC	Значок REC	REC图标
 uw	REC in the status icons' corner of each tile while its channel records.	REC en la esquina de los iconos de estado de cada celda mientras su canal graba.	REC в углу значков состояния каждой ячейки, пока её канал записывается.	通道录像时，在其画面状态图标角显示REC。
 uw	REC on	REC activado	REC вкл.	录像开启
 uw	RESET to the factory defaults: every camera, user, password and setting is erased	RESTABLECER valores de fábrica: se borran todas las cámaras, usuarios, contraseñas y ajustes	СБРОС к заводским настройкам: все камеры, пользователи, пароли и настройки стираются	恢复出厂默认：清除所有摄像机、用户、密码和设置
+uw	ROI	ROI	ROI	ROI
 uw	RPC2_Login: no challenge	RPC2_Login: sin desafío	RPC2_Login: нет challenge	RPC2_Login：无质询
 u	RTMP	RTMP	RTMP	RTMP
 uw	RTMP push	Envío RTMP	RTMP push	RTMP推流
@@ -2278,6 +2287,7 @@ u	Rename preset %s	Renombrar preajuste %s	Переименовать преду�
 uw	Reorder	Reordenar	Порядок	重新排序
 uw	Reorder channels	Reordenar canales	Изменить порядок каналов	通道重新排序
 u	Repeat it	Repítala	Повторите	重复设置
+uw	Repeat, s	Repetir, s	Повтор, с	重复（秒）
 w	Repeats within	Repeticiones en	Повторы за	重复间隔
 uw	Replace	Sustituir	Заменить	替换
 w	Replace a disk of {0}	Sustituir un disco de {0}	Заменить диск массива {0}	更换{0}的一块硬盘
@@ -2306,6 +2316,10 @@ w	Resolution {0}	Resolución {0}	Разрешение {0}	分辨率{0}
 w	Resolution {0} kept	Resolución {0} conservada	Разрешение {0} оставлено	已保留分辨率{0}
 u	Resolution: auto (%s)	Resolución: auto (%s)	Разрешение: авто (%s)	分辨率：自动（%s）
 uw	Restart on the new firmware	Reiniciar con el nuevo firmware	Перезапуск на новой прошивке	重启进入新固件
+uw	Restore	Restaurar	Сбросить	恢复
+uw	Restore defaults	Restaurar valores	Сброс настроек	恢复默认设置
+u	Restore the default settings of %s? Its address and password stay.	¿Restaurar los ajustes de fábrica de %s? Su dirección y contraseña no cambian.	Сбросить настройки %s к заводским? Адрес и пароль останутся.	恢复%s的默认设置？其地址和密码保留。
+w	Restore the default settings of {0}? Its address and password stay.	¿Restaurar los ajustes de fábrica de {0}? Su dirección y contraseña no cambian.	Сбросить настройки {0} к заводским? Адрес и пароль останутся.	恢复{0}的默认设置？其地址和密码保留。
 uw	Result	Resultado	Результат	结果
 uw	Results	Resultados	Результаты	结果
 u	Results: %d segment, about %s	Resultados: %d segmento, unos %s	Результаты: сегментов: %d, около %s	结果：%d段，约%s
@@ -2468,6 +2482,7 @@ w	Signal not saved: {0}	Señal no guardada: {0}	Сигнал не сохранё
 w	Silence	Silenciar	Отключить звук	消音
 uw	Silent	Silencioso	Без звука	静音
 uw	Since	Desde	С	开始于
+uw	Siren	Sirena	Сирена	警报器
 uw	Size	Tamaño	Размер	大小
 uw	Size limit (GB)	Límite de tamaño (GB)	Лимит размера (ГБ)	大小限制(GB)
 u	Size limit: %s	Límite de tamaño: %s	Лимит размера: %s	大小限制：%s
@@ -2953,6 +2968,7 @@ u	Tour %s	Ronda %s	Обход %s	轮巡%s
 uw	Tour cameras	Cámaras en ronda	Обход камер	轮巡摄像机
 w	Tour {0}	Ronda {0}	Обход {0}	轮巡{0}
 uw	Tour: each camera for (s)	Ronda: cada cámara (s)	Обход: время на камеру (с)	轮巡：每台摄像机停留(秒)
+uw	Traces	Trazos	Траектории	轨迹
 uw	Training samples	Muestras de entrenamiento	Обучающие примеры	训练样本
 uw	Transport	Transporte	Протокол входа	传输方式
 u	Tried on the picture as you move them; saved when this panel closes. 50: the camera format's own.	Se prueban en la imagen al moverlos; se guardan al cerrar este panel. 50: el valor propio del formato de la cámara.	Применяются к изображению сразу при изменении; сохраняются при закрытии панели. 50: значение, заданное форматом камеры.	调节时直接在画面上预览；关闭本面板时保存。50：摄像机格式的默认值。
@@ -3209,6 +3225,7 @@ uw	a firmware upgrade (sysupgrade) is under way	hay una actualización de firmwa
 uw	a firmware upgrade is under way	hay una actualización de firmware en curso	идёт обновление прошивки	正在进行固件升级
 uw	a frame of {0} bytes is more than RTMP carries	un fotograma de {0} bytes supera lo que admite RTMP	кадр в {0} байт больше, чем допускает RTMP	{0}字节的帧超出RTMP的上限
 uw	a host name or address, nothing else	un nombre de host o una dirección, nada más	имя хоста или адрес, ничего больше	只填主机名或地址
+uw	a list of at most {0}	una lista de {0} como máximo	список не длиннее {0}	最多{0}项的列表
 uw	a list of at most {0} [x, y]	una lista de {0} [x, y] como máximo	список не более чем из {0} точек [x, y]	最多{0}个[x, y]的列表
 uw	a list of cameras (1..36), or "all"	una lista de cámaras (1..36), o "all"	список камер (1..36) или «all»	摄像机列表(1..36)，或"all"
 uw	a list of channels, not a stream: take one address out of it	una lista de canales, no un flujo: quite de ella una dirección	список каналов, а не поток: возьмите из него один адрес	应为通道列表而非码流：请去掉其中一个地址
@@ -3229,6 +3246,8 @@ w	a network of that name exists	ya hay una red con ese nombre	сеть с так
 u	a new user needs a password	un usuario nuevo necesita una contraseña	новому пользователю нужен пароль	新用户需要密码
 w	a newer build is out.	hay disponible una compilación más reciente.	вышла более новая сборка.	有更新的版本发布。
 w	a newer discovery job took this one's place; its results are gone	una búsqueda más reciente ocupó su lugar; sus resultados se perdieron	запущен более новый поиск; результатов этого больше нет	已被较新的搜索取代，结果已不存在
+uw	a number in 0..1	un número de 0 a 1	число от 0 до 1	0到1的数字
+uw	a number in {0}..{1}	un número de {0} a {1}	число от {0} до {1}	{0}到{1}的数字
 uw	a parameter set of {0} bytes	un conjunto de parámetros de {0} bytes	набор параметров в {0} байт	{0}字节的参数集
 uw	a playback of {0} main streams sets it	lo determina la reproducción de {0} flujos principales	определяется воспроизведением основных потоков: {0}	由{0}路主码流的回放决定
 uw	a playlist too long	lista de reproducción demasiado larga	слишком длинный плейлист	播放列表过长
@@ -3268,6 +3287,7 @@ u	alarm in	entrada de alarma	тревожный вход	报警输入
 uw	alarm log only	solo registro de alarmas	только журнал тревог	仅记录报警日志
 uw	alarm output	salida de alarma	тревожный выход	报警输出
 uw	alarm outputs {0}..{1}, separated by commas	salidas de alarma {0}..{1}, separadas por comas	тревожные выходы {0}..{1} через запятую	报警输出{0}..{1}，以逗号分隔
+uw	alarm: an object	alarm: un objeto	alarm: объект	alarm：一个对象
 uw	alarm_actions.out_gpios has no output {0}	alarm_actions.out_gpios no tiene la salida {0}	в alarm_actions.out_gpios нет выхода {0}	alarm_actions.out_gpios中没有输出{0}
 uw	all	todos	все	全部
 uw	already on channel {0}	ya está en el canal {0}	уже на канале {0}	已在通道{0}上
@@ -3301,6 +3321,7 @@ uw	any part; Latin or Cyrillic letters; ? any one character	cualquier parte; let
 uw	anyone	cualquiera	кто угодно	任何人
 u	applied	aplicado	применено	已应用
 uw	applying the mode again (Operation -> Mode) sets {0} MB of video memory and {1} MB for Linux	aplicar de nuevo el modo (Operación -> Modo) asigna {0} MB de memoria de vídeo y {1} MB a Linux	повторное применение режима (Управление -> Режим) выделит {0} МБ видеопамяти и {1} МБ для Linux	重新应用模式（操作 -> 模式）会分配{0} MB视频内存和{1} MB给Linux
+uw	area {0} is outside the picture	el área {0} está fuera de la imagen	область {0} за пределами картинки	区域{0}在画面之外
 uw	around the event	alrededor del evento	вокруг события	事件前后
 uw	around the plate	alrededor de la matrícula	вокруг номера	车牌周围
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
@@ -3801,7 +3822,7 @@ uw	not a level this system makes	un nivel que este sistema no crea	эта сис
 uw	not a netmask (255.255.255.0, ...)	no es una máscara de red (255.255.255.0, ...)	это не маска подсети (255.255.255.0, ...)	不是子网掩码（255.255.255.0 等）
 uw	not a network camera	no es una cámara de red	не сетевая камера	不是网络摄像机
 u	not a new order of the channels	no es un orden nuevo de los canales	некорректный новый порядок каналов	不是通道的新排列
-uw	not a part of the camera's settings (image, encoding, osd, light, params)	no es una parte de los ajustes de la cámara (image, encoding, osd, light, params)	это не раздел настроек камеры (image, encoding, osd, light, params)	不是摄像机设置的一部分（image、encoding、osd、light、params）
+uw	not a part of the camera's settings (image, encoding, osd, light, params, masks, roi, texts)	no es una parte de los ajustes de la cámara (image, encoding, osd, light, params, masks, roi, texts)	не раздел настроек камеры (image, encoding, osd, light, params, masks, roi, texts)	不是摄像机设置的部分（image、encoding、osd、light、params、masks、roi、texts）
 uw	not a password hash	no es un hash de contraseña	не хеш пароля	不是密码哈希
 uw	not a plausible date	no es una fecha verosímil	неправдоподобная дата	日期不合理
 uw	not a port	no es un puerto	не порт	不是端口号
@@ -3874,7 +3895,7 @@ u	nothing recorded	nada grabado	ничего не записано	无录像内�
 uw	nothing recorded then	entonces no se grabó nada	тогда ничего не записано	当时无录像
 uw	nothing to rebuild from	no hay desde qué reconstruir	восстанавливать не из чего	没有可用于重建的数据
 uw	nothing to upload yet	aún no hay nada que subir	пока нечего выгружать	暂无可上传内容
-uw	nothing to write: image, encoding, osd, light or params	nada que escribir: image, encoding, osd, light o params	нечего записывать: image, encoding, osd, light или params	无内容可写：image、encoding、osd、light或params
+uw	nothing to write: image, encoding, osd, light, params, masks, roi or texts	nada que escribir: image, encoding, osd, light, params, masks, roi o texts	нечего записывать: image, encoding, osd, light, params, masks, roi или texts	没有要写入的内容：image、encoding、osd、light、params、masks、roi或texts
 uw	nothing was done to it	no se le hizo nada	с ним ничего не сделано	未对其做任何操作
 uw	nowhere to keep it	no hay dónde guardarlo	хранить негде	没有存放位置
 u	of	de	месяца	/
@@ -4062,6 +4083,7 @@ uw	the camera	la cámara	камера	摄像机
 uw	the camera answers none of its image, encoding or OSD settings over NETIP	la cámara no responde a ninguno de sus ajustes de imagen, codificación u OSD por NETIP	камера не отвечает ни на одну настройку изображения, кодирования или OSD по NETIP	摄像机经NETIP对其图像、编码或OSD设置均无应答
 uw	the camera cannot do that	la cámara no puede hacer eso	камера это не поддерживает	摄像机无法执行该操作
 uw	the camera cannot look for updates	la cámara no puede buscar actualizaciones	камера не умеет проверять обновления	摄像机无法检查更新
+uw	the camera cannot restore its defaults	la cámara no puede restaurar sus valores	камера не умеет сбрасывать настройки	摄像机无法恢复默认设置
 uw	the camera closed the back channel	la cámara cerró el canal de retorno	камера закрыла обратный канал	摄像机关闭了回传通道
 uw	the camera closed the connection	la cámara cerró la conexión	камера закрыла соединение	摄像机关闭了连接
 uw	the camera closed the talk connection	la cámara cerró la conexión del intercom	камера закрыла соединение аудиосвязи	摄像机关闭了对讲连接
@@ -4078,6 +4100,7 @@ uw	the camera has no channel {0} now	la cámara ya no tiene el canal {0}	у ка
 uw	the camera has no detection settings over NETIP (no Detect configuration)	la cámara no tiene ajustes de detección por NETIP (no hay configuración Detect)	у камеры нет настроек обнаружения по NETIP (нет конфигурации Detect)	摄像机经NETIP无侦测设置（无Detect配置）
 uw	the camera has no host	la cámara no tiene host	у камеры нет хоста	摄像机没有主机地址
 uw	the camera has no media service	la cámara no tiene servicio multimedia	у камеры нет медиаслужбы	摄像机无媒体服务
+uw	the camera has no such sound	la cámara no tiene ese sonido	у камеры нет такого звука	摄像机没有该声音
 uw	the camera has {0} rules for lines and fields together	la cámara tiene {0} reglas para líneas y zonas en total	у камеры {0} правил на линии и зоны вместе	摄像机的线和区域共有{0}条规则
 uw	the camera is talking with another client (Ret 503)	la cámara está hablando con otro cliente (Ret 503)	камера уже ведёт аудиосвязь с другим клиентом (Ret 503)	摄像机正在与其他客户端对讲(Ret 503)
 uw	the camera lists no media profile	la cámara no lista ningún perfil multimedia	камера не вернула ни одного медиапрофиля	摄像机未列出媒体配置文件
@@ -4090,6 +4113,7 @@ uw	the camera refused the user or the password (HTTP {0})	la cámara rechazó el
 w	the camera refused: {0}	la cámara rechazó: {0}	камера отказала: {0}	摄像机拒绝：{0}
 uw	the camera says it has no talk (SystemFunction)	la cámara indica que no tiene intercom (SystemFunction)	камера сообщает, что аудиосвязи у неё нет (SystemFunction)	摄像机称其不支持对讲(SystemFunction)
 uw	the camera sent what is not NETIP	la cámara envió algo que no es NETIP	ответ камеры — не NETIP	摄像机发送的不是NETIP数据
+uw	the camera takes at most {0}	la cámara admite {0} como máximo	камера принимает не больше {0}	摄像机最多接受{0}个
 uw	the camera takes {0} lines and fields together	la cámara admite {0} líneas y zonas en total	камера принимает не более {0} линий и зон вместе	摄像机的线和区域最多共{0}个
 uw	the camera turns its picture 180 degrees only: mirror and flip together	la cámara solo gira su imagen 180 grados: espejo y volteo juntos	камера поворачивает изображение только на 180 градусов: отражение и переворот вместе	摄像机画面只能旋转180度：镜像和翻转需同时设置
 uw	the camera's JPEG is broken ({0} bytes)	el JPEG de la cámara está dañado ({0} bytes)	JPEG камеры повреждён ({0} байт)	摄像机的JPEG已损坏（{0}字节）

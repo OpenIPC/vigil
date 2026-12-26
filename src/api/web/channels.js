@@ -875,7 +875,7 @@
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));
   const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'], ['params', T('Parameters'), 'adjust'],
-    ['osd', 'OSD', 'clock'], ['detection', T('Detection'), 'cctv'], ['maintenance', T('Maintenance'), 'stethoscope'], ['info', T('Info'), 'info']];
+    ['osd', 'OSD', 'clock'], ['masks', T('Privacy masks'), 'eye-off'], ['roi', T('ROI'), 'focus'], ['detection', T('Detection'), 'cctv'], ['maintenance', T('Maintenance'), 'stethoscope'], ['info', T('Info'), 'info']];
   const LOG_PAGE = 50;
 
   // Channel `ch`'s (0: the first camera's) at `tab`; onclose once it is closed.
@@ -971,7 +971,7 @@
       const showResult = (t, bad) => { result.textContent = t; result.className = !t ? 'hidden' : bad ? 'st-warn' : 'muted'; };
       // What changed, by part; the encoding's by stream.
       let cam = null, want, els, sent = null, more = false;
-      const none = () => ({ image: {}, light: {}, params: {}, osd: {}, main: {}, sub: {} });
+      const none = () => ({ image: {}, light: {}, params: {}, osd: {}, texts: {}, masks: {}, roi: {}, main: {}, sub: {} });
       const reset = () => { want = none(); els = {}; };
       reset();
       // what a write under way asked for is the camera's already
@@ -1079,6 +1079,120 @@
         els[part + '.' + k] = c;
         return F.row(label, h('span.inl', c, typeof s.value === 'number' && s.min != null ? h('span.muted', s.min + '..' + s.max) : null));
       };
+      // A list (the texts, the areas) is one setting, always the whole of it.
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const listOf = (p, k) => want[p][k] || src(p)[k] || [];
+      const setList = (p, k, v) => { if (same(v, src(p)[k]) && !(sent && k in sent[p])) delete want[p][k]; else want[p][k] = v; };
+      function textRows() {
+        const t = cam.texts;
+        if (!t) return [];
+        const have = listOf('texts', 'lines'), rows = [];
+        const take = () => setList('texts', 'lines', rows.map(([i, s]) => ({ text: i.value, position: s.value })).filter((l) => l.text));
+        return Array.from({ length: t.max }, (_, i) => {
+          const l = have[i] || { text: '', position: t.positions[0] };
+          const inp = h('input', { value: l.text, maxlength: t.max_length, on: { input: () => take() } });
+          const pos = h('select', { title: T('Position'), on: { change: () => take() } }, [...new Set([...t.positions, l.position])].map((o) => h('option', { value: o }, POS[o] || o)));
+          pos.value = l.position;
+          rows.push([inp, pos]);
+          return F.row(T('Line {0}', i + 1), h('span.inl.two', inp, pos));
+        });
+      }
+      // The camera's picture, asked for once, for what is drawn on it.
+      let shot = null, paintShot = null;
+      async function getShot() {
+        shot = false;
+        const q = await VG.raw('GET', '/channels/' + ch + '/snapshot.jpg');
+        if (my !== gen || gone) return;
+        const im = new Image(), u = q && q.ok ? URL.createObjectURL(await q.blob()) : null;
+        im.onload = () => { shot = im; URL.revokeObjectURL(u); if (paintShot) paintShot(); };
+        if (u) im.src = u; else { shot = 'none'; if (paintShot) paintShot(); }
+      }
+      // Rectangles on it (the screen's ui_areas.c): a drag over the free
+      // picture makes one, of one moves it, of its corner sizes it.
+      function areaEditor(part) {
+        const o = cam[part], cv = h('canvas.ai-cv', { width: 1280, height: 720 }), W = cv.width, H = cv.height, U = 2, lv = o.level, LEAST = 0.01;
+        let sel = -1, drag = null;
+        const all = () => listOf(part, 'areas'), put = (l) => setList(part, 'areas', l);
+        const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+        const count = h('span.pos'), del = h('button', { type: 'button', on: { click: () => { put(all().filter((_, i) => i !== sel)); sel = -1; paint(); } } }, icon('trash'), ' ', T('Delete'));
+        const clear = h('button', { type: 'button', on: { click: () => { put([]); sel = -1; paint(); } } }, T('Delete all'));
+        const level = lv && h('input', { type: 'number', min: lv.min, max: lv.max, on: { input: () => {
+          const v = Math.round(Number(level.value));
+          if (sel >= 0 && level.value !== '' && v >= lv.min && v <= lv.max) { put(all().map((a, i) => (i === sel ? Object.assign({}, a, { level: v }) : a))); paint(true); } } } });
+        const corners = (a) => [[a.x, a.y], [a.x + a.width, a.y], [a.x, a.y + a.height], [a.x + a.width, a.y + a.height]];
+        function paint(typing) {
+          const x = cv.getContext('2d'), l = all();
+          x.fillStyle = '#111';
+          x.fillRect(0, 0, W, H);
+          if (shot && shot !== 'none') x.drawImage(shot, 0, 0, W, H);
+          else { x.fillStyle = '#888'; x.font = 14 * U + 'px sans-serif';
+            x.fillText(shot ? T('No picture from this camera: the areas are drawn on the whole frame.') : T('Getting the camera\'s picture...'), 12 * U, 22 * U); }
+          x.font = 'bold ' + 14 * U + 'px sans-serif';
+          l.forEach((a, i) => {
+            const c = i === sel ? css('--vg-color-accent') : part === 'masks' ? '#fff' : css('--vg-color-ok'), r = [a.x * W, a.y * H, a.width * W, a.height * H];
+            x.globalAlpha = part === 'masks' ? 0.8 : 0.2;
+            x.fillStyle = part === 'masks' ? '#000' : c;
+            x.fillRect(...r);
+            x.globalAlpha = 1;
+            x.lineWidth = (i === sel ? 3 : 2) * U;
+            x.strokeStyle = c;
+            x.strokeRect(...r);
+            x.fillStyle = '#fff';
+            x.fillText(lv ? i + 1 + ': ' + a.level : i + 1, r[0] + 8 * U, r[1] + 20 * U);
+            x.fillStyle = c;
+            if (i === sel) corners(a).forEach((p) => { x.beginPath(); x.arc(p[0] * W, p[1] * H, 6 * U, 0, 7); x.fill(); });
+          });
+          count.textContent = T('{0} of {1}', l.length, o.max);
+          del.disabled = sel < 0;
+          clear.disabled = !l.length;
+          if (level) { level.disabled = sel < 0; if (!typing) level.value = sel < 0 ? '' : l[sel].level; }
+        }
+        const lim = (v, a, b) => Math.max(a, Math.min(b, v));
+        const at = (e) => { const b = cv.getBoundingClientRect(); return [lim((e.clientX - b.left) / b.width, 0, 1), lim((e.clientY - b.top) / b.height, 0, 1)]; };
+        const corner = (a, p) => corners(a).findIndex((q) => Math.hypot((p[0] - q[0]) * W, (p[1] - q[1]) * H) < 14 * U);
+        cv.onpointerdown = (e) => {
+          if (e.button) return;
+          try { cv.setPointerCapture(e.pointerId); } catch (err) { /* an old browser */ }
+          const p = at(e), l = all();
+          let hit = sel >= 0 && corner(l[sel], p) >= 0 ? sel : -1;        // the picked one's corners first
+          for (let i = l.length - 1; i >= 0 && hit < 0; --i) { const a = l[i]; if (corner(a, p) >= 0 || (p[0] >= a.x && p[0] <= a.x + a.width && p[1] >= a.y && p[1] <= a.y + a.height)) hit = i; }
+          sel = hit;
+          drag = null;
+          if (hit >= 0) {
+            const a = l[hit], c = corner(a, p);
+            drag = c < 0 ? { from: p, was: a } : { fix: [c & 1 ? a.x : a.x + a.width, c & 2 ? a.y : a.y + a.height] };
+          } else if (l.length < o.max) {
+            sel = l.length;
+            put([...l, Object.assign({ x: p[0], y: p[1], width: 0, height: 0 }, lv ? { level: Math.floor((lv.min + lv.max + 1) / 2) } : {})]);
+            drag = { fix: p, made: true };
+          }
+          paint();
+        };
+        cv.onpointermove = (e) => {
+          if (!drag) return;
+          const p = at(e), a = Object.assign({}, all()[sel]);
+          if (drag.was) { a.x = lim(drag.was.x + p[0] - drag.from[0], 0, 1 - a.width); a.y = lim(drag.was.y + p[1] - drag.from[1], 0, 1 - a.height); }
+          else {
+            a.width = Math.max(LEAST, Math.abs(p[0] - drag.fix[0]));
+            a.height = Math.max(LEAST, Math.abs(p[1] - drag.fix[1]));
+            a.x = Math.min(p[0], drag.fix[0], 1 - a.width);
+            a.y = Math.min(p[1], drag.fix[1], 1 - a.height);
+          }
+          put(all().map((b, i) => (i === sel ? a : b)));
+          paint();
+        };
+        cv.onpointerup = cv.onpointercancel = () => {
+          const a = all()[sel];
+          if (drag && drag.made && a && (a.width < 0.02 || a.height < 0.02)) { put(all().slice(0, -1)); sel = -1; }     // a slip
+          drag = null;
+          paint();
+        };
+        paintShot = () => paint(true);
+        if (shot === null) getShot();
+        paint();
+        return h('div.ai-det.areas', h('div.ai-draw', h('div.bar', h('div.tools', count, del, clear, lv ? h('span.inl', T('Level'), level, h('span.muted', lv.min + '..' + lv.max)) : null)),
+          cv, h('p.muted', T('Drag over the picture to add an area; drag one to move it, its corner to size it.'))));
+      }
       const F0 = (hm) => { const m = /^(\d+):(\d+)$/.exec(hm); return m ? m[1] * 3600 + m[2] * 60 : 0; };
       const xs = (part, ...ks) => ks.map((k) => ctl(cam[part], part, k, X[k][0], X[k][1]));
       function draw(keep) {
@@ -1097,6 +1211,11 @@
         }
         const im = cam.image || {}, one = (k, label, words) => ctl(im, 'image', k, label, words);
         let c = null;
+        paintShot = null;
+        if (tab === 'masks' || tab === 'roi') {
+          body.appendChild(cam[tab] ? areaEditor(tab) : h('p.muted', T('This camera has none of these settings.')));
+          return;
+        }
         if (tab === 'encode') {
           const en = cam.encoding || {};
           if (capped && en.main) {
@@ -1134,7 +1253,7 @@
             sec(T('Enhancement'), xs('params', 'white_balance', 'defog', 'defog_level', 'stabilise', 'lens_correction', 'low_light')), sec(T('Sound'), xs('params', 'speaker_volume'))].flat()];
         } else {
           const o = (k, label, words) => ctl(cam.osd, 'osd', k, label, words);
-          c = [sec(T('Channel name'), [o('name', T('Name')), o('name_shown', T('Shown')), o('name_position', T('Position'), POS)]),
+          c = [[sec(T('Channel name'), [o('name', T('Name')), o('name_shown', T('Shown')), o('name_position', T('Position'), POS)]), sec(T('Text'), textRows())].flat(),
             sec(T('Date and time'), [o('time_shown', T('Shown')), o('time_position', T('Position'), POS)])];
         }
         if (c.some((x) => x.length)) body.appendChild(cols(...c));
@@ -1168,14 +1287,16 @@
         else VG.toast(T('{0} answered, but reads back otherwise: {1}', who, got.mismatch), 'warn');
       }
       // What the page shows, and offers.
-      const shown = () => JSON.stringify([Object.keys(want).map((p) => Object.entries(src(p)).map(([k, v]) => [k, v && typeof v === 'object' ? Object.assign({}, v, { value: now(p, k) }) : v])),
+      // an area as the camera's own steps leave it is the same one
+      const near = (l) => l.map((o) => Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 200) : v]));
+      const shown = () => JSON.stringify([Object.keys(want).map((p) => Object.entries(src(p)).map(([k, v]) => [k, Array.isArray(v) ? near(want[p][k] || v) : v && typeof v === 'object' ? Object.assign({}, v, { value: now(p, k) }) : v])),
         cam.encoding && [cam.encoding.power, cam.encoding.vbr]]);
       async function save() {
         if (sent) { more = true; return; }          // after the one under way
         if (!cam || cam.state !== 'ready' || pick.disabled) return;
         if (Object.values(want.light).some((v) => v !== v)) { VG.toast(T('Enter the time as {0}', VG.fmt.hint()), 'warn'); return; }
         const b = {}, has = (o) => Object.keys(o).length;
-        ['image', 'light', 'params', 'osd'].forEach((k) => { if (has(want[k])) b[k] = Object.assign({}, want[k]); });
+        ['image', 'light', 'params', 'osd', 'texts', 'masks', 'roi'].forEach((k) => { if (has(want[k])) b[k] = Object.assign({}, want[k]); });
         ['main', 'sub'].forEach((k) => { if (has(want[k])) (b.encoding = b.encoding || {})[k] = Object.assign({}, want[k]); });
         if (!has(b)) { VG.toast(T('Nothing changed'), 'ok'); return; }
         const r0 = ch;
@@ -1227,6 +1348,14 @@
         rbBtn.disabled = false;
         says(rbMsg, r.ok ? T('The camera restarts') : errText(r), !r.ok);
       } } }, icon('power'), ' ', T('Reboot'));
+      const dfMsg = h('span.grow'), dfBtn = h('button', { type: 'button', on: { click: async () => {
+        if (!await VG.ask({ title: T('Restore the default settings of {0}? Its address and password stay.', 'CAM' + ch), yes: T('Restore') })) return;
+        dfBtn.disabled = true;
+        says(dfMsg, T('Writing to the camera...'));
+        const r = await VG.api('POST', '/channels/' + ch + '/camera/defaults');
+        dfBtn.disabled = false;
+        says(dfMsg, r.ok ? T('Defaults restored') : errText(r), !r.ok);
+      } } }, icon('refresh'), ' ', T('Restore defaults'));
       const range = h('select', [1, 3, 7, 30].map((d) => h('option', { value: d }, d === 1 ? T('Today') : T('{0} days', d))));
       const newer = h('button', { type: 'button', on: { click: () => { from -= LOG_PAGE; page(); } } }, T('Newer'));
       const older = h('button', { type: 'button', on: { click: () => { from += LOG_PAGE; page(); } } }, T('Older'));
@@ -1249,7 +1378,7 @@
         page(r.ok ? '' : errText(r));
       }
       range.onchange = load;
-      pane.appendChild(h('div', h('h4', T('Maintenance')), h('div.panel', h('div.mrow', upBtn, upMsg), h('div.mrow', rbBtn, rbMsg)),
+      pane.appendChild(h('div', h('h4', T('Maintenance')), h('div.panel', h('div.mrow', upBtn, upMsg), h('div.mrow', rbBtn, rbMsg), h('div.mrow', dfBtn, dfMsg)),
         h('h4', T('Camera log')), h('div.mrow', range, newer, pos, older), box));
       reread = load;
       load();

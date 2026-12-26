@@ -1882,11 +1882,16 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
     params: { exposure: { value: 0, options: [0, ...us], unit: 'us' }, exposure_min: { value: 100, options: us, unit: 'us' }, exposure_max: { value: 65536, options: [...us, 65536], unit: 'us' },
       exposure_level: num(50), exposure_sensitivity: num(5, 10), metering: ch('average', 'average', 'center'), auto_gain: on(true), gain: num(50), slow_shutter: ch('low', 'off', 'low', 'medium', 'high'),
       auto_iris: on(false), white_balance: ch('auto', 'auto', 'indoor', 'outdoor'), anti_flicker: on(false), noise_day: num(3, 5), noise_night: num(3, 5), defog: on(false), defog_level: num(50),
-      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: ch('off', 'off', 'corridor1', 'mirrored', 'corridor2'), speaker_volume: num(60), style: ch('style1', 'default', 'style1', 'style2') } };
+      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: ch('off', 'off', 'corridor1', 'mirrored', 'corridor2'), speaker_volume: num(60), style: ch('style1', 'default', 'style1', 'style2') },
+    texts: { max: 2, max_length: 31, positions: ['top_left', 'top_right', 'bottom_left', 'bottom_right'], lines: [{ text: 'Dock', position: 'bottom_left' }] },
+    masks: { max: 4, areas: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] },
+    roi: { max: 3, level: { min: 0, max: 5 }, areas: [] } };
   const det = window.__det = { state: 'ready', backend: 'netip', supported: ['motion', 'human', 'vehicle', 'line_crossing', 'intrusion'],
-    editable: { enabled: ['motion', 'human'], sensitivity: { motion: 20, human: 1 }, motion_region: { columns: 22, rows: 18 }, lines: 4, fields: 4, line_direction: true, field_points: 8 },
+    editable: { enabled: ['motion', 'human'], sensitivity: { motion: 20, human: 1 }, motion_region: { columns: 22, rows: 18 }, lines: 4, fields: 4, line_direction: true, field_points: 8,
+      alarm: { siren: true, sounds: [{ id: 520, name: 'Please leave' }, { id: 529, name: 'Howl' }], repeat: 3600, light: true }, traces: true },
     settings: { enabled: ['motion', 'line_crossing'], sensitivity: { motion: 60, human: 50 }, motion_region: Array.from({ length: 18 }, (_, r) => (r < 9 ? '0' : '1').repeat(22)),
-      lines: [{ a: [0.1, 0.6], b: [0.9, 0.66], direction: 'a_to_b' }], fields: [[[0.2, 0.2], [0.5, 0.2], [0.5, 0.45], [0.2, 0.45]]] } };
+      lines: [{ a: [0.1, 0.6], b: [0.9, 0.66], direction: 'a_to_b' }], fields: [[[0.2, 0.2], [0.5, 0.2], [0.5, 0.45], [0.2, 0.45]]],
+      alarm: { siren: false, sound: 520, repeat: 0, light: true }, traces: false } };
   const ok = (data) => Promise.resolve({ ok: true, status: 200, data }), real = window.__ipc = VG.api;
   VG.api = (m, p, b) => {
     if (/^[/]channels[/]\\d+[/]detection/.test(p)) {
@@ -1898,10 +1903,11 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
     if (q[2] === 'info') return ok({ model: 'IPC-DM-G6S', hardware: 'GK7205V300', firmware: 'V5.00.R02', built: '2026-05-25 14:45:45', serial: '0123456789abcdef', ip: '192.0.2.10', mac: '02:00:5e:00:53:01', time: '2026-12-26 12:00:00', run_minutes: 9842 });
     if (q[2] === 'log') return ok({ lines: [...Array(120).keys()].map((i) => ({ time: '2026-12-26 11:' + String(59 - i % 60).padStart(2, '0') + ':00', type: i % 5 ? 'LogIn' : 'SaveConfig', user: 'admin', text: 'line ' + (120 - i) })) });
     if (q[2] === 'update') return ok({ newer: true, version: 'V5.00.R03', date: '2026-11-02', notes: 'Night picture improved.', size: 8388608 });
+    if (q[2] === 'defaults') { window.__defaults = (window.__defaults || 0) + 1; return ok({ restored: true }); }
     if (q[2] === 'reboot') { window.__rebooted = (window.__rebooted || 0) + 1; return ok({ rebooting: true }); }
     if (m === 'PUT') {
       window.__put = b;
-      const into = (o, w) => Object.keys(w).forEach((k) => { if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
+      const into = (o, w) => Object.keys(w).forEach((k) => { if (Array.isArray(w[k])) o[k] = w[k]; else if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
       into(cam, b);
       const a = Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] });
       return new Promise((done) => setTimeout(() => done({ ok: true, status: 200, data: a }), window.__slow || 0));
@@ -1924,7 +1930,7 @@ def ipc_settings(c):
     c.js(btn % ("#main", "IPC Settings"))
     check(c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2 && location.hash === '#/settings/camera/channels' &&"
                  " [...document.querySelectorAll('.ipc aside a')].map(a => a.textContent).join() ==="
-                 " 'Encode,Light,Image,Parameters,OSD,Detection,Maintenance,Info'", 15),
+                 " 'Encode,Light,Image,Parameters,OSD,Privacy masks,ROI,Detection,Maintenance,Info'", 15),
           "browser: IPC Settings: a window over Channels, the screen's sub-pages")
     check(c.js("(() => { const [a, b] = [...document.querySelectorAll('.ipc .cols > div')].map(x => x.getBoundingClientRect());"
                " const w = document.querySelector('.ipc').getBoundingClientRect();"
@@ -2005,6 +2011,43 @@ def ipc_settings(c):
           c.js(row % "Defog" + ".checked && " + row % "Stabilization" + ".checked && window.__cam.params.defog.value") is True,
           "browser: ... Save during a write: written after it (%s)" % c.js("JSON.stringify(window.__put)"))
     c.js("window.__slow = 0")
+    # OSD: the camera's own lines of text, written together
+    c.js(tab % "OSD")
+    check(c.wait("/Line 1/.test(%s) && /Line 2/.test(%s) && !/Line 3/.test(%s)" % (text, text, text), 5) and c.js(row % "Line 1" + ".value") == "Dock",
+          "browser: ... OSD: its lines of text")
+    c.js(pick % ("Line 2", "Gate 2", "input"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"texts\":{\"lines\":[{\"text\":\"Dock\",\"position\":\"bottom_left\"},"
+                 "{\"text\":\"Gate 2\",\"position\":\"top_left\"}]}}'", 5), "browser: ... written whole (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    # Privacy masks, ROI: rectangles drawn on the picture
+    drag = ("(() => { const cv = document.querySelector('.ipc .areas canvas'), b = cv.getBoundingClientRect(); const e = (t, x, y) => cv.dispatchEvent(new PointerEvent(t,"
+            " { bubbles: true, pointerId: 1, clientX: b.left + b.width * x, clientY: b.top + b.height * y }));"
+            " e('pointerdown', %s, %s); e('pointermove', %s, %s); e('pointerup', %s, %s); })()")
+    areas = ("JSON.stringify(window.__put && window.__put.%s && window.__put.%s.areas.map(a => [a.x, a.y, a.width, a.height].map(v => Math.round(v * 100))"
+             ".concat('level' in a ? [a.level] : [])))")
+    c.js(tab % "Privacy masks")
+    check(c.wait("/1 of 4/.test(%s) && !/Level/.test(%s)" % (text, text), 5), "browser: ... Privacy masks: one of four")
+    c.js(drag % (.5, .5, .8, .7, .8, .7))                       # a new one
+    c.js(drag % (.2, .2, .3, .4, .3, .4))                       # the first moved
+    c.js(drag % (.4, .5, .5, .6, .5, .6))                       # its corner
+    c.js(drag % (.9, .9, .901, .9, .901, .9))                   # a slip: nothing
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("masks", "masks") + " === '[[20,30,30,30],[50,50,30,20]]'", 5) and c.js("/2 of 4/.test(%s)" % text) is True,
+          "browser: ... one moved and sized, one drawn: written (%s)" % c.js(areas % ("masks", "masks")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js(drag % (.25, .35, .25, .35, .25, .35))
+    c.js(btn % (".ipc .areas", "Delete"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("masks", "masks") + " === '[[50,50,30,20]]'", 5), "browser: ... picked and deleted (%s)" % c.js(areas % ("masks", "masks")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js(tab % "ROI")
+    c.wait("/0 of 3/.test(%s)" % text, 5)
+    c.js(drag % (.1, .1, .4, .4, .4, .4))
+    c.js("(() => { const l = document.querySelector('.ipc .areas input'); l.value = 5; l.dispatchEvent(new Event('input')); })()")
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("roi", "roi") + " === '[[10,10,30,30,5]]'", 5), "browser: ... ROI: a region at level 5 (%s)" % c.js(areas % ("roi", "roi")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
     c.js(tab % "Maintenance")
     check(c.wait("/line 120/.test(%s) && !/line 70/.test(%s) && /1-50 of 120/.test(%s)" % (text, text, text), 5),
           "browser: ... Maintenance: the camera's log, a page of it")
@@ -2016,6 +2059,11 @@ def ipc_settings(c):
     check(c.js("!window.__rebooted") is True, "browser: ... a reboot is asked about")
     c.js(btn % (".ask:not(.ipc)", "Reboot"))
     check(c.wait("window.__rebooted === 1 && /The camera restarts/.test(%s)" % text, 5), "browser: ... and sent once")
+    c.js(btn % (".ipc", "Restore defaults"))
+    check(c.wait("/Its address and password stay/.test((document.querySelector('.ask:not(.ipc)') || {}).textContent)", 5) and c.js("!window.__defaults") is True,
+          "browser: ... its defaults are asked about")
+    c.js(btn % (".ask:not(.ipc)", "Restore"))
+    check(c.wait("window.__defaults === 1 && /Defaults restored/.test(%s)" % text, 5), "browser: ... and sent once")
     c.js(tab % "Info")
     check(c.wait("/IPC-DM-G6S/.test(%s) && /6 d 20 h/.test(%s)" % (text, text), 5), "browser: ... Info: the model, how long it has run")
     c.js("(() => { const s = document.querySelector('.ipc .shead select'); s.selectedIndex = 1; s.dispatchEvent(new Event('change')); })()")
@@ -2023,7 +2071,7 @@ def ipc_settings(c):
           "browser: ... another camera, the same tab")
     # Detection: only what the camera detects, the picture drawn on, the window's own Read again and question
     c.js(tab % "Detection")
-    check(c.wait("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join() === 'Motion,People,Vehicles,Line crossingOn,IntrusionOff'"
+    check(c.wait("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join() === 'Motion,People,Vehicles,Line crossingOn,IntrusionOff,Siren,Repeat, s,Light,Traces'"
                  .replace("Vehicles,", "VehiclesOff,"), 5), "browser: ... Detection: what the camera detects, no more (%s)"
           % c.js("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join()"))
     check(c.js("(() => { const p = document.querySelector('.ai-cv').getBoundingClientRect(), k = document.querySelector('.ai-kinds').getBoundingClientRect();"
@@ -2032,13 +2080,18 @@ def ipc_settings(c):
     c.js("(() => { const cv = document.querySelector('.ai-cv'), b = cv.getBoundingClientRect(); const e = (t, x, y) => cv.dispatchEvent(new PointerEvent(t,"
          " { bubbles: true, pointerId: 1, clientX: b.left + b.width * x, clientY: b.top + b.height * y }));"
          " e('pointerdown', 0.02, 0.02); e('pointermove', 0.07, 0.02); e('pointermove', 0.11, 0.02); e('pointerup', 0.11, 0.02); })()")
+    kind = "[...document.querySelectorAll('.ipc .kind')].find(k => k.textContent === '%s').querySelector('input')"
+    check(c.js(kind % "Repeat, s" + ".disabled") is True, "browser: ... no siren: how often it sounds is grey")
+    c.js("(() => { [%s, %s].forEach(s => { s.checked = true; s.onchange(); }); const r = %s; r.value = 30; r.oninput(); })()"
+         % (kind % "Siren", kind % "Traces", kind % "Repeat, s"))
     c.js(tab % "Info")
     check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5),
           "browser: ... cells marked, another tab: asked first")
     c.js(btn % (".ask:not(.ipc)", "Cancel"))
     c.js(btn % (".ipc", "Save"))
-    check(c.wait("window.__detput && window.__detput.settings.motion_region[0] === '111' + '0'.repeat(19) && window.__detput.settings.lines.length === 1", 5),
-          "browser: ... written: the cells dragged over")
+    check(c.wait("window.__detput && window.__detput.settings.motion_region[0] === '111' + '0'.repeat(19) && window.__detput.settings.lines.length === 1 &&"
+                 " JSON.stringify([window.__detput.settings.alarm, window.__detput.settings.traces]) === '[{\"siren\":true,\"sound\":520,\"repeat\":30,\"light\":true},true]'", 5),
+          "browser: ... written: the cells dragged over, the siren, the traces")
     c.wait("!document.querySelector('.ask:not(.ipc)')", 5)
     time.sleep(0.3)
     c.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")

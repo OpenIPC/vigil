@@ -25,6 +25,15 @@
  *                        "ChannelTitleAttribute", "TimeTitleAttribute":
  *                        {"EncodeBlend", "PreviewBlend", "RelativePos":
  *                        [x, y, ...] in 0..8191}, ...}
+ *                        and its privacy masks: "Covers": [{"EncodeBlend":
+ *                        it is drawn, "RelativePos": [left, top, right,
+ *                        bottom] in 0..8191}, ...], as many of them as
+ *                        BlindCapability (Ability 1360) {"BlindCoverNum"}
+ *                        says, though more are listed
+ *   AVEnc.ROI            [channel] {"ROINum", "ROIList": [{"Enable",
+ *                        "Level": 0..5, "X", "Y", "Width", "Height"}]}, of
+ *                        a camera whose SystemFunction says SupportROI;
+ *                        how many: ROIRuleLimitAbility {"RegionNum"}
  *   Camera.WhiteLight    {"WorkMode": "Auto" | "KeepOpen" | "Timing" |
  *                        "Close" | "Intelligent" | "Atmosphere" |
  *                        "Glint", "Brightness": 0..100,
@@ -59,8 +68,10 @@
  * and parameters' fields (LIGHT and PARAMS below) are as four Xiongmai
  * cameras of 2016..2026 answered them, their ranges the vendor SDK's.
  * Which modes a camera has, and what of the light, the day/night switch,
- * the corridor mode and the loudspeaker goes with which ability, is as
- * Xiongmai's own web client reads it. A camera that refuses what
+ * the corridor mode and the loudspeaker goes with which ability, and the
+ * masks and AVEnc.ROI, is as Xiongmai's own web client reads it (the
+ * masks' fields and count as a camera answered them; no camera with
+ * AVEnc.ROI was met: that its units are the masks' is a guess). A camera that refuses what
  * this sends says so (its Ret), and a write is read back.
  *
  * Every object is written back as it was read, with only vigil's fields
@@ -87,12 +98,12 @@
 #define XM_COORD    8192
 #define XM_NAME_MAX 31
 #define N_BASE      5                   /* cs_netip_apply's: the bits of its result */
-#define N_OBJ       10
+#define N_OBJ       11
 
-enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG, O_SMART, O_NIGHT, O_VOLUME };
+enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG, O_SMART, O_NIGHT, O_VOLUME, O_ROI };
 static const char *const CFG[N_OBJ] = { "AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode",
                                         "AVEnc.VideoWidget", "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2",
-                                        "Camera.SpecialNight", "fVideo.Volume" };
+                                        "Camera.SpecialNight", "fVideo.Volume", "AVEnc.ROI" };
 
 /* ---- XM's resolutions ---------------------------------------------------------------------- */
 
@@ -159,6 +170,10 @@ static unsigned mask_of(const cJSON *v) { return cJSON_IsString(v) ? (unsigned)s
 static cs_range_t range(int lo, int hi) { return (cs_range_t){ lo, hi }; }
 
 static int to_coord(int v) { return v <= 0 ? 0 : v >= XM_COORD ? CS_COORD : (int)((long)v * CS_COORD / XM_COORD); }
+
+/* An area's edges, to the nearest: read back as they were written. */
+static int edge_to(int v) { return v <= 0 ? 0 : v >= XM_COORD - 1 ? CS_COORD : (int)(((long)v * CS_COORD + XM_COORD / 2) / XM_COORD); }
+static int edge_xm(int v) { return v <= 0 ? 0 : v >= CS_COORD ? XM_COORD - 1 : (int)(((long)v * XM_COORD + CS_COORD / 2) / CS_COORD); }
 
 /* The corner a position is in. */
 static int corner(int x, int y)
@@ -352,14 +367,19 @@ void cs_netip_parse(const cJSON *color, const cJSON *param, const cJSON *paramex
     caps->osd.positions = p1 & p2;
 }
 
+/* OpenIPC's majestic, by SystemInfo. */
+static int is_openipc(const cJSON *sysinfo)
+{
+    const cJSON *si = item(sysinfo, "SystemInfo") ? item(sysinfo, "SystemInfo") : sysinfo, *hw = item(si, "HardWare");
+    return cJSON_IsString(hw) && !strncasecmp(hw->valuestring, "OpenIPC", 7);
+}
+
 /* The encoding's smart modes, the sub's resolutions under each main one,
  * the power, and what the camera's make changes. */
 void cs_netip_parse_enc(const cs_netip_enc_t *o, int ch, cs_caps_t *caps, cs_set_t *s)
 {
     if (!caps->stream[0].present) return;
-    const cJSON *si = item(o->sysinfo, "SystemInfo") ? item(o->sysinfo, "SystemInfo") : o->sysinfo;
-    const cJSON *hw = item(si, "HardWare");
-    int openipc = cJSON_IsString(hw) && !strncasecmp(hw->valuestring, "OpenIPC", 7);
+    int openipc = is_openipc(o->sysinfo);
     const cJSON *vf = item(o->location, "VideoFormat");
     int pal = !cJSON_IsString(vf) || strcasecmp(vf->valuestring, "NTSC") != 0;
     /* XM's firmware cuts what is over the TV standard's rate without a word. */
@@ -539,6 +559,91 @@ int cs_netip_apply_smart(cJSON *smart, const cs_caps_t *caps, const cs_set_t *cu
         put_like(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(smart, "Smart264V2"), i), "SmartH264", b > 0);
         put_like(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(smart, "Smart264PlusV2"), i), "SmartH264Plus", b > 1);
         changed = 1;
+    }
+    return changed;
+}
+
+/* ---- the masks and the regions of interest ------------------------------------------------------ */
+
+static int area_of(int l, int t, int r, int b, cs_area_t *a)
+{
+    *a = (cs_area_t){ edge_to(l), edge_to(t), 0, 0, 0 };
+    a->w = edge_to(r) - a->x;
+    a->h = edge_to(b) - a->y;
+    return a->w > 0 && a->h > 0;
+}
+
+void cs_netip_parse_areas(const cs_netip_areas_t *o, cs_caps_t *caps, cs_set_t *s)
+{
+    const cJSON *covers = item(o->widget, "Covers"), *it;
+    int most = num(item(o->blind, "BlindCoverNum"), 0);
+    /* OpenIPC lists masks it does not draw, and says it has one: a mask
+     * that hides nothing is worse than none. */
+    if (most == 1 && is_openipc(o->sysinfo)) most = 0;
+    if (cJSON_IsArray(covers) && most > 0) {
+        if (most > cJSON_GetArraySize(covers)) most = cJSON_GetArraySize(covers);
+        caps->masks.max = most < CS_AREAS ? most : CS_AREAS;
+        cJSON_ArrayForEach(it, covers) {
+            const cJSON *p = item(it, "RelativePos");
+            if (s->masks.n >= caps->masks.max || !on(item(it, "EncodeBlend")) || cJSON_GetArraySize(p) < 4) continue;
+            int v[4];
+            for (int i = 0; i < 4; ++i) v[i] = num(cJSON_GetArrayItem(p, i), 0);
+            if (area_of(v[0], v[1], v[2], v[3], &s->masks.a[s->masks.n])) ++s->masks.n;
+        }
+    }
+    most = num(item(o->roi_cap, "RegionNum"), 0);
+    const cJSON *list = item(o->roi, "ROIList");
+    if (!cJSON_IsArray(list) || most <= 0) return;
+    caps->roi.max = most < CS_AREAS ? most : CS_AREAS;
+    caps->roi.level = range(0, 5);
+    cJSON_ArrayForEach(it, list) {
+        cs_area_t *a = &s->roi.a[s->roi.n];
+        int x = num(item(it, "X"), 0), y = num(item(it, "Y"), 0);
+        if (s->roi.n >= caps->roi.max) break;
+        if (!on(item(it, "Enable")) || !area_of(x, y, x + num(item(it, "Width"), 0), y + num(item(it, "Height"), 0), a)) continue;
+        a->level = num(item(it, "Level"), 0);
+        ++s->roi.n;
+    }
+}
+
+unsigned cs_netip_apply_areas(const cs_netip_areas_t *o, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want)
+{
+    unsigned changed = 0;
+    if (caps->masks.max > 0 && memcmp(&cur->masks, &want->masks, sizeof cur->masks)) {
+        cJSON *it;
+        int i = 0;
+        cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(o->widget, "Covers")) {
+            int use = i < want->masks.n;
+            put_like(it, "EncodeBlend", use);
+            if (use) {
+                const cs_area_t *a = &want->masks.a[i];
+                const int v[4] = { edge_xm(a->x), edge_xm(a->y), edge_xm(a->x + a->w), edge_xm(a->y + a->h) };
+                cJSON_ReplaceItemInObjectCaseSensitive(it, "RelativePos", cJSON_CreateIntArray(v, 4));
+            }
+            ++i;
+        }
+        changed |= 1u << O_WIDGET;
+    }
+    if (caps->roi.max > 0 && memcmp(&cur->roi, &want->roi, sizeof cur->roi)) {
+        cJSON *list = cJSON_GetObjectItemCaseSensitive(o->roi, "ROIList");
+        while (cJSON_GetArraySize(list) < want->roi.n) cJSON_AddItemToArray(list, cJSON_CreateObject());
+        for (int i = 0; i < cJSON_GetArraySize(list); ++i) {
+            cJSON *it = cJSON_GetArrayItem(list, i);
+            const cs_area_t *a = &want->roi.a[i];
+            int use = i < want->roi.n, x = use ? edge_xm(a->x) : 0, y = use ? edge_xm(a->y) : 0;
+            const struct { const char *k; int v; } F[] = {
+                { "Level", use ? a->level : 0 }, { "X", x }, { "Y", y },
+                { "Width", use ? edge_xm(a->x + a->w) - x : 0 }, { "Height", use ? edge_xm(a->y + a->h) - y : 0 },
+            };
+            if (!item(it, "Enable")) cJSON_AddBoolToObject(it, "Enable", use);
+            else put_like(it, "Enable", use);
+            for (size_t k = 0; use && k < sizeof F / sizeof F[0]; ++k) {
+                if (!item(it, F[k].k)) cJSON_AddNumberToObject(it, F[k].k, F[k].v);
+                else put_like(it, F[k].k, F[k].v);
+            }
+        }
+        put_like(o->roi, "ROINum", caps->roi.max);
+        changed |= 1u << O_ROI;
     }
     return changed;
 }
@@ -829,12 +934,13 @@ typedef struct {
     cJSON      *cfg[N_OBJ];             /* as read: the whole values, every channel */
     cJSON      *enc_cap, *cam_cap, *sysfn, *h264, *dn_modes;  /* abilities */
     cJSON      *sysinfo, *location;     /* the make; the TV standard */
+    cJSON      *blind, *roi_cap;        /* how many masks, regions */
 } raw_t;
 
 /* What a camera can do does not change from one save to the next, and
  * asking takes most of a save's time: the abilities of the camera last
  * read whole, as text (the parsed ones take ten times the room). */
-#define KEPT_N    7
+#define KEPT_N    9
 #define KEPT_SECS 600
 static struct {
     char   who[256];
@@ -845,7 +951,8 @@ static pthread_mutex_t g_kept_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void kept_of(raw_t *r, cJSON **out[KEPT_N])
 {
-    cJSON **a[KEPT_N] = { &r->enc_cap, &r->cam_cap, &r->sysfn, &r->h264, &r->dn_modes, &r->sysinfo, &r->location };
+    cJSON **a[KEPT_N] = { &r->enc_cap, &r->cam_cap, &r->sysfn, &r->h264, &r->dn_modes, &r->sysinfo, &r->location,
+                           &r->blind, &r->roi_cap };
     memcpy(out, a, sizeof a);
 }
 
@@ -894,6 +1001,8 @@ static void raw_free(raw_t *r)
     cJSON_Delete(r->dn_modes);
     cJSON_Delete(r->sysinfo);
     cJSON_Delete(r->location);
+    cJSON_Delete(r->blind);
+    cJSON_Delete(r->roi_cap);
     netip_ctl_close(&r->c);
 }
 
@@ -914,7 +1023,8 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
 #define XPARTS (CS_PART_LIGHT | CS_PART_PARAM)
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE | XPARTS, CS_PART_IMAGE | XPARTS, CS_PART_ENC,
-                                             CS_PART_OSD, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM, 0, 0, 0 };
+                                             CS_PART_OSD | CS_PART_MASKS, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM,
+                                             0, 0, 0, 0 };
     int ret, any = 0, silent = 0;
     char e[160];
     for (int i = 0; i < N_OBJ; ++i) {
@@ -936,7 +1046,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     const struct { const char *name; unsigned parts; cJSON **to; } ABILITY[] = {
         { "EncodeCapability", CS_PART_ENC, &r->enc_cap },
         { "Camera", CS_PART_IMAGE | XPARTS, &r->cam_cap },
-        { "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC, &r->sysfn },
+        { "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC | CS_PART_ROI, &r->sysfn },
     };
     for (int i = 0; any && i < 3; ++i) {
         if (kept || !(parts & ABILITY[i].parts) || (silent && i)) continue;
@@ -955,8 +1065,13 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     const cJSON *fn = item(r->sysfn, "OtherFunction");
     int enc = (parts & CS_PART_ENC) && of_channel(r->cfg[O_ENCODE], r->c.channel);
     int smart = enc && on(item(item(r->sysfn, "EncodeFunction"), "SmartH264"));
+    int masks = (parts & CS_PART_MASKS) && cJSON_GetArraySize(item(of_channel(r->cfg[O_WIDGET], r->c.channel), "Covers")) > 0;
+    int roi = (parts & CS_PART_ROI) && on(item(item(r->sysfn, "EncodeFunction"), "SupportROI"));
     const struct { int id; const char *name; int ask; cJSON **to; } MORE[] = {
-        { NETIP_SYSINFO, "SystemInfo", enc, &r->sysinfo },
+        { NETIP_SYSINFO, "SystemInfo", enc || masks, &r->sysinfo },
+        { NETIP_ABILITY_GET, "BlindCapability", masks, &r->blind },
+        { NETIP_ABILITY_GET, "ROIRuleLimitAbility", roi, &r->roi_cap },
+        { NETIP_CONFIG_GET, CFG[O_ROI], roi, &r->cfg[O_ROI] },
         { NETIP_CONFIG_GET, "General.Location", enc, &r->location },
         { NETIP_CONFIG_GET, CFG[O_SMART], smart, &r->cfg[O_SMART] },
         { NETIP_ABILITY_GET, "Encode264ability", smart, &r->h264 },
@@ -986,6 +1101,12 @@ static cs_netip_x_t x_of(raw_t *r)
                            of_channel(r->cfg[O_NIGHT], c), of_channel(r->cfg[O_VOLUME], c), r->dn_modes };
 }
 
+static cs_netip_areas_t areas_of(raw_t *r)
+{
+    return (cs_netip_areas_t){ of_channel(r->cfg[O_WIDGET], r->c.channel), of_channel(r->cfg[O_ROI], r->c.channel),
+                               r->blind, r->roi_cap, r->sysinfo };
+}
+
 static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)
 {
     int c = r->c.channel;
@@ -995,13 +1116,16 @@ static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)
     cs_netip_parse_enc(&e, c, caps, set);
     cs_netip_x_t x = x_of(r);
     cs_netip_parse_x(&x, caps, set);
+    cs_netip_areas_t a = areas_of(r);
+    cs_netip_parse_areas(&a, caps, set);
 }
 
 static int nfits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
 
-static int nread(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
-                 size_t cap)
+static int nread(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set,
+                 char *err, size_t cap)
 {
+    (void)parts;                        /* whole: its abilities are kept from a whole read */
     raw_t r;
     int rc = raw_read(&r, cam, quit, CS_PARTS, err, cap);
     if (rc == 0) parse_raw(&r, caps, set);
@@ -1076,6 +1200,8 @@ static int nsave(const cs_camera_t *cam, const volatile int *quit, unsigned part
     if (cs_netip_apply_smart(of_channel(r.cfg[O_SMART], c), caps, now, w)) changed |= 1u << O_SMART;
     cs_netip_x_t x = x_of(&r);
     changed |= cs_netip_apply_x(&x, caps, now, w);
+    cs_netip_areas_t a = areas_of(&r);
+    changed |= cs_netip_apply_areas(&a, caps, now, w);
     for (int i = 0; i < N_OBJ; ++i) {
         if (!(changed & 1u << i)) continue;
         int ret = netip_ctl_set(&r.c, CFG[i], r.cfg[i], err, sizeof err);
@@ -1104,4 +1230,4 @@ static int nsave(const cs_camera_t *cam, const volatile int *quit, unsigned part
     return sent && bad == sent ? (bad ? -1 : 0) : bad;
 }
 
-const cs_ops_t cs_netip_ops = { "netip", nfits, nread, NULL, CS_PARTS, nsave };
+const cs_ops_t cs_netip_ops = { "netip", nfits, nread, NULL, CS_PARTS & ~(unsigned)CS_PART_TEXTS, nsave };

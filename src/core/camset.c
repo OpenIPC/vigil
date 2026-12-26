@@ -13,10 +13,13 @@
 
 #include "camset.h"
 #include "cJSON.h"
+#include "clock_sync.h"
 #include "log.h"
 #include "vg_thread.h"
 
 #define QUEUE 8
+#define SPARE_SECS 600                  /* a second protocol that had nothing is not asked again for so long */
+#define AREA_NEAR  150                  /* 1.5 %: cameras put an area on their own steps */
 
 /* The protocols, best first when they fit a camera equally: a new one
  * (a vendor's own) is a camset_<name>.c and a line here. */
@@ -26,7 +29,7 @@ static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
 
 /* ---- names --------------------------------------------------------------------------- */
 
-static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd", "light", "params" };
+static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd", "light", "params", "masks", "roi", "texts" };
 static const char *const DNS[CS_DN_N] = { "auto", "day", "night", "smart", "white", "ir", "plate" };
 static const char *const CODECS[CS_CODEC_N] = { "h264", "h264+", "h265", "h265+", "h265++" };
 static const char *const RCS[CS_RC_N] = { "cbr", "vbr" };
@@ -182,6 +185,7 @@ void cs_caps_none(cs_caps_t *c)
     for (int s = 0; s < CS_STREAMS; ++s)
         for (int i = 0; i < N_STR_NUM; ++i) *(cs_range_t *)((char *)&c->stream[s] + STR_NUM[i].c) = NONE_RANGE;
     for (int i = 0; i < CS_X_N; ++i) c->x.r[i] = NONE_RANGE;
+    c->masks.level = c->roi.level = NONE_RANGE;
 }
 
 void cs_set_none(cs_set_t *s)
@@ -212,6 +216,9 @@ unsigned cs_parts_offered(const cs_caps_t *c)
     if (osd_offered(&c->osd)) p |= CS_PART_OSD;
     if (x_offered(&c->x, CS_LIGHT)) p |= CS_PART_LIGHT;
     if (x_offered(&c->x, CS_PARAM)) p |= CS_PART_PARAM;
+    if (c->masks.max > 0) p |= CS_PART_MASKS;
+    if (c->roi.max > 0) p |= CS_PART_ROI;
+    if (c->texts.max > 0) p |= CS_PART_TEXTS;
     return p;
 }
 
@@ -417,10 +424,71 @@ static int check_x(const cs_x_caps_t *c, const cs_x_t *cur, unsigned parts, cs_x
     return 0;
 }
 
+static int check_areas(const char *what, const cs_areas_caps_t *c, const cs_areas_t *cur, cs_areas_t *s, int *rc,
+                       char *why, size_t cap)
+{
+    if (c->max <= 0) {
+        *s = *cur;
+        return 0;
+    }
+    int most = c->max < CS_AREAS ? c->max : CS_AREAS;
+    if (s->n < 0 || s->n > most) return fail(why, cap, "%s: the camera takes at most %d", what, most);
+    for (int i = 0; i < CS_AREAS; ++i) {
+        cs_area_t *a = &s->a[i];
+        if (i >= s->n) {
+            memset(a, 0, sizeof *a);
+            continue;
+        }
+        if (a->x < 0 || a->y < 0 || a->w < 0 || a->h < 0 || a->x > CS_COORD || a->y > CS_COORD || a->w > CS_COORD ||
+            a->h > CS_COORD)
+            return fail(why, cap, "%s: area %d is outside the picture", what, i + 1);
+        cs_area_t was = *a;
+        if (a->w < CS_AREA_MIN) a->w = CS_AREA_MIN;
+        if (a->h < CS_AREA_MIN) a->h = CS_AREA_MIN;
+        if (a->x + a->w > CS_COORD) a->x = CS_COORD - a->w;
+        if (a->y + a->h > CS_COORD) a->y = CS_COORD - a->h;
+        if (memcmp(&was, a, sizeof was)) said(rc, why, cap, "%s: area %d made to fit the picture", what, i + 1);
+        if (!CS_OFFERED(c->level)) a->level = 0;
+        else clamp_num(&c->level, &a->level, 0, "level", rc, why, cap);
+    }
+    return 0;
+}
+
+static int check_texts(const cs_texts_caps_t *c, const cs_texts_t *cur, cs_texts_t *s, char *why, size_t cap)
+{
+    if (c->max <= 0) {
+        *s = *cur;
+        return 0;
+    }
+    int n = 0, first = c->positions ? __builtin_ctz(c->positions) : CS_POS_UL;
+    cs_texts_t o;
+    memset(&o, 0, sizeof o);
+    for (int i = 0; i < CS_TEXTS_MAX; ++i) {
+        size_t l = strnlen(s->t[i].s, sizeof s->t[i].s);
+        if (!l) continue;
+        if (n >= c->max) return fail(why, cap, "texts: the camera takes at most %d", c->max);
+        if (l > (size_t)c->len) return fail(why, cap, "text %d: at most %d bytes", i + 1, c->len);
+        int p = s->t[i].pos;
+        if (p < 0 || p >= CS_POS_N) p = first;
+        if (p != cur->t[i].pos && !(c->positions & 1u << p))
+            return fail(why, cap, "text %d: a position the camera does not offer", i + 1);
+        memcpy(o.t[n].s, s->t[i].s, l);
+        o.t[n++].pos = p;
+    }
+    *s = o;
+    return 0;
+}
+
 int cs_check(const cs_caps_t *caps, const cs_set_t *cur, unsigned parts, cs_set_t *s, char *why, size_t cap)
 {
     int rc = 0;
     if (why && cap) why[0] = 0;
+    if (!(parts & CS_PART_MASKS)) s->masks = cur->masks;
+    else if (check_areas("masks", &caps->masks, &cur->masks, &s->masks, &rc, why, cap) < 0) return -1;
+    if (!(parts & CS_PART_ROI)) s->roi = cur->roi;
+    else if (check_areas("roi", &caps->roi, &cur->roi, &s->roi, &rc, why, cap) < 0) return -1;
+    if (!(parts & CS_PART_TEXTS)) s->texts = cur->texts;
+    else if (check_texts(&caps->texts, &cur->texts, &s->texts, why, cap) < 0) return -1;
     if (check_x(&caps->x, &cur->x, parts, &s->x, &rc, why, cap) < 0) return -1;
     if (!(parts & CS_PART_IMAGE)) s->image = cur->image;
     else if (check_image(&caps->image, &cur->image, &s->image, &rc, why, cap) < 0) return -1;
@@ -471,6 +539,27 @@ static void addf(words_t *w, const char *fmt, ...)
     va_end(ap);
     if (m > 0) w->o += (size_t)m;
     if (w->o >= w->cap) w->o = w->cap - 1;
+}
+
+static int near_(int a, int b) { return abs(a - b) <= AREA_NEAR; }
+
+/* Areas `want` and `got` differ in, when `want` is not `base` (NULL: whatever it is). */
+static void compare_areas(const char *what, const cs_areas_caps_t *c, const cs_areas_t *base, const cs_areas_t *want,
+                          const cs_areas_t *got, words_t *w)
+{
+    if (c->max <= 0 || (base && !memcmp(base, want, sizeof *want))) return;
+    if (want->n != got->n) {
+        addf(w, "%s %d -> %d", what, want->n, got->n);
+        return;
+    }
+    for (int i = 0; i < want->n && i < CS_AREAS; ++i) {
+        const cs_area_t *a = &want->a[i], *b = &got->a[i];
+        /* What reads back after a write is in the camera's own steps; against what was read, any change is one. */
+        int same = base ? near_(a->x, b->x) && near_(a->y, b->y) && near_(a->w, b->w) && near_(a->h, b->h)
+                        : a->x == b->x && a->y == b->y && a->w == b->w && a->h == b->h;
+        if (!same) addf(w, "%s: area %d", what, i + 1);
+        else if (CS_OFFERED(c->level) && a->level != b->level) addf(w, "%s: level %d -> %d", what, a->level, b->level);
+    }
 }
 
 /* Compare the settings `want` changes from `base` (every one when NULL);
@@ -543,6 +632,15 @@ static int compare(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, 
         if (c->positions && ASKED(a->time.pos != z->time.pos) && a->time.pos != b->time.pos)
             addf(w, "time at %s", cs_pos_name(b->time.pos));
     }
+    if (parts & CS_PART_MASKS)
+        compare_areas("masks", &caps->masks, base ? &base->masks : NULL, &want->masks, &got->masks, w);
+    if (parts & CS_PART_ROI) compare_areas("roi", &caps->roi, base ? &base->roi : NULL, &want->roi, &got->roi, w);
+    for (int i = 0; (parts & CS_PART_TEXTS) && i < CS_TEXTS_MAX && i < caps->texts.max; ++i) {
+        const char *a = want->texts.t[i].s, *b = got->texts.t[i].s, *z = base ? base->texts.t[i].s : NULL;
+        if (ASKED(strcmp(a, z)) && strcmp(a, b)) addf(w, "text \"%.40s\" -> \"%.40s\"", a, b);
+        else if (a[0] && ASKED(want->texts.t[i].pos != base->texts.t[i].pos) && want->texts.t[i].pos != got->texts.t[i].pos)
+            addf(w, "text %d at %s", i + 1, cs_pos_name(got->texts.t[i].pos));
+    }
     for (int i = 0; i < CS_X_N; ++i) {
         int a = want->x.v[i], b = got->x.v[i];
         if (!(parts & 1u << X[i].part) || !CS_OFFERED(caps->x.r[i]) || a == b || !ASKED(a != base->x.v[i])) continue;
@@ -599,6 +697,10 @@ void cs_merge(const cs_set_t *base, const cs_set_t *want, cs_set_t *now)
     if (want->osd.time.pos != base->osd.time.pos) now->osd.time = (cs_osd_item_t){ now->osd.time.on, want->osd.time.pos, want->osd.time.x, want->osd.time.y };
     for (int i = 0; i < CS_X_N; ++i) MERGE(x.v[i]);
 #undef MERGE
+    /* A list is one setting: which area is which another client may have changed. */
+    if (memcmp(&want->masks, &base->masks, sizeof base->masks)) now->masks = want->masks;
+    if (memcmp(&want->roi, &base->roi, sizeof base->roi)) now->roi = want->roi;
+    if (memcmp(&want->texts, &base->texts, sizeof base->texts)) now->texts = want->texts;
 }
 
 void cs_refuse(char refused[][160], int max, int *n, const char *fmt, ...)
@@ -634,6 +736,7 @@ static chan_t          g_ch[CS_CH_MAX];
  * the channels with a camera touch theirs. */
 static pthread_mutex_t g_call[CS_CH_MAX];   /* a channel's calls, one at a time */
 static int             g_queued[CS_CH_MAX]; /* g_mu: its jobs in g_q */
+static time_t          g_spare[CS_CH_MAX];  /* g_mu: when its second protocol had nothing; 0 not so */
 static int             g_n;
 static const cs_ops_t *g_test_ops[BACKENDS_MAX];
 static int             g_n_test;
@@ -687,10 +790,29 @@ void cs_apply(const cs_camera_t *cams, int n)
             info_init(&ch->info);
             ch->info.state = cam_addr_set(&c.addr) && c.enabled ? CS_IDLE : CS_OFF;
             ch->info.gen = gen + 1;
+            g_spare[i] = 0;
         }
     }
     g_n = n;
     pthread_mutex_unlock(&g_mu);
+}
+
+void cs_forget(int ch)
+{
+    if (ch < 0 || ch >= CS_CH_MAX) return;
+    pthread_mutex_lock(&g_mu);
+    chan_t *c = &g_ch[ch];
+    int there = c->info.state != CS_OFF;
+    if (there) {
+        unsigned gen = c->info.gen;
+        info_init(&c->info);
+        c->info.state = CS_IDLE;
+        c->info.gen = gen + 1;
+        g_spare[ch] = 0;
+    }
+    void (*fn)(int, unsigned) = g_reconnect;
+    pthread_mutex_unlock(&g_mu);
+    if (there && fn) fn(ch, (1u << CS_STREAMS) - 1);
 }
 
 static void wipe(void *p, size_t n)
@@ -740,6 +862,15 @@ static void take_part(cs_info_t *i, int p, const cs_caps_t *c, const cs_set_t *s
     } else if (p == CS_OSD) {
         i->caps.osd = c->osd;
         i->set.osd = s->osd;
+    } else if (p == CS_MASKS) {
+        i->caps.masks = c->masks;
+        i->set.masks = s->masks;
+    } else if (p == CS_ROI) {
+        i->caps.roi = c->roi;
+        i->set.roi = s->roi;
+    } else if (p == CS_TEXTS) {
+        i->caps.texts = c->texts;
+        i->set.texts = s->texts;
     } else {
         for (int k = 0; k < CS_X_N; ++k)
             if (X[k].part == p) {
@@ -756,7 +887,7 @@ static void take_part(cs_info_t *i, int p, const cs_caps_t *c, const cs_set_t *s
     snprintf(i->backend[p], sizeof i->backend[p], "%s", backend);
 }
 
-static void do_read(const cs_camera_t *cam, cs_info_t *out)
+static void do_read(const cs_camera_t *cam, int ch, cs_info_t *out)
 {
     info_init(out);
     const cs_ops_t *b[BACKENDS_MAX];
@@ -767,12 +898,22 @@ static void do_read(const cs_camera_t *cam, cs_info_t *out)
     size_t eo = 0;
     cs_caps_t *c = malloc(sizeof *c);
     cs_set_t *s = malloc(sizeof *s);
+    pthread_mutex_lock(&g_mu);
+    int spare = !g_spare[ch] || clock_sync_mono() - g_spare[ch] >= SPARE_SECS;
+    pthread_mutex_unlock(&g_mu);
     for (int k = 0; c && s && k < n && have != CS_PARTS && !g_quit; ++k) {
         if (b[k]->parts && !(b[k]->parts & ~have)) continue;
+        if (have && !spare) break;
+        unsigned had = have;
         cs_caps_none(c);
         cs_set_none(s);
         why[0] = 0;
-        int rc = b[k]->read(cam, &g_quit, c, s, why, sizeof why);
+        int rc = b[k]->read(cam, &g_quit, CS_PARTS & ~have, c, s, why, sizeof why);
+        if (had && (rc != 0 || !(cs_parts_offered(c) & ~have)) && !g_quit) {
+            pthread_mutex_lock(&g_mu);
+            g_spare[ch] = clock_sync_mono();
+            pthread_mutex_unlock(&g_mu);
+        }
         if (rc != 0) {
             /* Every protocol's reason, the channel's own first. */
             if (eo < sizeof err)
@@ -829,7 +970,7 @@ int cs_read(int ch, cs_info_t *out)
         return 0;
     }
     pthread_mutex_lock(&g_call[ch]);
-    do_read(&cam, out);
+    do_read(&cam, ch, out);
     pthread_mutex_unlock(&g_call[ch]);
     publish(ch, &cam, out);
     wipe(&cam, sizeof cam);
@@ -883,7 +1024,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         snprintf(out->error, sizeof out->error, "out of memory");
         return -1;
     }
-    if (!last_read(cam, ch, parts, before)) do_read(cam, before);
+    if (!last_read(cam, ch, parts, before)) do_read(cam, ch, before);
     int rc = -1;
     if (before->state != CS_READY) {
         *out = *before;
@@ -956,7 +1097,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         snprintf(out->error, sizeof out->error, "%s", first_err[0] ? first_err : "the camera could not be written");
         goto done;
     }
-    if (written & ~back) do_read(cam, out);
+    if (written & ~back) do_read(cam, ch, out);
     if (out->state == CS_READY) {
         int d = cs_diff(&out->caps, written, &before->set, w, &out->set, out->mismatch, sizeof out->mismatch);
         out->verified = d == 0;
@@ -1238,6 +1379,47 @@ static cJSON *osd_json(const cs_osd_caps_t *c, const cs_osd_t *v)
     return o;
 }
 
+static cJSON *areas_json(const cs_areas_caps_t *c, const cs_areas_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "max", c->max < CS_AREAS ? c->max : CS_AREAS);
+    if (CS_OFFERED(c->level)) {
+        cJSON *l = cJSON_AddObjectToObject(o, "level");
+        cJSON_AddNumberToObject(l, "min", c->level.min);
+        cJSON_AddNumberToObject(l, "max", c->level.max);
+    }
+    cJSON *a = cJSON_AddArrayToObject(o, "areas");
+    for (int i = 0; i < v->n && i < CS_AREAS; ++i) {
+        const cs_area_t *r = &v->a[i];
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "x", r->x / (double)CS_COORD);
+        cJSON_AddNumberToObject(e, "y", r->y / (double)CS_COORD);
+        cJSON_AddNumberToObject(e, "width", r->w / (double)CS_COORD);
+        cJSON_AddNumberToObject(e, "height", r->h / (double)CS_COORD);
+        if (CS_OFFERED(c->level)) cJSON_AddNumberToObject(e, "level", r->level);
+        cJSON_AddItemToArray(a, e);
+    }
+    return o;
+}
+
+static cJSON *texts_json(const cs_texts_caps_t *c, const cs_texts_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "max", c->max);
+    cJSON_AddNumberToObject(o, "max_length", c->len);
+    cJSON *p = cJSON_AddArrayToObject(o, "positions");
+    for (int i = 0; i < CS_POS_N; ++i)
+        if (c->positions & 1u << i) cJSON_AddItemToArray(p, cJSON_CreateString(cs_pos_name(i)));
+    cJSON *a = cJSON_AddArrayToObject(o, "lines");
+    for (int i = 0; i < CS_TEXTS_MAX && v->t[i].s[0]; ++i) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "text", v->t[i].s);
+        cJSON_AddStringToObject(e, "position", cs_pos_name(v->t[i].pos));
+        cJSON_AddItemToArray(a, e);
+    }
+    return o;
+}
+
 /* What the page works the rest out from as something is chosen: the power
  * the streams share, and VBR's bitrates (camset_enc.c's rule). */
 static void enc_rules_json(cJSON *e, const cs_caps_t *c)
@@ -1281,6 +1463,9 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
     if (parts & CS_PART_OSD) cJSON_AddItemToObject(o, "osd", osd_json(&i->caps.osd, &i->set.osd));
     if (parts & CS_PART_LIGHT) cJSON_AddItemToObject(o, "light", x_json(CS_LIGHT, &i->caps.x, &i->set.x));
     if (parts & CS_PART_PARAM) cJSON_AddItemToObject(o, "params", x_json(CS_PARAM, &i->caps.x, &i->set.x));
+    if (parts & CS_PART_MASKS) cJSON_AddItemToObject(o, "masks", areas_json(&i->caps.masks, &i->set.masks));
+    if (parts & CS_PART_ROI) cJSON_AddItemToObject(o, "roi", areas_json(&i->caps.roi, &i->set.roi));
+    if (parts & CS_PART_TEXTS) cJSON_AddItemToObject(o, "texts", texts_json(&i->caps.texts, &i->set.texts));
     if (i->verified >= 0) {
         cJSON *w = cJSON_AddArrayToObject(o, "written");
         for (int p = 0; p < CS_NPARTS; ++p)
@@ -1444,6 +1629,57 @@ static int x_from(const cJSON *o, int part, cs_x_t *s, char *why, size_t cap)
     return 0;
 }
 
+/* { "areas": [{"x", "y", "width", "height" in 0..1, "level"}] }: the whole list. */
+static int areas_from(const cJSON *o, const char *part, cs_areas_t *s, char *why, size_t cap)
+{
+    const cJSON *l = NULL, *it;
+    cJSON_ArrayForEach(it, o) {
+        if (strcmp(it->string, "areas")) return fail(why, cap, "%s.%s: no such setting", part, it->string);
+        l = it;
+    }
+    if (!cJSON_IsArray(l) || cJSON_GetArraySize(l) > CS_AREAS)
+        return fail(why, cap, "%s.areas: a list of at most %d", part, CS_AREAS);
+    memset(s, 0, sizeof *s);
+    cJSON_ArrayForEach(it, l) {
+        cs_area_t *a = &s->a[s->n];
+        const struct { const char *k; int *v; } F[] = { { "x", &a->x }, { "y", &a->y }, { "width", &a->w }, { "height", &a->h } };
+        for (int i = 0; i < 4; ++i) {
+            const cJSON *v = cJSON_GetObjectItemCaseSensitive(it, F[i].k);
+            if (!cJSON_IsNumber(v) || !(v->valuedouble >= 0 && v->valuedouble <= 1))
+                return fail(why, cap, "%s.areas[%d].%s: a number in 0..1", part, s->n, F[i].k);
+            *F[i].v = (int)(v->valuedouble * CS_COORD + 0.5);
+        }
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(it, "level");
+        if (v && get_int(v, "level", &a->level, why, cap) < 0) return -1;
+        ++s->n;
+    }
+    return 0;
+}
+
+/* { "lines": [{"text", "position"}] }: every line. */
+static int texts_from(const cJSON *o, cs_texts_t *s, char *why, size_t cap)
+{
+    const cJSON *l = NULL, *it;
+    cJSON_ArrayForEach(it, o) {
+        if (strcmp(it->string, "lines")) return fail(why, cap, "texts.%s: no such setting", it->string);
+        l = it;
+    }
+    if (!cJSON_IsArray(l) || cJSON_GetArraySize(l) > CS_TEXTS_MAX)
+        return fail(why, cap, "texts.lines: a list of at most %d", CS_TEXTS_MAX);
+    memset(s, 0, sizeof *s);
+    int n = 0;
+    cJSON_ArrayForEach(it, l) {
+        const cJSON *t = cJSON_GetObjectItemCaseSensitive(it, "text"), *p = cJSON_GetObjectItemCaseSensitive(it, "position");
+        if (!cJSON_IsString(t) || strlen(t->valuestring) >= sizeof s->t[n].s)
+            return fail(why, cap, "texts.lines[%d].text: text of at most %d bytes", n, (int)sizeof s->t[n].s - 1);
+        snprintf(s->t[n].s, sizeof s->t[n].s, "%s", t->valuestring);
+        s->t[n].pos = -1;
+        if (p && get_choice(p, "position", cs_pos_parse, &s->t[n].pos, why, cap) < 0) return -1;
+        ++n;
+    }
+    return 0;
+}
+
 int cs_set_from_json(const cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigned *parts, char *why, size_t cap)
 {
     (void)caps;
@@ -1473,10 +1709,20 @@ int cs_set_from_json(const cJSON *o, const cs_caps_t *caps, cs_set_t *s, unsigne
         } else if (!strcmp(k, "params")) {
             if (x_from(it, CS_PARAM, &s->x, why, cap) < 0) return -1;
             *parts |= CS_PART_PARAM;
+        } else if (!strcmp(k, "masks")) {
+            if (areas_from(it, k, &s->masks, why, cap) < 0) return -1;
+            *parts |= CS_PART_MASKS;
+        } else if (!strcmp(k, "roi")) {
+            if (areas_from(it, k, &s->roi, why, cap) < 0) return -1;
+            *parts |= CS_PART_ROI;
+        } else if (!strcmp(k, "texts")) {
+            if (texts_from(it, &s->texts, why, cap) < 0) return -1;
+            *parts |= CS_PART_TEXTS;
         } else {
-            return fail(why, cap, "%s: not a part of the camera's settings (image, encoding, osd, light, params)", k);
+            return fail(why, cap, "%s: not a part of the camera's settings (image, encoding, osd, light, params, masks, "
+                                  "roi, texts)", k);
         }
     }
-    if (!*parts) return fail(why, cap, "nothing to write: image, encoding, osd, light or params");
+    if (!*parts) return fail(why, cap, "nothing to write: image, encoding, osd, light, params, masks, roi or texts");
     return 0;
 }

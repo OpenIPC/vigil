@@ -2147,6 +2147,7 @@ src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
 src/ui/ui_camset.c      Channels -> IPC Settings: a camera's own settings, log, reboot, versions (src/app/ui_cam_bridge.c, camset.h, cam_maint.h)
+src/ui/ui_areas.c       a camera's picture with things drawn on it, and its rectangles: IPC Settings' Privacy masks and ROI
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
@@ -2563,11 +2564,18 @@ without a picture, why. The sub-pages:
   defog, stabilization, lens correction, low light mode; the volume of its
   speaker.
 - **OSD**: the name the camera draws, whether it and the date and time are
-  drawn, in which corner.
+  drawn, in which corner; on a camera that can draw them, lines of text of
+  its own, each with its corner (an empty one is removed).
+- **Privacy masks**, **ROI** (`ui_areas.c`): rectangles on the camera's
+  picture, "2 of 4" of those it takes: a drag over the free picture adds
+  one, on one moves it, on its corner sizes it; a click picks one for
+  Delete; Delete all. A mask is covered in the camera itself, before it
+  encodes; a region of interest is encoded better than the rest, by its
+  Level.
 - **Detection** (below).
 - **Maintenance**: whether the camera's maker has a newer firmware (the
-  camera looks on its own server; nothing is installed), a reboot, asked
-  first, and the camera's log of today, 3, 7 or 30 days, 50 lines at a time,
+  camera looks on its own server; nothing is installed), a reboot and
+  Restore defaults (its address and password stay), both asked first, and the camera's log of today, 3, 7 or 30 days, 50 lines at a time,
   the newest first (at most 500).
 - **Info**: model, hardware, firmware and its build date, serial number,
   address, MAC, the camera's clock and how long it has run.
@@ -2603,7 +2611,9 @@ made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per
 kind the camera has (the others are not listed), a switch where it can be
 turned on and off here, else On or Off (ONVIF: a line crossed is on while
 a line is drawn), and under it its sensitivity (0..100 on the camera's
-steps: XM's motion in 20s).
+steps: XM's motion in 20s). Under it, where the camera has them, On
+motion, what it does itself: its siren, which sound and how often, its
+light; and On the picture: whether it draws the targets' traces.
 On the picture, in three modes (only those the camera has), the modes and
 the shown one's tools in one row over it:
 
@@ -2635,6 +2645,8 @@ cameras permission; without it the page says so.
 ![Image](../tests/ui/camset_image.png)
 ![Parameters](../tests/ui/camset_params.png)
 ![OSD: the name and the time](../tests/ui/camset_osd.png)
+![Privacy masks](../tests/ui/camset_masks.png)
+![ROI: a region with its level](../tests/ui/camset_roi.png)
 ![A refusal, said on the page](../tests/ui/camset_refused.png)
 ![A NETIP camera's encoding: XM's resolutions, GOP in seconds](../tests/ui/camset_netip.png)
 ![Maintenance: a newer firmware, the camera's log](../tests/ui/camset_maint.png)

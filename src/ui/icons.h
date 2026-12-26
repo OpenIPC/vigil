@@ -87,6 +87,8 @@ extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */
 extern const lv_image_dsc_t ui_icon_nav_output;    /* 22 px, device-desktop.svg */
 extern const lv_image_dsc_t ui_icon_nav_osd;    /* 22 px, clock.svg */
+extern const lv_image_dsc_t ui_icon_nav_masks;    /* 22 px, eye-off.svg */
+extern const lv_image_dsc_t ui_icon_nav_roi;    /* 22 px, focus-2.svg */
 extern const lv_image_dsc_t ui_icon_nav_cam_events;    /* 22 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_nav_sys_alarms;    /* 22 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_nav_actions;    /* 22 px, bell-bolt.svg */

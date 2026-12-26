@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "cam_maint.h"
+#include "detect.h"
 #include "log.h"
 #include "vg_thread.h"
 
@@ -144,15 +145,30 @@ int cm_reboot(int ch, char *err, size_t cap)
     return rc;
 }
 
+int cm_defaults(int ch, char *err, size_t cap)
+{
+    cs_camera_t cam;
+    const cm_ops_t *o = start(ch, &cam, err, cap);
+    if (!o) return -1;
+    int rc = finish(&cam, o->defaults(&cam, &g_quit, err, cap), err, cap);
+    vg_log("camera: CAM%d: its default settings asked for by a user%s%s", ch + 1, rc < 0 ? ": failed: " : ": taken",
+           rc < 0 ? err : "");
+    if (rc == 0) {
+        det_forget(ch);
+        cs_forget(ch);
+    }
+    return rc;
+}
+
 /* ---- the screen's worker ------------------------------------------------------------------ */
 
 static cm_result_t g_res;               /* g_mu: what was asked last */
 static cm_log_t   *g_log;               /* g_mu: its lines */
 static int         g_days, g_wait, g_worker;
-/* A reboot asked for and not begun: its id, 0 none. Apart, so that a
- * page opened after it does not take its place. */
+/* A reboot, or the defaults, asked for and not begun: its id, 0 none.
+ * Apart, so that a page opened after it does not take its place. */
 static unsigned    g_rb_id;
-static int         g_rb_ch;
+static int         g_rb_ch, g_rb_what;
 static pthread_t   g_thread;
 
 static void *worker(void *arg)
@@ -168,7 +184,7 @@ static void *worker(void *arg)
             memset(r, 0, sizeof *r);
             r->id = g_rb_id;
             r->ch = g_rb_ch;
-            r->what = CM_REBOOT;
+            r->what = g_rb_what;
             g_rb_id = 0;
         } else {
             *r = g_res;
@@ -181,6 +197,7 @@ static void *worker(void *arg)
         if (r->what == CM_INFO) rc = cm_info(r->ch, &r->info, r->error, sizeof r->error);
         else if (r->what == CM_UPDATE) rc = cm_update(r->ch, &r->update, r->error, sizeof r->error);
         else if (r->what == CM_REBOOT) rc = cm_reboot(r->ch, r->error, sizeof r->error);
+        else if (r->what == CM_DEFAULTS) rc = cm_defaults(r->ch, r->error, sizeof r->error);
         else if ((log = malloc(CM_LOG_MAX * sizeof *log)) != NULL)
             rc = cm_log(r->ch, days, log, CM_LOG_MAX, &r->n_log, r->error, sizeof r->error);
         else snprintf(r->error, sizeof r->error, "out of memory");
@@ -213,9 +230,11 @@ unsigned cm_request(int ch, int what, int days)
         g_res.what = what;
         g_res.state = CM_BUSY;
         g_days = days;
-        g_wait = what != CM_REBOOT;
-        if (what == CM_REBOOT) {
+        int does = what == CM_REBOOT || what == CM_DEFAULTS;
+        g_wait = !does;
+        if (does) {
             g_rb_id = id;
+            g_rb_what = what;
             g_rb_ch = ch;
         }
         free(g_log);

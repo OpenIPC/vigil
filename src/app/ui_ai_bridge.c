@@ -86,13 +86,28 @@ static void to_ui(const det_info_t *i, ui_det_t *o)
         for (int p = 0; p < UI_DET_PTS; ++p)
             o->fields[k].p[p] = (ui_pt_t){ i->set.fields[k].p[p].x, i->set.fields[k].p[p].y };
     }
+    o->can_siren = c->siren;
+    o->can_repeat = c->repeat;
+    o->can_light = c->light;
+    o->can_traces = c->traces;
+    o->n_sounds = c->n_sounds;
+    for (int k = 0; k < UI_DET_SOUNDS; ++k) {
+        o->sounds[k].id = c->sounds[k].id;
+        snprintf(o->sounds[k].name, sizeof o->sounds[k].name, "%s", c->sounds[k].name);
+    }
+    const det_alarm_t *al = &i->set.alarm;
+    o->siren = al->siren;
+    o->sound = al->sound;
+    o->repeat = al->repeat;
+    o->light = al->light;
+    o->traces = al->traces;
     o->verified = i->verified;
     snprintf(o->mismatch, sizeof o->mismatch, "%s", i->mismatch);
     o->gen = i->gen;
 }
 
 _Static_assert(UI_DET_GRID == DET_GRID_MAX && UI_DET_LINES == DET_LINES_MAX && UI_DET_FIELDS == DET_FIELDS_MAX &&
-               UI_DET_PTS == DET_PTS_MAX && UI_DET_COORD == DET_COORD && UI_DET_KINDS == DET_KINDS,
+               UI_DET_PTS == DET_PTS_MAX && UI_DET_SOUNDS == DET_SOUNDS && UI_DET_REPEAT_MAX == DET_REPEAT_MAX && UI_DET_COORD == DET_COORD && UI_DET_KINDS == DET_KINDS,
                "ui_det_t follows detect.h");
 
 static int det_read_ui(int ch) { return det_request_read(ch); }
@@ -113,6 +128,7 @@ static int det_write_ui(int ch, const ui_det_t *w)
         s.fields[k].n = w->fields[k].n;
         for (int p = 0; p < DET_PTS_MAX; ++p) s.fields[k].p[p] = (det_pt_t){ w->fields[k].p[p].x, w->fields[k].p[p].y };
     }
+    s.alarm = (det_alarm_t){ w->siren, w->sound, w->repeat, w->light, w->traces };
     vg_log("detection: CAM%d: settings to be written, asked on the screen", ch + 1);
     return det_request_write(ch, &s);
 }

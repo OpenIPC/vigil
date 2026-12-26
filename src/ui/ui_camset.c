@@ -4,8 +4,9 @@
  * chosen in the header; the sub-pages: Encode, Light, Image, Parameters
  * and OSD, each built from what the camera offers (ui_camset_t: its
  * ranges, its choices; nothing it lacks shown; on Encode, what each
- * choice leaves of the others), Detection (ui_detect.c),
- * Maintenance (its log, a newer firmware, a reboot) and Info.
+ * choice leaves of the others), Privacy masks and ROI, drawn on its
+ * picture (ui_areas.c), Detection (ui_detect.c), Maintenance (its log, a
+ * newer firmware, a reboot, its maker's settings again) and Info.
  *
  * The camera is read when the window opens and when another is chosen (a
  * worker: the header shows it is reading), and again with Read again.
@@ -41,7 +42,9 @@ static const unsigned TAB_PARTS[UI_CAMSET_N] = {
     [UI_CAMSET_LIGHT] = UI_CS_PART_IMAGE | UI_CS_PART_LIGHT,
     [UI_CAMSET_IMAGE] = UI_CS_PART_IMAGE | UI_CS_PART_PARAM,
     [UI_CAMSET_PARAMS] = UI_CS_PART_IMAGE | UI_CS_PART_PARAM,
-    [UI_CAMSET_OSD] = UI_CS_PART_OSD,
+    [UI_CAMSET_OSD] = UI_CS_PART_OSD | UI_CS_PART_TEXTS,
+    [UI_CAMSET_MASKS] = UI_CS_PART_MASKS,
+    [UI_CAMSET_ROI] = UI_CS_PART_ROI,
 };
 
 typedef struct {
@@ -69,6 +72,7 @@ typedef struct {
     int         bad_time;               /* a time typed is not one */
     enc_t       enc[UI_CS_STREAMS];
     int         filling;                /* the page sets its own widgets */
+    ui_areas_t *areas;                  /* Privacy masks, ROI */
 } page_t;
 
 /* The camera of the window, across its sub-pages. */
@@ -454,6 +458,25 @@ static int stream_same(const ui_cs_stream_t *a, const ui_cs_stream_t *b)
            a->gop == b->gop && a->profile == b->profile && a->quality == b->quality;
 }
 
+/* The camera keeps an area in its own steps: so near is the same, and less
+ * than a pixel on the page. */
+static int areas_same(const ui_cs_areas_t *a, const ui_cs_areas_t *b)
+{
+    if (a->n != b->n) return 0;
+    for (int i = 0; i < a->n && i < UI_CS_AREAS; ++i) {
+        const ui_cs_area_t *p = &a->a[i], *q = &b->a[i];
+        if (abs(p->x - q->x) > 3 || abs(p->y - q->y) > 3 || abs(p->w - q->w) > 3 || abs(p->h - q->h) > 3 ||
+            p->level != q->level)
+            return 0;
+    }
+    return 1;
+}
+
+static int text_same(const ui_cs_texts_t *a, const ui_cs_texts_t *b, int i)
+{
+    return !strcmp(a->t[i].s, b->t[i].s) && (!a->t[i].s[0] || a->t[i].pos == b->t[i].pos);
+}
+
 /* The parts `a` and `b` set differently. */
 static unsigned parts_of_diff(const ui_cs_set_t *a, const ui_cs_set_t *b)
 {
@@ -466,6 +489,10 @@ static unsigned parts_of_diff(const ui_cs_set_t *a, const ui_cs_set_t *b)
         m |= UI_CS_PART_OSD;
     for (int i = 0; i < UI_CSX_N; ++i)
         if (a->x.v[i] != b->x.v[i]) m |= i <= UI_CSX_DN_LEVEL ? UI_CS_PART_LIGHT : UI_CS_PART_PARAM;
+    if (!areas_same(&a->masks, &b->masks)) m |= UI_CS_PART_MASKS;
+    if (!areas_same(&a->roi, &b->roi)) m |= UI_CS_PART_ROI;
+    for (int i = 0; i < UI_CS_TEXTS; ++i)
+        if (!text_same(&a->texts, &b->texts, i)) m |= UI_CS_PART_TEXTS;
     return m;
 }
 
@@ -498,6 +525,10 @@ static void keep_edits(ui_cs_set_t *got)
     KEEP(osd.time.pos);
     for (int i = 0; i < UI_CSX_N; ++i) KEEP(x.v[i]);
 #undef KEEP
+    if (!areas_same(&e->masks, &s->masks)) got->masks = e->masks;
+    if (!areas_same(&e->roi, &s->roi)) got->roi = e->roi;
+    for (int i = 0; i < UI_CS_TEXTS; ++i)
+        if (!text_same(&e->texts, &s->texts, i)) got->texts.t[i] = e->texts.t[i];
 }
 
 static void     head_state(const char *text, int busy);
@@ -692,7 +723,7 @@ static int head(lv_obj_t *pane)
 /* Said when no row was made. */
 static void none_here(const page_t *p, lv_obj_t *pane)
 {
-    if (!p->n) ui_set_note(pane, _("This camera has none of these settings."), UI_C(TEXT2));
+    if (!p->n && !p->areas) ui_set_note(pane, _("This camera has none of these settings."), UI_C(TEXT2));
 }
 
 /* ---- the sub-pages ------------------------------------------------------------------------- */
@@ -1019,23 +1050,54 @@ static void *osd_open(ui_set_t *s, lv_obj_t *pane)
     page_t *p = page_new(s, UI_CAMSET_OSD);
     if (!p || !head(pane)) return p;
     const ui_cs_osd_caps_t *c = &g.cur.caps.osd;
+    const ui_cs_texts_caps_t *tc = &g.cur.caps.texts;
     ui_cs_osd_t *v = &g.edit.osd;
-    if (!c->name_len && !c->name_switch && !c->time_switch && !c->positions) {
-        none_here(p, pane);
-        return p;
-    }
-    lv_obj_t *sec = ui_set_section(pane, _("Channel name"));
+    int own = c->name_len || c->name_switch || c->time_switch || c->positions;
+    lv_obj_t *sec = own ? ui_set_section(pane, _("Channel name")) : NULL;
     if (c->name_len) {
         lv_obj_t *box = ui_set_row(sec, _("Name"), NULL);
         bind_t *b = bind(p, ui_set_text(s, box, v->name, c->name_len, 360), B_TEXT, v->name);
         if (b) b->cap = sizeof v->name;
     }
     if (c->name_switch) switch_row(p, sec, _("Shown"), NULL, &v->title.on);
-    position_row(p, sec, c->positions, &v->title.pos);
-    sec = ui_set_section(pane, _("Date and time"));
-    if (c->time_switch) switch_row(p, sec, _("Shown"), NULL, &v->time.on);
-    position_row(p, sec, c->positions, &v->time.pos);
+    if (own) {
+        position_row(p, sec, c->positions, &v->title.pos);
+        sec = ui_set_section(pane, _("Date and time"));
+        if (c->time_switch) switch_row(p, sec, _("Shown"), NULL, &v->time.on);
+        position_row(p, sec, c->positions, &v->time.pos);
+    }
+    if (tc->max > 0) sec = ui_set_section(pane, _("Text"));
+    for (int i = 0; i < tc->max && i < UI_CS_TEXTS; ++i) {
+        char l[32], *t = g.edit.texts.t[i].s;
+        int *pos = &g.edit.texts.t[i].pos;
+        snprintf(l, sizeof l, _("Line %d"), i + 1);
+        lv_obj_t *box = ui_set_hbox(ui_set_row(sec, l, NULL));
+        bind_t *b = bind(p, ui_set_text(s, box, t, tc->len, 360), B_TEXT, t);
+        if (b) b->cap = sizeof g.edit.texts.t[i].s;
+        if (tc->positions && !t[0] && !(tc->positions & 1u << *pos)) *pos = __builtin_ctz(tc->positions);
+        if (tc->positions) choices(p, box, POS_WORDS, UI_CSPOS_N, tc->positions, pos, 200);
+    }
+    none_here(p, pane);
     return p;
+}
+
+static void *areas_open(ui_set_t *s, lv_obj_t *pane, int tab, const ui_cs_areas_caps_t *c, ui_cs_areas_t *v)
+{
+    page_t *p = page_new(s, tab);
+    if (!p || !head(pane)) return p;
+    if (c->max > 0) p->areas = ui_areas_open(s, pane, g.ch, c, v, tab == UI_CAMSET_MASKS);
+    else none_here(p, pane);
+    return p;
+}
+
+static void *masks_open(ui_set_t *s, lv_obj_t *pane)
+{
+    return areas_open(s, pane, UI_CAMSET_MASKS, &g.cur.caps.masks, &g.edit.masks);
+}
+
+static void *roi_open(ui_set_t *s, lv_obj_t *pane)
+{
+    return areas_open(s, pane, UI_CAMSET_ROI, &g.cur.caps.roi, &g.edit.roi);
 }
 
 static int dirty(void *st)
@@ -1097,6 +1159,7 @@ static void close_page(void *st)
     page_t *p = st;
     if (!p) return;
     lv_async_call_cancel(reopen_async, NULL);
+    ui_areas_close(p->areas);
     if (p->timer) lv_timer_delete(p->timer);
     if (g.page == p) g.page = NULL;
     free(p);
@@ -1128,7 +1191,7 @@ typedef struct {
     int          what;
     int          days, from, n;         /* the log: its range, the first line shown, how many */
     ui_cm_log_t *log;
-    lv_obj_t    *range, *newer, *pos, *older, *table, *up_btn, *up_msg, *rb_btn, *rb_msg, *pane;
+    lv_obj_t    *range, *newer, *pos, *older, *table, *up_btn, *up_msg, *rb_btn, *rb_msg, *df_btn, *df_msg, *pane;
 } maint_t;
 
 static const int DAYS[] = { 1, 3, 7, 30 };
@@ -1268,13 +1331,22 @@ static void maint_answer(maint_t *m, const ui_cm_t *r)
         able(m->rb_btn, 1);
         lv_label_set_text(m->rb_msg, ok ? _("The camera restarts") : ui_tm(r->error));
         lv_obj_set_style_text_color(m->rb_msg, ok ? UI_C(TEXT) : UI_C(WARN), 0);
+    } else if (m->what == UI_CM_DEFAULTS) {
+        able(m->df_btn, 1);
+        lv_label_set_text(m->df_msg, ok ? _("Defaults restored") : ui_tm(r->error));
+        lv_obj_set_style_text_color(m->df_msg, ok ? UI_C(TEXT) : UI_C(WARN), 0);
+        if (ok) {                       /* what the other sub-pages show is no more */
+            memset(&g.cur, 0, sizeof g.cur);
+            g.result[0] = 0;
+            start_read();
+        }
     }
 }
 
-/* One question at a time, the reboot first. */
+/* One question at a time, what changes the camera first. */
 static void maint_next(maint_t *m)
 {
-    static const int order[] = { UI_CM_REBOOT, UI_CM_UPDATE, UI_CM_LOG, UI_CM_INFO };
+    static const int order[] = { UI_CM_DEFAULTS, UI_CM_REBOOT, UI_CM_UPDATE, UI_CM_LOG, UI_CM_INFO };
     for (size_t i = 0; i < sizeof order / sizeof order[0] && !m->id; ++i) {
         if (!(m->want & 1u << order[i])) continue;
         m->want &= ~(1u << order[i]);
@@ -1321,17 +1393,28 @@ static void reboot_yes(void *u)
     able(m->rb_btn, 0);
 }
 
+static void defaults_yes(void *u)
+{
+    maint_t *m = u;
+    m->want |= 1u << UI_CM_DEFAULTS;
+    able(m->df_btn, 0);
+}
+
+/* Both asked about: neither can be taken back. */
 static void reboot_cb(lv_event_t *e)
 {
+    maint_t *m = lv_event_get_user_data(e);
+    int df = lv_event_get_target(e) == m->df_btn;
     if (!ui_allowed(UI_PERM_CAMERAS)) {
         ui_toast(UI_TOAST_WARN, _("Changing a camera's settings needs the cameras permission"));
         return;
     }
-    static char q[128];
+    static char q[256];
     char cam[48];
     ui_chan_ref(g.ch, cam, sizeof cam);
-    snprintf(q, sizeof q, _("Reboot the camera %s?"), cam);
-    ui_confirm(q, _("Reboot"), reboot_yes, lv_event_get_user_data(e));
+    snprintf(q, sizeof q, df ? _("Restore the default settings of %s? Its address and password stay.")
+                             : _("Reboot the camera %s?"), cam);
+    ui_confirm(q, df ? _("Restore") : _("Reboot"), df ? defaults_yes : reboot_yes, m);
 }
 
 static maint_t *maint_new(ui_set_t *s, lv_obj_t *pane, int info)
@@ -1375,6 +1458,11 @@ static void *maint_open(ui_set_t *s, lv_obj_t *pane)
     m->rb_btn = ui_set_button(s, r, LV_SYMBOL_POWER, _("Reboot"));
     lv_obj_add_event_cb(m->rb_btn, reboot_cb, LV_EVENT_CLICKED, m);
     m->rb_msg = message(r);
+    r = ui_set_hbox(top);
+    lv_obj_set_width(r, LV_PCT(100));
+    m->df_btn = ui_set_button(s, r, LV_SYMBOL_LOOP, _("Restore defaults"));
+    lv_obj_add_event_cb(m->df_btn, reboot_cb, LV_EVENT_CLICKED, m);
+    m->df_msg = message(r);
 
     lv_obj_t *lg = ui_set_section(pane, _("Camera log"));
     lv_obj_set_style_pad_row(lg, VG_SPACE_SM, 0);
@@ -1407,8 +1495,9 @@ static void maint_close(void *st)
     lv_async_call_cancel(reopen_async, NULL);
     if (!m) return;
     lv_timer_delete(m->timer);
-    /* A reboot said yes to goes out all the same. */
-    if (m->want & 1u << UI_CM_REBOOT) CS()->maint(g.ch, UI_CM_REBOOT, 0);
+    /* What was said yes to goes out all the same. */
+    if (m->want & 1u << UI_CM_DEFAULTS) CS()->maint(g.ch, UI_CM_DEFAULTS, 0);
+    else if (m->want & 1u << UI_CM_REBOOT) CS()->maint(g.ch, UI_CM_REBOOT, 0);
     CS()->maint_forget();
     free(m->log);
     free(m);
@@ -1420,6 +1509,8 @@ static const ui_set_item_t k_items[UI_CAMSET_N] = {
     [UI_CAMSET_IMAGE] = { N_("Image"), &ui_icon_nav_image, image_open, dirty, save, cancel, close_page },
     [UI_CAMSET_PARAMS] = { N_("Parameters"), &ui_icon_nav_rec_mode, params_open, dirty, save, cancel, close_page },
     [UI_CAMSET_OSD] = { N_("OSD"), &ui_icon_nav_osd, osd_open, dirty, save, cancel, close_page },
+    [UI_CAMSET_MASKS] = { N_("Privacy masks"), &ui_icon_nav_masks, masks_open, dirty, save, cancel, close_page },
+    [UI_CAMSET_ROI] = { N_("ROI"), &ui_icon_nav_roi, roi_open, dirty, save, cancel, close_page },
     [UI_CAMSET_DETECTION] = { N_("Detection"), &ui_icon_nav_cam_events, det_open, ui_det_dirty, ui_det_save,
                               ui_det_cancel, det_close },
     [UI_CAMSET_MAINT] = { N_("Maintenance"), &ui_icon_nav_maint, maint_open, NULL, NULL, NULL, maint_close },

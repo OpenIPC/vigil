@@ -569,6 +569,9 @@ button.wide { width: 100%; justify-content: center; }
 .ai-det .what, .ai-det .sens { display: flex; align-items: center; gap: var(--vg-space-sm); }
 .ai-det .what .icon { width: 20px; height: 20px; flex: none; color: var(--vg-color-text2); } .ai-det .what > :last-child { margin-left: auto; }
 .ai-det .sens { margin-top: 6px; font-size: 13px; } .ai-det .sens input { flex: 1; min-width: 0; padding: 0; min-height: 0; } .ai-det .sens .num { min-width: 26px; text-align: right; }
+.ai-det h4 { margin-top: var(--vg-space-md); } .ai-det h4:first-child { margin-top: 0; } .ai-det .what input[type=number] { width: 90px; } .ai-det select.wide { width: 100%; }
+.ipc .inl.two { flex-wrap: wrap; } .ipc .inl.two > input { flex: 1 1 100%; } .ipc .inl.two > select { flex: 1 1 100%; width: auto; }
+.ai-det.areas { grid-template-columns: minmax(0, 1fr); } .ai-det.areas .tools { align-items: center; } .ai-det.areas .pos { min-width: 70px; text-align: left; } .ai-det.areas input[type=number] { width: 80px; }
 @media (max-width: 900px) { .ai-det { grid-template-columns: minmax(0, 1fr); } }
 .ai-cv { width: 100%; max-width: 640px; aspect-ratio: 16 / 9; background: #000; cursor: crosshair; display: block; }
 /* the picture has the page; the search and its changes a column beside it */

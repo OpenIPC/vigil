@@ -42,6 +42,7 @@
 #include "detect.h"
 #include "netip_ctl.h"
 #include "netip_proto.h"
+#include "schema.h"
 
 #define XM_COLS    22
 #define XM_COORD   8192
@@ -268,6 +269,61 @@ void det_netip_apply(cJSON *motion, cJSON *human, cJSON *face, cJSON *car, const
     if (car && (caps->switchable & CH_EV_VEHICLE)) put_bool(car, "Enable", !!(s->enabled & CH_EV_VEHICLE));
 }
 
+/* ---- what the camera does itself on motion ------------------------------------------------ */
+
+void det_netip_parse_alarm(const cJSON *motion, const cJSON *human, const cJSON *other_fn, const cJSON *voices,
+                           det_caps_t *caps, det_set_t *s)
+{
+    /* Every camera has the handler's fields, and TipEnable true: only its
+     * abilities say whether there is a speaker or a lamp behind them. */
+    const cJSON *h = item(motion, "EventHandler"), *v;
+    if (item(h, "VoiceEnable") && flag(other_fn, "SupportAlarmVoiceTips") == 1) {
+        caps->siren = 1;
+        s->alarm.siren = on(item(h, "VoiceEnable"));
+        s->alarm.sound = num(item(h, "VoiceType"), 0);
+        if (item(h, "VoiceTipInterval") && flag(other_fn, "SupportAlarmVoiceTipInterval") == 1) {
+            caps->repeat = 1;
+            s->alarm.repeat = num(item(h, "VoiceTipInterval"), 0);
+        }
+        if (item(h, "VoiceType")) cJSON_ArrayForEach(v, item(voices, "VoiceTip")) {
+            const cJSON *t = item(v, "VoiceText");
+            if (caps->n_sounds >= DET_SOUNDS || !cJSON_IsString(t)) continue;
+            det_sound_t *d = &caps->sounds[caps->n_sounds];
+            d->id = num(item(v, "VoiceEnum"), -1);
+            schema_clean_text(t->valuestring, d->name, sizeof d->name);
+            for (size_t l = strlen(d->name); l && d->name[l - 1] == ' ';) d->name[--l] = 0;
+            if (d->id >= 0 && d->name[0]) ++caps->n_sounds;
+        }
+    }
+    if (item(h, "TipEnable") && flag(other_fn, "SupportAlarmLinkLight") == 1) {
+        caps->light = 1;
+        s->alarm.light = on(item(h, "TipEnable"));
+    }
+    /* A camera that follows nobody (no rules) answers the field too. */
+    if (item(human, "ShowTrack") && cJSON_GetArraySize(item(human, "PedRule")) > 0) {
+        caps->traces = 1;
+        s->alarm.traces = on(item(human, "ShowTrack"));
+    }
+}
+
+/* true/false or 0/1, as the camera has it. */
+static void put_flag(cJSON *o, const char *k, int v)
+{
+    if (cJSON_IsNumber(item(o, k))) put_num(o, k, v);
+    else put_bool(o, k, v);
+}
+
+void det_netip_apply_alarm(cJSON *motion, cJSON *human, const det_caps_t *caps, const det_alarm_t *cur,
+                           const det_alarm_t *want)
+{
+    cJSON *h = motion ? cJSON_GetObjectItemCaseSensitive(motion, "EventHandler") : NULL;
+    if (h && caps->siren && cur->siren != want->siren) put_flag(h, "VoiceEnable", want->siren);
+    if (h && caps->siren && cur->sound != want->sound) put_num(h, "VoiceType", want->sound);
+    if (h && caps->repeat && cur->repeat != want->repeat) put_num(h, "VoiceTipInterval", want->repeat);
+    if (h && caps->light && cur->light != want->light) put_flag(h, "TipEnable", want->light);
+    if (human && caps->traces && cur->traces != want->traces) put_flag(human, "ShowTrack", want->traces);
+}
+
 /* ---- the backend ---------------------------------------------------------------------- */
 
 typedef struct {
@@ -329,6 +385,15 @@ static int nread(const det_camera_t *cam, int ch, const volatile int *quit, det_
         det_netip_parse(of_channel(r.cfg[0], c), of_channel(r.cfg[1], c), of_channel(r.cfg[2], c),
                         of_channel(r.cfg[3], c), cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "AlarmFunction"), caps,
                         set);
+        const cJSON *fn = cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "OtherFunction");
+        cJSON *voices = NULL;
+        if (flag(fn, "SupportAlarmVoiceTips") == 1 && flag(fn, "SupportAlarmVoiceTipsType") == 1) {
+            int ret;
+            char e[160];
+            voices = netip_ctl_get(&r.c, NETIP_CONFIG_GET, "Ability.VoiceTipType", &ret, e, sizeof e);
+        }
+        det_netip_parse_alarm(of_channel(r.cfg[0], c), of_channel(r.cfg[1], c), fn, voices, caps, set);
+        cJSON_Delete(voices);
     }
     raw_free(&r);
     return rc;
@@ -351,6 +416,7 @@ static int nwrite(const det_camera_t *cam, int ch, const volatile int *quit, con
     det_set_t cur;
     det_netip_parse(o[0], o[1], o[2], o[3], cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "AlarmFunction"), &caps,
                     &cur);
+    det_netip_parse_alarm(o[0], o[1], cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "OtherFunction"), NULL, &caps, &cur);
     const cJSON *rules = o[1] ? cJSON_GetObjectItemCaseSensitive(o[1], "PedRule") : NULL;
     int slots = cJSON_IsArray(rules) ? cJSON_GetArraySize(rules) : 0;
     if ((caps.max_lines || caps.max_fields) && want->n_lines + want->n_fields > slots) {
@@ -362,6 +428,7 @@ static int nwrite(const det_camera_t *cam, int ch, const volatile int *quit, con
     cJSON *before[4];
     for (int i = 0; i < 4; ++i) before[i] = o[i] ? cJSON_Duplicate(o[i], 1) : NULL;
     det_netip_apply(o[0], o[1], o[2], o[3], &caps, want);
+    det_netip_apply_alarm(o[0], o[1], &caps, &cur.alarm, &want->alarm);
     rc = 0;
     for (int i = 0; i < 4 && rc == 0; ++i) {
         if (!o[i] || cJSON_Compare(before[i], o[i], 1)) continue;

@@ -12,6 +12,9 @@
  *                asked with the LogPosition after the last (BeginTime then
  *                counts for nothing)
  *   OPMachine    1450 {"Action": "Reboot"}
+ *   OPDefaultConfig  1450 {"General": true, ...}: the kinds of settings
+ *                put back; Account and NetCommon false: the users and the
+ *                address stay. Ret 603: in force after a restart
  *   OPVersionReq 2016 {"Expect", "Manual", "Language", "UUID"} -> Ret 100
  *                with "OPVersionRep" {"FileVer", "FileName", "Date",
  *                "FileSize", "ChangeLog"}; 109 when the camera's server
@@ -20,7 +23,8 @@
  *                (1525), never sent here.
  *
  * As four Xiongmai cameras of 2016..2026 and OpenIPC's majestic answered
- * them (the reboot read from python-dvr, not from those). */
+ * them (the reboot read from python-dvr and the defaults from Xiongmai's
+ * own web client, not from those). */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +42,7 @@
 #define LOG_PAGES   48                  /* a page about 15 KB */
 #define UPDATE_SECS 15                  /* it asks a server on the internet */
 #define REBOOT_SECS 15
+#define DEFAULT_SECS 15                 /* it writes its flash */
 
 static const cJSON *item(const cJSON *o, const char *k) { return o ? cJSON_GetObjectItemCaseSensitive(o, k) : NULL; }
 static const char *str(const cJSON *o, const char *k)
@@ -226,34 +231,65 @@ done:
 
 /* ---- a reboot ---- */
 
-static int n_reboot(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+/* Asked over `c`, logged in: 0 once it took it, -1. */
+static int restart(netip_ctl_t *c, const volatile int *quit, char *err, size_t cap)
 {
-    netip_ctl_t c;
-    int rc;
-    if ((rc = login(&c, cam, quit, err, cap)) < 0) goto done;
-    rc = -1;
     cJSON *q = cJSON_CreateObject();
     cJSON_AddStringToObject(q, "Action", "Reboot");
-    cJSON *r = call(&c, NETIP_MACHINE, "OPMachine", q, err, cap);
+    cJSON *r = call(c, NETIP_MACHINE, "OPMachine", q, err, cap);
     /* Gone before it answered: it is restarting. */
-    if (!r && strstr(err, "closed the connection")) rc = 0;
-    if (!r) goto done;
+    if (!r) return strstr(err, "closed the connection") ? 0 : -1;
     int ret = netip_ctl_ret(r);
     cJSON_Delete(r);
     if (ret != 100) {
         snprintf(err, cap, ret == 107 ? "no permission" : "the camera refused (Ret %d)", ret);
-        goto done;
+        return -1;
     }
-    rc = 0;
     /* Some give it up when the connection that asked goes first. */
     char e[160];
     for (int k = 0; k < REBOOT_SECS * 10 && !(quit && *quit); ++k) {
-        if (netip_ctl_drain(&c, e, sizeof e) < 0) break;
+        if (netip_ctl_drain(c, e, sizeof e) < 0) break;
         usleep(100 * 1000);
     }
+    return 0;
+}
+
+static int n_reboot(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    netip_ctl_t c;
+    int rc = login(&c, cam, quit, err, cap);
+    if (rc == 0) rc = restart(&c, quit, err, cap);
+    netip_ctl_close(&c);
+    return rc;
+}
+
+/* ---- its maker's settings ---- */
+
+static int n_defaults(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    static const struct { const char *k; int v; } KIND[] = {
+        { "General", 1 }, { "Encode", 1 }, { "Record", 1 }, { "NetServer", 1 }, { "Alarm", 1 }, { "CommPtz", 1 },
+        { "Preview", 1 }, { "CameraPARAM", 1 },
+        { "NetCommon", 0 }, { "Account", 0 },       /* or the recorder loses it */
+    };
+    netip_ctl_t c;
+    int rc = login(&c, cam, quit, err, cap);
+    if (rc < 0) goto done;
+    rc = -1;
+    cJSON *q = cJSON_CreateObject();
+    for (size_t i = 0; i < sizeof KIND / sizeof KIND[0]; ++i) cJSON_AddBoolToObject(q, KIND[i].k, KIND[i].v);
+    c.wait = DEFAULT_SECS;
+    cJSON *r = call(&c, NETIP_MACHINE, "OPDefaultConfig", q, err, cap);
+    if (!r) goto done;
+    int ret = netip_ctl_ret(r);
+    cJSON_Delete(r);
+    if (ret == 100) rc = 0;
+    else if (ret == 603) rc = restart(&c, quit, err, cap);
+    else if (ret == 607 || ret == 103 || ret == 102) snprintf(err, cap, "the camera cannot restore its defaults");
+    else snprintf(err, cap, ret == 107 ? "no permission" : "the camera refused (Ret %d)", ret);
 done:
     netip_ctl_close(&c);
     return rc;
 }
 
-const cm_ops_t cm_netip_ops = { "netip", n_info, n_log, n_update, n_reboot };
+const cm_ops_t cm_netip_ops = { "netip", n_info, n_log, n_update, n_reboot, n_defaults };

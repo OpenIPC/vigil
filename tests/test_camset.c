@@ -521,7 +521,15 @@ static int fm_log(const cs_camera_t *cam, const volatile int *quit, const char *
     return 0;
 }
 
-static const cm_ops_t k_fm = { "netip", fm_info, fm_log, NULL, NULL };
+static int g_defaults;
+static int fm_defaults(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    (void)cam, (void)quit;
+    snprintf(err, cap, "%s", g_defaults++ ? "" : "the camera cannot restore its defaults");
+    return g_defaults > 1 ? 0 : -1;
+}
+
+static const cm_ops_t k_fm = { "netip", fm_info, fm_log, NULL, NULL, fm_defaults };
 
 static void test_maint(void)
 {
@@ -573,6 +581,14 @@ static void test_maint(void)
         for (int m = 0; m < n && m < 5; ++m) ok &= atoi(out[m].text) == N[k] - 1 - m;
         CHECK(rc == 0 && n == want && ok, "%d lines, 5 kept: the newest first (%d)", N[k], n);
     }
+    cs_info_t *in = calloc(1, sizeof *in);
+    cs_poll(0, in);
+    unsigned gen = in->gen;
+    CHECK(cm_defaults(0, err, sizeof err) == -1 && strstr(err, "cannot restore") && (cs_poll(0, in), in->gen == gen),
+          "its defaults refused: what was read still counts (%s)", err);
+    CHECK(cm_defaults(0, err, sizeof err) == 0 && (cs_poll(0, in), in->gen != gen) && in->state == CS_IDLE,
+          "its defaults again: what was read counts no more");
+    free(in);
     /* The screen's worker. */
     g_want_lines = 3;
     cm_result_t *r = calloc(1, sizeof *r);
@@ -662,6 +678,138 @@ static const char k_osdopt[] =
     "</tt:PositionOption><tt:PositionOption>LowerLeft</tt:PositionOption><tt:PositionOption>LowerRight"
     "</tt:PositionOption><tt:PositionOption>Custom</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type>"
     "<tt:Type>DateAndTime</tt:Type></tt:TextOption></trt:OSDOptions></trt:GetOSDOptionsResponse>";
+
+static void test_onvif_texts(void)
+{
+    cs_texts_caps_t c = { 0 };
+    cs_texts_t v;
+    memset(&v, 0, sizeof v);
+    cs_onvif_texts(k_osds, strlen(k_osds), k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(c.max == 1 && c.len == CS_NAME_MAX - 1 && c.positions == 15 && !v.t[0].s[0],
+          "two plain texts, the first of them the name: one line, none yet (%d)", c.max);
+    static const char two[] =
+        "<r><trt:OSDs token=\"A\"><tt:TextString><tt:Type>Plain</tt:Type><tt:PlainText>Name</tt:PlainText></tt:TextString>"
+        "</trt:OSDs><trt:OSDs token=\"B\"><tt:Position><tt:Type>LowerLeft</tt:Type></tt:Position><tt:TextString>"
+        "<tt:Type>Plain</tt:Type><tt:PlainText>Dock &lt;3&gt;</tt:PlainText></tt:TextString></trt:OSDs></r>";
+    memset(&c, 0, sizeof c);
+    cs_onvif_texts(two, strlen(two), k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(c.max == 1 && !strcmp(v.t[0].s, "Dock <3>") && v.t[0].pos == CS_POS_LL, "the text after the name (%s)", v.t[0].s);
+    memset(&c, 0, sizeof c);
+    cs_onvif_texts("<r></r>", 7, k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(!c.max, "no name: a new text would be read as it, none offered");
+    memset(&c, 0, sizeof c);
+    static const char none[] = "<o><tt:TextOption><tt:Type>Plain</tt:Type></tt:TextOption></o>";
+    cs_onvif_texts(k_osds, strlen(k_osds), none, strlen(none), &c, &v);
+    CHECK(!c.max, "it does not say how many: none");
+}
+
+static void test_areas(void)
+{
+    cJSON *w = cJSON_Parse("{\"Covers\": [{\"BackColor\": \"0x80000000\", \"EncodeBlend\": true, \"PreviewBlend\": true, "
+                           "\"RelativePos\": [0, 0, 4096, 8191]}, {\"EncodeBlend\": false, \"RelativePos\": [1024, 1024, 2048,"
+                           " 2048]}, {\"EncodeBlend\": false, \"RelativePos\": [1024, 1024, 2048, 2048]}], \"CoversNum\": 0}");
+    cJSON *b2 = cJSON_Parse("{\"BlindCoverNum\": 2}"), *b1 = cJSON_Parse("{\"BlindCoverNum\": 1}");
+    cJSON *ipc = cJSON_Parse("{\"HardWare\": \"OpenIPC\"}");
+    cJSON *roi = cJSON_Parse("{\"ROINum\": 0, \"ROIList\": [{\"Enable\": false}]}"), *rc = cJSON_Parse("{\"RegionNum\": 3}");
+    cs_caps_t c;
+    cs_set_t s, back;
+    cs_netip_areas_t o = { w, roi, b2, rc, NULL };
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(c.masks.max == 2 && s.masks.n == 1 && s.masks.a[0].w == 5000 && s.masks.a[0].h == CS_COORD,
+          "masks: as many as it draws, not as it lists; the one on (%d, %d)", c.masks.max, s.masks.a[0].w);
+    CHECK(c.roi.max == 3 && c.roi.level.max == 5 && s.roi.n == 0, "three regions, levels 0..5, none on");
+    CHECK((cs_parts_offered(&c) & (CS_PART_MASKS | CS_PART_ROI)) == (CS_PART_MASKS | CS_PART_ROI), "both offered");
+    char why[160] = "";
+    cs_set_t t = s;
+    t.masks.n = 2;
+    t.masks.a[0] = (cs_area_t){ 1234, 2345, 3333, 777, 9 };
+    t.masks.a[1] = (cs_area_t){ 9990, 9990, 5, 5, 0 };
+    t.roi.n = 2;
+    t.roi.a[0] = (cs_area_t){ 0, 0, 5000, 5000, 9 };
+    t.roi.a[1] = (cs_area_t){ 5000, 5000, 5000, 5000, 2 };
+    CHECK(cs_check(&c, &s, CS_PART_MASKS | CS_PART_ROI, &t, why, sizeof why) == 1 && t.masks.a[1].x == CS_COORD - CS_AREA_MIN &&
+              t.masks.a[1].w == CS_AREA_MIN && t.masks.a[0].level == 0 && t.roi.a[0].level == 5,
+          "a speck made the least there is, inside the picture; a level in range (%s)", why);
+    CHECK(cs_netip_apply_areas(&o, &c, &s, &t) == (1u << 4 | 1u << 10), "both objects");
+    const cJSON *cv = cJSON_GetObjectItem(w, "Covers"), *it = cJSON_GetArrayItem(cv, 1);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(it, "EncodeBlend")) && cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 2), "EncodeBlend")) &&
+              cJSON_GetArraySize(cv) == 3 && !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 0), "BackColor")->valuestring, "0x80000000") &&
+              cJSON_GetObjectItem(w, "CoversNum")->valueint == 0, "the rest of it as it was");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(roi, "ROIList")) == 2 && cJSON_GetObjectItem(roi, "ROINum")->valueint == 3, "a region added");
+    cs_set_none(&back);
+    cs_netip_parse_areas(&o, &c, &back);
+    char d[256];
+    CHECK(cs_diff(&c, CS_PART_MASKS | CS_PART_ROI, &s, &t, &back, d, sizeof d) == 0 && back.masks.n == 2 && back.roi.a[1].level == 2 &&
+              abs(back.masks.a[0].x - 1234) <= 1 && abs(back.masks.a[1].w - CS_AREA_MIN) <= 1,
+          "reads back as written, to its own step (%s)", d);
+    ++t.masks.a[0].x;
+    CHECK(cs_differ(&c, CS_PART_MASKS | CS_PART_ROI, &t, &back) & CS_PART_MASKS, "a change of one unit is a change");
+    --t.masks.a[0].x;
+    t.masks.n = 0;
+    CHECK(cs_check(&c, &back, CS_PART_MASKS, &t, why, sizeof why) >= 0 && cs_netip_apply_areas(&o, &c, &back, &t) == 1u << 4 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 0), "EncodeBlend")), "none: every one off");
+    t.masks.n = 3;
+    CHECK(cs_check(&c, &back, CS_PART_MASKS, &t, why, sizeof why) == -1 && strstr(why, "at most 2"), "three of two: refused (%s)", why);
+    /* OpenIPC lists masks it does not draw. */
+    o.blind = b1;
+    o.sysinfo = ipc;
+    o.roi_cap = NULL;
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(!c.masks.max && !s.masks.n && !c.roi.max, "OpenIPC's one mask: not offered; no region ability: none");
+    o.blind = NULL;
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(!c.masks.max, "it does not say how many: none");
+
+    /* The API's. */
+    static const struct { const char *j; int ok; } J[] = {
+        { "{\"masks\": {\"areas\": [{\"x\": 0.1, \"y\": 0.2, \"width\": 0.3, \"height\": 0.4}]}}", 1 },
+        { "{\"masks\": {\"areas\": []}}", 1 },
+        { "{\"masks\": {}}", 0 },
+        { "{\"masks\": {\"areas\": [{\"x\": 1.1, \"y\": 0, \"width\": 1, \"height\": 1}]}}", 0 },
+        { "{\"masks\": {\"areas\": [7]}}", 0 },
+        { "{\"roi\": {\"areas\": [{\"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1, \"level\": \"high\"}]}}", 0 },
+        { "{\"masks\": {\"areas\": [{},{},{},{},{},{},{},{},{}]}}", 0 },
+        { "{\"masks\": {\"max\": 3}}", 0 },
+        { "{\"texts\": {\"lines\": [{\"text\": \"Dock\", \"position\": \"top_right\"}, {\"text\": \"\"}]}}", 1 },
+        { "{\"texts\": {\"lines\": [{\"position\": \"top_right\"}]}}", 0 },
+        { "{\"texts\": {\"lines\": [{\"text\": \"x\", \"position\": \"middle\"}]}}", 0 },
+    };
+    for (size_t i = 0; i < sizeof J / sizeof J[0]; ++i) {
+        cJSON *p = cJSON_Parse(J[i].j);
+        unsigned parts = 0;
+        cs_set_none(&s);
+        why[0] = 0;
+        int r = cs_set_from_json(p, &c, &s, &parts, why, sizeof why);
+        CHECK((r == 0) == J[i].ok && (r == 0) == !why[0] && (r || parts), "%s: %s", J[i].j, r ? why : "taken");
+        if (!i) CHECK(s.masks.n == 1 && s.masks.a[0].x == 1000 && s.masks.a[0].h == 4000, "0..1 as 0..10000");
+        cJSON_Delete(p);
+    }
+    /* Texts: the empty ones out, the others together. */
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    c.texts = (cs_texts_caps_t){ 2, 20, 1u << CS_POS_UR | 1u << CS_POS_LL };
+    t = s;
+    snprintf(t.texts.t[1].s, sizeof t.texts.t[1].s, "Dock");
+    t.texts.t[1].pos = -1;
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == 0 && !strcmp(t.texts.t[0].s, "Dock") && !t.texts.t[1].s[0] &&
+              t.texts.t[0].pos == CS_POS_UR, "an empty line before it: gone (%s)", why);
+    snprintf(t.texts.t[0].s, sizeof t.texts.t[0].s, "%030d", 1);
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == -1, "too long: refused (%s)", why);
+    t = s;
+    snprintf(t.texts.t[0].s, sizeof t.texts.t[0].s, "A");
+    t.texts.t[0].pos = CS_POS_LR;
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == -1, "a corner it does not offer: refused (%s)", why);
+    cJSON_Delete(w);
+    cJSON_Delete(b1);
+    cJSON_Delete(b2);
+    cJSON_Delete(ipc);
+    cJSON_Delete(roi);
+    cJSON_Delete(rc);
+}
 
 static void test_onvif(void)
 {
@@ -864,16 +1012,17 @@ static void test_check_json(void)
 static cs_caps_t g_nc, g_oc;
 static cs_set_t  g_ns, g_os;
 static int       g_n_reads, g_o_reads, g_n_writes, g_o_writes, g_refuse_osd, g_stubborn, g_down;
-static unsigned  g_n_parts, g_o_parts;
+static unsigned  g_n_parts, g_o_parts, g_o_asked;
 static int       g_reconnect_ch = -1;
 static unsigned  g_reconnect_streams;
 
 static int fits_n(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
 static int fits_o(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 1 : 2; }
 
-static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+static int read_n(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,
+                  size_t cap)
 {
-    (void)cam, (void)quit;
+    (void)cam, (void)quit, (void)parts;
     ++g_n_reads;
     if (g_down) {
         snprintf(err, cap, "connect: Connection refused");
@@ -884,9 +1033,11 @@ static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *c
     return 0;
 }
 
-static int read_o(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+static int read_o(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,
+                  size_t cap)
 {
     (void)cam, (void)quit;
+    g_o_asked = parts;
     ++g_o_reads;
     if (g_down) {
         snprintf(err, cap, "connect: Connection refused");
@@ -1065,6 +1216,8 @@ int main(void)
     test_enc();
     test_netip_x();
     test_maint();
+    test_onvif_texts();
+    test_areas();
     test_onvif();
     test_check_json();
     test_channels();

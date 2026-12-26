@@ -183,6 +183,34 @@
         box.appendChild(row);
       }
       right.append(h('h4', T('Detects')), box);
+      alarm();
+    }
+    // What the camera does itself on motion, and draws on its picture.
+    function alarm() {
+      const ed = cur.editable || {}, a = ed.alarm, line = (t, c) => h('div.kind', h('div.what', h('span', t), c));
+      const sw = (o, k, then) => { const c = h('input.switch', { type: 'checkbox' }); c.checked = !!o[k]; c.onchange = () => { o[k] = c.checked; if (then) then(); }; return c; };
+      if (a && (a.siren || a.light)) {
+        const v = want.alarm, box = h('div.panel');
+        let snd, rep;
+        const sync = () => [snd, rep].forEach((c) => { if (c) c.disabled = !v.siren; });
+        if (a.siren) box.appendChild(line(T('Siren'), sw(v, 'siren', sync)));
+        if (a.siren && a.sounds.length) {
+          snd = h('select.wide', { title: T('Sound') }, a.sounds.map((s) => h('option', { value: s.id }, s.name)));
+          if (!a.sounds.some((s) => s.id === v.sound)) snd.insertBefore(h('option', { value: v.sound }, '-'), snd.firstChild);
+          snd.value = v.sound;
+          snd.onchange = () => { v.sound = Number(snd.value); };
+          box.appendChild(h('div.kind', snd));
+        }
+        if (a.repeat) {
+          rep = h('input', { type: 'number', min: 0, max: a.repeat, value: v.repeat });
+          rep.oninput = () => { v.repeat = Math.max(0, Math.min(a.repeat, Math.round(Number(rep.value)) || 0)); };
+          box.appendChild(line(T('Repeat, s'), rep));
+        }
+        if (a.light) box.appendChild(line(T('Light'), sw(v, 'light')));
+        sync();
+        right.append(h('h4', T('On motion')), box);
+      }
+      if (ed.traces) right.append(h('h4', T('On the picture')), h('div.panel', line(T('Traces'), sw(want, 'traces'))));
     }
     // ---- the picture and what is drawn on it ----
     const cv = h('canvas.ai-cv', { width: 1280, height: 720 }), U = 2;       // U: the canvas' pixels to one of a 640 wide picture

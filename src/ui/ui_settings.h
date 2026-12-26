@@ -118,8 +118,8 @@ void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const 
  * its log, reboot and versions; `first` the sub-page. Another camera is
  * chosen in its header. Saving needs the cameras permission. */
 enum {
-    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_PARAMS, UI_CAMSET_OSD, UI_CAMSET_DETECTION,
-    UI_CAMSET_MAINT, UI_CAMSET_INFO,
+    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_PARAMS, UI_CAMSET_OSD, UI_CAMSET_MASKS,
+    UI_CAMSET_ROI, UI_CAMSET_DETECTION, UI_CAMSET_MAINT, UI_CAMSET_INFO,
     UI_CAMSET_N
 };
 void ui_camset_open(int ch, int first);
@@ -197,6 +197,32 @@ void        ui_set_reopen(ui_set_t *s);
 void        ui_set_goto(ui_set_t *s, int i);
 
 /* Section `key` of the model's settings, or -1. */
+/* A camera's picture to draw on (ui_areas.c), 16:9 and as large as the
+ * sub-page has room for, `beside` px left at its side; polled until it is
+ * there. ui_campic_area: where the picture itself is on the screen. */
+typedef struct {
+    lv_obj_t      *pic, *img, *none;
+    lv_image_dsc_t dsc;
+    int            ch, have, w, h;
+    lv_area_t      in;                  /* the picture inside `pic` */
+} ui_campic_t;
+void ui_campic_make(ui_campic_t *c, ui_set_t *s, lv_obj_t *parent, int ch, int beside);
+void ui_campic_size(ui_campic_t *c, ui_set_t *s, int beside);
+void ui_campic_poll(ui_campic_t *c);
+void ui_campic_area(const ui_campic_t *c, lv_area_t *a);
+void ui_campic_drop(void);
+void ui_draw_dot(lv_layer_t *layer, lv_point_t p, int r, lv_color_t fill, lv_color_t border);
+void ui_draw_tag(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t c);
+
+/* Rectangles on it, `v` edited in place, as `c` allows: the camera's
+ * privacy masks (`mask`) or its regions of interest. ui_areas_picture:
+ * the picture's place (the tests'): 0, 1 while the picture is awaited,
+ * -1 when it is not shown. */
+typedef struct ui_areas ui_areas_t;
+ui_areas_t *ui_areas_open(ui_set_t *s, lv_obj_t *pane, int ch, const ui_cs_areas_caps_t *c, ui_cs_areas_t *v, int mask);
+void ui_areas_close(ui_areas_t *e);
+int  ui_areas_picture(lv_area_t *out);
+
 int ui_set_section_index(const char *key);
 /* A form of the object section `key` inside `parent` (NULL if none). */
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key);

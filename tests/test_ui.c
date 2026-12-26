@@ -15479,6 +15479,8 @@ static void test_logs_page(void)
     logs_done();
 }
 
+static int greyed(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
+
 /* ---- AI: the detection core with a fake camera, the search and counts faked ---------------- */
 
 static det_set_t g_fd_set, g_fd_last;
@@ -15502,6 +15504,10 @@ static det_caps_t fd_caps(void)
     c.max_shapes = 4;
     c.line_dir = 1;
     c.field_pts = 8;
+    c.siren = c.repeat = c.light = c.traces = 1;
+    c.n_sounds = 2;
+    c.sounds[0] = (det_sound_t){ 520, "Please leave" };
+    c.sounds[1] = (det_sound_t){ 529, "Howl" };
     return c;
 }
 
@@ -15515,6 +15521,7 @@ static void fd_reset(void)
     for (int r = 6; r < 18; ++r) g_fd_set.grid[r] = 0x3FFFFF;
     g_fd_set.n_lines = 1;
     g_fd_set.lines[0] = (det_line_t){ { 1000, 6000 }, { 9000, 6600 }, DET_DIR_AB };
+    g_fd_set.alarm = (det_alarm_t){ .sound = 520, .light = 1 };
     g_fd_stubborn = g_fd_writes = 0;
 }
 
@@ -16350,6 +16357,18 @@ static void test_ai_pages(void)
               (g_fd_last.enabled & CH_EV_INTRUSION), "the field: four corners, intrusion on");
     CHECK(!btn(TR(S_SAVE)) || !lv_obj_has_flag(btn(TR(S_SAVE)), LV_OBJ_FLAG_HIDDEN), "the page stays");
 
+    /* What the camera does itself on motion, and draws. */
+    lv_obj_t *snd = nth_of(&lv_dropdown_class, 1);
+    CHECK(find("On motion", 0) && find("On the picture", 0) && snd && !strcmp(lv_dropdown_get_options(snd), "Please leave\nHowl") &&
+              greyed(snd), "its siren's sounds, grey while it is off (%s)", snd ? lv_dropdown_get_options(snd) : "-");
+    set_switch(switch_in_row("Siren"), 1);
+    CHECK(snd && !greyed(snd), "the siren on: which sound");
+    if (snd) dd_pick(snd, 1);
+    set_switch(switch_in_row("Traces"), 1);
+    CHECK(ai_save_wait("Written to CAM1 and read back") && g_fd_last.alarm.siren && g_fd_last.alarm.sound == 529 &&
+              g_fd_last.alarm.traces && g_fd_last.alarm.light && g_fd_last.n_lines == 2,
+          "written: the siren, the second sound, traces, the light as it was (%d %d)", g_fd_last.alarm.siren, g_fd_last.alarm.sound);
+
     /* A sensitivity and a kind switched; Cancel takes them back. */
     lv_obj_t *sw = switch_in_row("Vehicles");
     set_switch(sw, 1);
@@ -16801,6 +16820,13 @@ static void fcs_reset(void)
     s->x.v[CS_X_DAY_TO] = 18 * 60;
     s->x.v[CS_X_EXP_MIN] = 100;
     s->x.v[CS_X_EXP_MAX] = 65536;
+    c->texts = (cs_texts_caps_t){ 2, 31, 15 };
+    snprintf(s->texts.t[0].s, sizeof s->texts.t[0].s, "Dock");
+    s->texts.t[0].pos = CS_POS_LL;
+    c->masks.max = 4;
+    s->masks.n = 1;
+    s->masks.a[0] = (cs_area_t){ 1000, 1000, 2000, 2500, 0 };
+    c->roi = (cs_areas_caps_t){ 3, { 0, 5 } };
     /* The NETIP one: encoding only, as XM names it. */
     c = &g_fcs_nc;
     s = &g_fcs_ns;
@@ -16833,10 +16859,10 @@ static int g_fcs_xm;                    /* every camera as the NETIP one (the sh
 static int fcs_nc(const cs_camera_t *cam) { return g_fcs_xm || cam_is(&cam->addr, "netip"); }
 static int fcs_fits(const cs_camera_t *cam) { return fcs_nc(cam) ? 2 : 1; }
 
-static int fcs_read(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
-                   size_t cap)
+static int fcs_read(const cs_camera_t *cam, const volatile int *quit, unsigned rd, cs_caps_t *caps, cs_set_t *set,
+                   char *err, size_t cap)
 {
-    (void)quit, (void)err, (void)cap;
+    (void)quit, (void)rd, (void)err, (void)cap;
     int netip = fcs_nc(cam);
     *caps = netip ? g_fcs_nc : g_fcs_oc;
     *set = netip ? g_fcs_ns : g_fcs_os;
@@ -16866,6 +16892,9 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
     }
     if (parts & CS_PART_OSD) s->osd = want->osd;
     if (parts & (CS_PART_LIGHT | CS_PART_PARAM)) s->x = want->x;
+    if (parts & CS_PART_MASKS) s->masks = want->masks;
+    if (parts & CS_PART_ROI) s->roi = want->roi;
+    if (parts & CS_PART_TEXTS) s->texts = want->texts;
     return 0;
 }
 
@@ -16914,7 +16943,15 @@ static int fcm_reboot(const cs_camera_t *cam, const volatile int *quit, char *er
     return 0;
 }
 
-static const cm_ops_t k_fcm = { "netip", fcm_info, fcm_log, fcm_update, fcm_reboot };
+static int g_fcm_defaults;
+static int fcm_defaults(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)err, (void)cap;
+    ++g_fcm_defaults;
+    return 0;
+}
+
+static const cm_ops_t k_fcm = { "netip", fcm_info, fcm_log, fcm_update, fcm_reboot, fcm_defaults };
 
 static void fake_camset(ui_model_t *m)
 {
@@ -16945,8 +16982,6 @@ static int camset_save_wait(const char *expect)
     run(100);
     return wait_text(expect, 3000);
 }
-
-static int greyed(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
 
 /* The window's live picture: channel `ch`'s alone, in the window, 16:9. */
 static int camset_pic(int ch)
@@ -16999,6 +17034,63 @@ static void test_camset_hole(void)
     run(50);
 }
 
+/* A drag over the picture of the areas, in hundredths of it. */
+static void area_drag(int x0, int y0, int x1, int y1)
+{
+    lv_area_t p;
+    ui_areas_picture(&p);
+    int w = lv_area_get_width(&p), h = lv_area_get_height(&p);
+    drag(p.x1 + w * x0 / 100, p.y1 + h * y0 / 100, p.x1 + w * x1 / 100, p.y1 + h * y1 / 100);
+}
+
+static int near_area(const cs_area_t *a, int x, int y, int w, int h)
+{
+    return abs(a->x - x * 100) < 100 && abs(a->y - y * 100) < 100 && abs(a->w - w * 100) < 150 && abs(a->h - h * 100) < 150;
+}
+
+static int areas_ready(void)
+{
+    lv_area_t p;
+    int rc = -1;
+    for (int t = 0; t < 1000 && (rc = ui_areas_picture(&p)) != 0; ++t) run_slept(20);
+    return rc == 0;
+}
+
+/* Privacy masks and ROI: rectangles drawn with the mouse. */
+static void test_camset_areas(void)
+{
+    nav_to("Privacy masks");
+    CHECK(wait_text("1 of 4", 3000) && areas_ready() && !row_with("Level") && greyed(btn("Delete")) && !greyed(btn("Delete all")),
+          "one mask of four, none picked");
+    area_drag(50, 50, 80, 70);
+    CHECK(find("2 of 4", 0) && !greyed(btn("Delete")), "a drag over the free picture: another, picked");
+    area_drag(20, 20, 30, 40);                  /* the first moved */
+    area_drag(40, 55, 50, 60);                  /* its corner */
+    area_drag(90, 90, 90, 90);                  /* a click beside them */
+    CHECK(find("2 of 4", 0) && greyed(btn("Delete")), "a click makes none, picks none");
+    shot("camset_masks");
+    CHECK(camset_save_wait("Written to CAM1 and read back") && g_fcs_parts == CS_PART_MASKS && g_fcs_last.masks.n == 2 &&
+              near_area(&g_fcs_last.masks.a[0], 20, 30, 30, 30) && near_area(&g_fcs_last.masks.a[1], 50, 50, 30, 20),
+          "one moved and sized, one drawn (%d: %d,%d %dx%d; %d,%d %dx%d)", g_fcs_last.masks.n, g_fcs_last.masks.a[0].x,
+          g_fcs_last.masks.a[0].y, g_fcs_last.masks.a[0].w, g_fcs_last.masks.a[0].h, g_fcs_last.masks.a[1].x,
+          g_fcs_last.masks.a[1].y, g_fcs_last.masks.a[1].w, g_fcs_last.masks.a[1].h);
+    area_drag(65, 60, 65, 60);
+    click_btn("Delete");
+    CHECK(find("1 of 4", 0) && camset_save_wait("Written to CAM1 and read back") && g_fcs_last.masks.n == 1 &&
+              near_area(&g_fcs_last.masks.a[0], 20, 30, 30, 30), "picked and deleted (%d)", g_fcs_last.masks.n);
+    click_btn("Delete all");
+    CHECK(find("0 of 4", 0) && camset_save_wait("Written to CAM1 and read back") && g_fcs_last.masks.n == 0, "Delete all: none");
+    nav_to("ROI");
+    CHECK(wait_text("0 of 3", 3000) && areas_ready(), "no regions yet, the camera's picture there");
+    area_drag(10, 10, 40, 40);
+    lv_obj_t *lv = first_of(ui_page_top()->body, &lv_textarea_class);
+    if (lv) lv_textarea_set_text(lv, "5");
+    shot("camset_roi");
+    CHECK(camset_save_wait("Written to CAM1 and read back") && g_fcs_parts == CS_PART_ROI && g_fcs_last.roi.n == 1 &&
+              near_area(&g_fcs_last.roi.a[0], 10, 10, 30, 30) && g_fcs_last.roi.a[0].level == 5,
+          "a region at level 5 (%d, %d)", g_fcs_last.roi.n, g_fcs_last.roi.a[0].level);
+}
+
 static void test_camset_page(void)
 {
     int live0 = g_tiles[0].w;
@@ -17013,7 +17105,8 @@ static void test_camset_page(void)
     ui_page_t *under = ui_page_top();
     click_text("IPC Settings");
     CHECK(wait_text("Main stream", 3000) && find("IPC Settings", 0) && find("Encode", 0) && find("Light", 0) &&
-              find("Image", 0) && find("Parameters", 0) && find("OSD", 0) && find("Maintenance", 0) && find("Info", 0),
+              find("Image", 0) && find("Parameters", 0) && find("OSD", 0) && find("Privacy masks", 0) && find("ROI", 0) &&
+              find("Maintenance", 0) && find("Info", 0),
           "the toolbar's IPC Settings: the first camera, its sub-pages");
     CHECK(ui_page_top() != under && lv_screen_active() == under->scr && !find("Reorder", 1),
           "a window: the Channels page still under it, out of reach");
@@ -17128,6 +17221,14 @@ static void test_camset_page(void)
     nav_to("OSD");
     CHECK(row_with("Name") && find("Channel name", 0) && find("Date and time", 0), "the name and the time");
     shot("camset_osd");
+    CHECK(row_with("Line 1") && row_with("Line 2") && !row_with("Line 3"), "two lines of text");
+    ta = in_row("Line 2", &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "Gate 2");
+    dd_pick(in_row("Line 2", &lv_dropdown_class), 1);
+    CHECK(camset_save_wait("Written to CAM1 and read back") && g_fcs_parts == CS_PART_TEXTS &&
+              !strcmp(g_fcs_last.texts.t[0].s, "Dock") && g_fcs_last.texts.t[0].pos == CS_POS_LL &&
+              !strcmp(g_fcs_last.texts.t[1].s, "Gate 2") && g_fcs_last.texts.t[1].pos == CS_POS_UR,
+          "a second line written, the first as it was (%u, \"%s\")", g_fcs_parts, g_fcs_last.texts.t[1].s);
     /* Four refusals as long as they come: as much of them as the page
      * holds, and the page still itself. */
     g_fcs_refuse_osd = 2;
@@ -17141,6 +17242,8 @@ static void test_camset_page(void)
     CHECK(find("The camera refused: DeleteOSD: the OSD cannot be changed", 1), "and the page too");
     shot("camset_refused");
     g_fcs_refuse_osd = 0;
+
+    test_camset_areas();
 
     nav_to("Maintenance");
     CHECK(wait_text("line 120", 3000) && find("line 71", 0) && !find("line 70", 0) && find("1-50 of 120", 0),
@@ -17156,6 +17259,12 @@ static void test_camset_page(void)
     CHECK(find("Reboot the camera CAM1?", 0) && !g_fcm_reboots, "a reboot is asked about");
     click_btn("Reboot");
     CHECK(wait_text("The camera restarts", 3000) && g_fcm_reboots == 1, "yes: sent once (%d)", g_fcm_reboots);
+
+    click_btn("Restore defaults");
+    run(100);
+    CHECK(find("Restore the default settings of CAM1? Its address and password stay.", 0) && !g_fcm_defaults, "its defaults are asked about");
+    click_btn("Restore");
+    CHECK(wait_text("Defaults restored", 3000) && g_fcm_defaults == 1, "yes: sent once (%d)", g_fcm_defaults);
 
     nav_to("Info");
     CHECK(wait_text("IPC-DM-G6S", 3000) && find("V5.00.R02.000A", 0) && find("6 d 20 h", 0) && row_with("Build date"),
@@ -17234,7 +17343,8 @@ static void shots_camset(void)
     dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 0);
     wait_text("GOP, frames", 3000);
     static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" }, { "Parameters", "ipc-params" },
-                                        { "OSD", "ipc-osd" }, { "Detection", "ipc-detection" },
+                                        { "OSD", "ipc-osd" },
+                                        { "Privacy masks", "ipc-masks" }, { "ROI", "ipc-roi" }, { "Detection", "ipc-detection" },
                                         { "Maintenance", "ipc-maintenance" }, { "Info", "ipc-info" } };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
         nav_to(k[i][0]);

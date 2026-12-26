@@ -151,6 +151,51 @@ static void test_netip(void)
     CHECK(det_diff(&c2, &w, &back, diff, sizeof diff) == 0, "read back as written (%s)", diff);
     cJSON_Delete(eh);
 
+    /* Its siren, light and traces: what its abilities say, the fields' own types kept. */
+    {
+        cJSON *mo = cJSON_Parse("{\"EventHandler\": {\"TipEnable\": true, \"VoiceEnable\": false, \"VoiceType\": 520, "
+                                "\"VoiceTipInterval\": 5, \"MessageEnable\": true}}");
+        cJSON *hu = cJSON_Parse("{\"ShowTrack\": 0, \"PedRule\": [{}]}"), *he = cJSON_Parse("{\"ShowTrack\": 0, \"PedRule\": []}");
+        cJSON *of = cJSON_Parse("{\"SupportAlarmVoiceTips\": true, \"SupportAlarmVoiceTipInterval\": true, "
+                                "\"SupportAlarmLinkLight\": true}");
+        cJSON *vo = cJSON_Parse("{\"VoiceTip\": [{\"VoiceEnum\": 520, \"VoiceText\": \"Please leave \"}, {\"VoiceEnum\": 529, "
+                                "\"VoiceText\": \"Howl\"}, {\"VoiceText\": \"no number\"}, 7]}");
+        det_caps_t a;
+        det_set_t x;
+        memset(&a, 0, sizeof a);
+        memset(&x, 0, sizeof x);
+        det_netip_parse_alarm(mo, he, NULL, vo, &a, &x);
+        CHECK(!a.siren && !a.light && !a.n_sounds && !a.traces, "no ability: nothing, though the fields are there");
+        det_netip_parse_alarm(mo, hu, of, vo, &a, &x);
+        CHECK(a.siren && a.light && a.repeat && a.traces && a.n_sounds == 2 && !strcmp(a.sounds[0].name, "Please leave") &&
+                  !x.alarm.siren && x.alarm.light && x.alarm.repeat == 5 && x.alarm.sound == 520, "all four, two sounds");
+        det_set_t y = x;
+        y.alarm = (det_alarm_t){ 1, 529, 9999, 0, 1 };
+        char wy[160];
+        CHECK(det_check(&a, &x, &y, wy, sizeof wy) == 1 && y.alarm.repeat == DET_REPEAT_MAX, "the repeat in its range (%s)", wy);
+        det_netip_apply_alarm(mo, hu, &a, &x.alarm, &y.alarm);
+        const cJSON *eh2 = cJSON_GetObjectItem(mo, "EventHandler");
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItem(eh2, "VoiceEnable")) && cJSON_IsFalse(cJSON_GetObjectItem(eh2, "TipEnable")) &&
+                  cJSON_GetObjectItem(eh2, "VoiceType")->valueint == 529 && cJSON_IsTrue(cJSON_GetObjectItem(eh2, "MessageEnable")) &&
+                  cJSON_IsNumber(cJSON_GetObjectItem(hu, "ShowTrack")) && cJSON_GetObjectItem(hu, "ShowTrack")->valueint == 1,
+              "written, a number still a number");
+        CHECK(det_diff(&a, &y, &x, wy, sizeof wy) == 5, "each told when it reads back otherwise (%s)", wy);
+        y.alarm.sound = 1;
+        CHECK(det_check(&a, &x, &y, wy, sizeof wy) == -1, "a sound it lacks: refused (%s)", wy);
+        cJSON *js = det_set_json(&a, &x);
+        cJSON_ReplaceItemInObject(js, "traces", cJSON_CreateBool(1));
+        cJSON_ReplaceItemInObject(cJSON_GetObjectItem(js, "alarm"), "siren", cJSON_CreateBool(1));
+        CHECK(det_set_from_json(js, &a, &x, wy, sizeof wy) == 0 && x.alarm.siren && x.alarm.traces && x.alarm.sound == 520, "through JSON (%s)", wy);
+        cJSON_ReplaceItemInObject(js, "traces", cJSON_CreateNumber(1));
+        CHECK(det_set_from_json(js, &a, &x, wy, sizeof wy) == -1, "traces 1: refused (%s)", wy);
+        cJSON_Delete(js);
+        cJSON_Delete(mo);
+        cJSON_Delete(hu);
+        cJSON_Delete(he);
+        cJSON_Delete(of);
+        cJSON_Delete(vo);
+    }
+
     /* A camera that says it has no motion detection, and one with no PedRule. */
     cJSON *nofn = cJSON_Parse("{\"MotionDetect\": false}");
     det_netip_parse(m0, NULL, NULL, NULL, nofn, &c2, &back);

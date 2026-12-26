@@ -1249,6 +1249,13 @@ typedef struct {
     ui_pt_t p[UI_DET_PTS];
 } ui_det_field_t;
 
+#define UI_DET_SOUNDS     16
+#define UI_DET_REPEAT_MAX 3600
+typedef struct {
+    int  id;                        /* the camera's */
+    char name[48];
+} ui_det_sound_t;
+
 typedef struct {
     int            state;           /* UI_DET_* */
     char           backend[8];      /* "netip", "onvif" */
@@ -1266,6 +1273,11 @@ typedef struct {
     ui_det_line_t  lines[UI_DET_LINES];
     int            n_fields;
     ui_det_field_t fields[UI_DET_FIELDS];
+    /* what the camera does itself on motion: what can be set, how it is */
+    int            can_siren, can_repeat, can_light, can_traces;
+    int            n_sounds;        /* 0: not chosen here */
+    ui_det_sound_t sounds[UI_DET_SOUNDS];
+    int            siren, sound, repeat, light, traces;     /* sound: its id; repeat: seconds, 0 once */
     /* the last write: 1 read back as written, 0 not (`mismatch`), -1 none */
     int            verified;
     char           mismatch[160];
@@ -1503,7 +1515,8 @@ typedef struct {
 #define UI_CS_RES_MAX 32
 #define UI_CS_NAME    64
 #define UI_CS_REFUSED 4
-enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u, UI_CS_PART_LIGHT = 8u, UI_CS_PART_PARAM = 16u };
+enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u, UI_CS_PART_LIGHT = 8u, UI_CS_PART_PARAM = 16u,
+       UI_CS_PART_MASKS = 32u, UI_CS_PART_ROI = 64u, UI_CS_PART_TEXTS = 128u };
 enum { UI_CS_OFF, UI_CS_IDLE, UI_CS_BUSY, UI_CS_READY, UI_CS_NONE, UI_CS_ERROR };
 enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_SMART, UI_DN_WHITE, UI_DN_IR, UI_DN_PLATE, UI_DN_N };
 enum { UI_CODEC_H264, UI_CODEC_H264P, UI_CODEC_H265, UI_CODEC_H265P, UI_CODEC_H265PP, UI_CODEC_N };
@@ -1566,6 +1579,37 @@ typedef struct {
     ui_cs_osd_item_t title, time;
 } ui_cs_osd_t;
 
+/* Lines of text beside the name: "" none, those there are first. */
+#define UI_CS_TEXTS 4
+typedef struct {
+    int      max, len;              /* how many, of how many bytes; 0 none */
+    unsigned positions;             /* UI_CSPOS_* bits */
+} ui_cs_texts_caps_t;
+
+typedef struct {
+    struct {
+        char s[UI_CS_NAME];
+        int  pos;                   /* UI_CSPOS_* */
+    } t[UI_CS_TEXTS];
+} ui_cs_texts_t;
+
+/* Rectangles on the picture: the privacy masks, the regions of interest. */
+#define UI_CS_AREAS 8
+#define UI_CS_COORD 10000
+typedef struct {
+    int        max;                 /* 0: the camera has none */
+    ui_range_t level;               /* regions: how much better */
+} ui_cs_areas_caps_t;
+
+typedef struct {
+    int x, y, w, h, level;          /* 0..UI_CS_COORD from the top left */
+} ui_cs_area_t;
+
+typedef struct {
+    int          n;
+    ui_cs_area_t a[UI_CS_AREAS];
+} ui_cs_areas_t;
+
 /* Light and parameters (camset.h, CS_X_*: the same order). */
 enum {
     UI_CSX_WHITE, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS, UI_CSX_WHITE_SENS,
@@ -1595,6 +1639,8 @@ typedef struct {
     ui_cs_stream_caps_t stream[UI_CS_STREAMS];
     ui_cs_osd_caps_t    osd;
     ui_cs_x_caps_t      x;
+    ui_cs_areas_caps_t  masks, roi;
+    ui_cs_texts_caps_t  texts;
     long long           power;      /* pixels a second its streams share; 0 not said */
     int                 vbr_fps;
 } ui_cs_caps_t;
@@ -1604,11 +1650,13 @@ typedef struct {
     ui_cs_stream_t stream[UI_CS_STREAMS];
     ui_cs_osd_t    osd;
     ui_cs_x_t      x;
+    ui_cs_areas_t  masks, roi;
+    ui_cs_texts_t  texts;
 } ui_cs_set_t;
 
 typedef struct {
     int          state;             /* UI_CS_* */
-    char         backend[5][8];     /* per part: "netip", "onvif", "" */
+    char         backend[8][8];     /* per part: "netip", "onvif", "" */
     ui_cs_caps_t caps;
     ui_cs_set_t  set;
     char         error[160];
@@ -1622,9 +1670,9 @@ typedef struct {
     unsigned     gen;               /* moves with every result */
 } ui_cs_t;
 
-/* What a camera is, its own log, a newer firmware for it, a reboot
- * (cam_maint.h, the same layout). */
-enum { UI_CM_INFO = 1, UI_CM_LOG, UI_CM_UPDATE, UI_CM_REBOOT };
+/* What a camera is, its own log, a newer firmware for it, a reboot, its
+ * maker's settings again (cam_maint.h, the same layout). */
+enum { UI_CM_INFO = 1, UI_CM_LOG, UI_CM_UPDATE, UI_CM_REBOOT, UI_CM_DEFAULTS };
 enum { UI_CM_IDLE, UI_CM_BUSY, UI_CM_DONE, UI_CM_FAILED };
 typedef struct {
     char model[64], hardware[64], firmware[80], built[32], serial[48];

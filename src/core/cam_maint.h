@@ -2,7 +2,8 @@
 /* cam_maint.h — looking after a camera from the recorder (docs/api.md,
  * Camera settings; docs/ui.md, IPC Settings, Maintenance and Info): what
  * it is (model, firmware, build date), the log it keeps, whether its
- * maker has a newer firmware for it, a reboot.
+ * maker has a newer firmware for it, a reboot, its settings put back to
+ * its maker's.
  *
  * Only asked for by a user. The camera looks for a newer firmware on its
  * own server and says what it found: nothing is downloaded or installed.
@@ -11,7 +12,7 @@
  * (cam_maint_netip.c). Another camera is asked over NETIP too, as its
  * settings are: many speak it beside their own protocol.
  *
- * cm_info, cm_log, cm_update and cm_reboot block for seconds, on a
+ * cm_info, cm_log, cm_update, cm_reboot and cm_defaults block for seconds, on a
  * connection of their own; the screen asks through cm_request / cm_poll
  * (a worker, one thing at a time, the latest asked for wins). */
 #ifndef CAM_MAINT_H
@@ -49,10 +50,14 @@ int cm_log(int ch, int days, cm_log_t *out, int max, int *n, char *err, size_t c
 int cm_update(int ch, cm_update_t *out, char *err, size_t cap);
 /* Restart it: 0 once it took the command (its stream comes back by itself). */
 int cm_reboot(int ch, char *err, size_t cap);
+/* Its settings back to its maker's, but its address and its users: it
+ * stays where it is and takes the same password. A camera that needs it
+ * restarts. */
+int cm_defaults(int ch, char *err, size_t cap);
 
 /* ---- the screen's worker ---- */
 
-enum { CM_INFO = 1, CM_LOG, CM_UPDATE, CM_REBOOT };
+enum { CM_INFO = 1, CM_LOG, CM_UPDATE, CM_REBOOT, CM_DEFAULTS };
 typedef enum { CM_IDLE = 0, CM_BUSY, CM_DONE, CM_FAILED } cm_state_t;
 typedef struct {
     unsigned    id;                     /* cm_request's */
@@ -86,6 +91,7 @@ typedef struct {
                int (*line)(void *u, const cm_log_t *l), void *u, char *err, size_t cap);
     int (*update)(const cs_camera_t *cam, const volatile int *quit, cm_update_t *out, char *err, size_t cap);
     int (*reboot)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
+    int (*defaults)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
 } cm_ops_t;
 extern const cm_ops_t cm_netip_ops;
 /* Tests: this one instead (NULL: the real one again). */

@@ -6,7 +6,8 @@
  *                                   (?cached=1: what was read last)
  *   PUT /api/v1/channels/N/camera   {"image": {...}, "encoding": {"main":
  *                                   {...}, "sub": {...}}, "osd": {...},
- *                                   "light": {...}, "params": {...}}: the
+ *                                   "light": {...}, "params": {...},
+ *                                   "masks", "roi", "texts": {...}}: the
  *                                   parts named written to the camera,
  *                                   then read back
  *   GET  /api/v1/channels/N/camera/info    what it is: model, firmware, ...
@@ -14,6 +15,8 @@
  *   GET  /api/v1/channels/N/camera/update  whether its maker has a newer
  *                                          firmware for it (only asked)
  *   POST /api/v1/channels/N/camera/reboot  restart it
+ *   POST /api/v1/channels/N/camera/defaults  its maker's settings again, but
+ *                                          its address and its users
  *
  * Reading and writing block this request's thread for seconds (camset.h);
  * the camera is changed only by a PUT. Permission: cameras. */
@@ -198,6 +201,16 @@ static int maint_reboot(struct mg_connection *conn, int ch)
     return send_json(conn, 200, o);
 }
 
+static int maint_defaults(struct mg_connection *conn, int ch)
+{
+    char err[160];
+    if (cm_defaults(ch - 1, err, sizeof err) < 0) return maint_error(conn, ch, err);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "channel", ch);
+    cJSON_AddBoolToObject(o, "restored", 1);
+    return send_json(conn, 200, o);
+}
+
 int api_camset_request(struct mg_connection *conn, const char *uri, const char *method)
 {
     int ch, used = 0;
@@ -207,7 +220,7 @@ int api_camset_request(struct mg_connection *conn, const char *uri, const char *
     if (uri[used]) {
         static const struct { const char *path; int post; int (*fn)(struct mg_connection *, int); } SUB[] = {
             { "/info", 0, maint_info }, { "/log", 0, maint_log }, { "/update", 0, maint_update },
-            { "/reboot", 1, maint_reboot },
+            { "/reboot", 1, maint_reboot }, { "/defaults", 1, maint_defaults },
         };
         for (size_t i = 0; i < sizeof SUB / sizeof SUB[0]; ++i) {
             if (strcmp(uri + used, SUB[i].path)) continue;

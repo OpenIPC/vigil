@@ -158,7 +158,7 @@ def main():
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n5), "--password", "cam", "--camset", "none"],
                          stdout=open(os.path.join(tmp, "cam5.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n6), "--password", "cam", "--camset-dual",
-                          "--camset-log", nlog + "6", "--update", "newer"],
+                          "--camset-log", nlog + "6", "--update", "newer", "--defaults-restart"],
                          stdout=open(os.path.join(tmp, "cam6.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o2),
                           "--password", "onv", "--log", olog[0]],
@@ -196,7 +196,7 @@ def main():
         st, d = api(api_port, "GET", "/api/v1/channels/1/camera")
         check(st == 200 and d["state"] == "ready" and d.get("backend") == {"image": "netip", "encoding": "netip",
                                                                          "osd": "netip", "light": "netip",
-                                                                         "params": "netip"},
+                                                                         "params": "netip", "masks": "netip"},
               "CAM1: every part over NETIP (%s %s)" % (st, d.get("backend") if d else ""))
         img, enc, osd = d.get("image", {}), d.get("encoding", {}), d.get("osd", {})
         check(val(img, "brightness") == 50 and img["brightness"]["max"] == 100 and val(img, "sharpness") == 12 and
@@ -353,7 +353,29 @@ def main():
               val(d["params"], "speaker_volume") == 35 and d.get("encoding"),
               "CAM6: over what was read, another's change kept (%s)" % [x["value"] for x in sets][:1])
 
-        # What it is, its log, updates, a reboot.
+        # Privacy masks and the region of interest: whole lists.
+        mk, ro = d.get("masks", {}), d.get("roi", {})
+        check(mk.get("max") == 4 and mk.get("areas") == [] and ro.get("max") == 3 and ro.get("level") == {"min": 0, "max": 5},
+              "CAM6: four masks of the eight it lists, three regions: %s %s" % (mk, ro))
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera?cached=1", {
+            "masks": {"areas": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4}, {"x": 0.995, "y": 0, "width": 0.002, "height": 0.5}]},
+            "roi": {"areas": [{"x": 0.5, "y": 0.5, "width": 0.25, "height": 0.25, "level": 4}]}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] == ["AVEnc.VideoWidget", "AVEnc.ROI"] and
+              len(d["masks"]["areas"]) == 2 and d["roi"]["areas"][0]["level"] == 4 and d["masks"]["areas"][1]["width"] >= 0.0099,
+              "CAM6: masks and region written, read back (%s %s)" % (st, json.dumps(d)[:300] if d else ""))
+        if len(sets) == 2:
+            cv, r = sets[0]["value"][0]["Covers"], sets[1]["value"][0]["ROIList"]
+            check(cv[0]["RelativePos"] == [819, 1638, 3277, 4915] and [x["EncodeBlend"] for x in cv] == [True, True] + [False] * 6 and
+                  cv[0]["BackColor"] == "0x80000000" and r[0]["Enable"] is True and r[0]["Level"] == 4 and r[1]["Enable"] is False,
+                  "CAM6: what it got: %s %s" % (json.dumps(cv[:2]), json.dumps(r[:2])))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"masks": {"areas": [{"x": 0, "y": 0, "width": 1, "height": 1}] * 5}})
+        check(st == 400 and "at most 4" in d.get("error", ""), "five masks of four: 400 (%s)" % d)
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"masks": {"areas": []}})
+        check(st == 200 and d.get("verified") is True and d["masks"]["areas"] == [] and len(d["roi"]["areas"]) == 1, "none again, the region kept")
+
+        # What it is, its log, updates, a reboot, its defaults.
         base = "/api/v1/channels/6/camera/"
         st, d = api(api_port, "GET", base + "info")
         check(st == 200 and d.get("model") == "IPC_TEST_G6S" and d.get("hardware") == "TEST_HW" and
@@ -376,6 +398,18 @@ def main():
               "a reboot: POST only")
         with open(os.path.join(tmp, "cam6.log")) as f:
             check("machine: Reboot" in f.read(), "the camera got it")
+        check(api(api_port, "GET", base + "defaults")[0] == 405, "its defaults: POST only")
+        st, d = api(api_port, "POST", base + "defaults")
+        check(st == 200 and d.get("restored") is True, "CAM6: its defaults (%s %s)" % (st, d))
+        with open(os.path.join(tmp, "cam6.log")) as f:
+            t = f.read()
+            asked = [json.loads(x.split("defaults: ")[1]) for x in t.splitlines() if "defaults: " in x]
+            check(len(asked) == 1 and asked[0].get("NetCommon") is False and asked[0].get("Account") is False and
+                  asked[0].get("CameraPARAM") is True and t.count("machine: Reboot") == 2,
+                  "its address and users left out, restarted as it asked (%s)" % asked)
+        st, d = api(api_port, "GET", "/api/v1/channels/6/camera")
+        check(st == 200 and val(d, "image", "day_night") == "smart" and d["roi"]["areas"] == [], "and read as they are now")
+        check(api(api_port, "POST", "/api/v1/channels/2/camera/defaults")[0] == 502, "CAM2, no NETIP: 502")
         st, d = api(api_port, "GET", "/api/v1/channels/2/camera/info")
         check(st == 502 and "NETIP only" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
         check(api(api_port, "GET", "/api/v1/channels/30/camera/info")[0] == 404 and
@@ -458,6 +492,23 @@ def main():
               [x["op"] for x in jlines(olog[0])][-1] == "CreateOSD", "the time shown again: CreateOSD, bottom left "
               "(%s %s %s)" % (st, d.get("mismatch") if d else "", [x["op"] for x in jlines(olog[0])][-2:]))
 
+        # Texts of its own on the picture.
+        tx = d.get("texts", {})
+        check(tx.get("max") == 2 and tx.get("lines") == [] and "top_left" in tx.get("positions", []), "CAM2: two lines, none yet (%s)" % tx)
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [
+            {"text": "Dock <3>", "position": "top_left"}, {"text": "Gate 2", "position": "bottom_right"}]}})
+        ops = [x["op"] for x in jlines(olog[0])[n2:]]
+        check(st == 200 and d.get("verified") is True and ops == ["CreateOSD", "CreateOSD"] and
+              [x["text"] for x in d["texts"]["lines"]] == ["Dock <3>", "Gate 2"] and val(d, "osd", "name") == "Yard & gate",
+              "CAM2: two lines made, the name as it was (%s %s)" % (ops, d.get("texts") if d else st))
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [{"text": "Gate 2", "position": "bottom_right"}]}})
+        ops = [x["op"] for x in jlines(olog[0])[n2:]]
+        check(st == 200 and d.get("verified") is True and [x["text"] for x in d["texts"]["lines"]] == ["Gate 2"] and "DeleteOSD" in ops,
+              "CAM2: one of them gone (%s %s)" % (ops, d.get("texts") if d else st))
+        check(api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [{"text": "x"}] * 3}})[0] == 400, "three of two: 400")
+
         # ---- CAM3: Media only, a camera that keeps its values ----
         st, d = api(api_port, "GET", "/api/v1/channels/3/camera")
         m = (d or {}).get("encoding", {}).get("main", {})
@@ -473,7 +524,7 @@ def main():
 
         # ---- CAM4: NETIP's encoding, ONVIF's picture and OSD ----
         st, d = api(api_port, "GET", "/api/v1/channels/4/camera")
-        check(st == 200 and d.get("backend") == {"image": "onvif", "encoding": "netip", "osd": "onvif"},
+        check(st == 200 and d.get("backend") == {"image": "onvif", "encoding": "netip", "osd": "onvif", "texts": "onvif"},
               "CAM4: the encoding over NETIP, the rest over ONVIF (%s)" % (d.get("backend") if d else st))
         n3 = len(jlines(olog[1]))
         st, d = api(api_port, "PUT", "/api/v1/channels/4/camera",
