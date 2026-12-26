@@ -112,7 +112,7 @@ typedef struct {
     const char *words[UI_WHITE_N];
 } x_row_t;
 static const x_row_t X[UI_CSX_N] = {
-    [UI_CSX_WHITE] = { N_("White light"), K_DD, { N_("Auto"), N_("On"), N_("By time"), N_("Off"), N_("Smart light"),
+    [UI_CSX_WHITE] = { N_("Warm Light"), K_DD, { N_("Auto"), N_("On"), N_("By time"), N_("Off"), N_("Smart light"),
                                                  N_("Mood light"), N_("Music light") } },
     [UI_CSX_WHITE_FROM] = { N_("On from"), K_TIME, { 0 } },
     [UI_CSX_WHITE_TO] = { N_("On until"), K_TIME, { 0 } },
@@ -715,7 +715,7 @@ static void *light_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_t *col[2];
     ui_set_columns(pane, col);
     sect_t dn = { col[0], _("Day and night"), NULL }, bl = { col[0], _("Backlight"), NULL };
-    sect_t wl = { col[1], _("White light"), NULL };
+    sect_t wl = { col[1], _("Warm Light"), NULL };
     if (g.cur.caps.image.daynight) {
         choices(p, ui_set_row(sect(&dn), _("Mode"), NULL), DN_WORDS, UI_DN_N, g.cur.caps.image.daynight,
                 &g.edit.image.daynight, 220);

@@ -856,7 +856,7 @@
   const AUTO = T('Auto'), OFF = T('Off'), ON = T('On');
   // The light's and the parameters' names and, a choice's, its words.
   const X = {
-    white_light: [T('White light'), { auto: AUTO, on: ON, timer: T('By time'), off: OFF, smart: T('Smart light'), mood: T('Mood light'), music: T('Music light') }], white_light_hours: [T('By time')],
+    white_light: [T('Warm Light'), { auto: AUTO, on: ON, timer: T('By time'), off: OFF, smart: T('Smart light'), mood: T('Mood light'), music: T('Music light') }], white_light_hours: [T('By time')],
     white_light_from: [T('On from')], white_light_to: [T('On until')], white_light_brightness: [T('Brightness')],
     white_light_seconds: [T('Stays on, s')], white_light_sensitivity: [T('Sensitivity')],
     backlight: [T('Backlight mode'), { off: OFF, on: ON, auto: AUTO }], over_exposure_guard: [T('Overexposure guard')],
@@ -1114,7 +1114,7 @@
         } else if (tab === 'light') {
           c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'day_night_switch', 'day_from', 'day_to', 'day_night_sensitivity', 'day_night_threshold', 'special_night', 'ir_cut', 'ir_cut_swap')]),
             sec(T('Backlight'), xs('light', 'backlight', 'over_exposure_guard', 'highlight'))].flat(),
-          sec(T('White light'), xs('light', 'white_light', 'white_light_hours', 'white_light_from', 'white_light_to', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity'))];
+          sec(T('Warm Light'), xs('light', 'white_light', 'white_light_hours', 'white_light_from', 'white_light_to', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity'))];
         } else if (tab === 'image') {
           // A camera that only turns its picture takes mirror and flip
           // together: one switch, as the screen's; the core refuses the two apart.

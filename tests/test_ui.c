@@ -17045,7 +17045,7 @@ static void test_camset_page(void)
           "main: H.265 Main 1280x720; the sub-stream as it was");
 
     nav_to("Light");
-    CHECK(row_with("Mode") && row_with("Backlight mode") && row_with("White light") && row_with("On from") &&
+    CHECK(row_with("Mode") && row_with("Backlight mode") && row_with("Warm Light") && row_with("On from") &&
               !row_with("IR-cut reversed"), "the light as the camera offers it");
     CHECK(greyed(in_row("On from", &lv_textarea_class)), "its times only with By time");
     CHECK(greyed(in_row("Switching sensitivity", &lv_textarea_class)) && greyed(in_row("Day from", &lv_textarea_class)) &&
@@ -17055,7 +17055,7 @@ static void test_camset_page(void)
     CHECK(!greyed(in_row("Day from", &lv_textarea_class)) && greyed(in_row("Switching threshold", &lv_textarea_class)),
           "switched by time: the day's hours instead");
     dd_pick(in_row("Mode", &lv_dropdown_class), 2);
-    dd_pick(in_row("White light", &lv_dropdown_class), 2);
+    dd_pick(in_row("Warm Light", &lv_dropdown_class), 2);
     lv_obj_t *ta = in_row("On from", &lv_textarea_class);
     CHECK(ta && !greyed(ta), "By time: they can be set");
     if (ta) lv_textarea_set_text(ta, "25:99");

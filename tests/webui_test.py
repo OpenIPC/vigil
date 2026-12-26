@@ -1964,7 +1964,7 @@ def ipc_settings(c):
     check(c.wait("(() => { const p = document.querySelector('.ipc .pic').getBoundingClientRect(), a = document.querySelector('.ipc aside').getBoundingClientRect(),"
                  " n = document.querySelector('.ipc .pane').getBoundingClientRect(); return p.width > 200 && Math.abs(p.width / p.height - 16 / 9) < 0.05 &&"
                  " p.top >= a.top && p.right <= n.left; })()", 5), "browser: ... the camera's picture under the tabs")
-    c.js(pick % ("White light", "timer", "change"))
+    c.js(pick % ("Warm Light", "timer", "change"))
     c.js(pick % ("On from", "25:99", "input"))
     c.js(btn % (".ipc", "Save"))
     check(c.wait("/Enter the time as/.test(document.getElementById('toast').textContent)", 5) and c.js("!window.__put") is True,

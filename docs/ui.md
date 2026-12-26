@@ -2553,7 +2553,7 @@ without a picture, why. The sub-pages:
   Infrared; on one that reads plates, Licence plates), when it switches (by itself, with
   its threshold or, in the lights' modes, its sensitivity; always day or
   night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
-  guard, highlight suppression; the white light (auto, on, by time, off, how
+  guard, highlight suppression; the warm light (auto, on, by time, off, how
   bright, how long, how sensitive; mood and music on a lamp that has them).
 - **Image**: brightness, contrast, saturation, sharpness, hue, the colour
   style; mirror and flip, or "Turned 180 degrees" on a camera that only
@@ -2574,7 +2574,7 @@ without a picture, why. The sub-pages:
 
 Each is built from what the camera offers, in its own ranges and choices;
 what it lacks is not shown, a sub-page it offers nothing of says so, and
-what has no effect as the others stand (the white light's times when it is
+what has no effect as the others stand (the warm light's times when it is
 not by time, the limits of a fixed shutter) is greyed. Light and Parameters
 come over NETIP so far, and Maintenance and Info are asked over it alone.
 The camera is read when the window opens, when another is chosen and with
