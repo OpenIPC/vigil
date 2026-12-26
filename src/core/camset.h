@@ -63,8 +63,9 @@ enum { CS_IMAGE = 0, CS_ENC = 1, CS_OSD = 2, CS_LIGHT = 3, CS_PARAM = 4, CS_NPAR
 const char *cs_part_name(int part);     /* "image", "encoding", "osd", "light", "params" */
 
 /* SMART, WHITE, IR: a camera with both lights, at night: infrared until
- * something moves, then white; white; infrared only. */
-enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_SMART, CS_DN_WHITE, CS_DN_IR, CS_DN_N };
+ * something moves, then white; white; infrared only. PLATE: exposed for
+ * licence plates. */
+enum { CS_DN_AUTO, CS_DN_DAY, CS_DN_NIGHT, CS_DN_SMART, CS_DN_WHITE, CS_DN_IR, CS_DN_PLATE, CS_DN_N };
 /* With the smart modes some cameras have ("H.265+": still parts of the
  * picture cost next to nothing; "H.265++": more so): a way of encoding,
  * the stream is H.264 or H.265 (cs_codec_base). */
@@ -166,11 +167,14 @@ typedef struct {
 enum {
     /* light */
     CS_X_WHITE, CS_X_WHITE_FROM, CS_X_WHITE_TO, CS_X_WHITE_LEVEL, CS_X_WHITE_SECS, CS_X_WHITE_SENS,
-    CS_X_BACKLIGHT, CS_X_OVEREXPOSURE, CS_X_HIGHLIGHT, CS_X_IRCUT, CS_X_IRCUT_SWAP, CS_X_DN_LEVEL,
+    CS_X_WHITE_HOURS, CS_X_BACKLIGHT, CS_X_OVEREXPOSURE, CS_X_HIGHLIGHT, CS_X_IRCUT, CS_X_IRCUT_SWAP,
+    /* when it goes from day to night: by itself (how readily: DN_SENS in
+     * the modes from SMART on, DN_LEVEL in the others), fixed, by time */
+    CS_X_DN_SWITCH, CS_X_DAY_FROM, CS_X_DAY_TO, CS_X_DN_SENS, CS_X_SPECIAL_NIGHT, CS_X_DN_LEVEL,
     /* params */
     CS_X_EXPOSURE, CS_X_EXP_MIN, CS_X_EXP_MAX, CS_X_EXP_LEVEL, CS_X_AE_SPEED, CS_X_METERING, CS_X_AGC, CS_X_GAIN,
     CS_X_SLOW, CS_X_IRIS, CS_X_WB, CS_X_FLICKER, CS_X_NR_DAY, CS_X_NR_NIGHT, CS_X_DEFOG, CS_X_DEFOG_LEVEL,
-    CS_X_DIS, CS_X_LDC, CS_X_LOW_LIGHT, CS_X_CORRIDOR, CS_X_STYLE,
+    CS_X_DIS, CS_X_LDC, CS_X_LOW_LIGHT, CS_X_CORRIDOR, CS_X_STYLE, CS_X_VOLUME,
     CS_X_N
 };
 /* A number in its range; off/on; one of the names `opts`; a shutter time
@@ -419,10 +423,13 @@ typedef struct {
     struct cJSON       *param, *paramex;    /* as above */
     struct cJSON       *white, *fog;        /* Camera.WhiteLight, Camera.ClearFog */
     const struct cJSON *cam_cap, *sysfn;    /* the abilities "Camera" and "SystemFunction" */
+    struct cJSON       *night, *volume;     /* Camera.SpecialNight, fVideo.Volume */
+    const struct cJSON *dn_modes;           /* the ability "CameraDayLightModes" */
 } cs_netip_x_t;
 /* Into `caps` and `s` as cs_netip_parse left them. */
 void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s);
-/* The differences into them, as cs_netip_apply: bits 1 param, 2 paramex, 5 white, 6 fog. */
+/* The differences into them, as cs_netip_apply: bits 1 param, 2 paramex, 5 white, 6 fog,
+ * 8 night, 9 volume. */
 unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want);
 /* The encoding's rest, after cs_netip_parse: AVEnc.SmartH264V2's object of
  * the channel (NULL: none) and the answers it is known from. */

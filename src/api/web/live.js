@@ -214,6 +214,66 @@
 
   VG.SoftPlayer = SoftPlayer;     // playback.js plays recordings with it too
 
+  // One camera's sub-stream (its main one where it has none) in `box`, for
+  // a page that is about that camera; what is wrong said over it, `info`
+  // told what plays. Returns how to stop.
+  VG.liveOne = function (box, cam, info) {
+    const video = h('video', { muted: true, autoplay: true, playsInline: true }), why = h('span.why', T('Connecting…'));
+    video.muted = true;
+    box.appendChild(video);
+    box.appendChild(why);
+    let ws = null, over = false, timer = null, retry = 0;
+    const say = (t) => { why.textContent = t || ''; why.classList.toggle('hidden', !t); };
+    const codecs = playable(), player = new Player(video, say, () => say(''));
+    const play = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'play', codecs, tiles: [{ id: 0, camera: cam, stream: 'sub' }] })); };
+    video.addEventListener('playing', () => say(''));
+    const h265 = (on) => {
+      const i = codecs.indexOf('h265');
+      if (on === (i >= 0)) return;
+      if (on) codecs.push('h265'); else codecs.splice(i, 1);
+      player.softOk = on;
+      play();
+    };
+    player.onSoftFail = () => { player.reset(); h265(false); };
+    if (codecs.indexOf('h265') < 0) hevcAvailable().then((yes) => { if (yes && !over) h265(true); });
+    function connect() {
+      let hello = false;
+      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/live');
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (e) => {
+        if (typeof e.data !== 'string') {
+          const d = new Uint8Array(e.data, 0, 8), body = e.data.slice(8);
+          if (d[0] === 0x49) player.init(body); else player.media(body, d[2] & 1);
+          return;
+        }
+        let m;
+        try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
+        if (m.type === 'hello') { hello = true; retry = 0; play(); }
+        else if (m.type === 'track') {
+          if (info) info((m.stream === 'sub' ? T('Sub-stream') : T('Main stream')) + '  ' + m.width + '×' + m.height + '  ' + (m.codec === 'h265' ? 'H.265' : 'H.264'));
+          player.track(m);
+        } else if (m.type === 'error') { player.reset(); if (info) info(''); say(m.message); }
+      };
+      ws.onclose = () => {
+        ws = null;
+        if (over) return;
+        player.reset();
+        if (info) info('');
+        say(hello ? T('Reconnecting…') : T('No video connection'));
+        timer = setTimeout(connect, 1000 * Math.min(15, 1 << Math.min(retry++, 4)));
+      };
+    }
+    connect();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+      if (ws) ws.close();
+      player.reset();
+      video.remove();
+      why.remove();
+    };
+  };
+
   // ---- talking to a camera --------------------------------------------------------------
   // One talk at a time from this page: the microphone (getUserMedia, which
   // browsers give only to a secure page: https, or http on localhost), 20 ms

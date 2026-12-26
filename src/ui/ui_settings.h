@@ -45,9 +45,15 @@ typedef struct {
  * must outlive the screen (static tables). */
 void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first);
 /* The same in a window over the page shown (ui_page_push_win); `head`
- * adds to its header, after the title (NULL: nothing). NULL: not opened. */
+ * adds to its header, after the title, `under` below its list of sub-pages
+ * (ui_set_under_nav), before the first is built (NULL: nothing). NULL: not
+ * opened. */
 ui_set_t *ui_settings_open_win(const char *title, const ui_set_item_t *items, int n, int first,
-                               void (*head)(ui_set_t *s, lv_obj_t *box));
+                               void (*head)(ui_set_t *s, lv_obj_t *box), void (*under)(ui_set_t *s));
+/* Room under the list of a window's sub-pages, there whichever is shown;
+ * the list as wide as `w` (before the UI's scale) where the sub-pages
+ * leave it that. */
+lv_obj_t *ui_set_under_nav(ui_set_t *s, int32_t w);
 /* The sub-page's room, in pixels, its padding left out. */
 void ui_set_pane_size(ui_set_t *s, int32_t *w, int32_t *h);
 /* Do `go(user)`, asking first when the sub-page shown has changes (which

@@ -848,7 +848,7 @@
   }
 
   // ---- IPC Settings (ui_camset.c): a camera's own settings, in a window over the page -------------------
-  const DN = { auto: T('Auto'), day: T('Day (colour)'), night: T('Night (black and white)'), smart: T('Smart light'), white: T('White light'), ir: T('Infrared') };
+  const DN = { auto: T('Auto'), day: T('Day (colour)'), night: T('Night (black and white)'), smart: T('Smart light'), white: T('White light'), ir: T('Infrared'), plate: T('Licence plates') };
   const CODEC = { h264: 'H.264', 'h264+': 'H.264+', h265: 'H.265', 'h265+': 'H.265+', 'h265++': 'H.265++' };
   const BRM = { cbr: T('Constant (CBR)'), vbr: T('Variable (VBR)') };
   const PROF = { baseline: T('Baseline'), main: T('Main'), high: T('High') };
@@ -856,18 +856,21 @@
   const AUTO = T('Auto'), OFF = T('Off'), ON = T('On');
   // The light's and the parameters' names and, a choice's, its words.
   const X = {
-    white_light: [T('White light'), { auto: AUTO, on: ON, timer: T('By time'), off: OFF, smart: T('Smart light') }],
+    white_light: [T('White light'), { auto: AUTO, on: ON, timer: T('By time'), off: OFF, smart: T('Smart light'), mood: T('Mood light'), music: T('Music light') }], white_light_hours: [T('By time')],
     white_light_from: [T('On from')], white_light_to: [T('On until')], white_light_brightness: [T('Brightness')],
     white_light_seconds: [T('Stays on, s')], white_light_sensitivity: [T('Sensitivity')],
     backlight: [T('Backlight mode'), { off: OFF, on: ON, auto: AUTO }], over_exposure_guard: [T('Overexposure guard')],
     highlight: [T('Highlight suppression')], ir_cut: [T('IR-cut filter'), { with_light: T('With the infrared light'), auto: AUTO }],
-    ir_cut_swap: [T('IR-cut reversed')], day_night_threshold: [T('Switching threshold')],
+    ir_cut_swap: [T('IR-cut reversed')], day_night_threshold: [T('Switching threshold')], day_night_sensitivity: [T('Switching sensitivity')],
+    day_night_switch: [T('Switching'), { auto: AUTO, day: T('Day'), night: T('Night'), timer: T('By time') }], day_from: [T('Day from')], day_to: [T('Day until')],
+    special_night: [T('Special night mode')],
     exposure: [T('Shutter')], exposure_min: [T('Shortest')], exposure_max: [T('Longest')], exposure_level: [T('Exposure level')],
     exposure_sensitivity: [T('Exposure sensitivity')], metering: [T('Metering'), { average: T('Whole picture'), center: T('Center') }],
     auto_gain: [T('Auto gain (AGC)')], gain: [T('Gain')], slow_shutter: [T('Slow shutter'), { off: OFF, low: T('Low'), medium: T('Medium'), high: T('High') }],
     auto_iris: [T('Auto iris')], white_balance: [T('White balance'), { auto: AUTO, indoor: T('Indoor'), outdoor: T('Outdoor') }],
     anti_flicker: [T('Anti-flicker')], noise_day: [T('By day')], noise_night: [T('By night')], defog: [T('Defog')], defog_level: [T('Defog level')],
-    stabilise: [T('Stabilization')], lens_correction: [T('Lens correction')], low_light: [T('Low light mode')], corridor: [T('Corridor mode')],
+    stabilise: [T('Stabilization')], lens_correction: [T('Lens correction')], low_light: [T('Low light mode')], corridor: [T('Corridor mode'), { off: OFF, corridor1: T('Corridor 1'), mirrored: T('Mirrored'), corridor2: T('Corridor 2') }],
+    speaker_volume: [T('Speaker volume')],
     style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2') }],
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));
@@ -887,11 +890,12 @@
     if (!cams.some((x) => x.n === ch)) ch = cams[0].n;
     if (!TABS.some((t) => t[0] === tab)) tab = 'encode';
 
-    let gone = false, stop = null;
+    let gone = false, stop = null, unlive = null;
     const left = () => w.close();                       // the browser's Back: another page
     const w = win(T('IPC Settings'), { cls: 'ipc', modal: true, onclose: () => {
       gone = true;
       if (stop) stop();
+      if (unlive) unlive();
       window.removeEventListener('hashchange', left);
       if (onclose) onclose();
     } });
@@ -903,9 +907,12 @@
     const again = h('button.icon-btn', { type: 'button', title: T('Read again') }, icon('refresh'));
     const line = h('span.muted.grow');
     const aside = h('aside'), pane = h('div.pane');
+    // Its sub-stream, live, whichever tab is shown.
+    const pic = h('div.pic'), picInfo = h('div.muted'), eye = VG.can('live') ? h('div.live1', picInfo, pic) : null;
+    let picCh = 0;
     w.box.textContent = '';
     w.box.appendChild(h('div.set', h('div.shead', h('h3', T('IPC Settings')), pick, again, line,
-      h('button.icon-btn.x', { type: 'button', title: T('Close'), on: { click: async () => { if (await leave()) w.close(); } } }, icon('x'))), aside, pane));
+      h('button.icon-btn.x', { type: 'button', title: T('Close'), on: { click: async () => { if (await leave()) w.close(); } } }, icon('x'))), aside, eye, pane));
 
     // The tab shown: what it changed (asked about before it is left) and
     // its reading again. A newer one makes an older's answers late: `my`.
@@ -920,6 +927,12 @@
       busy('');
       line.className = 'muted grow';
       pick.value = ch;
+      if (eye && picCh !== ch) {
+        if (unlive) unlive();
+        picCh = ch;
+        picInfo.textContent = '';
+        unlive = VG.liveOne(pic, ch, (t) => { picInfo.textContent = t; });
+      }
       aside.textContent = pane.textContent = '';
       TABS.forEach(([id, name, ic]) => {
         const b = h('a', { href: '#', on: { click: async (e) => { e.preventDefault(); if (id !== tab && await leave() && !gone) show(id); } } }, icon(ic), h('span', name));
@@ -980,7 +993,13 @@
       const sync = () => {
         const dead = (part, k, on) => { if (els[part + '.' + k]) els[part + '.' + k].disabled = on; };
         const wl = now('light', 'white_light'), sh = now('params', 'exposure');
-        ['white_light_from', 'white_light_to'].forEach((k) => dead('light', k, wl != null && wl !== 'timer'));
+        ['white_light_from', 'white_light_to'].forEach((k) => dead('light', k, wl !== 'timer' && !now('light', 'white_light_hours')));
+        // when it switches is the camera's: the sensitivity in the modes with
+        // lights, the threshold in the others
+        const sw = now('light', 'day_night_switch'), fixed = sw != null && sw !== 'auto', lights = ['smart', 'white', 'ir', 'plate'].includes(now('image', 'day_night'));
+        ['day_from', 'day_to'].forEach((k) => dead('light', k, sw !== 'timer'));
+        dead('light', 'day_night_sensitivity', fixed || (now('light', 'day_night_threshold') != null && !lights));
+        dead('light', 'day_night_threshold', fixed || (now('light', 'day_night_sensitivity') != null && lights));
         ['exposure_min', 'exposure_max'].forEach((k) => dead('params', k, sh > 0));
         dead('params', 'defog_level', now('params', 'defog') === false);
         dead('image', 'wdr_level', now('image', 'wdr') === false);
@@ -1045,7 +1064,7 @@
           c = h('input.switch', { type: 'checkbox' });
           c.checked = s.value;
           c.onchange = () => set(c.checked);
-        } else if (/^white_light_(from|to)$/.test(k)) {
+        } else if (/^(white_light|day)_(from|to)$/.test(k)) {
           c = VG.fmt.timeField(F0(s.value));
           c.oninput = () => { const t = c.seconds; set(t == null ? NaN : String(Math.floor(t / 3600)).padStart(2, '0') + ':' + String(Math.floor(t / 60) % 60).padStart(2, '0')); };
         } else if (typeof s.value === 'string') {
@@ -1086,9 +1105,9 @@
               v('bitrate_mode', T('Bitrate mode'), BRM), v('quality', T('Quality'), QUAL), v('bitrate', T('Bitrate, kbit/s')), v('gop', e.gop && e.gop.unit === 's' ? T('GOP, s') : T('GOP, frames')), v('profile', T('Profile'), PROF)]); };
           c = [stream('main', T('Main stream')), stream('sub', T('Sub-stream'))];
         } else if (tab === 'light') {
-          c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'day_night_threshold', 'ir_cut', 'ir_cut_swap')]),
+          c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'day_night_switch', 'day_from', 'day_to', 'day_night_sensitivity', 'day_night_threshold', 'special_night', 'ir_cut', 'ir_cut_swap')]),
             sec(T('Backlight'), xs('light', 'backlight', 'over_exposure_guard', 'highlight'))].flat(),
-          sec(T('White light'), xs('light', 'white_light', 'white_light_from', 'white_light_to', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity'))];
+          sec(T('White light'), xs('light', 'white_light', 'white_light_hours', 'white_light_from', 'white_light_to', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity'))];
         } else if (tab === 'image') {
           // A camera that only turns its picture takes mirror and flip
           // together: one switch, as the screen's; the core refuses the two apart.
@@ -1105,7 +1124,7 @@
           c = [[sec(T('Exposure'), xs('params', 'exposure', 'exposure_min', 'exposure_max', 'exposure_level', 'exposure_sensitivity', 'metering', 'slow_shutter', 'auto_iris', 'anti_flicker')),
             sec(T('Gain'), xs('params', 'auto_gain', 'gain'))].flat(),
           [sec(T('Wide dynamic range'), [one('wdr', 'WDR'), one('wdr_level', T('Level'))]), sec(T('Noise reduction'), xs('params', 'noise_day', 'noise_night')),
-            sec(T('Enhancement'), xs('params', 'white_balance', 'defog', 'defog_level', 'stabilise', 'lens_correction', 'low_light'))].flat()];
+            sec(T('Enhancement'), xs('params', 'white_balance', 'defog', 'defog_level', 'stabilise', 'lens_correction', 'low_light')), sec(T('Sound'), xs('params', 'speaker_volume'))].flat()];
         } else {
           const o = (k, label, words) => ctl(cam.osd, 'osd', k, label, words);
           c = [sec(T('Channel name'), [o('name', T('Name')), o('name_shown', T('Shown')), o('name_position', T('Position'), POS)]),

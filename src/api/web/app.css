@@ -487,7 +487,16 @@ table.wk th.on { color: var(--vg-color-accent); }
 .ask.wform { width: min(500px, 96vw); }
 .ask.wform.wide { width: min(720px, 96vw); }
 .ask.ipc { width: min(1500px, 94vw); max-width: none; height: 92vh; max-height: 92vh; padding: 0; overflow: hidden; }
-.ipc .set { height: 100%; }
+.ipc .set { height: 100%; grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: var(--vg-size-page-header) minmax(0, 1fr) auto; }
+.ipc .set .pane { grid-column: 2; grid-row: 2 / 4; }
+.ipc .set aside:nth-last-child(2) { grid-row: 2 / 4; }
+.ipc .live1 { padding: 0 10px 10px; background: var(--vg-color-panel); border-right: 1px solid var(--vg-color-line); min-width: 0; }
+.ipc .live1 .muted { min-height: 1.6em; font-size: var(--vg-font-sm); }
+.ipc .pic { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.ipc .pic video, .ipc .pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.ipc .pic video.hidden { display: none; }
+.ipc .pic .why { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px; }
+.ipc .pic .why.hidden { display: none; }
 .ipc .set .pane { min-height: 0; }
 .ipc .shead h3 { font-size: 17px; white-space: nowrap; }
 .ipc .shead select { max-width: 280px; }
@@ -506,8 +515,9 @@ table.wk th.on { color: var(--vg-color-accent); }
   .veil:has(> .ipc) { padding: 0; } .ipc .shead .grow:empty { display: none; }
   .ask.ipc { width: 100vw; height: 100vh; max-height: 100vh; border: 0; border-radius: 0; }
   .ipc .shead { flex-wrap: wrap; padding: 6px var(--vg-space-sm); } .ipc .shead .grow { order: 9; flex-basis: 100%; }
+  .ipc .live1 { flex: none; padding: 0; border: 0; } .ipc .live1 .muted { display: none; } .ipc .pic { height: min(30vh, 56.25vw); width: 100%; aspect-ratio: auto; }
   .ipc .shead .x { margin-left: auto; } .ipc .shead select { flex: 1 1 120px; min-width: 0; }
-  .ipc .set .pane { padding: var(--vg-space-sm); } .ipc .cols .row { grid-template-columns: 118px minmax(0, 1fr); }
+  .ipc .set .pane { padding: var(--vg-space-sm); } .ipc .pane > .acts.sticky, .ipc .pane > div > .acts.sticky { bottom: calc(-1 * var(--vg-space-sm)); } .ipc .cols .row { grid-template-columns: 118px minmax(0, 1fr); }
   .ipc td:not(:last-child) { padding-right: var(--vg-space-sm); }
   .ipc .cols { grid-template-columns: minmax(0, 1fr); } .ipc .cols > div + div { margin-top: var(--vg-space-md); }
 }

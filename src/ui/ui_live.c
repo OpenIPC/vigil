@@ -205,6 +205,7 @@ static struct {
     uint32_t    veil_t0;
     cell_t     cells[UI_LAYOUT_MAX];
     int        n_cells;
+    int        lent;                    /* a page shows video of its own (ui_live_tiles_lend) */
     uint32_t   click_ms;
     int        click_ch;
     int        nav_shown;
@@ -1436,7 +1437,7 @@ static void show_layout(int layout, int page)
 
     cells_build(L.tiles);
     L.n_tiles = n;
-    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) {
+    if (ui_model()->show_tiles && !ui_model()->fixed_tiles && !L.lent) {
         veil_start();
         ui_model()->show_tiles(L.tiles, n);
     }
@@ -1450,10 +1451,18 @@ static void show_layout(int layout, int page)
 /* Back from playback, which had the decoders: the video where it was. */
 void ui_live_tiles_again(void)
 {
+    L.lent = 0;
     if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) {
         veil_start();
         ui_model()->show_tiles(L.tiles, L.n_tiles);
     }
+}
+
+void ui_live_tiles_lend(const ui_rect_t *tiles, int n)
+{
+    if (!ui_model()->show_tiles || ui_model()->fixed_tiles) return;
+    L.lent = 1;
+    ui_model()->show_tiles(tiles, n);
 }
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */

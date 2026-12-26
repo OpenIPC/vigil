@@ -15,6 +15,7 @@
 
 #define NAV_W     UI_PX(260)
 #define NAV_WIN_W UI_PX(224)
+#define WIN_PANE_W 950                  /* a window's sub-page, in two columns */
 #define LABEL_W   UI_PX(280)
 #define LABEL_COL_W UI_PX(160)           /* in two columns */
 #define ITEMS_MAX 16
@@ -217,6 +218,28 @@ void ui_set_pane_size(ui_set_t *s, int32_t *w, int32_t *h)
     if (h) *h = lv_obj_get_content_height(s->pane);
 }
 
+lv_obj_t *ui_set_under_nav(ui_set_t *s, int32_t w)
+{
+    /* what the sub-pages' two columns leave of the window */
+    lv_obj_update_layout(s->nav);
+    int32_t room = lv_obj_get_width(lv_obj_get_parent(s->nav)) - UI_PX(WIN_PANE_W);
+    if (room > UI_PX(w)) room = UI_PX(w);
+    if (room > NAV_WIN_W) lv_obj_set_width(s->nav, room);
+    lv_obj_t *gap = lv_obj_create(s->nav);
+    ui_plain(gap);
+    ui_inert(gap);
+    lv_obj_set_width(gap, 1);
+    lv_obj_set_flex_grow(gap, 1);
+    lv_obj_t *box = lv_obj_create(s->nav);
+    ui_plain(box);
+    ui_inert(box);
+    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(box, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(box, VG_SPACE_XS, 0);
+    return box;
+}
+
 static void goto_cb(void *user)
 {
     ui_set_t *s = user;
@@ -278,7 +301,7 @@ static void on_close(ui_page_t *p)
 static void kb_cb(lv_event_t *e) { kb_hide(lv_event_get_user_data(e)); }
 
 static ui_set_t *settings_open(const char *title, const ui_set_item_t *items, int n, int first, int win,
-                               void (*head)(ui_set_t *s, lv_obj_t *box))
+                               void (*head)(ui_set_t *s, lv_obj_t *box), void (*under)(ui_set_t *s))
 {
     if (n < 1 || n > ITEMS_MAX) return NULL;
     ui_set_t *s = calloc(1, sizeof *s);
@@ -363,6 +386,7 @@ static ui_set_t *settings_open(const char *title, const ui_set_item_t *items, in
         lv_obj_add_event_cb(s->kb, kb_cb, LV_EVENT_CANCEL, s);
     }
     ui_page_ready(p);
+    if (under) under(s);        /* the sub-page then has the room it keeps */
     s->cur = 0;
     show(s, first >= 0 && first < n ? first : 0);
     return s;
@@ -370,13 +394,13 @@ static ui_set_t *settings_open(const char *title, const ui_set_item_t *items, in
 
 void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first)
 {
-    settings_open(title, items, n, first, 0, NULL);
+    settings_open(title, items, n, first, 0, NULL, NULL);
 }
 
 ui_set_t *ui_settings_open_win(const char *title, const ui_set_item_t *items, int n, int first,
-                               void (*head)(ui_set_t *s, lv_obj_t *box))
+                               void (*head)(ui_set_t *s, lv_obj_t *box), void (*under)(ui_set_t *s))
 {
-    return settings_open(title, items, n, first, 1, head);
+    return settings_open(title, items, n, first, 1, head, under);
 }
 
 /* ---- building blocks ---------------------------------------------------------------- */

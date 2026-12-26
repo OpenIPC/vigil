@@ -131,6 +131,9 @@ void ui_page_ready(ui_page_t *p);
 /* Close the top page (it must be `p`) and show the one below. */
 void ui_page_close(ui_page_t *p);
 ui_page_t *ui_page_top(void);       /* NULL on the live view */
+/* `o` shows the video under the UI, whatever is drawn below it (a window
+ * over a page); what is drawn later is over the video. */
+void       ui_hole(lv_obj_t *o);
 
 /* A toast: the answer to what the user just did ("Saved", "CAM3 has no
  * talk"), small, at the bottom right, for VG_DURATION_TOAST; the next one

@@ -293,7 +293,7 @@ def main():
         # Both lights: the day/night mode says which is lit.
         st, d = api(api_port, "GET", "/api/v1/channels/6/camera")
         check(st == 200 and val(d, "image", "day_night") == "smart" and d["image"]["day_night"]["options"] ==
-              ["auto", "day", "night", "smart", "white", "ir"] and "white_light" not in d["light"] and
+              ["auto", "day", "night", "smart", "white", "ir", "plate"] and "white_light" not in d["light"] and
               val(d, "light", "white_light_seconds") == 60, "CAM6: both lights, smart (%s)" % json.dumps(d)[:200])
         st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"image": {"day_night": "ir"}})
         sets = jlines(nlog + "6")
@@ -301,6 +301,26 @@ def main():
               "Camera.WhiteLight"] and sets[0]["value"][0]["DayNightColor"] == "0x00000005" and
               sets[1]["value"]["WorkMode"] == "Close", "CAM6: infrared only, the white light closed (%s)" %
               [x["name"] for x in sets])
+
+        # When it switches, its loudspeaker, the corridor mode, the special night mode.
+        lt, pr = d.get("light", {}), d.get("params", {})
+        check(val(lt, "day_night_switch") == "auto" and lt["day_night_switch"]["options"] == ["auto", "day", "night", "timer"] and
+              val(lt, "day_from") == "07:00" and val(lt, "day_to") == "00:00" and val(lt, "day_night_sensitivity") == 3 and
+              val(lt, "special_night") is False and val(pr, "speaker_volume") == 60 and val(pr, "corridor") == "off" and
+              pr["corridor"]["options"] == ["off", "corridor1", "mirrored", "corridor2"], "CAM6: %s" % json.dumps(lt)[:400])
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {
+            "light": {"day_night_switch": "timer", "day_from": "06:30", "day_night_sensitivity": 5, "special_night": True},
+            "params": {"corridor": "corridor2", "speaker_volume": 35}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] ==
+              ["Camera.ParamEx", "Camera.SpecialNight", "fVideo.Volume"], "CAM6: written, read back (%s)" % [x["name"] for x in sets])
+        if len(sets) == 3:
+            x = sets[0]["value"][0]
+            check(x["DayNightSwitch"] == {"KeepDayPeriod": "0 06:30:00-24:00:00", "SwitchMode": 3} and
+                  x["AutomaticAdjustment"] == 5 and x["CorridorMode"] == 3 and sets[1]["value"] == {"enable": True} and
+                  sets[2]["value"][0] == {"AudioMode": "Single", "LeftVolume": 35, "RightVolume": 35},
+                  "CAM6: the day until midnight, both sides of the sound: %s" % json.dumps([y["value"] for y in sets])[:400])
 
         # What it is, its log, updates, a reboot.
         base = "/api/v1/channels/6/camera/"

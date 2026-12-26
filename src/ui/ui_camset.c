@@ -22,11 +22,14 @@
 #include "icons.h"
 #include "ui_fmt.h"
 #include "ui_i18n.h"
+#include "ui_play.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
 #define POLL_MS   200
 #define BINDS_MAX 48
+#define PREVIEW_W 400                   /* the sub-pages' list with the picture under it */
+#define PREVIEW_MS 250
 #define MAP_MAX   64
 #define FPS_ALL   60                    /* a longer range of frame rates: the usual ones only */
 
@@ -81,12 +84,15 @@ static struct {
     char        result[480];            /* what the last write came to */
     int         result_bad;
     page_t     *page;
+    lv_obj_t   *pic, *pic_why, *pic_info;   /* its sub-stream, live, under the sub-pages' list */
+    int         pic_ch;                 /* the camera shown there, -1 none yet */
 } g;
 
 static const ui_camset_t *CS(void) { return ui_model()->camset; }
 
 static const char *const DN_WORDS[UI_DN_N] = {
     N_("Auto"), N_("Day (colour)"), N_("Night (black and white)"), N_("Smart light"), N_("White light"), N_("Infrared"),
+    N_("Licence plates"),
 };
 static const char *const CODEC_WORDS[UI_CODEC_N] = { "H.264", "H.264+", "H.265", "H.265+", "H.265++" };
 static const char *const QUALITY_WORDS[7] = { "-", N_("Lowest"), N_("Low"), N_("Medium"), N_("Good"), N_("High"), N_("Best") };
@@ -101,20 +107,27 @@ enum { K_NUM, K_SW, K_DD, K_SHUTTER, K_TIME };
 typedef struct {
     const char *label;
     int         kind;
-    const char *words[5];
+    const char *words[UI_WHITE_N];
 } x_row_t;
 static const x_row_t X[UI_CSX_N] = {
-    [UI_CSX_WHITE] = { N_("White light"), K_DD, { N_("Auto"), N_("On"), N_("By time"), N_("Off"), N_("Smart light") } },
+    [UI_CSX_WHITE] = { N_("White light"), K_DD, { N_("Auto"), N_("On"), N_("By time"), N_("Off"), N_("Smart light"),
+                                                 N_("Mood light"), N_("Music light") } },
     [UI_CSX_WHITE_FROM] = { N_("On from"), K_TIME, { 0 } },
     [UI_CSX_WHITE_TO] = { N_("On until"), K_TIME, { 0 } },
     [UI_CSX_WHITE_LEVEL] = { N_("Brightness"), K_NUM, { 0 } },
     [UI_CSX_WHITE_SECS] = { N_("Stays on, s"), K_NUM, { 0 } },
     [UI_CSX_WHITE_SENS] = { N_("Sensitivity"), K_NUM, { 0 } },
+    [UI_CSX_WHITE_HOURS] = { N_("By time"), K_SW, { 0 } },
     [UI_CSX_BACKLIGHT] = { N_("Backlight mode"), K_DD, { N_("Off"), N_("On"), N_("Auto") } },
     [UI_CSX_OVEREXPOSURE] = { N_("Overexposure guard"), K_SW, { 0 } },
     [UI_CSX_HIGHLIGHT] = { N_("Highlight suppression"), K_NUM, { 0 } },
     [UI_CSX_IRCUT] = { N_("IR-cut filter"), K_DD, { N_("With the infrared light"), N_("Auto") } },
     [UI_CSX_IRCUT_SWAP] = { N_("IR-cut reversed"), K_SW, { 0 } },
+    [UI_CSX_DN_SWITCH] = { N_("Switching"), K_DD, { N_("Auto"), N_("Day"), N_("Night"), N_("By time") } },
+    [UI_CSX_DAY_FROM] = { N_("Day from"), K_TIME, { 0 } },
+    [UI_CSX_DAY_TO] = { N_("Day until"), K_TIME, { 0 } },
+    [UI_CSX_DN_SENS] = { N_("Switching sensitivity"), K_NUM, { 0 } },
+    [UI_CSX_SPECIAL_NIGHT] = { N_("Special night mode"), K_SW, { 0 } },
     [UI_CSX_DN_LEVEL] = { N_("Switching threshold"), K_NUM, { 0 } },
     [UI_CSX_EXPOSURE] = { N_("Shutter"), K_SHUTTER, { 0 } },
     [UI_CSX_EXP_MIN] = { N_("Shortest"), K_SHUTTER, { 0 } },
@@ -135,8 +148,9 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_DIS] = { N_("Stabilization"), K_SW, { 0 } },
     [UI_CSX_LDC] = { N_("Lens correction"), K_SW, { 0 } },
     [UI_CSX_LOW_LIGHT] = { N_("Low light mode"), K_SW, { 0 } },
-    [UI_CSX_CORRIDOR] = { N_("Corridor mode"), K_SW, { 0 } },
+    [UI_CSX_CORRIDOR] = { N_("Corridor mode"), K_DD, { N_("Off"), N_("Corridor 1"), N_("Mirrored"), N_("Corridor 2") } },
     [UI_CSX_STYLE] = { N_("Style"), K_DD, { N_("Default"), N_("Style 1"), N_("Style 2") } },
+    [UI_CSX_VOLUME] = { N_("Speaker volume"), K_NUM, { 0 } },
 };
 
 static int offered(ui_range_t r) { return r.min <= r.max; }
@@ -300,7 +314,21 @@ static void sync_x(page_t *p)
         int dead;
         switch (b->x) {
         case UI_CSX_WHITE_FROM:
-        case UI_CSX_WHITE_TO: dead = on(v, UI_CSX_WHITE) >= 0 && v->v[UI_CSX_WHITE] != UI_WHITE_TIMER; break;
+        case UI_CSX_WHITE_TO:
+            dead = on(v, UI_CSX_WHITE) != UI_WHITE_TIMER && on(v, UI_CSX_WHITE_HOURS) <= 0;
+            break;
+        case UI_CSX_DAY_FROM:
+        case UI_CSX_DAY_TO: dead = on(v, UI_CSX_DN_SWITCH) != 3; break;
+        /* One of the two, by the day/night mode; neither when it is not
+         * the camera that switches. */
+        case UI_CSX_DN_LEVEL:
+        case UI_CSX_DN_SENS: {
+            int lights = g.edit.image.daynight >= UI_DN_SMART;
+            dead = on(v, UI_CSX_DN_SWITCH) > 0 ||
+                   (offered(g.cur.caps.x.r[b->x == UI_CSX_DN_SENS ? UI_CSX_DN_LEVEL : UI_CSX_DN_SENS]) &&
+                    lights != (b->x == UI_CSX_DN_SENS));
+            break;
+        }
         case UI_CSX_EXP_MIN:
         case UI_CSX_EXP_MAX: dead = on(v, UI_CSX_EXPOSURE) > 0; break;
         case UI_CSX_DEFOG_LEVEL: dead = on(v, UI_CSX_DEFOG) == 0; break;
@@ -331,7 +359,7 @@ static void x_row(page_t *p, sect_t *t, int id)
         switch_row(p, sect(t), _(d->label), NULL, v);
     } else if (d->kind == K_DD) {
         int n = 0;
-        while (n < 5 && d->words[n]) ++n;
+        while (n < UI_WHITE_N && d->words[n]) ++n;
         choices(p, ui_set_row(sect(t), _(d->label), NULL), d->words, n, c->opts[id], v, 200);
     } else if (d->kind == K_TIME) {
         char s[24];
@@ -527,6 +555,61 @@ static void window_head(ui_set_t *s, lv_obj_t *box)
     g.state = ui_label(box, "", VG_FONT_SM_LV, UI_C(TEXT2));
 }
 
+/* The camera's sub-stream as it is now, in a hole under the list of
+ * sub-pages; while there is no picture, why. */
+static void preview_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (g.pic_ch != g.ch) {
+        ui_rect_t r[UI_MAX_CHANNELS];
+        lv_area_t a;
+        memset(r, 0, sizeof r);
+        lv_obj_update_layout(g.pic);
+        lv_obj_get_coords(g.pic, &a);
+        r[g.ch] = (ui_rect_t){ a.x1, a.y1, lv_area_get_width(&a), lv_area_get_height(&a) };
+        ui_live_tiles_lend(r, UI_MAX_CHANNELS);
+        g.pic_ch = g.ch;
+    }
+    ui_chan_t st;
+    char s[96] = "";
+    ui_model()->chan_status(g.ch, &st);
+    if (st.live) lv_obj_add_flag(g.pic_why, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(g.pic_why, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(g.pic_why, ui_chan_status_word(&st));
+    int sub = st.sub_w > 0;
+    if (st.live && (sub || st.main_w > 0))
+        snprintf(s, sizeof s, "%s  %dx%d  %s", sub ? _("Sub-stream") : _("Main stream"), (int)(sub ? st.sub_w : st.main_w),
+                 (int)(sub ? st.sub_h : st.main_h), sub ? st.sub_codec : st.main_codec);
+    if (strcmp(lv_label_get_text(g.pic_info), s)) lv_label_set_text(g.pic_info, s);
+}
+
+static void preview_gone(lv_event_t *e)
+{
+    lv_timer_delete(lv_event_get_user_data(e));
+    g.pic = NULL;
+    ui_live_tiles_again();
+}
+
+static void preview_make(ui_set_t *s)
+{
+    if (!ui_model()->show_tiles || ui_model()->fixed_tiles || ui_model()->menus_only) return;
+    lv_obj_t *box = ui_set_under_nav(s, PREVIEW_W);
+    g.pic_info = ui_label(box, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    g.pic = lv_obj_create(box);
+    ui_plain(g.pic);
+    ui_inert(g.pic);
+    lv_obj_update_layout(box);
+    lv_obj_set_size(g.pic, LV_PCT(100), lv_obj_get_content_width(box) * 9 / 16);
+    ui_hole(g.pic);
+    g.pic_why = ui_osd_text(g.pic, VG_FONT_MD_LV, VG_COLOR_TEXT, UI_OSD_BOX);
+    lv_obj_center(g.pic_why);
+    lv_obj_add_flag(g.pic_why, LV_OBJ_FLAG_HIDDEN);
+    g.pic_ch = -1;
+    lv_timer_t *t = lv_timer_create(preview_cb, PREVIEW_MS, NULL);
+    lv_obj_add_event_cb(g.pic, preview_gone, LV_EVENT_DELETE, t);
+    preview_cb(t);
+}
+
 /* The header's state, then whatever stops the page. 1 when the settings
  * can be shown. */
 static int head(lv_obj_t *pane)
@@ -580,12 +663,15 @@ static void *light_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_columns(pane, col);
     sect_t dn = { col[0], _("Day and night"), NULL }, bl = { col[0], _("Backlight"), NULL };
     sect_t wl = { col[1], _("White light"), NULL };
-    if (g.cur.caps.image.daynight)
+    if (g.cur.caps.image.daynight) {
         choices(p, ui_set_row(sect(&dn), _("Mode"), NULL), DN_WORDS, UI_DN_N, g.cur.caps.image.daynight,
                 &g.edit.image.daynight, 220);
-    X_ROWS(p, &dn, UI_CSX_DN_LEVEL, UI_CSX_IRCUT, UI_CSX_IRCUT_SWAP);
+        lv_obj_add_event_cb(p->b[p->n - 1].w, sync_cb, LV_EVENT_VALUE_CHANGED, p);
+    }
+    X_ROWS(p, &dn, UI_CSX_DN_SWITCH, UI_CSX_DAY_FROM, UI_CSX_DAY_TO, UI_CSX_DN_SENS, UI_CSX_DN_LEVEL,
+           UI_CSX_SPECIAL_NIGHT, UI_CSX_IRCUT, UI_CSX_IRCUT_SWAP);
     X_ROWS(p, &bl, UI_CSX_BACKLIGHT, UI_CSX_OVEREXPOSURE, UI_CSX_HIGHLIGHT);
-    X_ROWS(p, &wl, UI_CSX_WHITE, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS,
+    X_ROWS(p, &wl, UI_CSX_WHITE, UI_CSX_WHITE_HOURS, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS,
            UI_CSX_WHITE_SENS);
     sync_x(p);
     none_here(p, pane);
@@ -633,7 +719,7 @@ static void *params_open(ui_set_t *s, lv_obj_t *pane)
     ui_set_columns(pane, col);
     sect_t ex = { col[0], _("Exposure"), NULL }, ga = { col[0], _("Gain"), NULL };
     sect_t wd = { col[1], _("Wide dynamic range"), NULL }, nr = { col[1], _("Noise reduction"), NULL };
-    sect_t en = { col[1], _("Enhancement"), NULL };
+    sect_t en = { col[1], _("Enhancement"), NULL }, so = { col[1], _("Sound"), NULL };
     X_ROWS(p, &ex, UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING,
            UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER);
     X_ROWS(p, &ga, UI_CSX_AGC, UI_CSX_GAIN);
@@ -647,6 +733,7 @@ static void *params_open(ui_set_t *s, lv_obj_t *pane)
     }
     X_ROWS(p, &nr, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT);
     X_ROWS(p, &en, UI_CSX_WB, UI_CSX_DEFOG, UI_CSX_DEFOG_LEVEL, UI_CSX_DIS, UI_CSX_LDC, UI_CSX_LOW_LIGHT);
+    X_ROWS(p, &so, UI_CSX_VOLUME);
     sync_x(p);
     none_here(p, pane);
     return p;
@@ -1318,5 +1405,5 @@ void ui_camset_open(int ch, int first)
     }
     g.ch = found ? ch : g.chans[0];
     load();
-    ui_settings_open_win(_("IPC Settings"), k_items, UI_CAMSET_N, first, window_head);
+    ui_settings_open_win(_("IPC Settings"), k_items, UI_CAMSET_N, first, window_head, preview_make);
 }

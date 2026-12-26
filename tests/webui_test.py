@@ -1871,17 +1871,18 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
     bitrate: num(sub ? 426 : 3316, 16384, 'kbit/s'), gop: num(2, 12, 's'), profile: ch('main', 'main'), quality: { value: 4, min: 1, max: 6 } });
   const cam = window.__cam = { channel: 1, state: 'ready', error: '', backend: { image: 'netip', encoding: 'netip', osd: 'netip', light: 'netip', params: 'netip' },
     image: { brightness: num(50), contrast: num(50), saturation: num(50), sharpness: num(50), hue: num(50), mirror: on(false), flip: on(false), wdr: on(false), wdr_level: num(50),
-      day_night: ch('smart', 'auto', 'day', 'night', 'smart', 'white', 'ir') },
+      day_night: ch('smart', 'auto', 'day', 'night', 'smart', 'white', 'ir', 'plate') },
     encoding: { main: st('2560x1440'), sub: st('800x448', true), power: 1920 * 1080 * 45, vbr: { fps: 25, h265_pct: 65, i_frame: 9,
       rates: { '2560x1440': [1536, 3072, 4096, 6144, 8192, 10240], '1920x1080': [1024, 2048, 3072, 4096, 6144, 8192], '800x448': [384, 512, 768, 1024, 1536, 2048], '704x576': [512, 768, 1024, 1536, 2048, 2560], '352x288': [64, 192, 384, 512, 768, 1024] } } },
     osd: { name: { value: 'Gate', max_length: 31 }, name_shown: on(true), name_position: ch('top_left', 'top_left', 'top_right'), time_shown: on(true), time_position: ch('top_right', 'top_left', 'top_right') },
     light: { white_light: ch('auto', 'auto', 'on', 'timer', 'off'), white_light_from: { value: '18:00' }, white_light_to: { value: '06:00' }, white_light_brightness: num(50),
       white_light_seconds: num(60, 600, 's'), white_light_sensitivity: num(3, 5), backlight: ch('off', 'off', 'on', 'auto'), over_exposure_guard: on(false), highlight: num(0),
-      ir_cut: ch('with_light', 'with_light', 'auto'), ir_cut_swap: on(false), day_night_threshold: num(30) },
+      ir_cut: ch('with_light', 'with_light', 'auto'), ir_cut_swap: on(false), day_night_threshold: num(30), day_night_switch: ch('auto', 'auto', 'day', 'night', 'timer'),
+      day_from: { value: '07:00' }, day_to: { value: '18:00' }, day_night_sensitivity: num(3, 5), special_night: on(false) },
     params: { exposure: { value: 0, options: [0, ...us], unit: 'us' }, exposure_min: { value: 100, options: us, unit: 'us' }, exposure_max: { value: 65536, options: [...us, 65536], unit: 'us' },
       exposure_level: num(50), exposure_sensitivity: num(5, 10), metering: ch('average', 'average', 'center'), auto_gain: on(true), gain: num(50), slow_shutter: ch('low', 'off', 'low', 'medium', 'high'),
       auto_iris: on(false), white_balance: ch('auto', 'auto', 'indoor', 'outdoor'), anti_flicker: on(false), noise_day: num(3, 5), noise_night: num(3, 5), defog: on(false), defog_level: num(50),
-      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: on(false), style: ch('style1', 'default', 'style1', 'style2') } };
+      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: ch('off', 'off', 'corridor1', 'mirrored', 'corridor2'), speaker_volume: num(60), style: ch('style1', 'default', 'style1', 'style2') } };
   const det = window.__det = { state: 'ready', backend: 'netip', supported: ['motion', 'human', 'vehicle', 'line_crossing', 'intrusion'],
     editable: { enabled: ['motion', 'human'], sensitivity: { motion: 20, human: 1 }, motion_region: { columns: 22, rows: 18 }, lines: 4, fields: 4, line_direction: true, field_points: 8 },
     settings: { enabled: ['motion', 'line_crossing'], sensitivity: { motion: 60, human: 50 }, motion_region: Array.from({ length: 18 }, (_, r) => (r < 9 ? '0' : '1').repeat(22)),
@@ -1917,6 +1918,8 @@ def ipc_settings(c):
     btn = "[...document.querySelectorAll('%s button')].find(b => b.textContent.trim() === '%s').click()"
     text = "document.querySelector('.ipc .pane').textContent"
     c.js(IPC)
+    c.js("window.__lives = []; window.__WS = WebSocket; window.WebSocket = class extends window.__WS {"
+         " constructor(u) { super(u); if (/[/]live$/.test(u)) window.__lives.push(this); } }")
     c.js(btn % ("#main", "IPC Settings"))
     check(c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2 && location.hash === '#/settings/camera/channels' &&"
                  " [...document.querySelectorAll('.ipc aside a')].map(a => a.textContent).join() ==="
@@ -1950,6 +1953,18 @@ def ipc_settings(c):
     c.js(tab % "Light")
     check(c.wait("/On from/.test(%s)" % text, 5) and c.js(row % "On from" + ".disabled") is True,
           "browser: ... Light: the white light's times only with By time")
+    check(c.js(row % "Switching threshold" + ".disabled && !" + row % "Switching sensitivity" + ".disabled && " + row % "Day from" + ".disabled") is True,
+          "browser: ... the sensitivity in a mode with lights, not the threshold")
+    c.js(pick % ("Switching", "timer", "change"))
+    check(c.js(row % "Switching sensitivity" + ".disabled && !" + row % "Day from" + ".disabled") is True, "browser: ... switched by time: the day's hours instead")
+    c.js(pick % ("Switching", "auto", "change"))
+    check(c.wait("/^Sub-stream  [0-9]+.[0-9]+  H[.]26[45]$/.test(document.querySelector('.ipc .live1 .muted').textContent) ||"
+                 " /cannot play/.test(document.querySelector('.ipc .pic .why').textContent)", 10),
+          "browser: ... its sub-stream live (%s|%s)" % (c.js("document.querySelector('.ipc .live1 .muted').textContent"),
+                                                        c.js("document.querySelector('.ipc .pic .why').textContent")))
+    check(c.wait("(() => { const p = document.querySelector('.ipc .pic').getBoundingClientRect(), a = document.querySelector('.ipc aside').getBoundingClientRect(),"
+                 " n = document.querySelector('.ipc .pane').getBoundingClientRect(); return p.width > 200 && Math.abs(p.width / p.height - 16 / 9) < 0.05 &&"
+                 " p.top >= a.top && p.right <= n.left; })()", 5), "browser: ... the camera's picture under the tabs")
     c.js(pick % ("White light", "timer", "change"))
     c.js(pick % ("On from", "25:99", "input"))
     c.js(btn % (".ipc", "Save"))
@@ -2015,6 +2030,9 @@ def ipc_settings(c):
     time.sleep(0.3)
     c.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
     check(c.wait("!document.querySelector('.ipc')", 5), "browser: ... Escape closes it")
+    check(c.wait("window.__lives.length > 0 && window.__lives.every(w => w.readyState === 3)", 5),
+          "browser: ... and its live picture's connections (%s)" % c.js("window.__lives.map(w => w.readyState).join()"))
+    c.js("window.WebSocket = window.__WS; delete window.__WS; delete window.__lives")
     c.js("VG.api = window.__ipc; delete window.__ipc; delete window.__put")
 
 
@@ -2089,8 +2107,8 @@ def custom_views(c, file_config, shots):
     pages = c.js("(() => { const v = VG.views.find('Front'); return [VG.views.pages(v, 6), VG.views.cameras(v, 0, 6), VG.views.cameras(v, 1, 6),"
                  " VG.views.cameras(v, 2, 6), VG.views.pages(v, 1), VG.views.cameras(v, 0, 1)].join('|'); })()")
     check(pages == "3|2,1,3|2,4,5|2,6,0|1|0,1,0", "views: CAM2's window on every page of six cameras, the others in order (%s)" % pages)
-    c.js("location.reload()")
-    check(c.wait("window.VG && document.querySelectorAll('.grid .tile').length === 3 && %s === '%s'" % (tiles, made), 15),
+    c.js("window.__before = 1; location.reload()")       # what is looked at is the page after it
+    check(c.wait("!window.__before && window.VG && document.querySelectorAll('.grid .tile').length === 3 && %s === '%s'" % (tiles, made), 15),
           "views: after a reload the same view (%s)" % c.js(tiles))
     c.js("(() => { const t = document.querySelector('.grid .tile'); t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 300, clientY: 300})); })()")
     names = c.js("[...document.querySelectorAll('.ctxmenu .sub button')].map((b) => b.textContent.trim()).slice(-2).join()")

@@ -26,11 +26,17 @@
  *                        {"EncodeBlend", "PreviewBlend", "RelativePos":
  *                        [x, y, ...] in 0..8191}, ...}
  *   Camera.WhiteLight    {"WorkMode": "Auto" | "KeepOpen" | "Timing" |
- *                        "Close" | "Intelligent", "Brightness": 0..100,
+ *                        "Close" | "Intelligent" | "Atmosphere" |
+ *                        "Glint", "Brightness": 0..100,
  *                        "MoveTrigLight": {"Duration" s, "Level": 1..5},
  *                        "WorkPeriod": {"SHour", "SMinute", "EHour",
- *                        "EMinute"}}: the camera's one, not per channel
+ *                        "EMinute", "Enable"}}: the camera's one, not per
+ *                        channel
  *   Camera.ClearFog      [channel] {"enable", "level": 0..100}
+ *   Camera.SpecialNight  {"enable"}
+ *   fVideo.Volume        [channel] {"AudioMode", "LeftVolume",
+ *                        "RightVolume": 0..100}: its loudspeaker
+ *   CameraDayLightModes  (Ability 1360) [{"value": DayNightColor's}]
  *   Camera               (Ability 1360) {"Speeds": the shutter times in
  *                        us, hex; "SupportIntellDoubleLight", ...}
  *   SystemFunction       (Ability 1360) "OtherFunction": what else it has
@@ -51,7 +57,10 @@
  * vertical in the low; vigil sets both alike), and the positions vigil
  * gives the corners. DayNightColor's values, WhiteLight and the light's
  * and parameters' fields (LIGHT and PARAMS below) are as four Xiongmai
- * cameras of 2016..2026 answered them, their ranges the vendor SDK's. A camera that refuses what
+ * cameras of 2016..2026 answered them, their ranges the vendor SDK's.
+ * Which modes a camera has, and what of the light, the day/night switch,
+ * the corridor mode and the loudspeaker goes with which ability, is as
+ * Xiongmai's own web client reads it. A camera that refuses what
  * this sends says so (its Ret), and a write is read back.
  *
  * Every object is written back as it was read, with only vigil's fields
@@ -74,11 +83,12 @@
 #define XM_COORD    8192
 #define XM_NAME_MAX 31
 #define N_BASE      5                   /* cs_netip_apply's: the bits of its result */
-#define N_OBJ       8
+#define N_OBJ       10
 
-enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG, O_SMART };
+enum { O_COLOR, O_PARAM, O_PARAMEX, O_ENCODE, O_WIDGET, O_WHITE, O_FOG, O_SMART, O_NIGHT, O_VOLUME };
 static const char *const CFG[N_OBJ] = { "AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode",
-                                        "AVEnc.VideoWidget", "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2" };
+                                        "AVEnc.VideoWidget", "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2",
+                                        "Camera.SpecialNight", "fVideo.Volume" };
 
 /* ---- XM's resolutions ---------------------------------------------------------------------- */
 
@@ -542,13 +552,17 @@ typedef struct {
 
 static const xm_field_t XF[] = {
     { CS_X_WHITE_LEVEL, O_WHITE, NULL, "Brightness", 0, 100, { 0 } },
-    { CS_X_WHITE_SECS, O_WHITE, "MoveTrigLight", "Duration", 5, 300, { 0 } },
+    { CS_X_WHITE_SECS, O_WHITE, "MoveTrigLight", "Duration", 1, 60, { 0 } },
     { CS_X_WHITE_SENS, O_WHITE, "MoveTrigLight", "Level", 1, 5, { 0 } },
+    { CS_X_WHITE_HOURS, O_WHITE, "WorkPeriod", "Enable", 0, 1, { 0 } },
     { CS_X_BACKLIGHT, O_PARAM, NULL, "BLCMode", 0, 2, { 0, 1, 2 } },
     { CS_X_OVEREXPOSURE, O_PARAMEX, NULL, "PreventOverExpo", 0, 1, { 0 } },
     { CS_X_HIGHLIGHT, O_PARAMEX, NULL, "LightRestrainLevel", 0, 255, { 0 } },
     { CS_X_IRCUT, O_PARAM, NULL, "IRCUTMode", 0, 1, { 0, 1 } },
     { CS_X_IRCUT_SWAP, O_PARAM, NULL, "IrcutSwap", 0, 1, { 0 } },
+    { CS_X_DN_SWITCH, O_PARAMEX, "DayNightSwitch", "SwitchMode", 0, 3, { 0, 1, 2, 3 } },
+    { CS_X_DN_SENS, O_PARAMEX, NULL, "AutomaticAdjustment", 1, 5, { 0 } },
+    { CS_X_SPECIAL_NIGHT, O_NIGHT, NULL, "enable", 0, 1, { 0 } },
     { CS_X_DN_LEVEL, O_PARAM, NULL, "DncThr", 10, 50, { 0 } },
     { CS_X_EXP_MIN, O_PARAM, "ExposureParam", "LeastTime", 0, 1, { 0 } },
     { CS_X_EXP_MAX, O_PARAM, "ExposureParam", "MostTime", 0, 1, { 0 } },
@@ -568,16 +582,20 @@ static const xm_field_t XF[] = {
     { CS_X_DIS, O_PARAMEX, NULL, "Dis", 0, 1, { 0 } },
     { CS_X_LDC, O_PARAMEX, NULL, "Ldc", 0, 1, { 0 } },
     { CS_X_LOW_LIGHT, O_PARAMEX, NULL, "LowLuxMode", 0, 1, { 0 } },
-    { CS_X_CORRIDOR, O_PARAMEX, NULL, "CorridorMode", 0, 1, { 0 } },
+    { CS_X_CORRIDOR, O_PARAMEX, NULL, "CorridorMode", 0, 3, { 0, 1, 2, 3 } },
+    { CS_X_VOLUME, O_VOLUME, NULL, "LeftVolume", 0, 100, { 0 } },
 };
 #define N_XF ((int)(sizeof XF / sizeof XF[0]))
 
 /* WhiteLight.WorkMode and ParamEx.Style, by cs_x_def's names. */
-static const char *const WORKMODE[] = { "Auto", "KeepOpen", "Timing", "Close", "Intelligent" };
+static const char *const WORKMODE[] = { "Auto", "KeepOpen", "Timing", "Close", "Intelligent", "Atmosphere", "Glint" };
+#define WM_N ((int)(sizeof WORKMODE / sizeof WORKMODE[0]))
 static const char *const STYLES[] = { "typedefault", "type1", "type2" };
 #define WM_AUTO  0
 #define WM_CLOSE 3
 #define WM_SMART 4
+#define WM_MOOD  5
+#define WM_MUSIC 6
 
 static int word_of(const char *const *t, int n, const cJSON *v)
 {
@@ -588,30 +606,75 @@ static int word_of(const char *const *t, int n, const cJSON *v)
 
 static cJSON *x_obj(const cs_netip_x_t *o, int obj)
 {
-    return obj == O_PARAM ? o->param : obj == O_PARAMEX ? o->paramex : obj == O_WHITE ? o->white : o->fog;
+    switch (obj) {
+    case O_PARAM: return o->param;
+    case O_PARAMEX: return o->paramex;
+    case O_WHITE: return o->white;
+    case O_FOG: return o->fog;
+    case O_NIGHT: return o->night;
+    default: return o->volume;
+    }
 }
 
 /* What the camera says it has beside the field being there: some answer
- * a field they do nothing with. */
-static int x_has(const cs_netip_x_t *o, int id)
+ * a field they do nothing with. `dn`: the day/night modes offered. */
+static int x_has(const cs_netip_x_t *o, unsigned dn, int id)
 {
     const cJSON *fn = item(o->sysfn, "OtherFunction");
     /* A light vigil can set has a brightness: OpenIPC's majestic answers
      * the object without one, and has no light. */
     int light = item(o->white, "Brightness") &&
-                (on(item(fn, "SupportCameraWhiteLight")) || on(item(o->cam_cap, "SupportIntellDoubleLight")));
+                (on(item(fn, "SupportCameraWhiteLight")) || on(item(fn, "SupportDoubleLightBulb")) ||
+                 on(item(fn, "SupportMusicLightBulb")) || on(item(o->cam_cap, "SupportIntellDoubleLight")));
+    int box = on(item(fn, "SupportDoubleLightBoxCamera"));
     switch (id) {
     case CS_X_WHITE_LEVEL:
     case CS_X_WHITE_SECS:
     case CS_X_WHITE_SENS: return light;
     /* With both lights the day/night mode says which is lit. */
     case CS_X_WHITE: return light && !on(item(o->cam_cap, "SupportIntellDoubleLight"));
+    case CS_X_WHITE_HOURS: return light && on(item(fn, "SupportFullColorLightWorkPeriod"));
+    case CS_X_DN_SWITCH: return on(item(o->cam_cap, "SupManualSwitchDayNight"));
+    case CS_X_DN_SENS: return box || dn >> CS_DN_SMART;
+    case CS_X_DN_LEVEL: return !box || !item(o->paramex, "AutomaticAdjustment");
+    case CS_X_SPECIAL_NIGHT: return on(item(fn, "SpecialNight"));
+    case CS_X_VOLUME: return on(item(fn, "SupportSetVolume"));
     case CS_X_OVEREXPOSURE: return on(item(o->cam_cap, "SupportPreventOverExpo"));
     case CS_X_LOW_LIGHT: return on(item(fn, "SupportLowLuxMode"));
     case CS_X_CORRIDOR: return on(item(fn, "SupportCorridorMode"));
     case CS_X_STYLE: return on(item(fn, "SupportCamareStyle"));
     default: return 1;
     }
+}
+
+/* The day/night modes a camera has. */
+static unsigned dn_modes(const cs_netip_x_t *o)
+{
+    const cJSON *fn = item(o->sysfn, "OtherFunction"), *soft = item(fn, "SupportSoftPhotosensitive"), *it;
+    unsigned m = 0;
+    cJSON_ArrayForEach(it, o->dn_modes) {
+        int v = num(item(it, "value"), -1);
+        if (v >= 0 && v < CS_DN_N) m |= 1u << v;        /* the same order */
+    }
+    if (m) return m;
+    int both = on(item(o->cam_cap, "SupportIntellDoubleLight")) || on(item(fn, "SupportDoubleLightBoxCamera"));
+    if (!on(item(fn, "SupportHideNormalDLMode"))) m = 1u << CS_DN_AUTO | 1u << CS_DN_DAY | 1u << CS_DN_NIGHT;
+    if (both) m |= 1u << CS_DN_SMART;
+    if (soft ? on(soft) : both) m |= 1u << CS_DN_WHITE | 1u << CS_DN_IR;
+    if (on(item(fn, "SupportPlateDetect"))) m |= 1u << CS_DN_PLATE;
+    return m;
+}
+
+/* The hours of the day, "0 07:00:00-18:00:00", in minutes; 24:00 as 0. */
+static int day_hours(const cJSON *paramex, int *from, int *to)
+{
+    const cJSON *t = item(item(paramex, "DayNightSwitch"), "KeepDayPeriod");
+    int h0, m0, h1, m1;
+    if (!cJSON_IsString(t) || sscanf(t->valuestring, "%*d %2d:%2d:%*2d-%2d:%2d", &h0, &m0, &h1, &m1) != 4) return 0;
+    if (h0 < 0 || h0 > 24 || m0 < 0 || m0 > 59 || h1 < 0 || h1 > 24 || m1 < 0 || m1 > 59) return 0;
+    *from = (h0 * 60 + m0) % (24 * 60);
+    *to = (h1 * 60 + m1) % (24 * 60);
+    return 1;
 }
 
 static int add_shutter(cs_x_caps_t *c, int us)
@@ -627,8 +690,8 @@ void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s)
 {
     cs_x_caps_t *c = &caps->x;
     int *v = s->x.v;
-    if (caps->image.daynight && on(item(o->cam_cap, "SupportIntellDoubleLight")))
-        caps->image.daynight |= 1u << CS_DN_SMART | 1u << CS_DN_WHITE | 1u << CS_DN_IR;
+    if (caps->image.daynight) caps->image.daynight = dn_modes(o) | (s->image.daynight >= 0 ? 1u << s->image.daynight : 0);
+    unsigned dn = caps->image.daynight;
     /* ExposureParam.Level: 0 automatic, else 1 + the index into Speeds. */
     const cJSON *ep = item(o->param, "ExposureParam"), *sp;
     cJSON_ArrayForEach(sp, item(o->cam_cap, "Speeds"))
@@ -643,7 +706,7 @@ void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s)
         const xm_field_t *f = &XF[i];
         const cJSON *ob = x_obj(o, f->obj), *it = item(f->sub ? item(ob, f->sub) : ob, f->key);
         const cs_x_def_t *d = cs_x_def(f->id);
-        if (!it || !x_has(o, f->id)) continue;
+        if (!it || !x_has(o, dn, f->id)) continue;
         int w = num(it, 0);
         if (d->kind == CS_K_SHUTTER) {
             if (!c->n_fixed) continue;
@@ -652,21 +715,30 @@ void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s)
             v[f->id] = w;
         } else if (d->kind == CS_K_CHOICE) {
             v[f->id] = -1;
-            for (int k = 0; k <= f->hi; ++k) {
+            for (int k = 0; k <= f->hi && k < 4; ++k) {
                 c->opts[f->id] |= 1u << k;
                 if (f->wire[k] == w) v[f->id] = k;
             }
             c->r[f->id] = range(f->lo, f->hi);
         } else {
             /* A value past the range is the camera's all the same. */
-            c->r[f->id] = d->kind == CS_K_BOOL ? range(0, 1) : range(w < f->lo ? w : f->lo, w > f->hi ? w : f->hi);
+            int hi = f->id == CS_X_WHITE_SECS && on(item(item(o->sysfn, "OtherFunction"), "SupportDoubleLightBoxCamera"))
+                         ? 120 : f->hi;
+            c->r[f->id] = d->kind == CS_K_BOOL ? range(0, 1) : range(w < f->lo ? w : f->lo, w > hi ? w : hi);
             v[f->id] = d->kind == CS_K_BOOL ? w != 0 : w;
         }
     }
-    if (item(o->white, "WorkMode") && x_has(o, CS_X_WHITE)) {
-        c->r[CS_X_WHITE] = range(0, WM_SMART);
-        v[CS_X_WHITE] = word_of(WORKMODE, WM_SMART + 1, item(o->white, "WorkMode"));
+    if (item(o->white, "WorkMode") && x_has(o, dn, CS_X_WHITE)) {
+        const cJSON *fn = item(o->sysfn, "OtherFunction");
+        int now = word_of(WORKMODE, WM_N, item(o->white, "WorkMode"));
+        c->r[CS_X_WHITE] = range(0, WM_N - 1);
+        v[CS_X_WHITE] = now;
         c->opts[CS_X_WHITE] = (1u << WM_SMART) - 1;
+        if (on(item(fn, "SupportDoubleLightBulb"))) c->opts[CS_X_WHITE] |= 1u << WM_SMART;
+        if (on(item(fn, "SupportMusicLightBulb"))) c->opts[CS_X_WHITE] |= 1u << WM_MOOD | 1u << WM_MUSIC;
+        if (now >= 0) c->opts[CS_X_WHITE] |= 1u << now;
+    }
+    if (CS_OFFERED(c->r[CS_X_WHITE]) || CS_OFFERED(c->r[CS_X_WHITE_HOURS])) {
         const cJSON *wp = item(o->white, "WorkPeriod");
         if (item(wp, "SHour") && item(wp, "SMinute") && item(wp, "EHour") && item(wp, "EMinute")) {
             c->r[CS_X_WHITE_FROM] = c->r[CS_X_WHITE_TO] = range(0, 24 * 60 - 1);
@@ -674,7 +746,13 @@ void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s)
             v[CS_X_WHITE_TO] = num(item(wp, "EHour"), 0) * 60 + num(item(wp, "EMinute"), 0);
         }
     }
-    if (cJSON_IsString(item(o->paramex, "Style")) && x_has(o, CS_X_STYLE)) {
+    int from, to;
+    if (CS_OFFERED(c->r[CS_X_DN_SWITCH]) && day_hours(o->paramex, &from, &to)) {
+        c->r[CS_X_DAY_FROM] = c->r[CS_X_DAY_TO] = range(0, 24 * 60 - 1);
+        v[CS_X_DAY_FROM] = from;
+        v[CS_X_DAY_TO] = to;
+    }
+    if (cJSON_IsString(item(o->paramex, "Style")) && x_has(o, dn, CS_X_STYLE)) {
         c->r[CS_X_STYLE] = range(0, 2);
         c->opts[CS_X_STYLE] = 7;
         v[CS_X_STYLE] = word_of(STYLES, 3, item(o->paramex, "Style"));
@@ -683,9 +761,10 @@ void cs_netip_parse_x(const cs_netip_x_t *o, cs_caps_t *caps, cs_set_t *s)
 
 unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want)
 {
-    static const int OBJ[] = { O_PARAM, O_PARAMEX, O_WHITE, O_FOG };
+    static const int OBJ[] = { O_PARAM, O_PARAMEX, O_WHITE, O_FOG, O_NIGHT, O_VOLUME };
+    enum { N = sizeof OBJ / sizeof OBJ[0] };
     cJSON *before[N_OBJ] = { NULL };
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < N; ++i)
         if (x_obj(o, OBJ[i])) before[OBJ[i]] = cJSON_Duplicate(x_obj(o, OBJ[i]), 1);
     const cs_x_caps_t *c = &caps->x;
     const int *a = cur->x.v, *b = want->x.v;
@@ -713,14 +792,22 @@ unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs
         put_like(wp, "EHour", b[CS_X_WHITE_TO] / 60);
         put_like(wp, "EMinute", b[CS_X_WHITE_TO] % 60);
     }
+    if (CHANGED(CS_X_DAY_FROM) || CHANGED(CS_X_DAY_TO)) {
+        /* to midnight: 24:00, not an end before the start */
+        int from = b[CS_X_DAY_FROM], to = b[CS_X_DAY_TO] ? b[CS_X_DAY_TO] : 24 * 60;
+        char t[40];
+        snprintf(t, sizeof t, "0 %02d:%02d:00-%02d:%02d:00", from / 60 % 24, from % 60, to / 60 % 25, to % 60);
+        put_str(cJSON_GetObjectItemCaseSensitive(o->paramex, "DayNightSwitch"), "KeepDayPeriod", t);
+    }
+    if (CHANGED(CS_X_VOLUME)) put_like(o->volume, "RightVolume", b[CS_X_VOLUME]);
     if (CHANGED(CS_X_STYLE)) put_str(o->paramex, "Style", STYLES[b[CS_X_STYLE]]);
 #undef CHANGED
     /* The two-light modes are in both places, and the camera keeps them alike. */
     int dn = want->image.daynight;
-    if (caps->image.daynight && dn != cur->image.daynight && dn >= CS_DN_SMART && item(o->white, "WorkMode"))
+    if (caps->image.daynight && dn != cur->image.daynight && dn >= CS_DN_SMART && dn <= CS_DN_IR && item(o->white, "WorkMode"))
         put_str(o->white, "WorkMode", WORKMODE[dn == CS_DN_SMART ? WM_SMART : dn == CS_DN_WHITE ? WM_AUTO : WM_CLOSE]);
     unsigned changed = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < N; ++i) {
         if (before[OBJ[i]] && !cJSON_Compare(before[OBJ[i]], x_obj(o, OBJ[i]), 1)) changed |= 1u << OBJ[i];
         cJSON_Delete(before[OBJ[i]]);
     }
@@ -732,7 +819,7 @@ unsigned cs_netip_apply_x(const cs_netip_x_t *o, const cs_caps_t *caps, const cs
 typedef struct {
     netip_ctl_t c;
     cJSON      *cfg[N_OBJ];             /* as read: the whole values, every channel */
-    cJSON      *enc_cap, *cam_cap, *sysfn, *h264;  /* abilities */
+    cJSON      *enc_cap, *cam_cap, *sysfn, *h264, *dn_modes;  /* abilities */
     cJSON      *sysinfo, *location;     /* the make; the TV standard */
 } raw_t;
 
@@ -743,6 +830,7 @@ static void raw_free(raw_t *r)
     cJSON_Delete(r->cam_cap);
     cJSON_Delete(r->sysfn);
     cJSON_Delete(r->h264);
+    cJSON_Delete(r->dn_modes);
     cJSON_Delete(r->sysinfo);
     cJSON_Delete(r->location);
     netip_ctl_close(&r->c);
@@ -764,7 +852,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
 #define XPARTS (CS_PART_LIGHT | CS_PART_PARAM)
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE | XPARTS, CS_PART_IMAGE | XPARTS, CS_PART_ENC,
-                                             CS_PART_OSD, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM, 0 };
+                                             CS_PART_OSD, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM, 0, 0, 0 };
     int ret, any = 0, silent = 0;
     char e[160];
     for (int i = 0; i < N_OBJ; ++i) {
@@ -786,7 +874,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     const struct { const char *name; unsigned parts; cJSON **to; } ABILITY[] = {
         { "EncodeCapability", CS_PART_ENC, &r->enc_cap },
         { "Camera", CS_PART_IMAGE | XPARTS, &r->cam_cap },
-        { "SystemFunction", XPARTS | CS_PART_ENC, &r->sysfn },
+        { "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC, &r->sysfn },
     };
     for (int i = 0; any && i < 3; ++i) {
         if (!(parts & ABILITY[i].parts) || (silent && i)) continue;
@@ -800,18 +888,24 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
             return -1;
         }
     }
-    /* The encoding's rest: the smart modes only of a camera that says it
-     * has them. One that does not answer is not asked for more. */
-    int smart = on(item(item(r->sysfn, "EncodeFunction"), "SmartH264"));
-    const struct { int id; const char *name; int ask; cJSON **to; } ENC[] = {
-        { NETIP_SYSINFO, "SystemInfo", 1, &r->sysinfo },
-        { NETIP_CONFIG_GET, "General.Location", 1, &r->location },
+    /* The rest: of a camera that says it has them, the encoding's of one
+     * that has an encoding. One that does not answer is not asked for more. */
+    const cJSON *fn = item(r->sysfn, "OtherFunction");
+    int enc = (parts & CS_PART_ENC) && of_channel(r->cfg[O_ENCODE], r->c.channel);
+    int smart = enc && on(item(item(r->sysfn, "EncodeFunction"), "SmartH264"));
+    const struct { int id; const char *name; int ask; cJSON **to; } MORE[] = {
+        { NETIP_SYSINFO, "SystemInfo", enc, &r->sysinfo },
+        { NETIP_CONFIG_GET, "General.Location", enc, &r->location },
         { NETIP_CONFIG_GET, CFG[O_SMART], smart, &r->cfg[O_SMART] },
         { NETIP_ABILITY_GET, "Encode264ability", smart, &r->h264 },
+        { NETIP_ABILITY_GET, "CameraDayLightModes",
+          (parts & (CS_PART_IMAGE | XPARTS)) && on(item(fn, "SupportListCameraDayLightModes")), &r->dn_modes },
+        { NETIP_CONFIG_GET, CFG[O_NIGHT], (parts & CS_PART_LIGHT) && on(item(fn, "SpecialNight")), &r->cfg[O_NIGHT] },
+        { NETIP_CONFIG_GET, CFG[O_VOLUME], (parts & CS_PART_PARAM) && on(item(fn, "SupportSetVolume")), &r->cfg[O_VOLUME] },
     };
-    for (size_t i = 0; i < sizeof ENC / sizeof ENC[0] && (parts & CS_PART_ENC) && !silent; ++i) {
-        if (!ENC[i].ask || !of_channel(r->cfg[O_ENCODE], r->c.channel)) continue;
-        *ENC[i].to = netip_ctl_get(&r->c, ENC[i].id, ENC[i].name, &ret, e, sizeof e);
+    for (size_t i = 0; i < sizeof MORE / sizeof MORE[0] && !silent; ++i) {
+        if (!MORE[i].ask) continue;
+        *MORE[i].to = netip_ctl_get(&r->c, MORE[i].id, MORE[i].name, &ret, e, sizeof e);
         if (ret < 0 && r->c.fd < 0) silent = 1;
     }
     if (!any) {
@@ -825,7 +919,8 @@ static cs_netip_x_t x_of(raw_t *r)
 {
     int c = r->c.channel;
     return (cs_netip_x_t){ of_channel(r->cfg[O_PARAM], c), of_channel(r->cfg[O_PARAMEX], c),
-                           of_channel(r->cfg[O_WHITE], c), of_channel(r->cfg[O_FOG], c), r->cam_cap, r->sysfn };
+                           of_channel(r->cfg[O_WHITE], c), of_channel(r->cfg[O_FOG], c), r->cam_cap, r->sysfn,
+                           of_channel(r->cfg[O_NIGHT], c), of_channel(r->cfg[O_VOLUME], c), r->dn_modes };
 }
 
 static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)

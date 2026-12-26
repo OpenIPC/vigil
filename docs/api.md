@@ -3322,7 +3322,12 @@ goes back through it.
   shutter and the rest of light and params), `Camera.WhiteLight` and
   `Camera.ClearFog` where the camera has them,
   `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level;
-  metering, corridor, style, low light),
+  metering, corridor, style, low light; `DayNightSwitch`: `SwitchMode`
+  and `KeepDayPeriod`, `"0 07:00:00-18:00:00"`; `AutomaticAdjustment`, the
+  switching's sensitivity), `Camera.SpecialNight` and `fVideo.Volume` (the
+  speaker's), each where the abilities `Camera` and `SystemFunction` say the
+  camera has it, and the day/night modes they name (or the ability
+  `CameraDayLightModes` lists),
   `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
   `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
   seconds, `Quality` 1..6, `VideoEnable`, `AudioEnable`),
@@ -3439,14 +3444,18 @@ be read or refuses everything, `404` for an empty channel.
 
 `light` and `params` are written the same way: `true` or `false`, a number,
 one of the `options` (a shutter time in microseconds, `0` automatic), a time
-of day `"HH:MM"`. `light`: `white_light`, `white_light_from`, `_to`,
-`_brightness`, `_seconds`, `_sensitivity`, `backlight`,
-`over_exposure_guard`, `highlight`, `ir_cut`, `ir_cut_swap`,
-`day_night_threshold`. `params`: `exposure`, `exposure_min`, `_max`,
+of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,
+`white_light_from`, `_to`, `_brightness`, `_seconds`, `_sensitivity`,
+`backlight`, `over_exposure_guard`, `highlight`, `ir_cut`, `ir_cut_swap`,
+`day_night_switch` (`auto`, `day`, `night`, or `timer`: day from `day_from`
+to `day_to`), `day_night_sensitivity` (how readily it switches in the
+modes `smart`, `white`, `ir` and `plate`), `day_night_threshold` (the same
+in the others), `special_night`. `params`: `exposure`, `exposure_min`, `_max`,
 `_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
 `auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
 `defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
-`corridor`, `style`.
+`corridor` (`off`, `corridor1`, `mirrored`, `corridor2`), `style`,
+`speaker_volume`.
 
 ## Camera maintenance
 

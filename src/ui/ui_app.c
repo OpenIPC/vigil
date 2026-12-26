@@ -8,10 +8,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "hal_ui.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
 #include "ui_play.h"
 #include "ui_theme.h"
+#include "src/draw/lv_draw_mask_private.h"
+#include "src/misc/lv_area_private.h"
 
 #define REFRESH_MS  250
 #define STACK_MAX   8
@@ -1183,6 +1186,41 @@ static void page_deleted_cb(lv_event_t *e)
 static lv_obj_t *page_screen(const ui_page_t *p) { return lv_obj_get_screen(p->scr); }
 
 #define WIN_PCT 92                      /* of the screen, each way */
+
+/* The pixels of `o` transparent again. Drawing transparent leaves what is
+ * under it, and LVGL has no such draw task but its rectangle mask, which
+ * clears all of the clip area outside a rectangle: the clip area is the
+ * hole, the rectangle a line of it, then another, so both go too. */
+static void hole_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a, clip = layer->_clip_area;
+    lv_obj_get_coords(lv_event_get_target(e), &a);
+    if (!lv_area_intersect(&a, &a, &clip)) return;
+    int rows = lv_area_get_height(&a) > 1;
+    if (!rows && lv_area_get_width(&a) < 2) return;
+    lv_draw_mask_rect_dsc_t d;
+    lv_draw_mask_rect_dsc_init(&d);
+    layer->_clip_area = a;
+    for (int i = 0; i < 2; ++i) {
+        d.area = a;
+        if (rows) d.area.y1 = d.area.y2 = i ? a.y2 : a.y1;
+        else d.area.x1 = d.area.x2 = i ? a.x2 : a.x1;
+        lv_draw_mask_rect(layer, &d);
+    }
+    layer->_clip_area = clip;
+}
+
+void ui_hole(lv_obj_t *o)
+{
+    lv_color_t c;
+    lv_opa_t opa;
+    hal_ui_hole(&c, &opa);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_set_style_bg_color(o, c, 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    if (opa < LV_OPA_COVER) lv_obj_add_event_cb(o, hole_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+}
 
 /* The keyboard's item of page `p` shown as such, or, under a window, not:
  * one thing on the screen has the ring. */

@@ -937,6 +937,8 @@ uw	Copy the day to all days	Copiar el día a todos los días	Копироват�
 uw	Copy to	Destino	Куда	复制到
 u	Copy to every day	Copiar a todos los días	Копировать на все дни	复制到每一天
 uw	Copy to...	Copiar a...	Копировать в...	复制到...
+uw	Corridor 1	Pasillo 1	Коридор 1	走廊 1
+uw	Corridor 2	Pasillo 2	Коридор 2	走廊 2
 uw	Corridor 9:16	Pasillo 9:16	Коридор 9:16	走廊 9:16
 uw	Corridor mode	Modo pasillo	Режим коридора	走廊模式
 u	Could not go back to %s	No se pudo volver a %s	Не удалось вернуться к %s	无法退回到%s
@@ -977,7 +979,9 @@ uw	Day	Día	День	日
 u	Day %s	Día %s	День %s	白天%s
 uw	Day (colour)	Día (color)	День (цветной)	白天（彩色）
 uw	Day and night	Día y noche	День и ночь	日夜
+uw	Day from	Día desde	День с	白天开始
 uw	Day summary	Resumen del día	Сводка за день	当日摘要
+uw	Day until	Día hasta	День до	白天结束
 w	Day {0}	Día {0}	День {0}	白天{0}
 uw	Day/night	Día/noche	День/ночь	日夜切换
 u	Daylight saving time	Horario de verano	Летнее время	夏令时
@@ -1637,6 +1641,7 @@ uw	Message on screen	Mensaje en pantalla	Сообщение на экране	�
 uw	Metering	Medición	Замер	测光
 uw	Method	Método	Метод	方法
 uw	Mirror	Espejo	Отражение	镜像
+uw	Mirrored	Espejo	Зеркально	镜像
 uw	Mo	Lu	Пн	一
 uw	Mode	Modo	Режим	模式
 uw	Mode: Record: new video goes to the disk of its group with the most room, and when all of the group's disks are full its oldest video is overwritten. Read only: its recordings are played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by its filesystem's ID wherever it is plugged in; which channels record onto which disks: Disk Groups. Capacity, of one recorded onto: the most its recordings may take there. Health: the disk's SMART, in Disk Maintenance.	Modo: Grabar: el vídeo nuevo va al disco de su grupo con más espacio, y cuando todos los discos del grupo están llenos se sobrescribe el vídeo más antiguo. Solo lectura: sus grabaciones se reproducen, no se escribe nada. Sin uso: no se graba nada en él. Un disco se reconoce por el ID de su sistema de archivos donde se conecte; qué canales graban en qué discos: Grupos de discos. Capacidad, de uno en el que se graba: lo máximo que sus grabaciones pueden ocupar en él. Estado: el SMART del disco, en Mantenimiento de discos.	Режим: «Запись» — новое видео пишется на диск группы с наибольшим свободным местом, а когда все диски группы заполнены, перезаписывается самое старое её видео. «Только чтение» — записи воспроизводятся, ничего не пишется. «Не используется» — на него не пишется. Диск узнаётся по ID файловой системы, куда бы его ни подключили; какие каналы пишут на какие диски — «Группы дисков». Ёмкость диска для записи: сколько максимум могут занимать записи. Состояние: SMART диска, в «Сервис дисков».	模式：录像：新视频写入组内剩余空间最多的硬盘，组内硬盘全满时覆盖最早的视频。只读：可回放其录像，不写入任何内容。不使用：不录制到该盘。硬盘按其文件系统ID识别，接在何处均可。哪些通道录到哪些硬盘：见盘组。录像盘的容量：其录像最多可占用的空间。健康状态：硬盘SMART，见硬盘维护。
@@ -1647,6 +1652,7 @@ uw	Modem	Módem	Модем	调制解调器
 uw	ModifyPassword refused (Ret {0})	ModifyPassword rechazado (Ret {0})	отказ на ModifyPassword (Ret {0})	ModifyPassword被拒绝（Ret {0}）
 uw	Mon	Lun	Пн	周一
 uw	Monday	Lunes	Понедельник	星期一
+uw	Mood light	Luz ambiental	Декоративный	彩灯
 w	More	Más	Ещё	更多
 uw	More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them with ip addr, labelled <interface>:vg, and puts them back when the interface loses them (a restart, a DHCP renewal).	Más direcciones IPv4 para una interfaz, además de la propia (fija o DHCP): vigild las añade con ip addr, etiquetadas <interfaz>:vg, y las repone cuando la interfaz las pierde (un reinicio, una renovación DHCP).	Дополнительные адреса IPv4 интерфейса помимо его собственного (статического или DHCP): vigild добавляет их через ip addr с меткой <interface>:vg и возвращает, когда интерфейс их теряет (перезапуск, продление аренды DHCP).	在接口自身地址（静态或DHCP）之外添加更多IPv4地址：vigild用ip addr添加，标签为<interface>:vg，接口丢失时（重启、DHCP续租）重新添加。
 uw	More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Más opciones del cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Другие параметры клиента camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	camex客户端的更多选项：--mtu=N、--transport=tcp、--keepalive=S、--server-timeout=S、--network-selector=WORD、--create-network、--web-port=N、--bind-dev=IFACE、--verbose。
@@ -1671,6 +1677,7 @@ u	Moving right	Moviendo a la derecha	Движение вправо	向右转动
 u	Moving up	Moviendo arriba	Движение вверх	向上转动
 u	Moving up left	Moviendo arriba a la izquierda	Движение вверх влево	向左上转动
 u	Moving up right	Moviendo arriba a la derecha	Движение вверх вправо	向右上转动
+uw	Music light	Luz musical	В такт музыке	音频灯
 w	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)
 u	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\nRTMPS server\nHLS stream (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nRTSP genérico\nServidor RTMP\nServidor RTMPS\nFlujo HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nОбычный RTSP\nСервер RTMP\nСервер RTMPS\nПоток HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\n通用RTSP\nRTMP服务器\nRTMPS服务器\nHLS流（.m3u8）
 uw	NETIP server	Servidor NETIP	Сервер NETIP	NETIP服务器
@@ -1734,6 +1741,7 @@ w	Next month	Mes siguiente	Следующий месяц	下个月
 u	Next, previous item	Elemento siguiente, anterior	Следующий, предыдущий элемент	下一项、上一项
 w	Next: the recording or event after	Siguiente: la grabación o evento posterior	Следующая запись или событие	下一个：之后的录像或事件
 uw	Nfs	Nfs	Nfs	NFS
+uw	Night	Noche	Ночь	夜间
 u	Night %s	Noche %s	Ночь %s	夜间%s
 uw	Night (black and white)	Noche (blanco y negro)	Ночь (чёрно-белый)	夜间（黑白）
 w	Night {0}	Noche {0}	Ночь {0}	夜间{0}
@@ -2500,6 +2508,8 @@ uw	Sounding for a second	Sonando durante un segundo	Звучит одну сек
 uw	Source	Origen	Откуда	来源
 u	Space   + -   , .	Espacio   + -   , .	Пробел   + -   , .	空格   + -   , .
 uw	Space (MB)	Espacio (MB)	Объём (МБ)	空间(MB)
+uw	Speaker volume	Volumen del altavoz	Громкость динамика	扬声器音量
+uw	Special night mode	Modo nocturno especial	Особый ночной режим	专用夜间模式
 uw	Speed	Velocidad	Скорость	速度
 u	Split	División	Раскладка	分屏
 uw	Split views of your own, in the live view's Split menu after the ready ones (Display > Views).	Divisiones propias, en el menú División de la vista en vivo tras las predefinidas (Pantalla > Vistas).	Свои раскладки, в меню «Раскладка» после готовых (Экран > Виды).	自定义分屏，在实时画面的分屏菜单中位于预设之后（显示 > 视图）。
@@ -2567,6 +2577,8 @@ uw	Sun	Dom	Вс	周日
 uw	Sunday	Domingo	Воскресенье	星期日
 w	Sure? This cannot be undone.	¿Seguro? No se puede deshacer.	Вы уверены? Это нельзя отменить.	确定吗？此操作无法撤销。
 uw	Surface scan	Examen de superficie	Проверка поверхности	表面扫描
+uw	Switching	Cambio	Переключение	切换
+uw	Switching sensitivity	Sensibilidad de cambio	Чувствит. переключения	切换灵敏度
 uw	Switching threshold	Umbral de cambio	Порог переключения	切换阈值
 uw	Sync now	Sincronizar ahora	Синхронизир.	立即同步
 uw	Synchronise with NTP	Sincronizar con NTP	Синхронизировать по NTP	与NTP同步

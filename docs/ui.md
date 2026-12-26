@@ -2533,7 +2533,13 @@ over the page (`ui_page_push_win`: 92 % of the screen, the page under it in
 sight and out of reach). Its header has the camera, a drop-down of every
 camera whose settings can be set (the toolbar's button opens on the first
 one checked, else the first there is; another one chosen keeps the
-sub-page), Read again, Cancel and Save, and Close. The sub-pages:
+sub-page), Read again, Cancel and Save, and Close. Under the list of
+sub-pages is the camera's sub-stream, live, whichever of them is shown
+(`preview_make`): a hole in the UI (`ui_hole`, through the window and the
+page under it) with the camera's tile placed there
+(`ui_live_tiles_lend`), the other tiles hidden until the window closes;
+its picture's size and codec above it, or, without a picture, why. The
+sub-pages:
 
 - **Encode**: the main and the sub-stream side by side: enabled (greyed
   on a camera that never switches its main one off), its sound, codec with
@@ -2544,16 +2550,19 @@ sub-page), Read again, Cancel and Save, and Close. The sub-pages:
   power leaves, the sub-stream's resolutions under the main one, in VBR the
   bitrate the quality means, shown and not set; in CBR the quality greyed.
 - **Light**: day and night (auto, colour, black and white; on a camera with
-  a white and an infrared light also smart, white only, infrared only), when
-  it switches, the IR-cut filter; backlight compensation, the overexposure
+  a white and an infrared light also smart, white only, infrared only; on
+  one that reads plates, licence plates), when it switches (by itself, with
+  its threshold or, in the lights' modes, its sensitivity; always day or
+  night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
   guard, highlight suppression; the white light (auto, on, by time, off, how
-  bright, how long, how sensitive).
+  bright, how long, how sensitive; mood and music on a lamp that has them).
 - **Image**: brightness, contrast, saturation, sharpness, hue, the colour
   style; mirror and flip, or "Turned 180 degrees" on a camera that only
-  turns its picture; corridor mode.
+  turns its picture; corridor mode (two ways round, or mirrored).
 - **Parameters**: the shutter and its limits, exposure, metering, slow
   shutter, iris, anti-flicker; gain; WDR; noise reduction; white balance,
-  defog, stabilization, lens correction, low light mode.
+  defog, stabilization, lens correction, low light mode; the volume of its
+  speaker.
 - **OSD**: the name the camera draws, whether it and the date and time are
   drawn, in which corner.
 - **Detection** (below).

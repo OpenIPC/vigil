@@ -407,6 +407,68 @@ static void test_netip_x(void)
     w.x.v[CS_X_WB] = 2;
     CHECK(cs_check(&c, &s, parts, &w, why, sizeof why) == 1 || w.x.v[CS_X_WB] == 2, "unchanged stays, offered or not");
 
+    /* What only some have, as the abilities say: the box with both lights
+     * hides the plain modes, switches by its own sensitivity or the clock,
+     * and has a loudspeaker. */
+    {
+        cs_netip_x_t b = { cJSON_Parse(P), cJSON_Parse(X), cJSON_Parse(W), NULL,
+            cJSON_Parse("{\"SupportIntellDoubleLight\": 1, \"SupManualSwitchDayNight\": 1}"),
+            cJSON_Parse("{\"OtherFunction\": {\"SupportDoubleLightBoxCamera\": true, \"SupportHideNormalDLMode\": true,"
+                        " \"SupportSoftPhotosensitive\": true, \"SupportSetVolume\": true, \"SpecialNight\": true,"
+                        " \"SupportCorridorMode\": true}}"),
+            cJSON_Parse("{\"enable\": true}"), cJSON_Parse("{\"LeftVolume\": 70, \"RightVolume\": 40}"), NULL };
+        cJSON_AddNumberToObject(b.paramex, "AutomaticAdjustment", 4);
+        cJSON *dn = cJSON_AddObjectToObject(b.paramex, "DayNightSwitch");
+        cJSON_AddNumberToObject(dn, "SwitchMode", 3);
+        cJSON_AddStringToObject(dn, "KeepDayPeriod", "0 07:00:00-18:30:00");
+        cs_caps_t bc;
+        cs_set_t bs, bw;
+#define BPARSE() (cs_netip_parse(NULL, b.param, b.paramex, NULL, NULL, NULL, 0, &bc, &bs), cs_netip_parse_x(&b, &bc, &bs))
+        BPARSE();
+        const int *y = bs.x.v;
+        CHECK(bc.image.daynight == (1u << CS_DN_SMART | 1u << CS_DN_WHITE | 1u << CS_DN_IR), "the lights' modes only (%#x)",
+              bc.image.daynight);
+        CHECK(y[CS_X_DN_SWITCH] == 3 && y[CS_X_DAY_FROM] == 420 && y[CS_X_DAY_TO] == 1110 && y[CS_X_DN_SENS] == 4 &&
+                  !CS_OFFERED(bc.x.r[CS_X_DN_LEVEL]) && y[CS_X_SPECIAL_NIGHT] == 1 && y[CS_X_VOLUME] == 70 &&
+                  y[CS_X_CORRIDOR] == 0 && bc.x.opts[CS_X_CORRIDOR] == 15 && bc.x.r[CS_X_WHITE_SECS].max == 120,
+              "by the clock 7:00..18:30, sensitivity 4 and no threshold, 120 s, volume 70");
+        CHECK(!CS_OFFERED(c.x.r[CS_X_DN_SWITCH]) && !CS_OFFERED(c.x.r[CS_X_VOLUME]) && !CS_OFFERED(c.x.r[CS_X_SPECIAL_NIGHT]) &&
+                  !CS_OFFERED(c.x.r[CS_X_DAY_FROM]), "a camera that says nothing of them: none");
+        bw = bs;
+        bw.x.v[CS_X_DAY_TO] = 0;
+        bw.x.v[CS_X_VOLUME] = 10;
+        bw.x.v[CS_X_CORRIDOR] = 2;
+        CHECK(cs_netip_apply_x(&b, &bc, &bs, &bw) == (1u << 2 | 1u << 9), "ParamEx and the volume");
+        CHECK(!strcmp(cJSON_GetObjectItem(dn, "KeepDayPeriod")->valuestring, "0 07:00:00-24:00:00") &&
+                  cJSON_GetObjectItem(b.volume, "RightVolume")->valueint == 10 &&
+                  cJSON_GetObjectItem(b.paramex, "CorridorMode")->valueint == 2, "until midnight: 24:00; both sides alike");
+        BPARSE();
+        CHECK(cs_diff(&bc, CS_PART_LIGHT | CS_PART_PARAM, NULL, &bw, &bs, d, sizeof d) == 0, "reads back as written (%s)", d);
+        /* the plain modes, plates, or the camera's own list */
+        cJSON *fn = cJSON_GetObjectItem((cJSON *)b.sysfn, "OtherFunction");
+        cJSON_ReplaceItemInObject(fn, "SupportHideNormalDLMode", cJSON_CreateBool(0));
+        cJSON_ReplaceItemInObject(fn, "SupportSoftPhotosensitive", cJSON_CreateBool(0));
+        cJSON_AddBoolToObject(fn, "SupportPlateDetect", 1);
+        BPARSE();
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_SMART | 1u << CS_DN_PLATE), "plain, smart and plates (%#x)", bc.image.daynight);
+        b.dn_modes = cJSON_Parse("[{\"value\": 1}, {\"value\": 4}, {\"value\": 77}]");
+        BPARSE();
+        CHECK(bc.image.daynight == (1u << CS_DN_DAY | 1u << CS_DN_WHITE | 1u << CS_DN_SMART), "its own list, and the one it is in (%#x)",
+              bc.image.daynight);
+        cJSON_ReplaceItemInObject(dn, "KeepDayPeriod", cJSON_CreateString("whenever"));
+        BPARSE();
+        CHECK(!CS_OFFERED(bc.x.r[CS_X_DAY_FROM]) && CS_OFFERED(bc.x.r[CS_X_DN_SWITCH]), "hours it does not say: not offered");
+#undef BPARSE
+        cJSON_Delete(b.param);
+        cJSON_Delete(b.paramex);
+        cJSON_Delete(b.white);
+        cJSON_Delete((cJSON *)b.cam_cap);
+        cJSON_Delete((cJSON *)b.sysfn);
+        cJSON_Delete(b.night);
+        cJSON_Delete(b.volume);
+        cJSON_Delete((cJSON *)b.dn_modes);
+    }
+
     /* A white light alone: its own mode, and a timer. */
     cJSON_Delete((cJSON *)o.cam_cap);
     o.cam_cap = cJSON_Parse("{\"Speeds\": [\"0x00004E20\"]}");

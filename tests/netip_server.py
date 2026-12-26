@@ -363,7 +363,8 @@ class Detect:
 class CamSet:
     """A one-channel XM camera's image, encoding and OSD configuration."""
     NAMES = ("AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode", "AVEnc.VideoWidget",
-             "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2", "General.Location")
+             "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2", "General.Location", "Camera.SpecialNight",
+             "fVideo.Volume")
     MAIN_RES, SUB_RES = ("D1", "720P", "1080P"), ("D1", "CIF")
     # 1920x1080 at 25 and 720x576 at 15, pixels a second
     POWER = 1920 * 1080 * 25 + 720 * 576 * 15
@@ -412,6 +413,10 @@ class CamSet:
                                                           "FrontColor": "0x00FFFFFF", "PreviewBlend": True,
                                                           "RelativePos": [128, 128, 0, 0]}}],
         }
+        if self.dual:
+            self.cfg["Camera.ParamEx"][0]["DayNightSwitch"] = {"KeepDayPeriod": "0 07:00:00-24:00:00", "SwitchMode": 0}
+            self.cfg["Camera.SpecialNight"] = {"enable": False}
+            self.cfg["fVideo.Volume"] = [{"AudioMode": "Single", "LeftVolume": 60, "RightVolume": 60}]
         self.cap = {"EncodeInfo": [{"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
                                     "ResolutionMask": "0x00004801", "StreamType": "MainStream"},
                                    {"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
@@ -436,7 +441,8 @@ class CamSet:
             if name == "Camera" and self.has(name):
                 return 100, {"Count": 8, "ElecLevel": 50, "Speeds": [
                     "0x00004E20", "0x0000208D", "0x00000FA0", "0x000007D0", "0x000003E8", "0x000001F4", "0x000000FA",
-                    "0x00000064"], "SupportIntellDoubleLight": 1 if self.dual else 0, "SupportPreventOverExpo": 1}
+                    "0x00000064"], "SupportIntellDoubleLight": 1 if self.dual else 0, "SupportPreventOverExpo": 1,
+                    "SupManualSwitchDayNight": 1 if self.dual else 0}
             if name in self.cfg and self.has(name):
                 return 100, json.loads(json.dumps(self.cfg[name]))
             return 607, None
@@ -788,6 +794,9 @@ class Client(threading.Thread):
             if CAMSET[0].kind == "xm":
                 fn.setdefault("OtherFunction", {}).update({"SupportCameraWhiteLight": True, "SupportCamareStyle": True,
                                                            "SupportCorridorMode": False, "SupportLowLuxMode": True})
+                if CAMSET[0].dual:
+                    fn["OtherFunction"].update({"SupportSoftPhotosensitive": True, "SupportPlateDetect": True,
+                                                "SupportCorridorMode": True, "SpecialNight": True, "SupportSetVolume": True})
                 fn.setdefault("EncodeFunction", {}).update({"SmartH264": True, "SmartH264V2": True})
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
         elif name in ("EncodeCapability", "Camera"):

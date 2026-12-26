@@ -27,7 +27,7 @@ static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
 /* ---- names --------------------------------------------------------------------------- */
 
 static const char *const PARTS[CS_NPARTS] = { "image", "encoding", "osd", "light", "params" };
-static const char *const DNS[CS_DN_N] = { "auto", "day", "night", "smart", "white", "ir" };
+static const char *const DNS[CS_DN_N] = { "auto", "day", "night", "smart", "white", "ir", "plate" };
 static const char *const CODECS[CS_CODEC_N] = { "h264", "h264+", "h265", "h265+", "h265++" };
 static const char *const RCS[CS_RC_N] = { "cbr", "vbr" };
 static const char *const PROFS[CS_PROF_N] = { "baseline", "main", "high" };
@@ -62,7 +62,9 @@ const char *cs_state_name(cs_state_t s)
 
 /* ---- light and parameters ------------------------------------------------------------- */
 
-static const char *const WHITE[] = { "auto", "on", "timer", "off", "smart" };
+static const char *const WHITE[] = { "auto", "on", "timer", "off", "smart", "mood", "music" };
+static const char *const DN_SWITCH[] = { "auto", "day", "night", "timer" };
+static const char *const CORRIDOR[] = { "off", "corridor1", "mirrored", "corridor2" };
 static const char *const BACKLIGHT[] = { "off", "on", "auto" };
 static const char *const IRCUT[] = { "with_light", "auto" };
 static const char *const METERING[] = { "average", "center" };
@@ -78,11 +80,17 @@ static const cs_x_def_t X[CS_X_N] = {
     [CS_X_WHITE_LEVEL] = { "white_light_brightness", "white light brightness", CS_LIGHT, CS_K_NUM, NULL, 0 },
     [CS_X_WHITE_SECS] = { "white_light_seconds", "white light seconds", CS_LIGHT, CS_K_NUM, NULL, 0 },
     [CS_X_WHITE_SENS] = { "white_light_sensitivity", "white light sensitivity", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_WHITE_HOURS] = { "white_light_hours", "white light by the clock", CS_LIGHT, CS_K_BOOL, NULL, 0 },
     [CS_X_BACKLIGHT] = { "backlight", "backlight", CS_LIGHT, CS_K_CHOICE, OPTS(BACKLIGHT) },
     [CS_X_OVEREXPOSURE] = { "over_exposure_guard", "over-exposure guard", CS_LIGHT, CS_K_BOOL, NULL, 0 },
     [CS_X_HIGHLIGHT] = { "highlight", "highlight suppression", CS_LIGHT, CS_K_NUM, NULL, 0 },
     [CS_X_IRCUT] = { "ir_cut", "IR-cut filter", CS_LIGHT, CS_K_CHOICE, OPTS(IRCUT) },
     [CS_X_IRCUT_SWAP] = { "ir_cut_swap", "IR-cut filter reversed", CS_LIGHT, CS_K_BOOL, NULL, 0 },
+    [CS_X_DN_SWITCH] = { "day_night_switch", "day/night switching", CS_LIGHT, CS_K_CHOICE, OPTS(DN_SWITCH) },
+    [CS_X_DAY_FROM] = { "day_from", "day from", CS_LIGHT, CS_K_TIME, NULL, 0 },
+    [CS_X_DAY_TO] = { "day_to", "day to", CS_LIGHT, CS_K_TIME, NULL, 0 },
+    [CS_X_DN_SENS] = { "day_night_sensitivity", "day/night sensitivity", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_SPECIAL_NIGHT] = { "special_night", "special night mode", CS_LIGHT, CS_K_BOOL, NULL, 0 },
     [CS_X_DN_LEVEL] = { "day_night_threshold", "day/night threshold", CS_LIGHT, CS_K_NUM, NULL, 0 },
     [CS_X_EXPOSURE] = { "exposure", "exposure", CS_PARAM, CS_K_SHUTTER, NULL, 0 },
     [CS_X_EXP_MIN] = { "exposure_min", "shortest exposure", CS_PARAM, CS_K_SHUTTER, NULL, 0 },
@@ -103,8 +111,9 @@ static const cs_x_def_t X[CS_X_N] = {
     [CS_X_DIS] = { "stabilise", "stabilisation", CS_PARAM, CS_K_BOOL, NULL, 0 },
     [CS_X_LDC] = { "lens_correction", "lens correction", CS_PARAM, CS_K_BOOL, NULL, 0 },
     [CS_X_LOW_LIGHT] = { "low_light", "low light mode", CS_PARAM, CS_K_BOOL, NULL, 0 },
-    [CS_X_CORRIDOR] = { "corridor", "corridor mode", CS_PARAM, CS_K_BOOL, NULL, 0 },
+    [CS_X_CORRIDOR] = { "corridor", "corridor mode", CS_PARAM, CS_K_CHOICE, OPTS(CORRIDOR) },
     [CS_X_STYLE] = { "style", "style", CS_PARAM, CS_K_CHOICE, OPTS(STYLE) },
+    [CS_X_VOLUME] = { "speaker_volume", "speaker volume", CS_PARAM, CS_K_NUM, NULL, 0 },
 };
 
 const cs_x_def_t *cs_x_def(int id) { return id >= 0 && id < CS_X_N ? &X[id] : NULL; }

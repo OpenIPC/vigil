@@ -311,11 +311,12 @@ static int g_shots;                     /* --shots: every screen, not the tests 
 static int g_live;                      /* --live-search: the real discovery, not the fakes */
 static int g_video_all;                 /* a picture behind every tile, whatever its state */
 #define KEY 0xFF00FFu
+static int g_hole_alpha;                /* holes by alpha, as on the boards without a colour key */
 
 void hal_ui_hole(lv_color_t *c, lv_opa_t *o)
 {
     *c = lv_color_hex(g_shots ? KEY : 0x000000);
-    *o = LV_OPA_COVER;
+    *o = g_hole_alpha ? LV_OPA_TRANSP : LV_OPA_COVER;
 }
 
 /* A cursor plane, when a test asks for one (g_plane): where the pointer was
@@ -16304,12 +16305,12 @@ static void test_ai_pages(void)
           "the motion area, lines and fields can be drawn");
     CHECK(!find("Faces", 0) && find("People", 0), "faces, which this camera does not detect, are not listed");
     lv_area_t pa;
-    /* The box is 576x324 at 100 %, larger at a smaller UI size (the room
-     * the kinds' column leaves); the 640x360 picture fills it. */
+    /* The box has the room the kinds' column and the live picture under
+     * the sub-pages leave it; the 640x360 picture fills it. */
     int pw = 0, ph = 0;
-    CHECK(ui_det_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 576 &&
-              (ph = lv_area_get_height(&pa)) >= 324 && abs(pw * 9 - ph * 16) <= 16,
-          "the camera's 640x360 picture in a 16:9 box of at least 576x324 (%dx%d)", pw, ph);
+    CHECK(ui_det_picture_area(&pa) == 0 && (pw = lv_area_get_width(&pa)) >= 560 &&
+              (ph = lv_area_get_height(&pa)) >= 315 && abs(pw * 9 - ph * 16) <= 16,
+          "the camera's 640x360 picture in a 16:9 box of at least 560x315 (%dx%d)", pw, ph);
     /* The picture is the camera's: the test card's right red bar, at the top. */
     run(100);
     lv_refr_now(NULL);
@@ -16790,7 +16791,7 @@ static void fcs_reset(void)
     memcpy(x->shutter, us, sizeof us);
     for (int i = 0; i < CS_X_N; ++i) {
         const cs_x_def_t *d = cs_x_def(i);
-        if (i == CS_X_CORRIDOR || i == CS_X_LDC || i == CS_X_IRCUT_SWAP) continue;
+        if (i == CS_X_LDC || i == CS_X_IRCUT_SWAP) continue;
         x->r[i] = (cs_range_t){ 0, d->kind == CS_K_BOOL ? 1 : d->kind == CS_K_CHOICE ? d->n_opts - 1
                                       : d->kind == CS_K_TIME ? 1439 : d->kind == CS_K_SHUTTER ? 65536 : 100 };
         if (d->kind == CS_K_CHOICE) x->opts[i] = (1u << d->n_opts) - 1;
@@ -16798,6 +16799,8 @@ static void fcs_reset(void)
     }
     s->x.v[CS_X_WHITE_FROM] = 18 * 60;
     s->x.v[CS_X_WHITE_TO] = 6 * 60;
+    s->x.v[CS_X_DAY_FROM] = 7 * 60;
+    s->x.v[CS_X_DAY_TO] = 18 * 60;
     s->x.v[CS_X_EXP_MIN] = 100;
     s->x.v[CS_X_EXP_MAX] = 65536;
     /* The NETIP one: encoding only, as XM names it. */
@@ -16948,8 +16951,60 @@ static int camset_save_wait(const char *expect)
 
 static int greyed(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_DISABLED); }
 
+/* The window's live picture: channel `ch`'s alone, in the window, 16:9. */
+static int camset_pic(int ch)
+{
+    run(300);
+    lv_area_t w;
+    lv_obj_get_coords(lv_obj_get_parent(ui_page_top()->body), &w);
+    for (int i = 0; i < UI_MAX_CHANNELS; ++i)
+        if ((g_tiles[i].w > 0) != (i == ch)) return 0;
+    const ui_rect_t *r = &g_tiles[ch];
+    return r->x > w.x1 && r->y > w.y1 && r->x + r->w < w.x2 && r->y + r->h < w.y2 && r->w > (w.x2 - w.x1) / 5 &&
+           abs(r->w * 9 - r->h * 16) <= 16 && r->w * r->h * 4 <= W * H;
+}
+
+/* The same where the video shows through transparent pixels: the window
+ * and the page under it are drawn there, and the hole is through both. */
+static void test_camset_hole(void)
+{
+    g_hole_alpha = 1;
+    lv_display_set_color_format(NULL, LV_COLOR_FORMAT_ARGB8888);
+    ui_camset_open(0, UI_CAMSET_IMAGE);
+    CHECK(wait_text("Brightness", 3000) && camset_pic(0), "holes by alpha: the picture's place");
+    lv_obj_invalidate(lv_screen_active());
+    run(100);
+    const ui_rect_t *r = &g_tiles[0];
+    int in = 0, out = 0;
+    for (int y = r->y - 1; y <= r->y + r->h; ++y)
+        for (int x = r->x - 1; x <= r->x + r->w; ++x) {
+            int edge = y < r->y || y == r->y + r->h || x < r->x || x == r->x + r->w, a = (int)(g_fb[y * W + x] >> 24);
+            if (edge ? a != 255 : a != 0) ++*(edge ? &out : &in);
+        }
+    CHECK(!in && !out, "through to the video in the hole alone (%d not clear, %d cut around it)", in, out);
+    /* a part of it drawn again: a line, a column */
+    for (int k = 0; k < 2; ++k) {
+        lv_area_t a = { r->x + 5, r->y + 5, r->x + (k ? 5 : 40), r->y + (k ? 40 : 5) };
+        for (int y = a.y1; y <= a.y2; ++y)
+            for (int x = a.x1; x <= a.x2; ++x) g_fb[y * W + x] = 0xFF112233;
+        lv_obj_invalidate_area(lv_screen_active(), &a);
+        run(50);
+        in = 0;
+        for (int y = a.y1; y <= a.y2; ++y)
+            for (int x = a.x1; x <= a.x2; ++x) in += g_fb[y * W + x] >> 24 != 0;
+        CHECK(!in, "a %s of it drawn again: clear (%d)", k ? "column" : "line", in);
+    }
+    button(BTN_RIGHT);
+    run(100);
+    g_hole_alpha = 0;
+    lv_display_set_color_format(NULL, LV_COLOR_FORMAT_XRGB8888);
+    lv_obj_invalidate(lv_screen_active());
+    run(50);
+}
+
 static void test_camset_page(void)
 {
+    int live0 = g_tiles[0].w;
     while (ui_page_top()) button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
     fcs_reset();
@@ -16976,6 +17031,8 @@ static void test_camset_page(void)
     lv_obj_get_coords(find("Main stream", 0), &a);
     lv_obj_get_coords(find("Sub-stream", 0), &b);
     CHECK(a.y1 == b.y1 && b.x1 > a.x2, "side by side");
+    CHECK(camset_pic(0), "CAM1's picture under the sub-pages (%dx%d at %d,%d)", g_tiles[0].w, g_tiles[0].h, g_tiles[0].x,
+          g_tiles[0].y);
     shot("camset_encoding");
     /* H.265: its profiles are Main alone. */
     lv_obj_t *codec = in_row("Codec", &lv_dropdown_class);
@@ -16994,7 +17051,12 @@ static void test_camset_page(void)
     CHECK(row_with("Mode") && row_with("Backlight mode") && row_with("White light") && row_with("On from") &&
               !row_with("IR-cut reversed"), "the light as the camera offers it");
     CHECK(greyed(in_row("On from", &lv_textarea_class)), "its times only with By time");
+    CHECK(greyed(in_row("Switching sensitivity", &lv_textarea_class)) && greyed(in_row("Day from", &lv_textarea_class)) &&
+              !greyed(in_row("Switching threshold", &lv_textarea_class)), "a mode without lights: the threshold");
     shot("camset_light");
+    dd_pick(in_row("Switching", &lv_dropdown_class), 3);
+    CHECK(!greyed(in_row("Day from", &lv_textarea_class)) && greyed(in_row("Switching threshold", &lv_textarea_class)),
+          "switched by time: the day's hours instead");
     dd_pick(in_row("Mode", &lv_dropdown_class), 2);
     dd_pick(in_row("White light", &lv_dropdown_class), 2);
     lv_obj_t *ta = in_row("On from", &lv_textarea_class);
@@ -17008,6 +17070,7 @@ static void test_camset_page(void)
     CHECK(camset_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
     CHECK(g_fcs_writes == w + 1 && g_fcs_parts == (CS_PART_IMAGE | CS_PART_LIGHT) &&
               g_fcs_last.image.daynight == CS_DN_NIGHT && g_fcs_last.x.v[CS_X_WHITE] == 2 &&
+              g_fcs_last.x.v[CS_X_DN_SWITCH] == 3 && g_fcs_last.x.v[CS_X_DAY_FROM] == 7 * 60 &&
               g_fcs_last.x.v[CS_X_WHITE_FROM] == 19 * 60 + 30 && g_fcs_last.x.v[CS_X_WHITE_TO] == 6 * 60,
           "night, the white light from 19:30 (%u)", g_fcs_parts);
 
@@ -17080,12 +17143,15 @@ static void test_camset_page(void)
     button(BTN_RIGHT);
     run(100);
     CHECK(ui_page_top() == under && lv_screen_active() == under->scr, "closed: the Channels page as it was");
+    CHECK(g_tiles[0].w == live0 && g_tiles[1].w > 0, "... and the live view's tiles (%d, %d)", g_tiles[0].w, live0);
+    test_camset_hole();
 
     /* Another camera chosen in the header, with changes: asked first, the
      * choice as it was meanwhile. */
     ui_camset_open(1, UI_CAMSET_IMAGE);
     CHECK(wait_text("This camera has none of these settings.", 3000), "Yard: no image settings: said");
     cam = first_of(ui_page_top()->tools, &lv_dropdown_class);
+    CHECK(camset_pic(1), "CAM2's picture");
     CHECK(cam && lv_dropdown_get_selected(cam) == 1 && !strncmp(lv_dropdown_get_options(cam), "CAM1  ", 6),
           "CAM2 chosen of %s", cam ? lv_dropdown_get_options(cam) : "-");
     dd_pick(cam, 0);
