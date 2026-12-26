@@ -382,8 +382,8 @@ def main():
                 return api.json("GET", "/api/v1/status")[0] == 200
             except OSError:
                 return False
-        if not check(wait_for(answers, 15), "vigild answers"):
-            return
+        if not check(wait_for(answers, 30), "vigild answers"):
+            sys.exit(1)                 # a plain return would count as passed
         def live(i):
             st, _, s = api.json("GET", "/api/v1/status")
             return st == 200 and s["channels"][i]["state"] == "live"

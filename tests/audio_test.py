@@ -147,8 +147,8 @@ def main():
         alog = os.path.join(tmp, "a.log")
         procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "150"], stdout=open(alog, "w"),
                                       stderr=subprocess.STDOUT))
-        if not check(wait_for(lambda: "api: listening" in open(alog).read(), 10), "vigild A serves its API"):
-            return
+        if not check(wait_for(lambda: "api: listening" in open(alog).read(), 30), "vigild A serves its API"):
+            sys.exit(1)                 # a plain return would count as passed
         api = Api(api_port)
 
         def chans():

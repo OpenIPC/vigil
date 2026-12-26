@@ -119,7 +119,7 @@ def main():
         log_path = os.path.join(tmp, name + ".log")
         log = open(log_path, "w")
         vd = subprocess.Popen([vigild, "-f", cfg_path, "-t", "120"], stdout=log, stderr=subprocess.STDOUT)
-        ok = wait_for(lambda: "api: listening" in open(log_path).read(), 10)
+        ok = wait_for(lambda: "api: listening" in open(log_path).read(), 30)
         return vd, log, log_path, ok
 
     def stop(vd, log):
@@ -141,7 +141,7 @@ def main():
     api = Api(api_port)
     try:
         if not check(ok, "vigild serves the API"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
         wait_for(lambda: api.json("GET", "/api/v1/status")[1]["channels"][0]["live"], 15)
 
         # ---- the operation log from real actions

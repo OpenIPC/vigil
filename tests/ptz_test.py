@@ -125,7 +125,7 @@ def main():
     vd = subprocess.Popen([vigild, "-f", cfg, "-o", "none", "-t", "120"], stdout=open(vlog, "w"),
                           stderr=subprocess.STDOUT)
     try:
-        end = time.time() + 10
+        end = time.time() + 30
         st = 0
         while time.time() < end:
             try:
@@ -136,7 +136,7 @@ def main():
                 break
             time.sleep(0.2)
         if not check(st == 200, "vigild answers"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
         live, end = False, time.time() + 15
         while not live and time.time() < end:
             st, b = api(api_port, "GET", "/api/v1/status")

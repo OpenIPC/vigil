@@ -623,6 +623,7 @@ class Client(threading.Thread):
         if self.args.stall or (self.args.sub_stall and self.sub_claimed):
             with self.lock:
                 self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, 1412, 1000) + b"\0" * 10)
+            print("netip_server: part of a body sent, then nothing", flush=True)
             while self.streaming:
                 time.sleep(0.5)
             return
