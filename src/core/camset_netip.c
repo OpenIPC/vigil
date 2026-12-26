@@ -74,8 +74,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#include <pthread.h>
 
 #include "camset.h"
+#include "clock_sync.h"
 #include "cJSON.h"
 #include "netip_ctl.h"
 #include "netip_proto.h"
@@ -823,6 +827,59 @@ typedef struct {
     cJSON      *sysinfo, *location;     /* the make; the TV standard */
 } raw_t;
 
+/* What a camera can do does not change from one save to the next, and
+ * asking takes most of a save's time: the abilities of the camera last
+ * read whole, as text (the parsed ones take ten times the room). */
+#define KEPT_N    7
+#define KEPT_SECS 600
+static struct {
+    char   who[256];
+    time_t t;
+    char  *text[KEPT_N];
+} g_kept;
+static pthread_mutex_t g_kept_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void kept_of(raw_t *r, cJSON **out[KEPT_N])
+{
+    cJSON **a[KEPT_N] = { &r->enc_cap, &r->cam_cap, &r->sysfn, &r->h264, &r->dn_modes, &r->sysinfo, &r->location };
+    memcpy(out, a, sizeof a);
+}
+
+static void who_of(const netip_ctl_t *c, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s:%d/%d %s", c->host, c->port, c->channel, c->user);
+}
+
+static void kept_put(raw_t *r)
+{
+    cJSON **a[KEPT_N];
+    char *text[KEPT_N];
+    kept_of(r, a);
+    for (int i = 0; i < KEPT_N; ++i) text[i] = *a[i] ? cJSON_PrintUnformatted(*a[i]) : NULL;
+    pthread_mutex_lock(&g_kept_mu);
+    for (int i = 0; i < KEPT_N; ++i) {
+        free(g_kept.text[i]);
+        g_kept.text[i] = text[i];
+    }
+    who_of(&r->c, g_kept.who, sizeof g_kept.who);
+    g_kept.t = clock_sync_mono();
+    pthread_mutex_unlock(&g_kept_mu);
+}
+
+static int kept_get(raw_t *r)
+{
+    char who[256];
+    cJSON **a[KEPT_N];
+    kept_of(r, a);
+    who_of(&r->c, who, sizeof who);
+    pthread_mutex_lock(&g_kept_mu);
+    int ok = !strcmp(who, g_kept.who) && clock_sync_mono() - g_kept.t < KEPT_SECS;
+    for (int i = 0; ok && i < KEPT_N; ++i)
+        if (g_kept.text[i]) *a[i] = cJSON_Parse(g_kept.text[i]);
+    pthread_mutex_unlock(&g_kept_mu);
+    return ok;
+}
+
 static void raw_free(raw_t *r)
 {
     for (int i = 0; i < N_OBJ; ++i) cJSON_Delete(r->cfg[i]);
@@ -849,6 +906,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
 {
     memset(r, 0, sizeof *r);
     if (netip_ctl_init(&r->c, &cam->addr, quit, err, cap) < 0) return -1;
+    int kept = parts != CS_PARTS && kept_get(r);
     if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
 #define XPARTS (CS_PART_LIGHT | CS_PART_PARAM)
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE | XPARTS, CS_PART_IMAGE | XPARTS, CS_PART_ENC,
@@ -877,7 +935,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
         { "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC, &r->sysfn },
     };
     for (int i = 0; any && i < 3; ++i) {
-        if (!(parts & ABILITY[i].parts) || (silent && i)) continue;
+        if (kept || !(parts & ABILITY[i].parts) || (silent && i)) continue;
         *ABILITY[i].to = netip_ctl_get(&r->c, NETIP_ABILITY_GET, ABILITY[i].name, &ret, e, sizeof e);
         if (ret < 0 && r->c.fd < 0 && i) {
             silent = 1;
@@ -904,7 +962,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
         { NETIP_CONFIG_GET, CFG[O_VOLUME], (parts & CS_PART_PARAM) && on(item(fn, "SupportSetVolume")), &r->cfg[O_VOLUME] },
     };
     for (size_t i = 0; i < sizeof MORE / sizeof MORE[0] && !silent; ++i) {
-        if (!MORE[i].ask) continue;
+        if (!MORE[i].ask || (kept && !(MORE[i].id == NETIP_CONFIG_GET && MORE[i].to != &r->location))) continue;
         *MORE[i].to = netip_ctl_get(&r->c, MORE[i].id, MORE[i].name, &ret, e, sizeof e);
         if (ret < 0 && r->c.fd < 0) silent = 1;
     }
@@ -912,6 +970,7 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
         snprintf(err, cap, "the camera answers none of its image, encoding or OSD settings over NETIP");
         return 1;
     }
+    if (parts == CS_PARTS && !silent) kept_put(r);
     return 0;
 }
 
@@ -963,36 +1022,56 @@ static const char *ret_words(int ret)
     }
 }
 
-static int nwrite(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
-                  const cs_set_t *want, char refused[][160], int max, int *n_refused)
+/* The objects `which` again, on the connection there is. 0, or -1. */
+static int reread(raw_t *r, unsigned which)
 {
-    (void)cur;
+    char e[160];
+    int ret;
+    for (int i = 0; i < N_OBJ; ++i) {
+        if (!(which & 1u << i)) continue;
+        cJSON *v = r->c.fd >= 0 ? netip_ctl_get(&r->c, NETIP_CONFIG_GET, CFG[i], &ret, e, sizeof e) : NULL;
+        if (!v) return -1;
+        cJSON_Delete(r->cfg[i]);
+        r->cfg[i] = v;
+    }
+    return 0;
+}
+
+static int nsave(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *base,
+                 const cs_set_t *want, cs_caps_t *caps_out, cs_set_t *got, unsigned *back, char refused[][160], int max,
+                 int *n_refused)
+{
     raw_t r;
     char err[160];
+    *back = 0;
+    /* The day/night mode moves the white light's too. */
+    if (parts & CS_PART_IMAGE) parts |= CS_PART_LIGHT;
     int rc = raw_read(&r, cam, quit, parts, err, sizeof err);
     if (rc != 0) {
         cs_refuse(refused, max, n_refused, "netip: %s", err);
         raw_free(&r);
         return -1;
     }
-    /* What changes is against what the camera has now. */
     cs_caps_t *caps = malloc(sizeof *caps);
-    cs_set_t *now = malloc(sizeof *now);
-    if (!caps || !now) {
+    cs_set_t *now = malloc(sizeof *now), *w = malloc(sizeof *w);
+    if (!caps || !now || !w) {
         free(caps);
         free(now);
+        free(w);
         raw_free(&r);
         cs_refuse(refused, max, n_refused, "netip: out of memory");
         return -1;
     }
     parse_raw(&r, caps, now);
+    *w = *now;
+    cs_merge(base, want, w);
     int c = r.c.channel, bad = 0, sent = 0;
     unsigned changed = cs_netip_apply(of_channel(r.cfg[O_COLOR], c), of_channel(r.cfg[O_PARAM], c),
                                       of_channel(r.cfg[O_PARAMEX], c), of_channel(r.cfg[O_ENCODE], c),
-                                      of_channel(r.cfg[O_WIDGET], c), caps, now, want);
-    if (cs_netip_apply_smart(of_channel(r.cfg[O_SMART], c), caps, now, want)) changed |= 1u << O_SMART;
+                                      of_channel(r.cfg[O_WIDGET], c), caps, now, w);
+    if (cs_netip_apply_smart(of_channel(r.cfg[O_SMART], c), caps, now, w)) changed |= 1u << O_SMART;
     cs_netip_x_t x = x_of(&r);
-    changed |= cs_netip_apply_x(&x, caps, now, want);
+    changed |= cs_netip_apply_x(&x, caps, now, w);
     for (int i = 0; i < N_OBJ; ++i) {
         if (!(changed & 1u << i)) continue;
         int ret = netip_ctl_set(&r.c, CFG[i], r.cfg[i], err, sizeof err);
@@ -1004,10 +1083,21 @@ static int nwrite(const cs_camera_t *cam, const volatile int *quit, unsigned par
         else cs_refuse(refused, max, n_refused, "%s: Ret %d (%s)", CFG[i], ret, ret_words(ret));
         if (ret < 0) break;
     }
+    /* Read back at once; one that says otherwise may still be putting it
+     * in, and is asked once more. */
+    for (int k = 0; k < 2 && reread(&r, changed) == 0; ++k) {
+        cs_caps_none(caps_out);
+        cs_set_none(got);
+        parse_raw(&r, caps_out, got);
+        *back = parts & cs_parts_offered(caps_out);
+        if (bad || !cs_diff(caps_out, parts, base, want, got, NULL, 0)) break;
+        for (int i = 0; !k && i < 5 && !*quit; ++i) usleep(100 * 1000);
+    }
     free(caps);
     free(now);
+    free(w);
     raw_free(&r);
     return sent && bad == sent ? (bad ? -1 : 0) : bad;
 }
 
-const cs_ops_t cs_netip_ops = { "netip", nfits, nread, nwrite, CS_PARTS };
+const cs_ops_t cs_netip_ops = { "netip", nfits, nread, NULL, CS_PARTS, nsave };

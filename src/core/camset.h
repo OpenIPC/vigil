@@ -30,8 +30,9 @@
  * backend that does, and written back through the same one.
  *
  * Writing changes the camera: only when asked (the API's PUT, the page's
- * Save after its question), never by vigild on its own, only the parts
- * asked for, and in them only what differs from what the camera has now.
+ * Save), never by vigild on its own, only the parts asked for, and in
+ * them only what the caller changed from what was last read: a setting
+ * changed elsewhere since stays as it is.
  * What the camera refuses (a NETIP Ret, an ONVIF fault) is said per call;
  * what it answers OK to and keeps is found by reading it back and
  * comparing (`mismatch`). After an encoding change the channel's session
@@ -352,6 +353,9 @@ int cs_vbr_fixed(const cs_caps_t *caps, int st, const cs_stream_t *v);
 enum { CS_FIT_RES = 1u, CS_FIT_FPS_MAIN = 2u, CS_FIT_FPS_SUB = 4u };
 unsigned cs_enc_fit(const cs_caps_t *caps, const cs_set_t *cur, cs_set_t *s, int st);
 
+/* What `want` changes from `base`, into `now`. */
+void cs_merge(const cs_set_t *base, const cs_set_t *want, cs_set_t *now);
+
 /* A resolution in words: "1920x1080", or the camera's name when that is
  * all there is. */
 void cs_res_text(const cs_res_t *r, char *out, size_t cap);
@@ -384,7 +388,12 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
  *   write  the parts `parts` of `want` (checked; `cur` is what read gave):
  *          only what differs. 0 all taken, the number of calls the camera
  *          refused (each said in `refused`, *n_refused counting), -1 none
- *          could be made (`refused[0]`: why). */
+ *          could be made (`refused[0]`: why)
+ *   save   in place of write (NULL: it has none), for a camera whose every
+ *          question takes long: on one connection, what `want` changes
+ *          from `base` (as last read, however long ago) put into what the
+ *          camera has now, and that read back into `caps` and `got`,
+ *          *back the parts there (0: it could not be). Returns as write. */
 typedef struct {
     const char *name;                   /* "netip", "onvif": the API's "backend" */
     int (*fits)(const cs_camera_t *cam);
@@ -393,6 +402,9 @@ typedef struct {
     int (*write)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
                  const cs_set_t *want, char refused[][160], int max, int *n_refused);
     unsigned parts;                     /* the parts it can ever offer (0: any): not asked for others */
+    int (*save)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *base,
+                const cs_set_t *want, cs_caps_t *caps, cs_set_t *got, unsigned *back, char refused[][160], int max,
+                int *n_refused);
 } cs_ops_t;
 
 extern const cs_ops_t cs_netip_ops, cs_onvif_ops;

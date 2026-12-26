@@ -1903,7 +1903,8 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
       window.__put = b;
       const into = (o, w) => Object.keys(w).forEach((k) => { if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
       into(cam, b);
-      return ok(Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] }));
+      const a = Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] });
+      return new Promise((done) => setTimeout(() => done({ ok: true, status: 200, data: a }), window.__slow || 0));
     }
     return ok(JSON.parse(JSON.stringify(cam)));
   }; })()"""
@@ -1958,10 +1959,8 @@ def ipc_settings(c):
     c.js(pick % ("Switching", "timer", "change"))
     check(c.js(row % "Switching sensitivity" + ".disabled && !" + row % "Day from" + ".disabled") is True, "browser: ... switched by time: the day's hours instead")
     c.js(pick % ("Switching", "auto", "change"))
-    check(c.wait("/^Sub-stream  [0-9]+.[0-9]+  H[.]26[45]$/.test(document.querySelector('.ipc .live1 .muted').textContent) ||"
-                 " /cannot play/.test(document.querySelector('.ipc .pic .why').textContent)", 10),
-          "browser: ... its sub-stream live (%s|%s)" % (c.js("document.querySelector('.ipc .live1 .muted').textContent"),
-                                                        c.js("document.querySelector('.ipc .pic .why').textContent")))
+    check(c.wait("document.querySelector('.ipc .pic video').videoWidth > 0 || /cannot play/.test(document.querySelector('.ipc .pic .why').textContent)", 10),
+          "browser: ... its sub-stream live (%s)" % c.js("document.querySelector('.ipc .pic .why').textContent"))
     check(c.wait("(() => { const p = document.querySelector('.ipc .pic').getBoundingClientRect(), a = document.querySelector('.ipc aside').getBoundingClientRect(),"
                  " n = document.querySelector('.ipc .pane').getBoundingClientRect(); return p.width > 200 && Math.abs(p.width / p.height - 16 / 9) < 0.05 &&"
                  " p.top >= a.top && p.right <= n.left; })()", 5), "browser: ... the camera's picture under the tabs")
@@ -1976,8 +1975,6 @@ def ipc_settings(c):
           "browser: ... another tab with changes: asked first")
     c.js(btn % (".ask:not(.ipc)", "Cancel"))
     c.js(btn % (".ipc", "Save"))
-    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
-    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
     check(c.wait("JSON.stringify(window.__put) === '{\"light\":{\"white_light\":\"timer\",\"white_light_from\":\"19:30\"}}'", 5),
           "browser: ... written: what was changed, no more (%s)" % c.js("JSON.stringify(window.__put)"))
     c.js(tab % "Parameters")
@@ -1987,9 +1984,27 @@ def ipc_settings(c):
     c.js(pick % ("Shutter", "8333", "change"))
     check(c.js(row % "Longest" + ".disabled") is True, "browser: ... a fixed time has no limits")
     c.js(btn % (".ipc", "Save"))
-    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
-    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
     check(c.wait("JSON.stringify(window.__put) === '{\"params\":{\"exposure\":8333}}'", 5), "browser: ... written as microseconds")
+    # A slow camera: the page stays as set, what is changed meanwhile too, and is written by the next Save after it.
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js("window.__slow = 700; %s.__mark = 1" % (row % "Shutter"))
+    c.js(pick % ("Shutter", "4000", "change"))
+    c.js(btn % (".ipc", "Save"))
+    flip = "(() => { const s = " + row + "; s.checked = !s.checked; s.dispatchEvent(new Event('change')); })()"
+    c.js(flip % "Defog")
+    check(c.js("!document.querySelector('.ask:not(.ipc)') && /Writing/.test(document.querySelector('.ipc .shead').textContent) && " +
+               row % "Shutter" + ".value === '4000'") is True, "browser: ... Save asks nothing, the page stays as set")
+    check(c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5) and
+          c.js("JSON.stringify(window.__put) === '{\"params\":{\"exposure\":4000}}' && " + row % "Defog" + ".checked && " + row % "Shutter" +
+               ".value === '4000' && " + row % "Shutter" + ".__mark === 1") is True,
+          "browser: ... written: what was changed meanwhile is still there, the page not drawn again")
+    c.js(btn % (".ipc", "Save"))
+    c.js(flip % "Stabilization")
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"params\":{\"stabilise\":true}}'", 5) and c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5) and
+          c.js(row % "Defog" + ".checked && " + row % "Stabilization" + ".checked && window.__cam.params.defog.value") is True,
+          "browser: ... Save during a write: written after it (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.js("window.__slow = 0")
     c.js(tab % "Maintenance")
     check(c.wait("/line 120/.test(%s) && !/line 70/.test(%s) && /1-50 of 120/.test(%s)" % (text, text, text), 5),
           "browser: ... Maintenance: the camera's log, a page of it")
@@ -2022,8 +2037,6 @@ def ipc_settings(c):
           "browser: ... cells marked, another tab: asked first")
     c.js(btn % (".ask:not(.ipc)", "Cancel"))
     c.js(btn % (".ipc", "Save"))
-    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
-    c.js(btn % (".ask:not(.ipc)", "Write to the camera"))
     check(c.wait("window.__detput && window.__detput.settings.motion_region[0] === '111' + '0'.repeat(19) && window.__detput.settings.lines.length === 1", 5),
           "browser: ... written: the cells dragged over")
     c.wait("!document.querySelector('.ask:not(.ipc)')", 5)

@@ -1654,8 +1654,7 @@ typedef struct {
 
 typedef struct {
     /* Read channel `ch`'s (0-based) camera again, or write the parts
-     * `parts` (UI_CS_PART_*) of `want` to it (only from Save, after the
-     * user said yes): queued, the outcome in get (state UI_CS_BUSY
+     * `parts` (UI_CS_PART_*) of `want` to it (only from Save): queued, the outcome in get (state UI_CS_BUSY
      * meanwhile). 0, or -1. */
     int  (*read)(int ch);
     int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);

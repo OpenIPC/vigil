@@ -63,8 +63,15 @@ static int cs_put(struct mg_connection *conn, int ch)
         rc = send_error(conn, 500, "out of memory", NULL);
         goto end;
     }
-    /* What is not said stays as the camera has it now. */
-    cs_read(ch - 1, cur);
+    /* What is not said stays as the camera has it now. A page that shows
+     * what was read, and says only what was changed there, need not wait
+     * for that to be read again (?cached=1). */
+    const char *q = mg_get_request_info(conn)->query_string;
+    char k[8] = "";
+    if (q) mg_get_var(q, strlen(q), "cached", k, sizeof k);
+    if (k[0] == '1' || !strcmp(k, "true")) cs_poll(ch - 1, cur);
+    else cur->state = CS_IDLE;
+    if (cur->state != CS_READY) cs_read(ch - 1, cur);
     if (cur->state != CS_READY) {
         rc = send_error(conn, status_of(cur), cur->error[0] ? cur->error : "the camera cannot be read", NULL);
         goto end;

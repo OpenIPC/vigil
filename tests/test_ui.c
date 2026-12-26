@@ -361,7 +361,7 @@ static int fake_zero_status(char *text, size_t cap)
 static int wait_text(const char *text, int ms);
 static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls);
 static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
-static int       g_fcs_writes, g_fcs_refuse_osd;
+static int       g_fcs_writes, g_fcs_refuse_osd, g_fcs_slow_ms;
 static unsigned  g_fcs_parts;
 static void shots_camset(void);
 static int  wait_text(const char *text, int ms);
@@ -16258,8 +16258,6 @@ static int ai_save_wait(const char *expect)
 {
     click_btn(TR(S_SAVE));
     run(100);
-    if (!find("Write these detection settings to", 1)) return 0;
-    click_btn("Write to the camera");
     return wait_text(expect, 3000);
 }
 
@@ -16849,6 +16847,7 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
                     const cs_set_t *want, char refused[][160], int max, int *n)
 {
     (void)quit, (void)cur;
+    if (g_fcs_slow_ms) usleep((useconds_t)g_fcs_slow_ms * 1000);
     ++g_fcs_writes;
     g_fcs_parts = parts;
     g_fcs_last = *want;
@@ -16938,14 +16937,12 @@ static void fake_camset(ui_model_t *m)
 
 static lv_obj_t *in_row(const char *label, const lv_obj_class_t *cls) { return first_of(row_with(label), cls); }
 
-/* Save, yes, and wait for `expect`. */
+/* Save, which asks nothing, and wait for `expect`. */
 static int camset_save_wait(const char *expect)
 {
     run(VG_DURATION_TOAST + 500);               /* the last write's toast gone */
     click_btn(TR(S_SAVE));
     run(100);
-    if (!find("Write these", 1)) return 0;
-    click_btn("Write to the camera");
     return wait_text(expect, 3000);
 }
 
@@ -17062,9 +17059,10 @@ static void test_camset_page(void)
     lv_obj_t *ta = in_row("On from", &lv_textarea_class);
     CHECK(ta && !greyed(ta), "By time: they can be set");
     if (ta) lv_textarea_set_text(ta, "25:99");
+    int w0 = g_fcs_writes;
     click_btn(TR(S_SAVE));
     run(100);
-    CHECK(find("Enter the time as", 1) && !find("Write these", 1), "not a time: said, nothing written");
+    CHECK(find("Enter the time as", 1) && g_fcs_writes == w0, "not a time: said, nothing written");
     if (ta) lv_textarea_set_text(ta, "19:30");
     int w = g_fcs_writes;
     CHECK(camset_save_wait("Written to CAM1 and read back"), "Save, yes: written and read back");
@@ -17102,6 +17100,30 @@ static void test_camset_page(void)
     CHECK(camset_save_wait("Written to CAM1 and read back"), "the parameters written");
     CHECK(g_fcs_parts == CS_PART_PARAM && g_fcs_last.x.v[CS_X_EXPOSURE] == 8333 && g_fcs_last.x.v[CS_X_DEFOG] == 1 &&
               g_fcs_last.x.v[CS_X_EXP_MAX] == 65536, "1/120 s, defog, the rest as it was (%u)", g_fcs_parts);
+    /* A slow camera: the page stays, and so does what is changed while it
+     * is written; a Save meanwhile goes out after it. */
+    run(VG_DURATION_TOAST + 500);
+    ex = in_row("Shutter", &lv_dropdown_class);
+    w = g_fcs_writes;
+    g_fcs_slow_ms = 600;
+    dd_pick(ex, 3);
+    click_btn(TR(S_SAVE));
+    run(20);
+    CHECK(find("Writing to the camera", 1) && in_row("Shutter", &lv_dropdown_class) == ex && lv_dropdown_get_selected(ex) == 3,
+          "Save asks nothing, the page stays as set");
+    set_switch(in_row("Defog", &lv_switch_class), 0);
+    CHECK(find("Writing to the camera", 1) && wait_text("Written to CAM1 and read back", 3000) && g_fcs_writes == w + 1 &&
+              g_fcs_last.x.v[CS_X_DEFOG] == 1 && in_row("Shutter", &lv_dropdown_class) == ex && lv_dropdown_get_selected(ex) == 3 &&
+              !lv_obj_has_state(in_row("Defog", &lv_switch_class), LV_STATE_CHECKED),
+          "written: what was changed meanwhile is still there, the page not made again (%d)", g_fcs_writes - w);
+    click_btn(TR(S_SAVE));
+    dd_pick(ex, 1);
+    click_btn(TR(S_SAVE));
+    for (int t = 0; t < 40 && g_fcs_writes < w + 3; ++t) run_slept(100);
+    CHECK(g_fcs_writes == w + 3 && g_fcs_last.x.v[CS_X_EXPOSURE] == 20000 && g_fcs_last.x.v[CS_X_DEFOG] == 0,
+          "Save during a write: another after it (%d, %d)", g_fcs_writes - w, g_fcs_last.x.v[CS_X_EXPOSURE]);
+    g_fcs_slow_ms = 0;
+    for (int t = 0; t < 40 && find("Writing to the camera", 1); ++t) run_slept(100);
 
     nav_to("OSD");
     CHECK(row_with("Name") && find("Channel name", 0) && find("Date and time", 0), "the name and the time");

@@ -2538,8 +2538,7 @@ sub-pages is the camera's sub-stream, live, whichever of them is shown
 (`preview_make`): a hole in the UI (`ui_hole`, through the window and the
 page under it) with the camera's tile placed there
 (`ui_live_tiles_lend`), the other tiles hidden until the window closes;
-its picture's size and codec above it, or, without a picture, why. The
-sub-pages:
+without a picture, why. The sub-pages:
 
 - **Encode**: the main and the sub-stream side by side: enabled (greyed
   on a camera that never switches its main one off), its sound, codec with
@@ -2582,9 +2581,11 @@ The camera is read when the window opens, when another is chosen and with
 Read again (`camset.h` asks the channel's own protocol first, and the other
 for a part the first lacks), through the core's worker (`cs_request_*`,
 `cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
-editable while it is out. **Save** writes what the sub-page shown changed,
-after asking ("Write these settings to CAM1?"), and reads it back: the
-toast says it was taken, or what the camera refused, or what reads back
+editable while it is read. **Save** writes what the sub-page shown changed,
+without a question, and reads it back. The page stays as it was set, with
+the header saying it is being written, and can be changed meanwhile: that
+stays too, and a Save goes out after the one under way. It is made anew
+only when the camera answers something else than it shows. The toast says it was taken, or what the camera refused, or what reads back
 otherwise, and a line over the settings keeps saying it. An encoding change
 makes the channel connect again, so the recording and the tiles take the
 new stream at once. Saving and a reboot need the cameras permission. A
@@ -2617,9 +2618,8 @@ the shown one's tools in one row over it:
   corner (or Finish) closes it. Corners and whole fields are dragged;
   a click inside picks one for Delete.
 
-Nothing is sent while drawing. **Save** asks first ("Write these
-detection settings to CAM1? The camera's own settings change"), writes
-them to the camera, reads it back and says how it went: written and read
+Nothing is sent while drawing. **Save** writes them to the camera, reads
+it back and says how it went: written and read
 back, or the camera answered but reads back otherwise (what differs, also
 under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
 returns to what the camera has; Read again with changes asks to discard

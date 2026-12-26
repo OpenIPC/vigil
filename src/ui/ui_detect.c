@@ -1038,10 +1038,8 @@ void *ui_det_open(ui_set_t *s, lv_obj_t *pane, int ch)
 
 int ui_det_dirty(void *st) { return st && det_dirty_(st); }
 
-static void det_write_yes(void *u)
+static void det_write(det_t *d)
 {
-    det_t *d = u;
-    if (g_det != d) return;
     ui_det_t got;
     AI()->det_get(d->ch, &got);
     if (AI()->det_write(d->ch, &d->edit) < 0) {
@@ -1063,12 +1061,7 @@ int ui_det_save(void *st)
     }
     if (!det_dirty_(d)) return 0;
     if (d->adding && d->mode == M_FIELDS) close_new_field(d);
-    static char q[352];
-    char cam[48];
-    ui_chan_ref(d->ch, cam, sizeof cam);
-    snprintf(q, sizeof q, _("Write these detection settings to %s? The camera's own settings change: what it "
-                          "detects, where, how sensitive."), cam);
-    ui_confirm(q, _("Write to the camera"), det_write_yes, d);
+    det_write(d);
     return 1;
 }
 

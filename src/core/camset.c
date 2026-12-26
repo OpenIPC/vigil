@@ -569,6 +569,38 @@ int cs_diff(const cs_caps_t *caps, unsigned parts, const cs_set_t *base, const c
     return compare(caps, parts, base, want, got, &w);
 }
 
+void cs_merge(const cs_set_t *base, const cs_set_t *want, cs_set_t *now)
+{
+#define MERGE(f) do { if (want->f != base->f) now->f = want->f; } while (0)
+    for (int i = 0; i < N_IMG_NUM; ++i) {
+        size_t f = IMG_NUM[i].v;
+        if (CVAL(&want->image, f) != CVAL(&base->image, f)) VAL(&now->image, f) = CVAL(&want->image, f);
+    }
+    MERGE(image.daynight);
+    MERGE(image.mirror);
+    MERGE(image.flip);
+    MERGE(image.wdr);
+    for (int s = 0; s < CS_STREAMS; ++s) {
+        MERGE(stream[s].on);
+        MERGE(stream[s].audio);
+        MERGE(stream[s].codec);
+        if (!same_res(&want->stream[s].res, &base->stream[s].res)) now->stream[s].res = want->stream[s].res;
+        for (int i = 0; i < N_STR_NUM; ++i) {
+            size_t f = STR_NUM[i].v;
+            if (CVAL(&want->stream[s], f) != CVAL(&base->stream[s], f)) VAL(&now->stream[s], f) = CVAL(&want->stream[s], f);
+        }
+        MERGE(stream[s].rc);
+        MERGE(stream[s].profile);
+    }
+    if (strcmp(want->osd.name, base->osd.name)) memcpy(now->osd.name, want->osd.name, sizeof now->osd.name);
+    MERGE(osd.title.on);
+    MERGE(osd.time.on);
+    if (want->osd.title.pos != base->osd.title.pos) now->osd.title = (cs_osd_item_t){ now->osd.title.on, want->osd.title.pos, want->osd.title.x, want->osd.title.y };
+    if (want->osd.time.pos != base->osd.time.pos) now->osd.time = (cs_osd_item_t){ now->osd.time.on, want->osd.time.pos, want->osd.time.x, want->osd.time.y };
+    for (int i = 0; i < CS_X_N; ++i) MERGE(x.v[i]);
+#undef MERGE
+}
+
 void cs_refuse(char refused[][160], int max, int *n, const char *fmt, ...)
 {
     if (*n < max) {
@@ -817,18 +849,41 @@ static unsigned streams_changed(const cs_caps_t *caps, const cs_set_t *a, const 
     return m;
 }
 
+/* What was last read of the camera, when a write of `parts` can start
+ * from it: the backends put only what changed into what the camera has. */
+static int last_read(const cs_camera_t *cam, int ch, unsigned parts, cs_info_t *out)
+{
+    pthread_mutex_lock(&g_mu);
+    int ok = !memcmp(&g_ch[ch].cam, cam, sizeof *cam) && g_ch[ch].info.state == CS_READY;
+    if (ok) *out = g_ch[ch].info;
+    pthread_mutex_unlock(&g_mu);
+    if (!ok || (parts & ~cs_parts_offered(&out->caps))) return 0;
+    for (int p = 0; p < CS_NPARTS; ++p) {
+        if (!(parts & 1u << p)) continue;
+        const cs_ops_t *b = backend_named(cam, out->backend[p]);
+        if (!b || !b->save) return 0;
+    }
+    out->written = 0;
+    out->n_refused = 0;
+    out->verified = -1;
+    out->mismatch[0] = out->adjusted[0] = out->error[0] = 0;
+    return 1;
+}
+
 static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
 {
     cs_info_t *before = malloc(sizeof *before);
-    cs_set_t *w = malloc(sizeof *w);
-    if (!before || !w) {
+    cs_set_t *w = malloc(sizeof *w), *got = malloc(sizeof *got);
+    cs_caps_t *gc = malloc(sizeof *gc);
+    if (!before || !w || !got || !gc) {
         free(before);
         free(w);
+        free(got);
+        free(gc);
         snprintf(out->error, sizeof out->error, "out of memory");
         return -1;
     }
-    /* What the camera can take is what it says now. */
-    do_read(cam, before);
+    if (!last_read(cam, ch, parts, before)) do_read(cam, before);
     int rc = -1;
     if (before->state != CS_READY) {
         *out = *before;
@@ -849,7 +904,8 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         snprintf(out->error, sizeof out->error, "%s", why);
         goto done;
     }
-    unsigned left = cs_differ(&before->caps, parts, &before->set, w), written = 0;
+    unsigned left = cs_differ(&before->caps, parts, &before->set, w), written = 0, back = 0;
+    *out = *before;
     char refused[CS_REFUSED][160];
     int n_refused = 0, tried = 0, failed = 0;
     char first_err[160] = "";
@@ -863,7 +919,16 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         const cs_ops_t *b = backend_named(cam, before->backend[p]);
         if (!b) continue;
         int k = n_refused;
-        int r = b->write(cam, &g_quit, mine, &before->set, w, refused, CS_REFUSED, &n_refused);
+        int r;
+        if (b->save) {
+            unsigned have = 0;
+            r = b->save(cam, &g_quit, mine, &before->set, w, gc, got, &have, refused, CS_REFUSED, &n_refused);
+            for (int q = 0; q < CS_NPARTS; ++q)
+                if ((have & 1u << q) && !strcmp(before->backend[q], b->name)) take_part(out, q, gc, got, b->name);
+            back |= have;
+        } else {
+            r = b->write(cam, &g_quit, mine, &before->set, w, refused, CS_REFUSED, &n_refused);
+        }
         ++tried;
         written |= mine;
         if (r < 0) {
@@ -891,7 +956,7 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         snprintf(out->error, sizeof out->error, "%s", first_err[0] ? first_err : "the camera could not be written");
         goto done;
     }
-    do_read(cam, out);
+    if (written & ~back) do_read(cam, out);
     if (out->state == CS_READY) {
         int d = cs_diff(&out->caps, written, &before->set, w, &out->set, out->mismatch, sizeof out->mismatch);
         out->verified = d == 0;
@@ -922,6 +987,8 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
 done:
     free(before);
     free(w);
+    free(got);
+    free(gc);
     return rc;
 }
 

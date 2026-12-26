@@ -173,7 +173,15 @@ static void show(ui_set_t *s, int i)
     actions_sync(s);
 }
 
-void ui_set_reopen(ui_set_t *s) { show(s, s->cur); }
+void ui_set_reopen(ui_set_t *s)
+{
+    int32_t y = lv_obj_get_scroll_y(s->pane);
+    show(s, s->cur);
+    if (y <= 0) return;
+    lv_obj_update_layout(s->pane);      /* where it was, as far as it goes now */
+    int32_t end = lv_obj_get_scroll_y(s->pane) + lv_obj_get_scroll_bottom(s->pane);
+    lv_obj_scroll_to_y(s->pane, y < end ? y : end > 0 ? end : 0, LV_ANIM_OFF);
+}
 
 static void discard_cb(void *user)
 {

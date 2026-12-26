@@ -215,9 +215,9 @@
   VG.SoftPlayer = SoftPlayer;     // playback.js plays recordings with it too
 
   // One camera's sub-stream (its main one where it has none) in `box`, for
-  // a page that is about that camera; what is wrong said over it, `info`
-  // told what plays. Returns how to stop.
-  VG.liveOne = function (box, cam, info) {
+  // a page that is about that camera; what is wrong said over it. Returns
+  // how to stop.
+  VG.liveOne = function (box, cam) {
     const video = h('video', { muted: true, autoplay: true, playsInline: true }), why = h('span.why', T('Connecting…'));
     video.muted = true;
     box.appendChild(video);
@@ -249,16 +249,13 @@
         let m;
         try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
         if (m.type === 'hello') { hello = true; retry = 0; play(); }
-        else if (m.type === 'track') {
-          if (info) info((m.stream === 'sub' ? T('Sub-stream') : T('Main stream')) + '  ' + m.width + '×' + m.height + '  ' + (m.codec === 'h265' ? 'H.265' : 'H.264'));
-          player.track(m);
-        } else if (m.type === 'error') { player.reset(); if (info) info(''); say(m.message); }
+        else if (m.type === 'track') player.track(m);
+        else if (m.type === 'error') { player.reset(); say(m.message); }
       };
       ws.onclose = () => {
         ws = null;
         if (over) return;
         player.reset();
-        if (info) info('');
         say(hello ? T('Reconnecting…') : T('No video connection'));
         timer = setTimeout(connect, 1000 * Math.min(15, 1 << Math.min(retry++, 4)));
       };

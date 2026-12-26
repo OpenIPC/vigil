@@ -32,6 +32,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from netip_server import HDR, sofia
 from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,6 +102,25 @@ def stream_of(port, ch, secs, want):
                 return last
         time.sleep(0.3)
     return last
+
+
+def xm_change(port, password, name, change):
+    """As another client of the camera: its configuration `name` read, changed and written."""
+    s = socket.create_connection(("127.0.0.1", port), 5)
+    sess = 0
+
+    def call(msgid, body):
+        b = json.dumps(body).encode() + b"\x0a\x00"
+        s.sendall(HDR.pack(0xFF, 0, sess, 0, msgid, len(b)) + b)
+        f = s.makefile("rb")
+        n = HDR.unpack(f.read(20))[5]
+        return json.loads(f.read(n).rstrip(b"\x00\x0a"))
+    r = call(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "PassWord": sofia(password), "UserName": "admin"})
+    sess = int(r["SessionID"], 16)
+    v = call(1042, {"Name": name, "SessionID": r["SessionID"]})[name]
+    change(v)
+    check(call(1040, {"Name": name, "SessionID": r["SessionID"], name: v})["Ret"] == 100, "another client changes %s" % name)
+    s.close()
 
 
 def main():
@@ -321,6 +341,17 @@ def main():
                   x["AutomaticAdjustment"] == 5 and x["CorridorMode"] == 3 and sets[1]["value"] == {"enable": True} and
                   sets[2]["value"][0] == {"AudioMode": "Single", "LeftVolume": 35, "RightVolume": 35},
                   "CAM6: the day until midnight, both sides of the sound: %s" % json.dumps([y["value"] for y in sets])[:400])
+
+        # Changed elsewhere since it was read: a write over that read (the
+        # page's) changes its own setting only, and asks for no abilities.
+        xm_change(n6, "cam", "Camera.ParamEx", lambda v: v[0].update(CorridorMode=1))
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera?cached=1", {"light": {"day_night_sensitivity": 2}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and len(sets) == 1 and sets[0]["value"][0]["CorridorMode"] == 1 and
+              sets[0]["value"][0]["AutomaticAdjustment"] == 2 and val(d["light"], "day_night_sensitivity") == 2 and
+              val(d["params"], "speaker_volume") == 35 and d.get("encoding"),
+              "CAM6: over what was read, another's change kept (%s)" % [x["value"] for x in sets][:1])
 
         # What it is, its log, updates, a reboot.
         base = "/api/v1/channels/6/camera/"

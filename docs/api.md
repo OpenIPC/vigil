@@ -3442,6 +3442,13 @@ after it, with `written` (the parts sent), `refused`, `verified` and
 `mismatch`. `409` for a part the camera has none of, `502` when it cannot
 be read or refuses everything, `404` for an empty channel.
 
+`?cached=1` writes over what was last read instead (as `GET`'s): for a
+page that shows it and sends only what was changed there. Over NETIP that
+is one connection: what the body names is put into what the camera has at
+that moment, so a setting changed elsewhere since stays, and only what
+was written is read back. About a second on a camera that takes three to
+be read whole.
+
 `light` and `params` are written the same way: `true` or `false`, a number,
 one of the `options` (a shutter time in microseconds, `0` automatic), a time
 of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,

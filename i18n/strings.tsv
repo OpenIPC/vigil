@@ -3153,13 +3153,6 @@ uw	Worst	Peor	Худш.	最差值
 uw	Write	Escribir	Запись	写入
 w	Write (erases the disk)	Escribir (borra el disco)	Запись (стирает диск)	写入（擦除硬盘）
 uw	Write it to the flash	Escribir en la flash	Записать во флеш	写入闪存
-u	Write these detection settings to %s? The camera's own settings change: what it detects, where, how sensitive.	¿Escribir estos ajustes de detección en %s? Cambian los propios ajustes de la cámara: qué detecta, dónde y con qué sensibilidad.	Записать эти настройки обнаружения в %s? Меняются собственные настройки камеры: что, где и с какой чувствительностью она обнаруживает.	将这些侦测设置写入%s？摄像机自身设置会改变：侦测内容、区域和灵敏度。
-w	Write these detection settings to CAM{0}? The camera's own settings change: what it detects, where, how sensitive.	¿Escribir estos ajustes de detección en CAM{0}? Cambian los propios ajustes de la cámara: qué detecta, dónde y con qué sensibilidad.	Записать эти настройки обнаружения в CAM{0}? Меняются собственные настройки камеры: что, где и с какой чувствительностью она обнаруживает.	将这些侦测设置写入CAM{0}？摄像机自身设置会改变：侦测内容、区域和灵敏度。
-u	Write these settings to %s?	¿Escribir estos ajustes en %s?	Записать эти настройки в %s?	将这些设置写入%s？
-u	Write these settings to %s? Its stream connects again.	¿Escribir estos ajustes en %s? Su flujo se conectará de nuevo.	Записать эти настройки в %s? Поток переподключится.	将这些设置写入%s？其码流将重新连接。
-w	Write these settings to {0}?	¿Escribir estos ajustes en {0}?	Записать эти настройки в {0}?	将这些设置写入{0}？
-w	Write these settings to {0}? Its stream connects again.	¿Escribir estos ajustes en {0}? Su flujo se conectará de nuevo.	Записать эти настройки в {0}? Поток переподключится.	将这些设置写入{0}？其码流将重新连接。
-uw	Write to the camera	Escribir en la cámara	Записать в камеру	写入摄像机
 uw	Write, as Victoria's: a pattern is written over every block and each write timed (the map shows the writes); with Read back and compare, a second pass reads every block back. EVERYTHING ON THE DISK IS ERASED.	Escritura, como la de Victoria: se escribe un patrón en cada bloque y se cronometra cada escritura (el mapa muestra las escrituras); con Releer y comparar, una segunda pasada relee cada bloque. SE BORRA TODO LO QUE HAY EN EL DISCO.	Запись, как в Victoria: в каждый блок записывается шаблон, время каждой записи замеряется (карта показывает записи); с «Прочитать и сравнить» второй проход читает и сверяет каждый блок. ВСЁ НА ДИСКЕ СТИРАЕТСЯ.	写入（同Victoria）：向每个块写入测试图案并计时每次写入（图中显示写入情况）；启用“回读比较”时再遍历回读每个块。硬盘上的所有数据将被擦除。
 u	Writing %s	Escribiendo %s	Запись %s	正在写入%s
 uw	Writing the pattern	Escribiendo el patrón	Запись шаблона	正在写入图案

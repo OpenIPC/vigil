@@ -116,6 +116,8 @@ H.264 and H.265). A ConfigSet of an encoding the capability does not list
                        peer, name, the value
   --camset-stubborn    answer their ConfigSets Ret 100 and keep the old values
   --camset-refuse NAME answer ConfigSet of NAME Ret 605 (feature not supported)
+  --camset-delay MS    take so long over each configuration question, as a
+                       real one does (150 ms)
   --camset-dual        a camera with an infrared and a white light (the
                        day/night modes 3 smart, 4 white, 5 infrared only)
   --update KIND        what 2016 (a newer firmware?) answers: none (Ret 109),
@@ -827,6 +829,8 @@ class Client(threading.Thread):
                 req = json.loads(body.rstrip(b"\x00\x0a") or b"{}")
                 if self.talk(msgid, req, body):
                     continue
+                if msgid in (1020, 1040, 1042, 1360) and self.args.camset_delay:
+                    time.sleep(self.args.camset_delay / 1000.0)
                 if msgid == 1000 and self.args.chatty:
                     while True:
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
@@ -1035,6 +1039,7 @@ def main():
     ap.add_argument("--camset-stubborn", action="store_true")
     ap.add_argument("--camset-refuse", default="")
     ap.add_argument("--camset-dual", action="store_true")
+    ap.add_argument("--camset-delay", type=int, default=0)
     ap.add_argument("--update", default="none", choices=("none", "newer", "no", "silent"))
     ap.add_argument("--clip-h265", default="")
     ap.add_argument("--clip-d1", default="")

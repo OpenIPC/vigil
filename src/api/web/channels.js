@@ -908,7 +908,7 @@
     const line = h('span.muted.grow');
     const aside = h('aside'), pane = h('div.pane');
     // Its sub-stream, live, whichever tab is shown.
-    const pic = h('div.pic'), picInfo = h('div.muted'), eye = VG.can('live') ? h('div.live1', picInfo, pic) : null;
+    const pic = h('div.pic'), eye = VG.can('live') ? h('div.live1', pic) : null;
     let picCh = 0;
     w.box.textContent = '';
     w.box.appendChild(h('div.set', h('div.shead', h('h3', T('IPC Settings')), pick, again, line,
@@ -930,8 +930,7 @@
       if (eye && picCh !== ch) {
         if (unlive) unlive();
         picCh = ch;
-        picInfo.textContent = '';
-        unlive = VG.liveOne(pic, ch, (t) => { picInfo.textContent = t; });
+        unlive = VG.liveOne(pic, ch);
       }
       aside.textContent = pane.textContent = '';
       TABS.forEach(([id, name, ic]) => {
@@ -971,10 +970,13 @@
       pane.appendChild(body);
       const showResult = (t, bad) => { result.textContent = t; result.className = !t ? 'hidden' : bad ? 'st-warn' : 'muted'; };
       // What changed, by part; the encoding's by stream.
-      let cam = null, want, els;
-      const reset = () => { want = { image: {}, light: {}, params: {}, osd: {}, main: {}, sub: {} }; els = {}; };
+      let cam = null, want, els, sent = null, more = false;
+      const none = () => ({ image: {}, light: {}, params: {}, osd: {}, main: {}, sub: {} });
+      const reset = () => { want = none(); els = {}; };
       reset();
-      const changed = dirty = () => Object.values(want).some((x) => Object.keys(x).length);
+      // what a write under way asked for is the camera's already
+      const taken = (p, k) => sent && k in sent[p] && Object.is(sent[p][k], want[p][k]);
+      const changed = dirty = () => Object.keys(want).some((p) => Object.keys(want[p]).some((k) => !taken(p, k)));
       // Its main stream over the Mode's largest picture (the screen's note):
       // shown from the sub-stream; the sizes that fit.
       let capped = null;
@@ -1052,26 +1054,26 @@
       const ctl = (s0, part, k, label, words) => {
         const s = (s0 || {})[k];
         if (!s) return null;
-        const set = (v) => { if (v === s.value) delete want[part][k]; else want[part][k] = v; if (tab === 'encode') encFit(part); sync(); };
+        const val = now(part, k), set = (v) => { if (v === src(part)[k].value && !(sent && k in sent[part])) delete want[part][k]; else want[part][k] = v; if (tab === 'encode') encFit(part); sync(); };
         let c;
         if (s.options) {
           const num = typeof s.options[0] === 'number';
           c = h('select', s.options.map((o) => h('option', { value: o, disabled: o === 'custom' }, s.unit === 'us' ? shutter(o) : (words && words[o]) || o)));
-          if (s.value == null || !s.options.includes(s.value)) c.insertBefore(h('option', { value: '', disabled: true }, '-'), c.firstChild);
-          c.value = s.value == null ? '' : s.value;
+          if (val == null || !s.options.includes(val)) c.insertBefore(h('option', { value: '', disabled: true }, '-'), c.firstChild);
+          c.value = val == null ? '' : val;
           c.onchange = () => set(num ? Number(c.value) : c.value);
         } else if (typeof s.value === 'boolean') {
           c = h('input.switch', { type: 'checkbox' });
-          c.checked = s.value;
+          c.checked = val;
           c.onchange = () => set(c.checked);
         } else if (/^(white_light|day)_(from|to)$/.test(k)) {
-          c = VG.fmt.timeField(F0(s.value));
+          c = VG.fmt.timeField(F0(val));
           c.oninput = () => { const t = c.seconds; set(t == null ? NaN : String(Math.floor(t / 3600)).padStart(2, '0') + ':' + String(Math.floor(t / 60) % 60).padStart(2, '0')); };
         } else if (typeof s.value === 'string') {
-          c = h('input', { value: s.value, maxlength: s.max_length || 31 });
+          c = h('input', { value: val, maxlength: s.max_length || 31 });
           c.oninput = () => set(c.value);
         } else {
-          c = h('input', { type: 'number', min: s.min, max: s.max, value: s.value });
+          c = h('input', { type: 'number', min: s.min, max: s.max, value: val });
           c.oninput = () => set(Number(c.value));
         }
         els[part + '.' + k] = c;
@@ -1079,9 +1081,14 @@
       };
       const F0 = (hm) => { const m = /^(\d+):(\d+)$/.exec(hm); return m ? m[1] * 3600 + m[2] * 60 : 0; };
       const xs = (part, ...ks) => ks.map((k) => ctl(cam[part], part, k, X[k][0], X[k][1]));
-      function draw() {
+      function draw(keep) {
+        const y = pane.scrollTop;
         body.textContent = '';
-        reset();
+        if (keep) els = {}; else reset();
+        make();
+        pane.scrollTop = y;
+      }
+      function make() {
         if (!cam) return;
         if (cam.state !== 'ready') {
           body.appendChild(h('p.st-warn', cam.state === 'off' ? T('No camera on this channel, or it is switched off.') : cam.state === 'none'
@@ -1113,9 +1120,9 @@
           // together: one switch, as the screen's; the core refuses the two apart.
           let orient = [one('mirror', T('Mirror')), one('flip', T('Flip'))];
           if (im.mirror_and_flip_together && im.mirror && im.flip) {
-            const sw = h('input.switch', { type: 'checkbox' }), was = !!(im.mirror.value && im.flip.value);
-            sw.checked = was;
-            sw.onchange = () => { if (sw.checked === was) { delete want.image.mirror; delete want.image.flip; } else want.image.mirror = want.image.flip = sw.checked; };
+            const sw = h('input.switch', { type: 'checkbox' });
+            sw.checked = !!(now('image', 'mirror') && now('image', 'flip'));
+            sw.onchange = () => { const m = src('image'); if (!sent && sw.checked === !!(m.mirror.value && m.flip.value)) { delete want.image.mirror; delete want.image.flip; } else want.image.mirror = want.image.flip = sw.checked; };
             orient = [F.row(T('Turned 180 degrees'), sw)];
           }
           c = [sec(T('Picture'), [one('brightness', T('Brightness')), one('contrast', T('Contrast')), one('saturation', T('Saturation')), one('sharpness', T('Sharpness')), one('hue', T('Hue')), ...xs('params', 'style')]),
@@ -1160,25 +1167,38 @@
         else if (ref.length) VG.toast(T('{0} refused part of it: {1}', who, ref[0]), 'warn');
         else VG.toast(T('{0} answered, but reads back otherwise: {1}', who, got.mismatch), 'warn');
       }
+      // What the page shows, and offers.
+      const shown = () => JSON.stringify([Object.keys(want).map((p) => Object.entries(src(p)).map(([k, v]) => [k, v && typeof v === 'object' ? Object.assign({}, v, { value: now(p, k) }) : v])),
+        cam.encoding && [cam.encoding.power, cam.encoding.vbr]]);
       async function save() {
+        if (sent) { more = true; return; }          // after the one under way
         if (!cam || cam.state !== 'ready' || pick.disabled) return;
         if (Object.values(want.light).some((v) => v !== v)) { VG.toast(T('Enter the time as {0}', VG.fmt.hint()), 'warn'); return; }
         const b = {}, has = (o) => Object.keys(o).length;
         ['image', 'light', 'params', 'osd'].forEach((k) => { if (has(want[k])) b[k] = Object.assign({}, want[k]); });
         ['main', 'sub'].forEach((k) => { if (has(want[k])) (b.encoding = b.encoding || {})[k] = Object.assign({}, want[k]); });
         if (!has(b)) { VG.toast(T('Nothing changed'), 'ok'); return; }
-        const who = 'CAM' + ch;
-        if (!await VG.ask({ title: b.encoding ? T('Write these settings to {0}? Its stream connects again.', who) : T('Write these settings to {0}?', who), yes: T('Write to the camera') })) return;
-        if (my !== gen || gone) return;
+        const r0 = ch;
         busy(T('Writing to the camera...'));
-        showResult('');
-        const r = await VG.api('PUT', '/channels/' + ch + '/camera', b);
-        if (my !== gen || gone) return;
+        sent = none();
+        Object.keys(want).forEach((k) => Object.assign(sent[k], want[k]));
+        // over what was read for this page: the camera is not read whole again first
+        const r = await VG.api('PUT', '/channels/' + ch + '/camera?cached=1', b);
+        const was = sent, again1 = more, before = shown();
+        sent = null;
+        more = false;
+        if (my !== gen || gone) { if (!r.ok) VG.toast('CAM' + r0 + ': ' + errText(r), 'bad'); return; }
         busy('');
         if (!r.ok) { VG.toast(r.status === 409 && /busy/.test(VG.whyEn(r)) ? T('The camera is busy: try again') : errText(r), 'bad'); return; }
         written(r.data);
-        // what the camera has now: its settings as read back
-        if (r.data.state === 'ready') { cam = r.data; draw(); }
+        if (r.data.state !== 'ready') return;
+        // What the camera has now, under what was changed meanwhile; the page
+        // is drawn anew only when that is not what it shows.
+        cam = r.data;
+        Object.keys(want).forEach((p) => Object.keys(want[p]).forEach((k) => {
+          if ((k in was[p] && Object.is(was[p][k], want[p][k])) || (src(p)[k] && src(p)[k].value === want[p][k])) delete want[p][k]; }));
+        if (shown() !== before) draw(true); else sync();
+        if (again1 && changed()) save();
       }
       pane.appendChild(h('div.acts.sticky', h('button', { type: 'button', on: { click: () => draw() } }, T('Cancel')),
         h('button.primary', { type: 'button', on: { click: save } }, icon('floppy'), T(' Save'))));

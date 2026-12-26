@@ -342,8 +342,6 @@
     pane.appendChild(F.saveBar(async () => {
       if (!want || !dirty()) { VG.toast(T('Nothing changed'), 'ok'); return; }
       if (!VG.can('cameras')) { VG.toast(T('Changing a camera\'s detection needs the cameras permission'), 'bad'); return; }
-      if (!await VG.ask({ title: T('Write these detection settings to CAM{0}? The camera\'s own settings change: what it detects, where, how sensitive.', readCh),
-        yes: T('Write to the camera') })) return;
       if (!readCh) { VG.toast(T('Still reading the camera'), 'bad'); return; }
       say('');
       busy(T('Writing to the camera...'));

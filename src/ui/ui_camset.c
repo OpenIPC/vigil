@@ -84,7 +84,9 @@ static struct {
     char        result[480];            /* what the last write came to */
     int         result_bad;
     page_t     *page;
-    lv_obj_t   *pic, *pic_why, *pic_info;   /* its sub-stream, live, under the sub-pages' list */
+    ui_cs_set_t sent;                   /* what the write under way asked for: edits go on meanwhile */
+    int         again_save;             /* Save clicked meanwhile */
+    lv_obj_t   *pic, *pic_why;          /* its sub-stream, live, under the sub-pages' list */
     int         pic_ch;                 /* the camera shown there, -1 none yet */
 } g;
 
@@ -440,21 +442,96 @@ static void result_of_write(const ui_cs_t *got)
     else ui_toast(UI_TOAST_WARN, _("%s answered, but reads back otherwise: %s"), cam, got->mismatch);
 }
 
+/* Field by field: a resolution is the same size, or the same name. */
+static int res_same(const ui_cs_res_t *a, const ui_cs_res_t *b)
+{
+    return a->w > 0 && b->w > 0 ? a->w == b->w && a->h == b->h : !strcmp(a->name, b->name);
+}
+
+static int stream_same(const ui_cs_stream_t *a, const ui_cs_stream_t *b)
+{
+    return res_same(&a->res, &b->res) && a->on == b->on && a->audio == b->audio && a->codec == b->codec && a->fps == b->fps && a->bitrate == b->bitrate && a->rc == b->rc &&
+           a->gop == b->gop && a->profile == b->profile && a->quality == b->quality;
+}
+
+/* The parts `a` and `b` set differently. */
+static unsigned parts_of_diff(const ui_cs_set_t *a, const ui_cs_set_t *b)
+{
+    unsigned m = 0;
+    if (memcmp(&a->image, &b->image, sizeof a->image)) m |= UI_CS_PART_IMAGE;
+    for (int k = 0; k < UI_CS_STREAMS; ++k)
+        if (!stream_same(&a->stream[k], &b->stream[k])) m |= UI_CS_PART_ENC;
+    if (strcmp(a->osd.name, b->osd.name) || memcmp(&a->osd.title, &b->osd.title, sizeof a->osd.title) ||
+        memcmp(&a->osd.time, &b->osd.time, sizeof a->osd.time))
+        m |= UI_CS_PART_OSD;
+    for (int i = 0; i < UI_CSX_N; ++i)
+        if (a->x.v[i] != b->x.v[i]) m |= i <= UI_CSX_DN_LEVEL ? UI_CS_PART_LIGHT : UI_CS_PART_PARAM;
+    return m;
+}
+
+/* What was changed on the page since the write `g.sent` went out, over
+ * what the camera answered. */
+static void keep_edits(ui_cs_set_t *got)
+{
+    const ui_cs_set_t *e = &g.edit, *s = &g.sent;
+#define KEEP(f) do { if (e->f != s->f) got->f = e->f; } while (0)
+    int *gi = (int *)&got->image;
+    const int *ei = (const int *)&e->image, *si = (const int *)&s->image;
+    for (size_t i = 0; i < sizeof e->image / sizeof(int); ++i)
+        if (ei[i] != si[i]) gi[i] = ei[i];
+    for (int k = 0; k < UI_CS_STREAMS; ++k) {
+        if (!res_same(&e->stream[k].res, &s->stream[k].res)) got->stream[k].res = e->stream[k].res;
+        KEEP(stream[k].on);
+        KEEP(stream[k].audio);
+        KEEP(stream[k].codec);
+        KEEP(stream[k].fps);
+        KEEP(stream[k].bitrate);
+        KEEP(stream[k].rc);
+        KEEP(stream[k].gop);
+        KEEP(stream[k].profile);
+        KEEP(stream[k].quality);
+    }
+    if (strcmp(e->osd.name, s->osd.name)) memcpy(got->osd.name, e->osd.name, sizeof got->osd.name);
+    KEEP(osd.title.on);
+    KEEP(osd.title.pos);
+    KEEP(osd.time.on);
+    KEEP(osd.time.pos);
+    for (int i = 0; i < UI_CSX_N; ++i) KEEP(x.v[i]);
+#undef KEEP
+}
+
+static void     head_state(const char *text, int busy);
+static unsigned changed(int tab);
+static void     write_now(page_t *p);
+
 static void poll_cb(lv_timer_t *t)
 {
-    (void)t;
+    page_t *p = lv_timer_get_user_data(t);
     if (!g.waiting) return;
     ui_cs_t got;
     CS()->get(g.ch, &got);
     if (got.state == UI_CS_BUSY || got.gen == g.gen) return;
-    int was = g.waiting;
+    int was = g.waiting, noted = g.result[0] != 0, rebuild = 1;
+    if (was == 2) collect(p);
     g.waiting = 0;
     if (was == 2) result_of_write(&got);
-    if (got.state == UI_CS_READY || was == 1) {
+    if (was == 1) {
         g.cur = got;
         g.edit = got.set;
+    } else if (got.state == UI_CS_READY) {
+        /* The page shows what was asked for: it is made anew only when the
+         * camera has something else, or something to say. */
+        ui_cs_set_t now = got.set;
+        keep_edits(&now);
+        rebuild = noted || g.result[0] || memcmp(&got.caps, &g.cur.caps, sizeof got.caps) || parts_of_diff(&now, &g.edit);
+        g.cur = got;
+        g.edit = now;
     }
-    lv_async_call(reopen_async, NULL);
+    int more = g.again_save && got.state == UI_CS_READY && !p->bad_time && changed(p->tab);
+    g.again_save = 0;
+    if (rebuild) lv_async_call(reopen_async, NULL);
+    else head_state("", 0);
+    if (more) write_now(p);
 }
 
 /* The camera's settings as last read, and asked for again: what was read
@@ -464,6 +541,7 @@ static void load(void)
     memset(&g.cur, 0, sizeof g.cur);
     g.result[0] = 0;
     g.waiting = 0;
+    g.again_save = 0;
     CS()->get(g.ch, &g.cur);
     g.edit = g.cur.set;
     start_read();
@@ -476,29 +554,11 @@ static void again_go(void *u)
     lv_async_call(reopen_async, NULL);
 }
 
-/* Field by field: a resolution is the same size, or the same name. */
-static int stream_same(const ui_cs_stream_t *a, const ui_cs_stream_t *b)
-{
-    int res = a->res.w > 0 && b->res.w > 0 ? a->res.w == b->res.w && a->res.h == b->res.h
-                                           : !strcmp(a->res.name, b->res.name);
-    return res && a->on == b->on && a->audio == b->audio && a->codec == b->codec && a->fps == b->fps && a->bitrate == b->bitrate && a->rc == b->rc &&
-           a->gop == b->gop && a->profile == b->profile && a->quality == b->quality;
-}
-
-/* The parts sub-page `tab` changed. */
+/* The parts sub-page `tab` changed: from what the camera has, or, while a
+ * write is out, from what that asked for. */
 static unsigned changed(int tab)
 {
-    unsigned m = 0;
-    const ui_cs_set_t *a = &g.edit, *b = &g.cur.set;
-    if (memcmp(&a->image, &b->image, sizeof a->image)) m |= UI_CS_PART_IMAGE;
-    for (int k = 0; k < UI_CS_STREAMS; ++k)
-        if (!stream_same(&a->stream[k], &b->stream[k])) m |= UI_CS_PART_ENC;
-    if (strcmp(a->osd.name, b->osd.name) || memcmp(&a->osd.title, &b->osd.title, sizeof a->osd.title) ||
-        memcmp(&a->osd.time, &b->osd.time, sizeof a->osd.time))
-        m |= UI_CS_PART_OSD;
-    for (int i = 0; i < UI_CSX_N; ++i)
-        if (a->x.v[i] != b->x.v[i]) m |= i <= UI_CSX_DN_LEVEL ? UI_CS_PART_LIGHT : UI_CS_PART_PARAM;
-    return m & TAB_PARTS[tab];
+    return parts_of_diff(&g.edit, g.waiting == 2 ? &g.sent : &g.cur.set) & TAB_PARTS[tab];
 }
 
 /* ---- the window's header: the camera, Read again, how it goes ------------------------------- */
@@ -571,16 +631,10 @@ static void preview_cb(lv_timer_t *t)
         g.pic_ch = g.ch;
     }
     ui_chan_t st;
-    char s[96] = "";
     ui_model()->chan_status(g.ch, &st);
     if (st.live) lv_obj_add_flag(g.pic_why, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(g.pic_why, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(g.pic_why, ui_chan_status_word(&st));
-    int sub = st.sub_w > 0;
-    if (st.live && (sub || st.main_w > 0))
-        snprintf(s, sizeof s, "%s  %dx%d  %s", sub ? _("Sub-stream") : _("Main stream"), (int)(sub ? st.sub_w : st.main_w),
-                 (int)(sub ? st.sub_h : st.main_h), sub ? st.sub_codec : st.main_codec);
-    if (strcmp(lv_label_get_text(g.pic_info), s)) lv_label_set_text(g.pic_info, s);
 }
 
 static void preview_gone(lv_event_t *e)
@@ -594,7 +648,6 @@ static void preview_make(ui_set_t *s)
 {
     if (!ui_model()->show_tiles || ui_model()->fixed_tiles || ui_model()->menus_only) return;
     lv_obj_t *box = ui_set_under_nav(s, PREVIEW_W);
-    g.pic_info = ui_label(box, "", VG_FONT_SM_LV, UI_C(TEXT2));
     g.pic = lv_obj_create(box);
     ui_plain(g.pic);
     ui_inert(g.pic);
@@ -619,9 +672,9 @@ static int head(lv_obj_t *pane)
     if (!ui_allowed(UI_PERM_CAMERAS))
         ui_set_note(pane, _(LV_SYMBOL_WARNING "  Changing a camera's settings needs the cameras permission."), UI_C(WARN));
     if (g.result[0]) ui_set_note(pane, ui_tm(g.result), g.result_bad ? UI_C(WARN) : UI_C(TEXT2));
-    /* Nothing to edit while the camera is being asked: what comes back
-     * replaces it. */
-    if (g.waiting) return 0;
+    /* Nothing to edit while the camera is read: what comes back replaces
+     * it. A write leaves the page as it is. */
+    if (g.waiting == 1) return 0;
     if (g.cur.state == UI_CS_OFF || g.cur.state == UI_CS_IDLE) {
         ui_set_note(pane, g.cur.state == UI_CS_OFF ? _("No camera on this channel, or it is switched off.")
                                                    : _("Not read yet."), UI_C(TEXT2));
@@ -990,15 +1043,13 @@ static int dirty(void *st)
     page_t *p = st;
     if (!p || g.cur.state != UI_CS_READY) return 0;
     /* What a write took is the camera's now, whatever it answers. */
-    if (g.waiting) return 0;
+    if (g.waiting == 1) return 0;
     collect(p);
     return changed(p->tab) != 0 || p->bad_time;
 }
 
-static void write_yes(void *u)
+static void write_now(page_t *p)
 {
-    page_t *p = u;
-    if (g.page != p || g.waiting) return;
     ui_cs_t now;
     CS()->get(g.ch, &now);
     if (CS()->write(g.ch, changed(p->tab), &g.edit) < 0) {
@@ -1007,14 +1058,14 @@ static void write_yes(void *u)
     }
     g.gen = now.gen;
     g.waiting = 2;
-    g.result[0] = 0;
-    lv_async_call(reopen_async, NULL);
+    g.sent = g.edit;
+    head_state(_("Writing to the camera..."), 1);
 }
 
 static int save(void *st)
 {
     page_t *p = st;
-    if (!p || g.waiting || g.cur.state != UI_CS_READY) return -1;
+    if (!p || g.waiting == 1 || g.cur.state != UI_CS_READY) return -1;
     if (!ui_allowed(UI_PERM_CAMERAS)) {
         ui_toast(UI_TOAST_WARN, _("Changing a camera's settings needs the cameras permission"));
         return -1;
@@ -1026,22 +1077,18 @@ static int save(void *st)
         ui_toast(UI_TOAST_WARN, _("Enter the time as %s"), hint);
         return -1;
     }
-    unsigned parts = changed(p->tab);
-    if (!parts) return 0;
-    static char q[256];
-    char cam[48];
-    ui_chan_ref(g.ch, cam, sizeof cam);
-    snprintf(q, sizeof q, parts & UI_CS_PART_ENC ? _("Write these settings to %s? Its stream connects again.")
-                                                 : _("Write these settings to %s?"), cam);
-    ui_confirm(q, _("Write to the camera"), write_yes, p);
+    if (!changed(p->tab)) return 0;
+    if (g.waiting) g.again_save = 1;    /* after the one under way */
+    else write_now(p);
     return 1;
 }
 
 static void cancel(void *st)
 {
     page_t *p = st;
-    if (!p || g.waiting) return;
-    g.edit = g.cur.set;
+    if (!p || g.waiting == 1) return;
+    g.edit = g.waiting ? g.sent : g.cur.set;
+    g.again_save = 0;
     lv_async_call(reopen_async, NULL);
 }
 
