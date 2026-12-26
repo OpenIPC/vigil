@@ -319,6 +319,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
    and the day's timeline under them; the files and pictures below. */
 .pb { display: grid; grid-template-columns: minmax(0, 1fr) 252px; grid-template-rows: minmax(200px, 1fr) auto auto; gap: 4px 6px;
   padding: 6px; height: 100%; min-height: 460px; }
+.pb.from { grid-template-rows: 40px minmax(200px, 1fr) auto auto; }
 .pb .viewwrap { min-height: 0; }
 .pb .view { position: relative; background: #000; height: 100%; }
 .pb .view video, .pb .view canvas.soft { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
@@ -425,6 +426,7 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
   .menu .card .ic .icon { width: 40px; height: 40px; }
   /* the picture, its controls and the timeline, then the month and the channels */
   .pb { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; height: auto; min-height: 0; position: relative; }
+  .pb.from { grid-template-rows: none; }
   .pb .view { height: auto; aspect-ratio: 16 / 9; min-height: 0; }
   .pb .side { order: 5; } .pb .cardroom { position: static; }
   .pbcard { left: 10px; right: auto; top: 10px; width: 240px; }

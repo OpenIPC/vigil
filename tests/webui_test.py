@@ -1337,6 +1337,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
                      " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
+        search_back(c, shots)
         # Live's context menu and tools, Playback's controls (live.js, playback.js)
         c.js("location.hash = '#/live'")
         c.wait("!!document.querySelector('.grid .tile[data-cam=\"1\"]')", 10)
@@ -2149,6 +2150,94 @@ def foreign_disk(vigild, tmp, pw_hash, shots):
         check(stop(vd) == 0, "foreign: vigild stops cleanly")
     if FAILS:
         print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
+
+
+# AI's searches with results to play, answered in the page: 32 faces found,
+# 40 tiles of a day (two pages), one change of a lost thing.
+AI_FOUND = """(() => {
+  window.__api = window.__api || VG.api;
+  const now = Math.floor(Date.now() / 1000), ok = (data) => ({ ok: true, status: 200, data });
+  window.__asked = [];
+  VG.api = async (m, p, b) => {
+    window.__asked.push(m + ' ' + p);
+    if (p === '/ai/recorder') return ok({ face_search: true, kinds: ['face'], unavailable: {}, channels: [] });
+    if (p.startsWith('/ai/events?type=face')) return ok({ total: 1, events: [{ camera: 1, time: now - 60, image: 'f1', pictures: ['target'] }] });
+    if (p.startsWith('/ai/faces/search')) return ok({ total: 32, faces: Array.from({ length: 32 }, (_, i) =>
+      ({ camera: 1, time: now - 60 - i, time_ms: (now - 60 - i) * 1000, image: 'f' + i, similarity: 0.9 })) });
+    if (p.startsWith('/ai/summary')) return ok({ total: 40, events: 40, tiles: Array.from({ length: 12 }, (_, i) =>
+      ({ camera: 1, time: now - 60 - i, picture_time: now - 60 - i, type: 'human', count: 1 })) });
+    if (p === '/record/lost') return ok({ state: 'done', camera: 1, box: '10101010', total: 1, done: 1, changes: [{ kind: 'gone', before: now - 70, after: now - 60 }] });
+    return window.__api(m, p, b);
+  };
+  // the recording's picture, which this platform cannot decode
+  window.__raw = window.__raw || VG.raw;
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36; cv.getContext('2d').fillRect(0, 0, 9, 9);
+  VG.raw = async (m, p, ...a) => (p.startsWith('/ai/frame') ? new Response(await new Promise((r) => cv.toBlob(r)), { status: 200 }) : window.__raw(m, p, ...a));
+})()"""
+
+
+def search_back(c, shots):
+    """A result of AI's searches played, then Playback's Back (or the
+    browser's): the page as it was, nothing searched again."""
+    on_play = "location.hash.startsWith('#/playback/1/') && !!document.querySelector('.pb.from .shead a.back')"
+    crumbs = "[...document.querySelectorAll('.pb .shead h1 span')].map(x => x.textContent).join(' > ')"
+    back = "document.querySelector('.pb .shead a.back').click()"
+    c.js(AI_FOUND)
+    c.js("location.hash = '#/settings/ai/faces'")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 1", 10)
+    c.js("document.querySelector('.ai-sum-tile').click()")
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 32", 10), "browser: Face search: the faces like the one picked")
+    for how, go in (("Back", back), ("the browser's back", "history.back()")):
+        top = c.js("(() => { const p = document.querySelector('.pane'); p.scrollTop = 120; return p.scrollTop; })()")
+        c.js("document.querySelectorAll('.ai-sum-tile')[20].click()")
+        check(c.wait(on_play, 10) and c.js(crumbs) == "AI > Face search > Playback",
+              "browser: ... one played: Playback has Back and says where to (%s)" % c.js(crumbs))
+        if shots and how == "Back":
+            c.shot(os.path.join(shots, "webui-playback-from-faces-1280x800.png"))
+        c.js("window.__asked = []")
+        c.js(go)
+        check(c.wait("location.hash === '#/settings/ai/faces' && document.querySelectorAll('.ai-sum-tile').length === 32 &&"
+                     " Math.abs(document.querySelector('.pane').scrollTop - %d) < 2" % top, 10) and
+              c.js("!window.__asked.some(x => x.includes('/ai/faces/search'))"),
+              "browser: ... %s: the faces found are there, scrolled to where they were (%s)" % (how, top))
+    c.js("location.hash = '#/live'")
+    c.wait("!!document.querySelector('.grid')", 10)
+    c.js("location.hash = '#/settings/ai/faces'")
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 1", 10), "browser: ... opened anew it asks for a face again")
+    # Day summary: yesterday, every event, its second page
+    c.js("location.hash = '#/settings/ai/summary'")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    pick = "(() => { const s = [...document.querySelectorAll('.pane select')]; return s.map(x => x.value).join() + ' ' + (document.querySelector('.pane').textContent.match(/\\d+ \\/ \\d+/) || [''])[0]; })()"
+    c.js("(() => { const s = [...document.querySelectorAll('.pane select')]; s[1].value = 'yesterday'; s[2].value = '0'; s[2].onchange(); })()")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent === '›').click()")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    before = c.js(pick)
+    c.js("document.querySelector('.ai-sum-tile').click()")
+    c.wait(on_play, 10)
+    c.js(back)
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10) and c.js(pick) == before == "1,yesterday,0 2 / 2",
+          "browser: Day summary, one played and Back: the same day, repeats and page (%s)" % c.js(pick))
+    # Lost things: the box drawn, the moment and how long
+    c.js("location.hash = '#/settings/ai/lost/1/' + (Math.floor(Date.now() / 1000) - 60)")
+    c.wait("!!document.querySelector('.ai-lost-row')", 10)
+    c.js("(() => { const v = document.querySelector('.ai-lost-cv'), r = v.getBoundingClientRect(), ev = (n, x, y) => v.dispatchEvent(new PointerEvent(n,"
+         " {bubbles: true, clientX: r.left + r.width * x, clientY: r.top + r.height * y})); ev('pointerdown', .3, .3); ev('pointermove', .6, .6); ev('pointerup', .6, .6);"
+         " const s = [...document.querySelectorAll('.ai-lost-go select')]; s[0].value = 'before'; s[1].value = '24'; })()")
+    lost = ("(() => [...document.querySelectorAll('.ai-lost-go select')].map(x => x.value).join() + ' ' + document.querySelector('.ai-lost b.tnum').textContent +"
+            " ' ' + !document.querySelector('.ai-lost-go button.primary').disabled)()")
+    c.wait("document.querySelector('.ai-lost-cv').width === 64 && !document.querySelector('.ai-lost-go button.primary').disabled", 10)
+    before = c.js(lost)
+    c.js("[...document.querySelectorAll('.ai-lost-row button')].find(b => /Play/.test(b.textContent)).click()")
+    c.wait(on_play, 10)
+    c.js(back)
+    check(c.wait("!!document.querySelector('.ai-lost-row') && %s === %s" % (lost, json.dumps(before)), 10) and
+          before.startswith("before,24") and before.endswith("true"),
+          "browser: Lost things, a change played and Back: the box, the moment and how long (%s, was %s)" % (c.js(lost), before))
+    c.js("VG.api = window.__api; VG.raw = window.__raw")
+    c.js("location.hash = '#/playback'")
+    check(c.wait("!!document.querySelector('.pb') && !document.querySelector('.pb .shead')", 10),
+          "browser: Playback from the bar has no Back")
 
 
 # A board's network behind Network > Ethernet, answered in the page: a

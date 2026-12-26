@@ -806,7 +806,10 @@
     const hours = h('div.hours'), bar = h('div.pb-bar'), tl = h('div.tl', hours, bar);
     const cursor = h('div.cursor'), dragL = h('div.pbdrag.hidden', h('span'));
     const sep = () => h('span.sep');
-    const page = h('div.pb',
+    // opened from a search's result: Back to it, and which page that is
+    const crumb = VG.from ? h('h1', VG.from.crumbs.concat(T('Playback')).flatMap((c, i) => (i ? [icon('next')] : []).concat(h('span', { title: c }, c)))) : null;
+    const page = h('div.pb' + (VG.from ? '.from' : ''),
+      VG.from ? h('div.shead', h('a.back', { href: VG.from.hash }, icon('back'), T('Back')), crumb) : null,
       h('div.viewwrap', viewEl, note),
       h('div.side', cal, h('div.cardroom', card), h('span.lbl', T('Channel:')), h('div.chpick', chBtns)),
       h('div.ctl', playBtn, ib('stop', T('Stop'), () => doStop()), revBtn,

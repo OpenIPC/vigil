@@ -700,6 +700,31 @@
     : parts[0] === 'settings' && parts[1] === 'ai' && parts[2] === 'stats' ? '#/settings/ai/activity' : null));
   // ... and Backup (backup.js).
   VG.aliases.push((parts) => (parts[0] === 'backup' ? '#/settings/backup/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'search') : null));
+  // A recording opened from a page's result (AI's searches): Playback has a
+  // Back to it then (VG.from), and the page, opened again from there by that
+  // Back or the browser's, gets what it gave to keep (VG.kept) and is
+  // scrolled to where it was.
+  let from = null, was = '';
+  VG.from = VG.kept = null;
+  const scrollers = () => [main(), main().querySelector('.pane')];
+  VG.playFrom = (play, keep) => {
+    from = { hash: location.hash, play, keep: keep || null, tops: scrollers().map((e) => (e ? e.scrollTop : 0)),
+      crumbs: [...main().querySelectorAll('.shead h1 span')].map((e) => e.textContent) };
+    VG.go(play);
+  };
+  // The results come after the page: tried until they reach so far down, 5 s
+  // at most, or until the user scrolls or presses something.
+  function scrollBack(tops) {
+    let left = 50;
+    const evs = ['wheel', 'pointerdown', 'keydown'];
+    const end = () => { clearInterval(iv); evs.forEach((n) => document.removeEventListener(n, end, true)); };
+    const iv = setInterval(() => {
+      if (!VG.kept || VG.kept.tops !== tops) { end(); return; }
+      const all = scrollers().map((e, i) => { if (e && tops[i]) e.scrollTop = tops[i]; return !tops[i] || (e && Math.abs(e.scrollTop - tops[i]) < 2); });
+      if (all.every(Boolean) || !--left) end();
+    }, 100);
+    evs.forEach((n) => document.addEventListener(n, end, true));
+  }
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     for (const fn of VG.aliases) {
@@ -714,6 +739,9 @@
       const first = open.find((x) => x.id === 'live') || open.sort((x, y) => x.order - y.order)[0];
       if (first) { location.replace('#/' + first.id); return; }
     }
+    VG.from = from && location.hash === from.play ? from : null;
+    VG.kept = from && location.hash === from.hash && was === from.play ? from : null;
+    was = location.hash;
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
     const el = main();
     el.textContent = '';
@@ -727,6 +755,7 @@
     document.title = p.title + ' - vigil';
     const r = p.render(el, parts.slice(1));
     cleanup = typeof r === 'function' ? r : null;
+    if (VG.kept) scrollBack(VG.kept.tops);
   }
   VG.go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
   VG.route = route;

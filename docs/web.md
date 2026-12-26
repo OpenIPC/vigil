@@ -250,6 +250,10 @@ camera greyed; under them the controls and the timeline, always four rows.
 On a phone the month and the channels come under the timeline. Opened it
 plays from 5 minutes ago, muted; `#/playback/<camera>/<time>` opens on that
 camera and plays from that Unix time (AI's Play, Live's menu).
+Opened from a result of AI's searches it has a header, Back and where that
+was (AI > Face search > Playback): Back, or the browser's, opens the search
+as it was left, its results, choices and place on the page
+(`VG.playFrom`, `VG.kept` in `app.js`).
 
 The controls: Play or pause, Stop (paused at the clip's start, else the
 day's first video), Backwards, Previous and Next (the recording or the

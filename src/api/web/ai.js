@@ -66,7 +66,10 @@
     PRE = num(d.pre_s, 5);
     POST = num(d.post_s, 10);
   }
-  const play = (cam, t) => VG.go('#/playback/' + cam + '/' + Math.max(0, Math.floor(t) - PRE));
+  // `keep`: what the page needs to be as it was when Playback's Back opens
+  // it again (kept()); Event search and Licence plates have Q and P.
+  const play = (cam, t, keep) => VG.playFrom('#/playback/' + cam + '/' + Math.max(0, Math.floor(t) - PRE), keep);
+  const kept = () => (VG.kept && VG.kept.keep) || null;
 
   // ---- the searches' times (ui_ai.c range_of) ----
   const RANGES = [['hour', T('Last hour')], ['today', T('Today')], ['yesterday', T('Yesterday')], ['day', T('Last 24 hours')], ['week', T('Last 7 days')], ['month', T('Last 30 days')],
@@ -696,6 +699,8 @@
     pane.append(F.kv([[T('Camera'), cam], [T('Day'), h('span.acts', day, dPick)], [T('Repeats within'), gap]]),
       h('div.acts', count, h('span.muted', T('A tile plays from a few seconds before it.')), h('span', { style: { flex: '1' } }), pager), wait.el, grid);
     let page = 0, total = 0;
+    const k = kept();
+    if (k) { cam.value = k.cam; day.value = k.day; dPick.value = k.date; gap.value = k.gap; page = k.page; }
     const span = () => {
       const mid = new Date(); mid.setHours(0, 0, 0, 0);
       let a = mid;
@@ -725,7 +730,8 @@
       if (!total) { grid.appendChild(h('p.muted', T('Nobody and nothing seen that day.'))); return; }
       for (const t of r.data.tiles || []) {
         const hm = VG.fmt.time(t.time);
-        grid.appendChild(h('button.ai-sum-tile', { type: 'button', title: (EV_WORD[t.type] || t.type) + (t.plate ? ' ' + t.plate : '') + ', ' + when(t.time), on: { click: () => play(t.camera, t.time) } },
+        grid.appendChild(h('button.ai-sum-tile', { type: 'button', title: (EV_WORD[t.type] || t.type) + (t.plate ? ' ' + t.plate : '') + ', ' + when(t.time), on: { click: () => play(t.camera, t.time,
+          { cam: cam.value, day: day.value, date: dPick.value, gap: gap.value, page }) } },
           sumPic(t), h('span.ai-sum-cap', h('i', { style: { color: colorOf(t.type) } }, icon(t.type === 'plate' ? 'vehicle' : t.type)),
             ' ' + hm + (t.plate ? ' ' + t.plate : t.count > 1 ? '  x' + t.count : ''))));
       }
@@ -795,16 +801,21 @@
           ? T('No likeness kept of that face: it was found before the model was here.') : T('Not searched: {0}', VG.why(r));
         return;
       }
+      alike(d);
+    }
+    function alike(d) {
+      back.style.display = '';
       head.textContent = T.n(d.total, '{0} face like it in the last 30 days, newest first{1}:', '{0} faces like it in the last 30 days, newest first{1}:', d.total, d.total > (d.faces || []).length ? T(' (the newest shown)') : '');
       for (const f of d.faces || []) {
         const t = new Date(f.time_ms);
         grid.appendChild(tile(pic(f.image), Math.round(f.similarity * 100) + ' % CAM' + f.camera + ' ' + VG.fmt.day(t) + ' ' + VG.fmt.time(t, false),
-          () => play(f.camera, f.time)));
+          () => play(f.camera, f.time, { faces: d })));
       }
     }
     back.onclick = pick;
     file.onchange = () => { if (file.files[0]) like(file.files[0]); file.value = ''; };
-    pick();
+    const k = kept();
+    if (k) alike(k.faces); else pick();
     return null;
   }
 
@@ -1201,7 +1212,8 @@
             h('div', h('b', (LO_KIND[ch.kind] || ch.kind) + '  '), when(ch.after),
               ch.gap ? h('div.muted', T('In a gap of the recording')) : ch.night ? h('div.muted', T('At night')) : null),
             h('div.ai-lost-pics', pic(ch.before), pic(ch.after)),
-            h('div', h('div.acts', h('button', { type: 'button', on: { click: () => VG.go('#/playback/' + l.camera + '/' + Math.max(0, Math.floor(ch.before) - 3)) } }, icon('play'), T(' Play')),
+            h('div', h('div.acts', h('button', { type: 'button', on: { click: () => VG.playFrom('#/playback/' + l.camera + '/' + Math.max(0, Math.floor(ch.before) - 3),
+                { cam, t, box, way: way.value, len: len.value }) } }, icon('play'), T(' Play')),
                 h('button', { type: 'button', on: { click: () => { if (cam !== l.camera) { cam = l.camera; camSel.value = String(cam); day0 = 0; } setTime(ch.after); } } }, T('Show'))))));
         }
       }
@@ -1219,6 +1231,8 @@
     camSel.onchange = () => { cam = Number(camSel.value); box = null; day0 = 0; setTime(t); paint(); };
     prevDay.onclick = () => setTime(addDays(day0, -1) + (t - day0));
     nextDay.onclick = () => setTime(addDays(day0, 1) + (t - day0));
+    const k = kept();
+    if (k) { cam = k.cam; camSel.value = String(cam); t = k.t; box = k.box; way.value = k.way; len.value = k.len; }
     paint();
     setTime(t);
     follow();
