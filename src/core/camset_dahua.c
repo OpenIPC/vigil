@@ -347,9 +347,11 @@ static int areas_same(const cs_areas_t *a, const cs_areas_t *b)
 
 /* ---- the name, the time and the texts on the picture ---- */
 
-/* Each is drawn in a box: its left and top edges in the corners as the
- * cameras have them (further right one would be cut), a text's size. */
-enum { X_LEFT = 148, X_RIGHT = 5319, Y_TOP = 352, Y_LOW = 7511, BOX_W = 2610, BOX_H = 417, NEAR = 400 };
+/* Each is drawn in a box: the corners' edges as the cameras have them, a
+ * text's size (the name and the time keep their own). */
+enum { X_LEFT = 148, X_END = 7929, Y_TOP = 352, Y_LOW = 7511, BOX_W = 2610, BOX_H = 417, NEAR = 400 };
+/* The texts: CustomTitle's a camera forgets at once (2.840). */
+#define TEXTS    "UserDefinedTitle"
 #define TEXT_LEN 45                     /* the cameras' MaxSizeOfCustomOSDTitle */
 #define CORNERS  (1u << CS_POS_UL | 1u << CS_POS_UR | 1u << CS_POS_LL | 1u << CS_POS_LR)
 
@@ -367,7 +369,7 @@ static int drawn(const cJSON *o) { return truth(o, "EncodeBlend"); }
 /* The corner a box is in, up to two others between it and the edge. */
 static int corner_of(const int r[4])
 {
-    int right = abs(r[0] - X_RIGHT) <= NEAR || r[2] >= X_RIGHT + BOX_W - NEAR / 2, left = abs(r[0] - X_LEFT) <= NEAR;
+    int right = r[2] >= X_END - NEAR / 2, left = abs(r[0] - X_LEFT) <= NEAR;
     int top = r[1] <= Y_TOP + 2 * BOX_H + NEAR, low = r[1] >= Y_LOW - 2 * BOX_H - NEAR;
     if (!(left || right) || !(top || low)) return CS_POS_CUSTOM;
     return top ? (left ? CS_POS_UL : CS_POS_UR) : left ? CS_POS_LL : CS_POS_LR;
@@ -387,26 +389,29 @@ static void osd_item(const cJSON *o, cs_osd_item_t *v)
 static void to_corner(cJSON *widget, cJSON *o, int pos)
 {
     cJSON *all[2 + 8], *e;
-    int n = 0;
+    int n = 0, own[4], bw = BOX_W;
+    if ((o == item(widget, "ChannelTitle") || o == item(widget, "TimeTitle")) && box_of(o, own) &&
+        own[2] - own[0] >= NEAR && own[2] - own[0] <= X_END - X_LEFT)
+        bw = own[2] - own[0];
     all[n++] = item(widget, "ChannelTitle");
     all[n++] = item(widget, "TimeTitle");
-    cJSON_ArrayForEach(e, item(widget, "CustomTitle"))
+    cJSON_ArrayForEach(e, item(widget, TEXTS))
         if (n < N(all)) all[n++] = e;
-    int low = pos == CS_POS_LL || pos == CS_POS_LR, x = pos == CS_POS_UR || pos == CS_POS_LR ? X_RIGHT : X_LEFT;
+    int low = pos == CS_POS_LL || pos == CS_POS_LR, x = pos == CS_POS_UR || pos == CS_POS_LR ? X_END - bw : X_LEFT;
     int y = low ? Y_LOW : Y_TOP;
     for (int k = 0, moved = 1; moved && k < n; ++k) {
         moved = 0;
         for (int i = 0; i < n; ++i) {
             int r[4];
             if (all[i] == o || !drawn(all[i]) || !box_of(all[i], r)) continue;
-            if (r[0] < x + BOX_W && r[2] > x && r[1] < y + BOX_H && r[3] > y) {
+            if (r[0] < x + bw && r[2] > x && r[1] < y + BOX_H && r[3] > y) {
                 y = low ? r[1] - BOX_H - 1 : r[3] + 1;
                 moved = 1;
             }
         }
     }
     if (y < 0 || y + BOX_H > COORD) y = low ? Y_LOW : Y_TOP;
-    int r[4] = { x, y, x + BOX_W, y + BOX_H };
+    int r[4] = { x, y, x + bw, y + BOX_H };
     put(o, "Rect", cJSON_CreateIntArray(r, 4));
 }
 
@@ -416,7 +421,7 @@ static int text_items(const cJSON *widget, cJSON *out[CS_TEXTS_MAX], int *used)
     int n = 0, r[4];
     cJSON *e;
     for (int k = 0; k < 2; ++k) {
-        cJSON_ArrayForEach(e, item(widget, "CustomTitle"))
+        cJSON_ArrayForEach(e, item(widget, TEXTS))
             if (n < CS_TEXTS_MAX && box_of(e, r) && (drawn(e) && str(e, "Text")[0]) == !k) out[n++] = e;
         if (!k) *used = n;
     }

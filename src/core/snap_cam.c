@@ -80,9 +80,11 @@ int snap_jpeg_check(const unsigned char *p, size_t *len, unsigned *w, unsigned *
     size_t i = 2;
     int sof = 0;
     while (i + 4 <= n) {
-        if (p[i] != 0xFF) return -1;
+        /* Bytes between two markers, a comment longer than it says (a Dahua
+         * camera's): passed over, as every decoder does. */
+        if (p[i] != 0xFF) { ++i; continue; }
         unsigned m = p[i + 1];
-        if (m == 0xFF) { ++i; continue; }
+        if (m == 0xFF || m == 0) { ++i; continue; }
         if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { i += 2; continue; }
         size_t sl = (size_t)p[i + 2] << 8 | p[i + 3];
         if (sl < 2 || i + 2 + sl > n) return -1;

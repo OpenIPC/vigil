@@ -108,8 +108,8 @@ comments; options override the file.
   light, exposure, privacy masks, regions of interest and the like), read and written in its protocol behind
   `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_dahua.c`: Dahua's configuration tables;
-  `camset_onvif.c`: Imaging, Media, Media2), a part
-  one protocol lacks asked of the other; written only when asked, read
+  `camset_onvif.c`: Imaging, Media, Media2), a camera
+  only ever asked in the protocol it was added with; written only when asked, read
   back after; an encoding change makes the channel connect again;
   `camset_enc.c`: what one encoding setting leaves of the others (power,
   smart codecs, VBR's bitrate by quality), pure.

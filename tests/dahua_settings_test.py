@@ -17,7 +17,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dahua_test import HERE, Api, check, failures, free_port, lines, wait_for
 
@@ -28,7 +31,37 @@ def val(d, *k):
     return d.get("value") if isinstance(d, dict) else d
 
 
+def http_camera(jpg):
+    """A camera's web server: its picture, and every path asked."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            ok = self.path.startswith("/cgi-bin/snapshot.cgi?")
+            self.send_response(200 if ok else 404)
+            self.send_header("Content-Type", "image/jpeg" if ok else "text/plain")
+            self.send_header("Content-Length", str(len(jpg) if ok else 0))
+            self.end_headers()
+            if ok:
+                self.wfile.write(jpg)
+
+        def do_POST(self):                      # ONVIF's
+            asked.append(self.path)
+            self.send_error(404)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.43", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv.server_port, asked
+
+
 def run(vigild, data, tmp, procs):
+    with open(os.path.join(data, "snapshot_640x360.jpg"), "rb") as f:
+        jpg = f.read()
+    web, asked = http_camera(jpg)
     clip = os.path.join(data, "testsrc_640x360.h264")
     port = {k: free_port() for k in ("a", "b", "c", "api")}
     log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c")}
@@ -44,10 +77,10 @@ def run(vigild, data, tmp, procs):
                 "  - protocol: dahua\n    host: 127.0.0.41\n    port: %d\n    password: pw\n"
                 "  - protocol: dahua\n    host: 127.0.0.42\n    port: %d\n    password: pw\n"
                 "  - protocol: dahua\n    host: 127.0.0.43\n    port: %d\n    password: pw\n    channel: 0\n"
-                "  - protocol: dahua\n    host: 127.0.0.43\n    port: %d\n    password: pw\n    channel: 1\n"
+                "  - protocol: dahua\n    host: 127.0.0.43\n    port: %d\n    password: pw\n    channel: 1\n    snapshot_port: %d\n    onvif_port: %d\n"
                 "record:\n  path: \"\"\napi:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n"
                 "rtsp_server:\n  enabled: false\nonvif_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                "web:\n  enabled: false\n" % (port["a"], port["b"], port["c"], port["c"], port["api"]))
+                "web:\n  enabled: false\n" % (port["a"], port["b"], port["c"], port["c"], web, web, port["api"]))
     vlog = os.path.join(tmp, "vigild.log")
     time.sleep(0.5)
     procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=open(vlog, "w"), stderr=subprocess.STDOUT))
@@ -128,8 +161,17 @@ def run(vigild, data, tmp, procs):
     g = s.get("VideoWidget", {})
     check(st == 200 and d.get("verified") is True and s.get("ChannelTitle", {}).get("Name") == "Gate" and
           g["TimeTitle"]["EncodeBlend"] is False and g["ChannelTitle"]["Rect"][:2] == [148, 352] and
-          g["CustomTitle"][0]["Text"] == "Yard 2" and g["CustomTitle"][0]["Rect"][1] == 770 and g["Covers"][0]["EncodeBlend"] is True,
+          g["UserDefinedTitle"][0]["Text"] == "Yard 2" and g["UserDefinedTitle"][0]["Rect"][1] == 770 and g["Covers"][0]["EncodeBlend"] is True,
           "Gate and a text under it, no time, the mask kept (%s)" % (d.get("mismatch") if st == 200 else d))
+
+    # ---- its own picture, a recorder's second camera's; its web server asked nothing else, ONVIF or not
+    st, d = api.call("GET", "/api/v1/channels/4/camera")
+    api.call("GET", "/api/v1/channels/4/detection")
+    req = urllib.request.Request("http://127.0.0.1:%d/api/v1/channels/4/snapshot.jpg?source=camera" % port["api"])
+    with urllib.request.urlopen(req, timeout=15) as r:
+        got, via = r.read(), r.headers.get("X-Vigil-Source")
+    check(got == jpg and via == "camera/dahua" and set(asked) == {"/cgi-bin/snapshot.cgi?channel=2"},
+          "CAM4's picture over Dahua's own HTTP, no ONVIF (%s, %s)" % (via, asked))
 
     # ---- detection: no ONVIF, the switch and the sensitivity all the same
     st, d = api.call("GET", "/api/v1/channels/1/detection")

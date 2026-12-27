@@ -2615,13 +2615,12 @@ what it lacks is not shown, a sub-page it offers nothing of says so, and
 what has no effect as the others stand (the warm light's times when it is
 not by time, the limits of a fixed shutter) is greyed. Light, most of
 Image, Maintenance and Info come over NETIP or, for a camera added over it,
-Dahua's own protocol (`docs/api.md`, Camera settings). A camera added over
-that is asked in it alone.
+Dahua's own protocol (`docs/api.md`, Camera settings). A camera is
+asked in the protocol it was added with alone.
 The camera is read when the window opens, when another is chosen and with
 Read again, under what was last read of it, which is shown at once and can be
 changed meanwhile (over NETIP all is asked at once, `netip_ctl_ask`: a camera
-takes as long to a dozen answers as to one) (`camset.h` asks the channel's own protocol first, and the other
-for a part the first lacks), through the core's worker (`cs_request_*`,
+takes as long to a dozen answers as to one) (`camset.h`), through the core's worker (`cs_request_*`,
 `cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
 editable while it is read. **Save** writes what the sub-page shown changed,
 without a question, and reads it back. The page stays as it was set, with

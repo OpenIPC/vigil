@@ -1018,10 +1018,12 @@ static int read_parts(conn_t *c, unsigned parts, cs_caps_t *caps, cs_set_t *s, c
 
 static int ofits(const cs_camera_t *cam)
 {
-    /* A Dahua camera added over its own protocol is asked in that alone:
+    /* A camera added over a protocol of its own is asked in that alone:
      * it may have no ONVIF. */
-    if (cam_is(&cam->addr, "capture") || cam_is(&cam->addr, "dahua")) return 0;
-    return cam_is(&cam->addr, "netip") ? 1 : 2;
+    static const char *const own[] = { "capture", "netip", "dahua", "hikvision" };
+    for (size_t i = 0; i < sizeof own / sizeof *own; ++i)
+        if (cam_is(&cam->addr, own[i])) return 0;
+    return 2;
 }
 
 static int oread(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,

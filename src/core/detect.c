@@ -345,7 +345,11 @@ static det_backend_t backend_of(const det_camera_t *c)
 {
     if (!strcmp(c->events, "netip")) return DET_BACKEND_NETIP;
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
-    return cam_is(&c->addr, "netip") ? DET_BACKEND_NETIP : cam_is(&c->addr, "dahua") ? DET_BACKEND_DAHUA : DET_BACKEND_ONVIF;
+    if (cam_is(&c->addr, "netip")) return DET_BACKEND_NETIP;
+    if (cam_is(&c->addr, "dahua")) return DET_BACKEND_DAHUA;
+    /* Nothing over its own protocol yet, and it may have no ONVIF. */
+    if (cam_is(&c->addr, "hikvision")) return DET_BACKEND_NONE;
+    return DET_BACKEND_ONVIF;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)
@@ -392,7 +396,9 @@ static void do_read(const det_camera_t *cam, int ch, det_info_t *out)
     i.backend = b;
     i.verified = -1;
     for (int k = 0; k < DET_KINDS; ++k) i.set.sens[k] = -1;
-    int rc = ops_of(b)->read(cam, ch, &g_quit, &i.caps, &i.set, i.error, sizeof i.error);
+    int rc = 1;
+    if (b == DET_BACKEND_NONE) snprintf(i.error, sizeof i.error, "vigil cannot set detection over this camera's protocol");
+    else rc = ops_of(b)->read(cam, ch, &g_quit, &i.caps, &i.set, i.error, sizeof i.error);
     i.state = rc == 0 ? DET_READY : rc > 0 ? DET_NONE : DET_ERROR;
     if (rc == 0) i.error[0] = 0;
     *out = i;

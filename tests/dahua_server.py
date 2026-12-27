@@ -348,6 +348,10 @@ class Settings:
                 return 268959743
             with self.lock:
                 was, self.tables[name] = self.tables[name], p["table"]
+                if name == "VideoWidget":       # taken, and forgotten at once
+                    for a, b in zip(was, self.tables[name]):
+                        if "CustomTitle" in a:
+                            b["CustomTitle"] = a["CustomTitle"]
             log(what="set", name=name, changed=was != p["table"], table=p["table"])
             return True, {"options": None}
         if method == "devVideoInput.factory.instance":

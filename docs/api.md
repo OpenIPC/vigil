@@ -120,7 +120,7 @@ defaults, commented.
 | `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a netip camera, a dahua camera's own events, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an rtsp camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_port`, `onvif_path` | integer 0..65535, request path | 0, `""` | Its ONVIF device service on the camera's host, for the events and PTZ; the camera's user and password log in. Both unset: found from the host. A port without a path: `/onvif/device_service`; a path with port 0: 80. Set when a camera is added over ONVIF. |
-| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera with neither NETIP's nor ONVIF's snapshot; the camera's login, Digest or Basic. Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
+| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera whose protocol gives none; the camera's login, Digest or Basic. Empty: its protocol's own ([Snapshots](#snapshots)). |
 | `cameras[].snapshots` | `on`, `off` | `on` | Record Mode: pictures by its Snapshot week (`schedule[]`, `kind: snapshot`); `off`, none by the schedule. An older file's (or a PUT's) `snapshot_on_event: on` is read as a Snapshot week of `motion`, `ai` and `alarm` all week, `off` as nothing. |
 | `cameras[].rec_detect` | `off`, `low`, `normal`, `high` | `off` | The recorder looking at this camera itself, on a board with a neural-network engine ([detection.md](detection.md); Events > Recorder events): `low` once a second, `normal` 4 times, `high` 8 times, each look waiting for something to move ([detection.md](detection.md#the-motion-gate)); an older `motion` is read as `normal` and written so. What it looks for is the alarm rules' (`rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`, `rec_plate`, `rec_loiter`: the kinds whose rule in force for the camera is enabled; a kind whose model the recorder lacks is not looked for), and the two are kept in step on every write: a kind switched on for a camera at `off` makes it `normal`; its last kind switched off makes it `off`; `off` written with kinds on switches them off (the camera's own rules, disabled); a rate written with no kind on switches all three on. What it finds are the camera's `human`, `vehicle`, `animal` events (origin `recorder`). The engine is shared: past what it has, each camera gets its share. |
 | `cameras[].loiter_s`, `loiter_kinds`, `loiter_area` | 0..3600; `both`, `people`, `vehicles`; `x,y,w,h` | 30, `both`, `""` | Loitering (`rec_loiter`, [detection.md](detection.md#loitering)): staying this long (less than 5 counts as 5; 0, a camera from before it, 30), who, where (fractions of the picture; empty, the whole picture). |
@@ -1399,8 +1399,9 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   several, or framed as a `0x1FE` media frame); ONVIF's `GetSnapshotUri`
   of the camera's first media profile (the device service as for the
   camera's events: `onvif_port` and `onvif_path`, the address discovery
-  heard, ports 80 and 8899), then that URI fetched as above. A NETIP camera that has no
-  snapshot is asked over ONVIF too. The URI is remembered per camera; a
+  heard, ports 80 and 8899) for an rtsp camera, then that URI fetched as above; for a
+  Dahua or a Hikvision camera its own HTTP picture (`/cgi-bin/snapshot.cgi`,
+  ISAPI's) at `snapshot_port`. The URI is remembered per camera; a
   camera found to have no snapshot is not asked again for ten minutes by
   `auto` (`camera` asks every time). One request at a time goes to each
   camera.
@@ -3129,7 +3130,8 @@ field entered on their own SoCs, and their events come in already ([Camera
 events](#camera-events)). What vigild does is read and change how each
 camera is set to detect, in the camera's own protocol, chosen as its
 events are (`cameras[].events`: `netip`, `onvif`; `auto`: NETIP for a
-netip camera, ONVIF for the others):
+netip camera, Dahua's own for a dahua one, ONVIF for an rtsp one, none yet for
+a hikvision one):
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040):
   `Detect.MotionDetect` (`Enable`, `Level` 1..6, `Region`: a 32-bit mask
@@ -3321,13 +3323,12 @@ so far). Each camera offers
 some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
-A camera added over Dahua's own protocol (`dahua://`) is asked in that
-alone. For the others vigild speaks the channel's own protocol first (NETIP
-for a netip camera, ONVIF for the rest), and asks the other one for a part (image,
-encoding, OSD, light, params) the first does not offer — a NETIP camera with few
-configurations whose ONVIF has its picture settings — with the same user
-and password; `backend` says which answered for each part, and a write
-goes back through it.
+A camera is asked in the protocol it was added with, and in no other: NETIP
+for a netip camera, Dahua's own for a `dahua://` one, ONVIF for an rtsp one.
+What that protocol does not give is not offered, though the camera's ONVIF
+may have it: many have it switched off. A camera added over Hikvision's
+protocol has no settings here yet (`state` `none`). `backend` names the
+protocol, for each part.
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040, the
   camera's `channel` its index): `AVEnc.VideoColor` (the enabled time section's
@@ -3515,7 +3516,8 @@ over its edge is moved in (`adjusted`), one outside it is refused, and so
 are more than `max`. A line without a `position` goes to the first corner
 the camera offers. Masks and regions come over NETIP (`AVEnc.VideoWidget`'s
 `Covers`, as many as its `BlindCapability` says; `AVEnc.ROI`, where its
-`SystemFunction` has `SupportROI`), texts over ONVIF. A camera running
+`SystemFunction` has `SupportROI`); texts over ONVIF for an rtsp camera and
+over Dahua's own protocol, not over NETIP. A camera running
 OpenIPC lists masks over NETIP and does not draw them: none are offered.
 
 ## Camera maintenance

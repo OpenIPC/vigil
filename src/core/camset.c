@@ -946,8 +946,8 @@ static void do_read(const cs_camera_t *cam, int ch, cs_info_t *out)
         out->state = CS_READY;
     } else {
         /* NONE: a protocol answered and has nothing vigil sets; ERROR: none could be asked. */
-        out->state = answered ? CS_NONE : CS_ERROR;
-        snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "no protocol vigil speaks reaches the camera");
+        out->state = answered || !n ? CS_NONE : CS_ERROR;
+        snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "vigil has no settings over this camera's protocol");
     }
 }
 

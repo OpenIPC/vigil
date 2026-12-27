@@ -553,3 +553,14 @@ const char *dh_ptz_code(const double v[5], int *arg1, int *arg2)
         }
     return NULL;
 }
+
+/* ---- a still picture --------------------------------------------------------------------- */
+
+void dh_snapshot_url(const char *host, int port, int ch0, char *out, size_t cap)
+{
+    int v6 = strchr(host, ':') != NULL;
+    char p[16] = "";
+    if (port > 0 && port != 80) snprintf(p, sizeof p, ":%d", port);
+    snprintf(out, cap, "http://%s%s%s%s/cgi-bin/snapshot.cgi?channel=%d", v6 ? "[" : "", host, v6 ? "]" : "", p,
+             (ch0 > 0 ? ch0 : 0) + 1);
+}

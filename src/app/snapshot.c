@@ -23,6 +23,7 @@
 #include "hw_jpeg.h"
 #include "jpeg_enc.h"
 #include "log.h"
+#include "dahua_proto.h"
 #include "hik_proto.h"
 #include "snap_cam.h"
 #include "nas_up.h"
@@ -175,16 +176,11 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
     } else if (cam_is(&cam->addr, "netip")) {
         snprintf(used, ucap, "camera/netip");
         rc = snap_netip(&cam->addr, CAMERA_MS, NULL, j, err, cap);
-        /* An XM camera whose NETIP has no snapshot may still have ONVIF's. */
-        if (rc == SNAP_EUNSUPPORTED) {
-            char e2[160];
-            snap_rc_t r2 = by_onvif(c, ch, user, pass, j, e2, sizeof e2);
-            if (r2 == SNAP_OK) snprintf(used, ucap, "camera/onvif");
-            if (r2 == SNAP_OK || r2 == SNAP_EAUTH) {
-                rc = r2;
-                snprintf(err, cap, "%s", e2);
-            }
-        }
+    } else if (cam_is(&cam->addr, "dahua")) {
+        /* Dahua's own HTTP picture: it may have no ONVIF. */
+        snprintf(used, ucap, "camera/dahua");
+        dh_snapshot_url(host, cam->addr.snapshot_port, cam->addr.channel, snap, sizeof snap);
+        rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
     } else {
         snprintf(used, ucap, "camera/onvif");
         rc = by_onvif(c, ch, user, pass, j, err, cap);

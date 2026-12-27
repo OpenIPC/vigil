@@ -96,7 +96,7 @@ static void test_read(void)
               !strcmp(s.stream[1].res.name, "D1") && !s.stream[1].audio && b->codecs == 0xfu,
           "sub: no MJPEG, D1 by its word");
     CHECK(c.osd.name_len == 63 && !strcmp(s.osd.name, "IPC") && s.osd.title.on && s.osd.title.pos == CS_POS_LL && s.osd.time.on &&
-              s.osd.time.pos == CS_POS_UR && c.osd.positions == 15 && c.texts.max == 2 && !s.texts.t[0].s[0],
+              s.osd.time.pos == CS_POS_UR && c.osd.positions == 15 && c.texts.max == 1 && !s.texts.t[0].s[0],
           "the name at the bottom left, the time at the top right: %d %d, texts %d", s.osd.title.pos, s.osd.time.pos, c.texts.max);
     CHECK(c.masks.max == 3 && s.masks.n == 0 && c.roi.max == 4 && s.roi.n == 0, "masks %d, regions %d", c.masks.max, c.roi.max);
     drop(&d);
@@ -266,7 +266,7 @@ static void test_write(void)
 
 static const cJSON *box(const cs_dahua_t *d, int i)     /* text i's */
 {
-    return get(at(get(at(d->t[CS_DH_WIDGET], 0), "CustomTitle"), i), "Rect");
+    return get(at(get(at(d->t[CS_DH_WIDGET], 0), "UserDefinedTitle"), i), "Rect");
 }
 
 static void test_osd(void)
@@ -293,6 +293,7 @@ static void test_osd(void)
     parse(&d, &c2, &r);
     CHECK(cs_diff(&c2, CS_PARTS, &s, &w, &r, why, sizeof why) == 0, "read back: %s", why);
     const cJSON *t = get(get(at(d.t[CS_DH_WIDGET], 0), "ChannelTitle"), "Rect");
+    CHECK(at(t, 0)->valueint == 148 && at(t, 2)->valueint == 1773, "the name's box as wide as it was");
     CHECK(at(t, 1)->valueint == 352 && at(box(&d, 0), 1)->valueint > at(t, 3)->valueint, "the text under the name, not over it");
     /* the first one gone: the second is where it was */
     w = r;
