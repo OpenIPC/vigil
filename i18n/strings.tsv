@@ -15,7 +15,6 @@ u	   Connected again: %u	   Conectado de nuevo: %u	   Conectado de novo: %u	   �
 u	   Images %s of %s	   Imágenes %s de %s	   Imagens %s de %s	   Снимки %s из %s	   图片%s / %s
 u	   Peers:	   Pares:	   Pares:	   Узлы:	   对端：
 u	   Restarts: %d	   Reinicios: %d	   Reinícios: %d	   Перезапусков: %d	   重启次数：%d
-u	   SoC 	   SoC 	   SoC 	   SoC 	   SoC 
 u	   alias	   alias	   alias	   псевдоним	   别名
 u	   alias, auto (VNIC)	   alias, auto (VNIC)	   alias, auto (VNIC)	   псевдоним, авто (VNIC)	   别名，自动（VNIC）
 u	   pass 1 of 2 (write)	   pasada 1 de 2 (escritura)	   passagem 1 de 2 (escrita)	   проход 1 из 2 (запись)	   第1遍/共2遍（写入）
@@ -704,7 +703,6 @@ uw	Brightness	Brillo	Brilho	Яркость	亮度
 uw	Browser windows showing the live view at once; one more is told the recorder is busy. 0: no video in browsers (the zero channel still shows the screen).	Ventanas de navegador que muestran la vista en vivo a la vez; a una más se le indica que el grabador está ocupado. 0: sin vídeo en navegadores (el canal cero sigue mostrando la pantalla).	Janelas de navegador mostrando a visualização ao vivo ao mesmo tempo; uma a mais recebe o aviso de que o gravador está ocupado. 0: sem vídeo nos navegadores (o canal zero ainda mostra a tela).	Сколько окон браузера одновременно показывают онлайн-просмотр; следующему сообщается, что регистратор занят. 0: без видео в браузерах (нулевой канал всё равно показывает экран).	同时显示实时预览的浏览器窗口数上限；超出时提示录像机繁忙。0：浏览器中不显示视频（零通道仍显示本机屏幕）。
 uw	Browsers with live video, at most	Navegadores con vídeo en vivo, máx.	Navegadores com vídeo ao vivo, no máximo	Браузеров с онлайн-видео, макс.	浏览器实时视频上限
 uw	Build date	Fecha de compilación	Data do build	Дата сборки	编译日期
-uw	Built	Compilado	Compilado	Собрано	构建时间
 u	Busy	Ocupado	Ocupado	Занят	繁忙
 uw	Buzzer	Zumbador	Buzzer	Зуммер	蜂鸣器
 uw	Buzzer GPIO	GPIO del zumbador	GPIO do buzzer	GPIO зуммера	蜂鸣器GPIO
@@ -2120,7 +2118,7 @@ uw	Plate read	Matrícula leída	Placa lida	Номер прочитан	车牌识
 uw	Plate read (recorder)	Matrícula leída (grabador)	Placa lida (gravador)	Номер прочитан (NVR)	车牌识别（录像机）
 uw	Plates	Matrículas	Placas	Номера	车牌
 u	Plates %s	Matrículas %s	Placas %s	Номера %s	车牌%s
-uw	Platform	Plataforma	Plataforma	Платформа	平台
+u	Platform	Plataforma	Plataforma	Платформа	平台
 uw	Play	Reproducir	Play	Смотреть	播放
 w	Play or pause	Reproducir o pausar	Reproduzir ou pausar	Воспроизведение или пауза	播放或暂停
 uw	Playback	Reproducción	Reprodução	Воспроизведение	回放
@@ -2521,7 +2519,6 @@ w	Snapshots of these channels: Continuous, the Snapshot week's pictures every in
 uw	Snapshots on an alarm come with vigild's snapshots; this one has none.	Las capturas al activarse una alarma dependen de las capturas de vigild; este no las tiene.	As capturas em um alarme vêm com as capturas do vigild; este não as tem.	Для снимков по тревоге нужна поддержка снимков в vigild; в этой сборке её нет.	报警抓图依赖vigild的抓图功能；当前版本没有。
 uw	Snapshots: channels	Capturas: canales	Capturas: canais	Снимки: каналы	抓图：通道
 uw	Snapshots: events	Capturas: eventos	Capturas: eventos	Снимки: события	抓图：事件
-w	SoC {0}	SoC {0}	SoC {0}	SoC {0}	SoC {0}
 uw	Soft	Suave	Suave	Мягкий	柔和
 uw	Solid state (SSD)	Estado sólido (SSD)	Estado sólido (SSD)	Твердотельный (SSD)	固态硬盘(SSD)
 uw	Sound	Sonido	Som	Звук	声音

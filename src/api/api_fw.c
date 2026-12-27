@@ -25,6 +25,10 @@
 #include "sys.h"
 #include "sys_fwup.h"
 
+#ifndef VIGIL_VERSION
+#define VIGIL_VERSION "dev"
+#endif
+
 #define CHUNK (32u << 10)
 
 static int is(const char *m, const char *want) { return !strcmp(m, want); }
@@ -189,6 +193,7 @@ static int firmware(struct mg_connection *conn, const char *m)
     cJSON *d = cJSON_CreateObject();
     cJSON_AddBoolToObject(d, "managed", sys_managed());
     cJSON_AddItemToObject(d, "current", build_json(&cur));
+    cJSON_AddStringToObject(d, "vigil", VIGIL_VERSION);
     cJSON_AddItemToObject(d, "online", online_json(&cur));
     fw_file_t *f = calloc(FW_FILES, sizeof *f);
     int others = 0, n = f && sys_managed() ? fw_find_archives(cur.soc, f, FW_FILES, &others) : 0;

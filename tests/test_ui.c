@@ -3522,6 +3522,7 @@ static void fw_reset(void)
     snprintf(g_fw.from.platform, sizeof g_fw.from.platform, "ssr621q_lite");
     snprintf(g_fw.from.soc, sizeof g_fw.from.soc, "ssr621q");
     g_fw.from.date = 1795737600;
+    snprintf(g_fw.vigil, sizeof g_fw.vigil, "0.1.0");
     g_fw_src = g_fw_wipe = g_fw_confirmed = 0;
     g_fw_what[0] = 0;
 }
@@ -6012,7 +6013,7 @@ static void upgrade_walk(const char *pre)
     fw_reset();
     click_text("Upgrade");
     run(300);
-    CHECK(find("nightly-20261127-11d097c", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
+    CHECK(find("nightly-20261127-11d097c, lite", 0) && find("0.1.0", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
           find("for ssc335", 0) && find("Check online", 1), "Upgrade: what runs, the archives, the check");
     SHOT("");
     click_text("Check online");

@@ -2023,6 +2023,7 @@ system. U-Boot is never written.
 { "managed": true,
   "current": { "build": "nightly-20261127-11d097c", "version": "master+11d097c, 2026-11-27",
                "platform": "ssr621q_lite", "soc": "ssr621q", "openipc": "2.6.11.27", "date": 1795737600 },
+  "vigil": "0.1.0",
   "online": { "running": false, "checked": 1795800000, "ok": true, "error": null,
               "manifest": "https://openipc.github.io/firmware/manifest.flat", "platform": "ssr621q_lite",
               "listed": true,

@@ -373,8 +373,9 @@
         return;
       }
       if (!fw.managed) body.appendChild(h('p.st-warn', T('vigild does not manage this system (it is not OpenIPC firmware): there is no firmware to upgrade here.')));
-      body.appendChild(kv([[T('Firmware'), c.build || T('unknown')], [T('Version'), c.version || '-'],
-        [T('Platform'), (c.platform || '-') + (c.soc ? T('   SoC {0}', c.soc) : '')], [T('Built'), fwDay(c.date)]]));
+      body.appendChild(kv([['SoC', c.soc || c.platform || '-'],
+        [T('Firmware'), (c.build || T('unknown')) + (/_/.test(c.platform || '') ? ', ' + c.platform.replace(/.*_/, '') : '')],
+        ['Vigil', fw.vigil || '-']]));
       if (FW_BUSY.includes(u.state) || u.state === 'ready') {
         const sec = h('div.panel');
         sec.appendChild(h('h4', u.state === 'ready' ? T('Ready to upgrade') : T('Getting the firmware')));
