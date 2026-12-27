@@ -1460,8 +1460,8 @@ uw	June	Junio	Junho	Июнь	六月
 uw	Keep	Conservar	Manter	Оставить	保留
 uw	Keep recording	Seguir grabando	Continuar gravando	Продолжать запись	继续录像
 uw	Keep the clock from the servers in /etc/ntp.conf (the firmware's ntpd).	Mantener el reloj con los servidores de /etc/ntp.conf (el ntpd del firmware).	Manter o relógio pelos servidores de /etc/ntp.conf (o ntpd do firmware).	Синхронизировать время с серверами из /etc/ntp.conf (ntpd прошивки).	按/etc/ntp.conf中的服务器校时（固件的ntpd）。
-w	Keep them	Conservarlos	Manter	Сохранить их	保留
-u	Keep them\nReset to the factory defaults	Conservarlos\nRestablecer valores de fábrica	Manter\nRestaurar o padrão de fábrica	Сохранить их\nСбросить к заводским	保留\n恢复出厂默认
+w	Keep them	Conservarlos	Manter	Сохранить	保留
+u	Keep them\nReset to the factory defaults	Conservarlos\nRestablecer valores de fábrica	Manter\nRestaurar o padrão de fábrica	Сохранить\nСбросить к заводским	保留\n恢复出厂默认
 w	Keep this recorder's host name	Conservar el nombre de host de este grabador	Manter o nome de host deste gravador	Сохранить имя хоста этого регистратора	保留本录像机的主机名
 u	Keep this resolution (%s)?	¿Conservar esta resolución (%s)?	Manter esta resolução (%s)?	Оставить это разрешение (%s)?	保留此分辨率（%s）？
 w	Keep this resolution ({0})?	¿Conservar esta resolución ({0})?	Manter esta resolução ({0})?	Оставить это разрешение ({0})?	保留此分辨率（{0}）？
