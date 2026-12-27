@@ -16862,8 +16862,9 @@ static int fcs_fits(const cs_camera_t *cam) { return fcs_nc(cam) ? 2 : 1; }
 static int fcs_read(const cs_camera_t *cam, const volatile int *quit, unsigned rd, cs_caps_t *caps, cs_set_t *set,
                    char *err, size_t cap)
 {
-    (void)quit, (void)rd, (void)err, (void)cap;
+    (void)quit, (void)rd;
     if (g_fcs_read_ms) usleep((useconds_t)g_fcs_read_ms * 1000);
+    if (!strcmp(cam->addr.host, "192.168.1.13")) return snprintf(err, cap, "no answer from 192.168.1.13 on port 80"), -1;
     int netip = fcs_nc(cam);
     *caps = netip ? g_fcs_nc : g_fcs_oc;
     *set = netip ? g_fcs_ns : g_fcs_os;
@@ -17400,12 +17401,15 @@ static void test_camset_all(void)
     while (ui_page_top()) button(BTN_RIGHT);
     run(VG_DURATION_TOAST);
     fcs_reset();
-    /* two cameras, one of each kind; the list as it was after */
+    /* two cameras, one of each kind, one switched off, one that does not
+     * answer; the list as it was after */
     char *back = config_get_json("cameras", 0);
     static const char two[] = "[{\"protocol\":\"rtsp\",\"host\":\"192.168.1.10\",\"name\":\"Gate\"},"
-                              "{\"protocol\":\"netip\",\"host\":\"192.168.1.11\",\"name\":\"Yard\"}]";
+                              "{\"protocol\":\"netip\",\"host\":\"192.168.1.11\",\"name\":\"Yard\"},"
+                              "{\"protocol\":\"rtsp\",\"host\":\"192.168.1.12\",\"name\":\"Spare\",\"enabled\":false},"
+                              "{\"protocol\":\"rtsp\",\"host\":\"192.168.1.13\",\"name\":\"Garage\"}]";
     schema_errors_t se = { 0 };
-    CHECK(back && config_put_json("cameras", two, strlen(two), &se) == CONFIG_OK, "two cameras: %s", se.n ? se.e[0].msg : "");
+    CHECK(back && config_put_json("cameras", two, strlen(two), &se) == CONFIG_OK, "the cameras: %s", se.n ? se.e[0].msg : "");
     run(300);
     fake_camset(&g_model);
     ui_camset_open(0, UI_CAMSET_ENCODING);
@@ -17454,6 +17458,11 @@ static void test_camset_all(void)
     int w0 = g_fcs_writes;
     lv_obj_t *cams = lv_obj_get_parent(lv_obj_get_parent(all_cell(0, 0)));
     int n = (int)lv_obj_get_child_count(cams);
+    CHECK(n == 3 && find_in(cams, "CAM4", 1) && !find_in(cams, "CAM3", 1), "the camera switched off is not listed (%d)", n);
+    int dashes = 0;
+    for (int k = 0; k <= SOUND; ++k) dashes += !strcmp(all_text(2, k), "-");
+    CHECK(dashes == SOUND + 1 && !find_in(cams, "no answer", 1), "the one that cannot be read: a dash in each column (%d)", dashes);
+    --n;                                        /* nothing to write to it */
     click_btn(TR(S_SAVE));
     CHECK(wait_text("cameras and read back", 5000) && !find("To all", 0) && g_fcs_writes == w0 + n,
           "Save: every camera written once, the window closed (%d of %d)", g_fcs_writes - w0, n);

@@ -366,7 +366,7 @@ static void show_row(row_t *r)
             text_of(&A->cur.caps, &A->cur.set, k, a, sizeof a);
             text_of(&A->cur.caps, &A->want, k, b, sizeof b);
         }
-        set_text(l, ok ? b : k ? "" : r->waiting ? _("Reading...") : _("Not read"));
+        set_text(l, ok || !r->waiting ? b : k ? "" : _("Reading..."));
         lv_obj_set_style_text_color(l, !off && strcmp(a, b) ? UI_C(ACCENT) : still ? UI_C(TEXT2) : UI_C(TEXT), 0);
         if (still) lv_obj_add_state(r->cell[k], LV_STATE_DISABLED);
         else lv_obj_remove_state(r->cell[k], LV_STATE_DISABLED);

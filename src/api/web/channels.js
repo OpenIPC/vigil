@@ -998,8 +998,9 @@
     }
     function drawRow(r) {
       r.tr.textContent = '';
-      r.tr.appendChild(h('th', { title: r.name }, r.name));
-      if (!r.cam) r.tr.appendChild(h('td.muted', { colspan: cols().length }, r.err || T('Reading...')));
+      r.tr.appendChild(h('th', { title: r.err ? r.name + ': ' + r.err : r.name }, r.name));
+      if (!r.cam && !r.err) r.tr.appendChild(h('td.muted', { colspan: cols().length }, T('Reading...')));
+      else if (!r.cam) cols().forEach(() => r.tr.appendChild(h('td', h('span.muted', '-'))));
       else cols().forEach(([p, k]) => r.tr.appendChild(h('td', cell(r, p, k))));
       r.tr.appendChild(h('td.mark' + (r.bad ? '.st-warn' : r.ok ? '.st-ok' : ''), { title: r.bad }, r.busy === 'write' ? icon('refresh') : r.bad ? '⚠' : r.ok ? '✓' : ''));
     }
@@ -1115,9 +1116,10 @@
       return h('option', { value: x.n }, 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''));
     }));
     const again = h('button.icon-btn', { type: 'button', title: T('Read again') }, icon('refresh'));
+    const on = cams.filter((x) => x.c.enabled !== false);   // one switched off is not in the table
     const every = h('button', { type: 'button', on: { click: async () => {
       if (!await leave() || gone) return;
-      allChannels(tab === 'light', cams, (x) => { const t = x.c.name || titles[x.n] || ''; return 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''); },
+      allChannels(tab === 'light', on, (x) => { const t = x.c.name || titles[x.n] || ''; return 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''); },
         (wrote) => { if (wrote && !gone) { ++writes; seen = {}; show(tab); } });
     } } }, T('All channels'));
     const line = h('span.muted.grow');
@@ -1148,7 +1150,7 @@
       busy('');
       line.className = 'muted grow';
       pick.value = ch;
-      every.classList.toggle('hidden', tab !== 'encode' && tab !== 'light');
+      every.classList.toggle('hidden', (tab !== 'encode' && tab !== 'light') || !on.length);
       if (eye && picCh !== ch) {
         if (unlive) unlive();
         picCh = ch;

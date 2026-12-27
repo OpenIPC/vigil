@@ -2555,7 +2555,9 @@ what one encoding choice leaves of the others, as on Encode. Save writes the
 cameras that changed, four at a time, only the parts that changed, and
 closes the window; when a camera refuses or keeps something else, the window
 stays, its row marked and a line saying what. The cameras are read as it
-opens, four at a time, what was read before shown at once.
+opens, four at a time, what was read before shown at once. One that
+cannot be read has a dash in every column; one switched off in Channels is
+not listed.
 
 The sub-pages:
 

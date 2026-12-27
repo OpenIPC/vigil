@@ -1912,6 +1912,7 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
       const a = Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] });
       return new Promise((done) => setTimeout(() => done({ ok: true, status: 200, data: a }), window.__slow || 0));
     }
+    if (window.__bad === q[1]) return ok({ state: 'error', error: 'no answer from 192.0.2.7 on port 80' });
     return ok(JSON.parse(JSON.stringify(cam)));
   }; })()"""
 
@@ -1940,6 +1941,25 @@ def ipc_settings(c):
     cell = "document.querySelectorAll('.ipcall tr.%s')[0].querySelectorAll('td')[%d].querySelector('select')"
     row1 = "document.querySelectorAll('.ipcall tbody tr')[%d].querySelectorAll('td')[%d].querySelector('select')"
     setto = "(() => { const s = %s; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"
+    # One that cannot be read: a dash in each column; one switched off in Channels: not there.
+    c.js("window.__bad = '2'")
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("[...document.querySelectorAll('.ipcall tbody tr')].map(r => r.querySelectorAll('select').length).join() === '8,0'"
+                 " && [...document.querySelectorAll('.ipcall tbody tr')[1].querySelectorAll('td:not(.mark)')].map(t => t.textContent).join('') === '--------'", 5) and
+          c.js("!/no answer/.test(document.querySelector('.ipcall').textContent) && /no answer/.test(document.querySelectorAll('.ipcall tbody th')[1].title)") is True,
+          "browser: ... All channels: one that cannot be read has dashes")
+    c.js(btn % (".ipcall", "Cancel"))
+    c.js("delete window.__bad")
+    c.js("window.__get = VG.get; VG.get = (p) => window.__get(p).then((l) => { if (p === '/config/cameras') l[1].enabled = false; return l; })")
+    c.js("document.querySelectorAll('.ipc .shead button').forEach((b, i, l) => { if (i === l.length - 1) b.click(); }); VG.camset(1, 'encode')")
+    c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("[...document.querySelectorAll('.ipcall tbody th')].map(t => t.textContent.slice(0, 4)).join() === 'CAM1'", 5) and
+          c.js("document.querySelectorAll('.ipc .shead select option').length") == 2, "browser: ... one switched off is not in the table")
+    c.js(btn % (".ipcall", "Cancel"))
+    c.js("VG.get = window.__get; delete window.__get")
+    c.js("document.querySelectorAll('.ipc .shead button').forEach((b, i, l) => { if (i === l.length - 1) b.click(); }); VG.camset(1, 'encode')")
+    c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
     was = c.js("window.__cam0 = JSON.stringify(window.__cam); 1")
     c.js(btn % (".ipc", "All channels"))
     check(c.wait("document.querySelectorAll('.ipcall tbody tr').length >= 2 && [...document.querySelectorAll('.ipcall tbody tr')].every(r => r.querySelectorAll('select').length === 8)", 5),

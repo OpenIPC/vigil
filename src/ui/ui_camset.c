@@ -649,10 +649,26 @@ static void all_closed(int wrote)
     if (wrote && g.page && g.s) again_go(NULL);
 }
 
+/* The cameras All channels lists: not those switched off in Channels. */
+static int all_chans(int *out)
+{
+    int n = 0, sec = ui_set_section_index("cameras"), en = -1;
+    const ui_section_t *cs = sec < 0 ? NULL : &ui_model()->sections[sec];
+    for (int f = 0; cs && f < cs->n_fields; ++f)
+        if (!strcmp(cs->fields[f].key, "enabled")) en = f;
+    for (int i = 0; i < g.n_chans; ++i) {
+        char v[8] = "";
+        if (en >= 0) ui_model()->get_value(sec, g.chans[i], en, v, sizeof v);
+        if (strcmp(v, "0")) out[n++] = g.chans[i];
+    }
+    return n;
+}
+
 static void all_go(void *u)
 {
     (void)u;
-    if (g.page) ui_camset_all_open(g.page->tab == UI_CAMSET_LIGHT, g.chans, g.n_chans, all_closed);
+    int on[64], n = all_chans(on);
+    if (g.page) ui_camset_all_open(g.page->tab == UI_CAMSET_LIGHT, on, n, all_closed);
 }
 
 static void all_cb(lv_event_t *e)
@@ -687,7 +703,8 @@ static void window_head(ui_set_t *s, lv_obj_t *box)
 /* Its button, on the sub-pages that have such a table. */
 static void all_shown(int yes)
 {
-    if (yes) lv_obj_remove_flag(g.all, LV_OBJ_FLAG_HIDDEN);
+    int on[64];
+    if (yes && all_chans(on)) lv_obj_remove_flag(g.all, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(g.all, LV_OBJ_FLAG_HIDDEN);
 }
 
