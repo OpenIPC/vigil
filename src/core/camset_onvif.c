@@ -570,10 +570,10 @@ static unsigned corners(const char *opts, size_t olen)
 #define XY_LOW   9170
 #define XY_CHAR  175
 #define XY_NEAR  750
-/* Dahua's texts are in a box of a fixed width, against its right edge in
- * the picture's right half whatever their length (measured: they end 0.19
- * past x): one x for all. Its time's box is as wide as the time. */
-#define XY_BOXED 7725
+/* Dahua's texts are in a box 0.32 of the picture wide, against its right
+ * edge whatever their length: one x for all, the time's. Further right the
+ * camera cuts the box at the picture's edge and keeps it that narrow. */
+#define XY_BOXED 6495
 static void corner_xy(int pos, const char *s, int boxed, int *x, int *y)
 {
     int n = 0;

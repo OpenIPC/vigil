@@ -537,7 +537,7 @@ def main():
         ops = jlines(olog[2])
         xy = [tuple(round(float(v), 2) for v in x["osd"]["xy"]) for x in ops if x.get("osd")]
         check(st == 200 and d.get("verified") is True and d.get("refused") == [] and [x["op"] for x in ops] == ["SetOSD", "SetOSD", "CreateOSD"] and
-              sorted(xy) == [(-0.96, 0.91), (0.3, -0.83), (0.55, 0.91)] and val(d, "osd", "time_position") == "bottom_right" and
+              sorted(xy) == [(-0.96, 0.91), (0.3, -0.83), (0.3, 0.91)] and val(d, "osd", "time_position") == "bottom_right" and
               d["texts"]["lines"] == [{"text": "Warehouse entrance 2", "position": "top_right"}],
               "CAM7: a corner written as coordinates, read back as a corner (%s %s)" % (xy, d.get("mismatch") if d else st))
 

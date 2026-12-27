@@ -5487,7 +5487,9 @@ static void test_channel_decode(void)
     int has = dec_count(g_dec_open, 0) ? 0 : 1, other = 1 - has;
     CHECK(dec_count(g_dec_open, has) && dec_count(g_dec_sent, has) > 0, "one channel decodes");
     CHECK(!dec_count(g_dec_open, other) && dec_count(g_dec_fails, other) > 0, "the other has no decoder");
+    /* Said a moment after the decoder refused. */
     channel_status_t st;
+    WAIT_FOR((channels_status(other, &st), st.no_decoder), 2000);
     channels_status(other, &st);
     CHECK(st.no_decoder && !st.decoding, "its status says no decoder");
     channels_status(has, &st);
