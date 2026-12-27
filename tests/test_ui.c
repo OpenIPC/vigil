@@ -17368,6 +17368,140 @@ static void test_camset_page(void)
     run(100);
 }
 
+/* IPC Settings > All channels: a table of every camera's Encode or Light,
+ * a choice in its first row to all that offer it. */
+static lv_obj_t *all_dd(int k)          /* the first row's drop-down k */
+{
+    lv_obj_t *row = lv_obj_get_parent(find("To all", 0));
+    return lv_obj_get_child(lv_obj_get_child(row, 1 + k), 0);
+}
+
+static lv_obj_t *all_cell(int row, int k)       /* camera `row`'s cell k */
+{
+    lv_obj_t *to = lv_obj_get_parent(find("To all", 0));
+    lv_obj_t *body = lv_obj_get_child(lv_obj_get_parent(to), lv_obj_get_index(to) + 1);
+    return lv_obj_get_child(lv_obj_get_child(body, row), 1 + k);
+}
+
+static const char *all_text(int row, int k) { return lv_label_get_text(lv_obj_get_child(all_cell(row, k), 0)); }
+
+static void all_pick(lv_obj_t *dd, const char *text)
+{
+    dd_pick_text(dd, text);
+    lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
+    run(50);
+}
+
+static int all_full(int ch, unsigned parts, const ui_cs_set_t *want) { return (void)ch, (void)parts, (void)want, -1; }
+
+static void test_camset_all(void)
+{
+    enum { CODEC, RES, FPS, RC, QUALITY, BITRATE, GOP, SOUND };
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    fcs_reset();
+    /* two cameras, one of each kind; the list as it was after */
+    char *back = config_get_json("cameras", 0);
+    static const char two[] = "[{\"protocol\":\"rtsp\",\"host\":\"192.168.1.10\",\"name\":\"Gate\"},"
+                              "{\"protocol\":\"netip\",\"host\":\"192.168.1.11\",\"name\":\"Yard\"}]";
+    schema_errors_t se = { 0 };
+    CHECK(back && config_put_json("cameras", two, strlen(two), &se) == CONFIG_OK, "two cameras: %s", se.n ? se.e[0].msg : "");
+    run(300);
+    fake_camset(&g_model);
+    ui_camset_open(0, UI_CAMSET_ENCODING);
+    wait_text("Main stream", 3000);
+    nav_to("Image");
+    CHECK(!find("All channels", 0) || lv_obj_has_flag(lv_obj_get_parent(find("All channels", 0)), LV_OBJ_FLAG_HIDDEN),
+          "Image: no All channels");
+    nav_to("Encode");
+    click_btn("All channels");
+    run(100);
+    for (int t = 0; t < 200 && find("Reading the cameras", 1); ++t) run_slept(20);
+    CHECK(find("Encode: All channels", 0) && find("To all", 0) && !strcmp(all_text(0, RES), "1920x1080") &&
+              !strcmp(all_text(1, CODEC), "H.265+"), "Encode's All channels: every camera's (%s, %s)",
+          all_text(0, RES), all_text(1, CODEC));
+    CHECK(!strcmp(all_text(0, GOP), "2") && !strcmp(all_text(1, GOP), "2"), "GOP in seconds for both (%s)",
+          all_text(0, GOP));
+    CHECK(lv_obj_has_state(all_cell(1, BITRATE), LV_STATE_DISABLED) && !strcmp(all_text(0, SOUND), "-"),
+          "VBR's bitrate not set; no sound switch: a dash");
+    lv_obj_t *save = btn(TR(S_SAVE));
+    CHECK(save && lv_obj_has_state(save, LV_STATE_DISABLED), "nothing chosen: nothing to save");
+    shot("camset_all_encode");
+    /* one only the NETIP camera has, one both have, one capped by each */
+    all_pick(all_dd(CODEC), "H.265++");
+    CHECK(!strcmp(all_text(0, CODEC), "H.264") && !strcmp(all_text(1, CODEC), "H.265++"),
+          "H.265++: where there is one (%s, %s)", all_text(0, CODEC), all_text(1, CODEC));
+    all_pick(all_dd(RES), "2560x1440 (4M)");
+    CHECK(!strcmp(all_text(0, RES), "1920x1080") && !strcmp(all_text(1, RES), "2560x1440") &&
+              !strcmp(all_text(1, FPS), "22"), "4M likewise, its frame rate what the camera's power leaves (%s)",
+          all_text(1, FPS));
+    all_pick(all_dd(GOP), "4");
+    CHECK(!strcmp(all_text(0, GOP), "4") && !strcmp(all_text(1, GOP), "4"), "4 seconds for both");
+    /* a cell by itself */
+    click_obj(all_cell(0, FPS));
+    run(100);
+    lv_obj_t *dd = lv_group_get_focused(ui_popup_group());
+    CHECK(dd && lv_obj_check_type(dd, &lv_dropdown_class) && lv_dropdown_is_open(dd) &&
+              lv_dropdown_get_selected(dd) == 24, "a cell clicked: its choices open, the one it has selected");
+    if (dd) all_pick(dd, "10");
+    run(100);
+    CHECK(!strcmp(all_text(0, FPS), "10") && !strcmp(all_text(1, FPS), "22") &&
+              !strcmp(all_text(0, GOP), "4"), "only that camera's (%s)", all_text(0, FPS));
+    click_text("Sub-stream");
+    all_pick(all_dd(FPS), "5");
+    click_text("Main stream");
+    CHECK(!strcmp(all_text(0, FPS), "10"), "the main stream's choices kept while the other is shown");
+    int w0 = g_fcs_writes;
+    lv_obj_t *cams = lv_obj_get_parent(lv_obj_get_parent(all_cell(0, 0)));
+    int n = (int)lv_obj_get_child_count(cams);
+    click_btn(TR(S_SAVE));
+    CHECK(wait_text("cameras and read back", 5000) && !find("To all", 0) && g_fcs_writes == w0 + n,
+          "Save: every camera written once, the window closed (%d of %d)", g_fcs_writes - w0, n);
+    CHECK(g_fcs_os.stream[0].fps == 10 && g_fcs_os.stream[0].gop == 40 && g_fcs_os.stream[1].fps == 5 &&
+              g_fcs_ns.stream[0].codec == CS_CODEC_H265PP && g_fcs_ns.stream[0].res.w == 2560 && g_fcs_ns.stream[0].gop == 4 &&
+              g_fcs_ns.stream[1].fps == 5, "as chosen (%d fps, GOP %d; %d)", g_fcs_os.stream[0].fps, g_fcs_os.stream[0].gop,
+          g_fcs_ns.stream[1].fps);
+    CHECK(wait_text("GOP, frames", 3000), "the page under it read again");
+    run(VG_DURATION_TOAST + 500);
+    nav_to("Light");
+    click_btn("All channels");
+    run(100);
+    for (int t = 0; t < 200 && find("Reading the cameras", 1); ++t) run_slept(20);
+    CHECK(find("Light: All channels", 0) && !strcmp(all_text(0, 0), "Auto") && !strcmp(all_text(1, 0), "-"),
+          "Light: CAM1's; CAM2 has none (%s)", all_text(1, 0));
+    shot("camset_all_light");
+    all_pick(all_dd(0), "B/W");
+    all_pick(all_dd(3), "Off");
+    click_btn(TR(S_SAVE));
+    CHECK(wait_text("read back", 5000) && g_fcs_os.image.daynight == CS_DN_NIGHT && g_fcs_os.x.v[CS_X_WHITE] == 3,
+          "B/W, the light off, on those that have them");
+    /* Cancel: nothing goes out */
+    run(VG_DURATION_TOAST + 500);
+    w0 = g_fcs_writes;
+    click_btn("All channels");
+    run(100);
+    all_pick(all_dd(0), "Color");
+    /* no room for the write: the row says so, Save is there to try again */
+    const ui_camset_t *real = g_model.camset;
+    ui_camset_t full = *real;
+    full.write = all_full;
+    g_model.camset = &full;
+    click_btn(TR(S_SAVE));
+    run(100);
+    CHECK(find("try again", 1) && !lv_obj_has_state(btn(TR(S_SAVE)), LV_STATE_DISABLED) && !strcmp(all_text(0, 0), "Color"),
+          "not taken: said, the choice kept, Save again");
+    g_model.camset = real;
+    click_btn(TR(S_CANCEL));
+    run(200);
+    CHECK(!find("To all", 0) && g_fcs_writes == w0 && ui_page_top(), "Cancel: nothing written, IPC Settings still there");
+    while (ui_page_top()) button(BTN_RIGHT);
+    run(VG_DURATION_TOAST);
+    config_put_json("cameras", back, strlen(back), &se);
+    free(back);
+    run(300);
+    fake_camset(&g_model);
+}
+
 static void shots_camset(void)
 {
     click_text("IPC Settings");
@@ -17376,7 +17510,17 @@ static void shots_camset(void)
     dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 1);
     wait_text("GOP, s", 3000);
     shot("ipc-encode");
-    g_fcs_xm = 0;
+    for (int k = 0; k < 2; ++k) {
+        nav_to(k ? "Light" : "Encode");
+        g_fcs_xm = !k;
+        click_btn("All channels");
+        run(100);
+        for (int t = 0; t < 200 && find("Reading the cameras", 1); ++t) run_slept(20);
+        shot(k ? "ipc-all-light" : "ipc-all-encode");
+        click_btn(TR(S_CANCEL));
+        run(100);
+    }
+    nav_to("Encode");
     dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 0);
     wait_text("GOP, frames", 3000);
     static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" },
@@ -18009,6 +18153,7 @@ int main(int argc, char **argv)
     test_ai_lost();
     test_pickers_36();
     test_camset_page();
+    test_camset_all();
     test_cursor_plane(disp);
     test_playback_page();
     test_mode_page();

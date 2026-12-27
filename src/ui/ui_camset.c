@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "icons.h"
+#include "ui_camset_int.h"
 #include "ui_fmt.h"
 #include "ui_i18n.h"
 #include "ui_play.h"
@@ -78,6 +79,7 @@ typedef struct {
 static struct {
     ui_set_t   *s;
     lv_obj_t   *dd, *again, *state;     /* the header's: the camera, Read again, how it goes */
+    lv_obj_t   *all;                    /* All channels: on Encode and Light */
     int         chans[64], n_chans;     /* the cameras to choose from */
     int         ch;
     ui_cs_t     cur;                    /* as last read */
@@ -157,6 +159,13 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_STYLE] = { N_("Style"), K_DD, { N_("Default"), N_("Style 1"), N_("Style 2") } },
     [UI_CSX_VOLUME] = { N_("Speaker volume"), K_SLIDE, { 0 } },
 };
+
+static const char *word_of(const char *const *w, int n, int v) { return v >= 0 && v < n && w[v] ? _(w[v]) : "-"; }
+const char *ui_camset_dn_word(int v) { return word_of(DN_WORDS, UI_DN_N, v); }
+const char *ui_camset_codec_word(int v) { return v >= 0 && v < UI_CODEC_N ? CODEC_WORDS[v] : "-"; }
+const char *ui_camset_quality_word(int v) { return v > 0 ? word_of(QUALITY_WORDS, 7, v) : "-"; }
+const char *ui_camset_x_word(int id, int v) { return word_of(X[id].words, UI_WHITE_N, v); }
+const char *ui_camset_x_label(int id) { return X[id].label; }
 
 static int offered(ui_range_t r) { return r.min <= r.max; }
 
@@ -634,6 +643,24 @@ static void ch_cb(lv_event_t *e)
     ui_set_ask(g.s, ch_go, (void *)(intptr_t)i);
 }
 
+/* All channels closed: the camera shown may have been written. */
+static void all_closed(int wrote)
+{
+    if (wrote && g.page && g.s) again_go(NULL);
+}
+
+static void all_go(void *u)
+{
+    (void)u;
+    if (g.page) ui_camset_all_open(g.page->tab == UI_CAMSET_LIGHT, g.chans, g.n_chans, all_closed);
+}
+
+static void all_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_set_ask(g.s, all_go, NULL);
+}
+
 static void window_head(ui_set_t *s, lv_obj_t *box)
 {
     char opts[64 * 56] = "";
@@ -652,7 +679,16 @@ static void window_head(ui_set_t *s, lv_obj_t *box)
     lv_obj_add_event_cb(g.dd, ch_cb, LV_EVENT_VALUE_CHANGED, NULL);
     g.again = ui_set_button(s, box, LV_SYMBOL_REFRESH, NULL);
     lv_obj_add_event_cb(g.again, again_cb, LV_EVENT_CLICKED, NULL);
+    g.all = ui_set_button(s, box, NULL, _("All channels"));
+    lv_obj_add_event_cb(g.all, all_cb, LV_EVENT_CLICKED, NULL);
     g.state = ui_label(box, "", VG_FONT_SM_LV, UI_C(TEXT2));
+}
+
+/* Its button, on the sub-pages that have such a table. */
+static void all_shown(int yes)
+{
+    if (yes) lv_obj_remove_flag(g.all, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(g.all, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* The camera's sub-stream as it is now, in a hole under the list of
@@ -744,6 +780,7 @@ static page_t *page_new(ui_set_t *s, int tab)
     p->s = s;
     p->tab = tab;
     g.page = p;
+    all_shown(tab == UI_CAMSET_ENCODING || tab == UI_CAMSET_LIGHT);
     p->timer = lv_timer_create(poll_cb, POLL_MS, p);
     return p;
 }
@@ -1169,6 +1206,7 @@ static void close_page(void *st)
 static void *det_open(ui_set_t *s, lv_obj_t *pane)
 {
     head_state("", 0);
+    all_shown(0);
     return ui_det_open(s, pane, g.ch);
 }
 
@@ -1429,6 +1467,7 @@ static maint_t *maint_new(ui_set_t *s, lv_obj_t *pane, int info)
     m->want = 1u << (info ? UI_CM_INFO : UI_CM_LOG);
     m->timer = lv_timer_create(maint_tick, POLL_MS, m);
     head_state(_("Asking the camera..."), 1);
+    all_shown(0);
     return m;
 }
 

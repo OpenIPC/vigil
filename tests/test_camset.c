@@ -8,6 +8,7 @@
  * its own values found by reading back, an encoding change telling the
  * channel, the UI's worker. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1108,6 +1109,99 @@ static void reconnect(int ch, unsigned streams)
     g_reconnect_streams = streams;
 }
 
+/* Every channel asked at once: several side by side, each one's calls in
+ * the order they were asked. */
+static pthread_mutex_t g_side_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_side_now, g_side_most, g_side_reads, g_side_in[CS_CH_MAX], g_side_twice, g_side_bright[CS_CH_MAX];
+
+static int side_ch(const cs_camera_t *cam) { return atoi(strrchr(cam->addr.host, '.') + 1) - 1; }
+static int side_fits(const cs_camera_t *cam) { return (void)cam, 2; }
+
+static int side_read(const cs_camera_t *cam, const volatile int *quit, unsigned rd, cs_caps_t *c, cs_set_t *s, char *err,
+                     size_t cap)
+{
+    (void)quit, (void)rd, (void)err, (void)cap;
+    int ch = side_ch(cam);
+    pthread_mutex_lock(&g_side_mu);
+    if (++g_side_now > g_side_most) g_side_most = g_side_now;
+    g_side_twice |= g_side_in[ch]++;
+    ++g_side_reads;
+    pthread_mutex_unlock(&g_side_mu);
+    sleep_ms(20);
+    fake_caps(c, s);
+    pthread_mutex_lock(&g_side_mu);
+    s->image.brightness = g_side_bright[ch];
+    --g_side_in[ch];
+    --g_side_now;
+    pthread_mutex_unlock(&g_side_mu);
+    return 0;
+}
+
+static int side_write(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                      const cs_set_t *want, char refused[][160], int max, int *n)
+{
+    (void)quit, (void)parts, (void)cur, (void)refused, (void)max, (void)n;
+    pthread_mutex_lock(&g_side_mu);
+    g_side_bright[side_ch(cam)] = want->image.brightness;
+    pthread_mutex_unlock(&g_side_mu);
+    return 0;
+}
+
+static void test_side_by_side(void)
+{
+    static const cs_ops_t side = { "side", side_fits, side_read, side_write, 0 };
+    static const cs_ops_t *const ops[] = { &side };
+    static cs_camera_t cams[CS_CH_MAX];
+    static cs_info_t p;
+    cs_set_ops_for_tests(ops, 1);
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        char u[64];
+        snprintf(u, sizeof u, "rtsp://admin:x@10.0.1.%d/a", i + 1);
+        cams[i].addr = cam_url(u);
+        cams[i].enabled = 1;
+    }
+    cs_apply(cams, CS_CH_MAX);
+    int queued = 0, ready = 0, right = 0;
+    for (int i = 0; i < CS_CH_MAX; ++i) queued += cs_request_read(i) == 0;
+    CHECK(queued == CS_CH_MAX, "every channel's read queued at once (%d)", queued);
+    for (int k = 0; k < 500 && ready < CS_CH_MAX; ++k) {
+        sleep_ms(10);
+        ready = 0;
+        for (int i = 0; i < CS_CH_MAX; ++i) {
+            cs_poll(i, &p);
+            ready += p.state == CS_READY;
+        }
+    }
+    CHECK(ready == CS_CH_MAX && g_side_reads == CS_CH_MAX && g_side_most > 1 && g_side_most <= 4 && !g_side_twice,
+          "read side by side, %d at most (%d of %d)", g_side_most, ready, CS_CH_MAX);
+    /* two writes of a channel: the later one stays */
+    fake_caps(&p.caps, &p.set);
+    for (int i = 0; i < 8; ++i)
+        for (int v = 1; v <= 2; ++v) {
+            p.set.image.brightness = 10 * v + i;
+            queued -= cs_request_write(i, CS_PART_IMAGE, &p.set) == 0;
+        }
+    CHECK(queued == CS_CH_MAX - 16, "their writes queued, two each");
+    for (int k = 0; k < 500 && right < 8; ++k) {
+        sleep_ms(10);
+        right = 0;
+        for (int i = 0; i < 8; ++i) {
+            cs_poll(i, &p);
+            right += p.state == CS_READY && p.set.image.brightness == 20 + i;
+        }
+    }
+    CHECK(right == 8 && !g_side_twice, "in the order they were asked (%d of 8)", right);
+    /* stopped with calls waiting: neither they nor the threads are left */
+    for (int i = 0; i < CS_CH_MAX; ++i) cs_request_read(i);
+    cs_shutdown();
+    int busy = 0;
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        cs_poll(i, &p);
+        busy += p.state == CS_BUSY;
+    }
+    CHECK(!busy && !g_side_now, "stopped: none left waiting (%d)", busy);
+}
+
 static void test_channels(void)
 {
     cs_caps_t c;
@@ -1221,6 +1315,8 @@ static void test_channels(void)
         sleep_ms(10);
     }
     CHECK(p.state == CS_READY && p.verified == 1 && !p.set.osd.time.on, "the worker wrote it");
+    test_side_by_side();
+    cs_set_ops_for_tests(ops, 2);
     /* Another camera on the channel: forgotten. */
     cams[0].addr = cam_url("rtsp://admin:x@10.0.0.9/a");
     cs_apply(cams, 3);

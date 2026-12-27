@@ -2147,6 +2147,7 @@ src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
 src/ui/ui_camset.c      Channels -> IPC Settings: a camera's own settings, log, reboot, versions (src/app/ui_cam_bridge.c, camset.h, cam_maint.h)
+src/ui/ui_camset_all.c  its All channels: every camera's Encode or Light in a table
 src/ui/ui_areas.c       a camera's picture with things drawn on it, and its rectangles: IPC Settings' Privacy masks and ROI
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
@@ -2539,7 +2540,24 @@ sub-pages is the camera's sub-stream, live, whichever of them is shown
 (`preview_make`): a hole in the UI (`ui_hole`, through the window and the
 page under it) with the camera's tile placed there
 (`ui_live_tiles_lend`), the other tiles hidden until the window closes;
-without a picture, why. The sub-pages:
+without a picture, why.
+
+**All channels**, in the header on Encode and Light, opens a table of every
+camera, one a row, over the window (`ui_camset_all.c`): on Encode the codec,
+resolution, frame rate, bitrate mode, quality, bitrate, GOP (in seconds for
+every camera) and sound of the main or the sub-stream; on Light the
+day/night mode, when it switches and how readily, the warm light, how
+bright, how long, how sensitive, and the backlight mode. A choice in the
+first row, **To all**, goes to every camera that offers it; the others keep
+theirs, a number goes as near as the camera takes it. A cell changes one
+camera alone. What differs from the camera is in the accent colour, with
+what one encoding choice leaves of the others, as on Encode. Save writes the
+cameras that changed, four at a time, only the parts that changed, and
+closes the window; when a camera refuses or keeps something else, the window
+stays, its row marked and a line saying what. The cameras are read as it
+opens, four at a time, what was read before shown at once.
+
+The sub-pages:
 
 - **Encode**: the main and the sub-stream side by side: enabled (greyed
   on a camera that never switches its main one off), its sound, codec with
@@ -2644,7 +2662,9 @@ cameras permission; without it the page says so.
 ![Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
 
 ![IPC Settings: Encode, the streams side by side](../tests/ui/camset_encoding.png)
+![Encode, All channels: a camera a row](../tests/ui/camset_all_encode.png)
 ![Light](../tests/ui/camset_light.png)
+![Light, All channels](../tests/ui/camset_all_light.png)
 ![Image](../tests/ui/camset_image.png)
 ![Image: its gain, a slider](../tests/ui/camset_image_end.png)
 ![OSD: the name and the time](../tests/ui/camset_osd.png)

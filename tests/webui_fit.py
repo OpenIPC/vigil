@@ -167,6 +167,9 @@ OPEN += [(p, "add", btn(b)) for p, b in (
 # IPC Settings, a camera with everything (webui_test's answers), each tab.
 OPEN += [(ADD, "ipc " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => r(!!document.querySelector('.ipc .pane *')), 700))" % k)
          for k in ("encode", "light", "image", "osd", "masks", "roi", "detection", "maintenance", "info")]
+OPEN += [(ADD, "ipc all " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => {"
+          " const b = [...document.querySelectorAll('.ipc .shead button')].find((x) => x.textContent === T('All channels')); if (b) b.click();"
+          " setTimeout(() => r(!!document.querySelector('.ipcall tbody select')), 600); }, 700))" % k) for k in ("encode", "light")]
 # Ethernet on a board (webui_test's answers): the VLAN form, and the way to a new address.
 ETHERNET = "#/settings/network/ethernet"
 OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"

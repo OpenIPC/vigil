@@ -712,3 +712,13 @@ button.evfield .go { color: var(--vg-color-accent); }
 .views-ed button.shape:hover { border-color: var(--vg-color-accent); }
 .live .tools .views { display: contents; }
 .grid.view { background: #000; } .grid.view .tile { box-shadow: 0 0 0 1px var(--vg-color-line); }
+/* IPC Settings > All channels: a camera a row, its name and the first rows staying */
+.ask.ipcall { width: min(1240px, 97vw); max-width: none; } .ipcall .bar { display: flex; align-items: center; gap: var(--vg-space-sm); margin-bottom: var(--vg-space-sm); }
+.ipcall .scroll { overflow: auto; max-height: 62vh; } .ipcall table { border-collapse: separate; border-spacing: 0; width: 100%; margin: 0; }
+.ipcall th, .ipcall td { padding: 3px 4px; border: 0; text-align: left; white-space: nowrap; }
+.ipcall thead { position: sticky; top: 0; z-index: 2; background: var(--vg-color-panel); } .ipcall thead th { font-weight: normal; font-size: .85em; color: var(--vg-color-text2); }
+.ipcall tr > th:first-child { position: sticky; left: 0; z-index: 1; background: var(--vg-color-panel); max-width: 170px; overflow: hidden; text-overflow: ellipsis; font-weight: normal; color: var(--vg-color-text); }
+.ipcall tr.all > * { border-bottom: 1px solid var(--vg-color-line); padding-bottom: 8px; } .ipcall tr.all select { border-color: var(--vg-color-accent); }
+.ipcall select { width: max-content; min-width: 100%; } .ipcall select.chg { color: var(--vg-color-accent); } .ipcall td.mark { width: 24px; }
+.ipcall p.st-warn { white-space: pre-line; max-height: 5.5em; overflow: auto; margin: var(--vg-space-sm) 0 0; }
+.ipcall .acts .grow { flex: 1; } .ipcall .acts { justify-content: flex-end; align-items: center; margin-top: var(--vg-space-md); }

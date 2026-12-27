@@ -1906,7 +1906,7 @@ IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value:
     if (q[2] === 'defaults') { window.__defaults = (window.__defaults || 0) + 1; return ok({ restored: true }); }
     if (q[2] === 'reboot') { window.__rebooted = (window.__rebooted || 0) + 1; return ok({ rebooting: true }); }
     if (m === 'PUT') {
-      window.__put = b;
+      window.__put = b; (window.__puts = window.__puts || {})[q[1]] = b;
       const into = (o, w) => Object.keys(w).forEach((k) => { if (Array.isArray(w[k])) o[k] = w[k]; else if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
       into(cam, b);
       const a = Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] });
@@ -1936,6 +1936,29 @@ def ipc_settings(c):
                " const w = document.querySelector('.ipc').getBoundingClientRect();"
                " return a.top === b.top && b.left >= a.right && w.width < innerWidth && w.height < innerHeight; })()") is True,
           "browser: ... the main and the sub-stream side by side, the page around the window")
+    # All channels: a table of every camera, a choice in its first row to all of them.
+    cell = "document.querySelectorAll('.ipcall tr.%s')[0].querySelectorAll('td')[%d].querySelector('select')"
+    row1 = "document.querySelectorAll('.ipcall tbody tr')[%d].querySelectorAll('td')[%d].querySelector('select')"
+    setto = "(() => { const s = %s; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"
+    was = c.js("window.__cam0 = JSON.stringify(window.__cam); 1")
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("document.querySelectorAll('.ipcall tbody tr').length >= 2 && [...document.querySelectorAll('.ipcall tbody tr')].every(r => r.querySelectorAll('select').length === 8)", 5),
+          "browser: ... All channels: every camera's encoding in a table")
+    check(c.js("[...document.querySelectorAll('.ipcall thead tr:first-child th')].map(t => t.textContent).join()") ==
+          ",Codec,Resolution,Frame rate,Bitrate mode,Quality,Bitrate, kbit/s,GOP, s,Sound,", "browser: ... its columns, the screen's")
+    c.js(setto % (cell % ("all", 1), "1920x1080"))
+    c.js(setto % (cell % ("all", 2), "12"))
+    c.js(setto % (row1 % (1, 2), "8"))
+    check(c.js(row1 % (0, 1) + ".value + ' ' + " + row1 % (0, 2) + ".value + ' ' + " + row1 % (1, 2) + ".value + ' ' + " + row1 % (0, 5) + ".disabled") ==
+          "1920x1080 12 8 true", "browser: ... to all, and one camera by itself")
+    c.js(btn % (".ipcall", "Save"))
+    check(c.wait("!document.querySelector('.ipcall') && !!window.__puts && Object.keys(window.__puts).length >= 2", 10), "browser: ... saved to each, the window closed")
+    check(c.js("(p => { const k = Object.keys(p); return p[k[0]].encoding.main.fps + ' ' + p[k[1]].encoding.main.fps + ' ' + p[k[0]].encoding.main.resolution + ' ' + ('sub' in p[k[0]].encoding); })(window.__puts)") ==
+          "12 8 1920x1080 false", "browser: ... what changed alone (%s)" % c.js("JSON.stringify(window.__puts)"))
+    c.js("(() => { const b = JSON.parse(window.__cam0); Object.keys(b).forEach(k => { window.__cam[k] = b[k]; }); delete window.__put; })()")
+    c.wait("!/Reading/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js("document.querySelector('.ipc .shead button[title=\"Read again\"]').click()")
+    c.wait("!/Reading/.test(document.querySelector('.ipc .shead').textContent) && document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
     # Encode: what one choice leaves of the others.
     col = "(k => [...document.querySelectorAll('.ipc .cols > div')[%d].querySelectorAll('.row')].find(r => r.firstChild.textContent === k).querySelector('select, input'))('%s')"
     choose = "(() => { const s = " + col + "; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"

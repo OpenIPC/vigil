@@ -324,8 +324,9 @@ int cs_read(int ch, cs_info_t *out);
  * (`out->error`), -2 no such channel. Blocks. */
 int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out);
 
-/* The same off the caller's thread (the UI's): queued for the worker, one
- * at a time. 0, or -1 (no channel, the queue full). cs_poll: what is
+/* The same off the caller's thread (the UI's): queued for the workers, a
+ * channel's in order, several channels side by side; every channel's at
+ * once fit. 0, or -1 (no channel, the queue full). cs_poll: what is
  * known now (state BUSY while a call is queued or runs). */
 int  cs_request_read(int ch);
 int  cs_request_write(int ch, unsigned parts, const cs_set_t *want);
@@ -341,7 +342,7 @@ void cs_set_reconnect(void (*fn)(int ch, unsigned streams));
  * settings (cam_maint.h). */
 int cs_camera(int ch, cs_camera_t *out);
 
-/* Stop the worker (waiting for a call in flight to give up). */
+/* Stop the workers (waiting for the calls in flight to give up). */
 void cs_shutdown(void);
 
 /* Channel `ch`'s camera was put back to its defaults: what was read of it

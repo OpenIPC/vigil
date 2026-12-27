@@ -17,7 +17,8 @@
 #include "log.h"
 #include "vg_thread.h"
 
-#define QUEUE 8
+#define QUEUE (CS_CH_MAX + 8)           /* every channel at once (IPC Settings, All channels) */
+#define WORKERS 4                       /* cameras asked side by side */
 #define SPARE_SECS 600                  /* a second protocol that had nothing is not asked again for so long */
 #define AREA_NEAR  150                  /* 1.5 %: cameras put an area on their own steps */
 
@@ -741,9 +742,9 @@ static int             g_n;
 static const cs_ops_t *g_test_ops[BACKENDS_MAX];
 static int             g_n_test;
 static job_t           g_q[QUEUE];
-static int             g_qh, g_qn, g_worker, g_quit_flag;
+static int             g_qn, g_workers, g_quit_flag;     /* g_mu */
+static unsigned char   g_at_it[CS_CH_MAX];  /* g_mu: a worker has a job of its */
 static volatile int    g_quit;
-static pthread_t       g_thread;
 static void          (*g_reconnect)(int ch, unsigned streams);
 
 static void init_once(void)
@@ -1152,8 +1153,24 @@ int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
     return rc;
 }
 
-/* ---- the UI's worker ---------------------------------------------------------------------- */
+/* ---- the UI's workers --------------------------------------------------------------------- */
 
+/* The first job of a channel no other worker is at: a channel's jobs run
+ * in the order they were asked. g_mu held; 0: none. */
+static int job_take(job_t *j)
+{
+    for (int k = 0; k < g_qn; ++k) {
+        if (g_at_it[g_q[k].ch]) continue;
+        *j = g_q[k];
+        --g_qn;
+        memmove(&g_q[k], &g_q[k + 1], (size_t)(g_qn - k) * sizeof g_q[0]);
+        g_at_it[j->ch] = 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* There while there is something to do: none waits idle. */
 static void *worker(void *arg)
 {
     vg_thread_name("camset");
@@ -1161,18 +1178,21 @@ static void *worker(void *arg)
     cs_info_t *i = malloc(sizeof *i);
     job_t *j = malloc(sizeof *j);
     pthread_mutex_lock(&g_mu);
-    for (;;) {
-        while (!g_qn && !g_quit_flag) pthread_cond_wait(&g_cv, &g_mu);
-        if (g_quit_flag || !i || !j) break;
-        *j = g_q[g_qh];
-        g_qh = (g_qh + 1) % QUEUE;
-        --g_qn;
+    while (i && j && !g_quit_flag && job_take(j)) {
         pthread_mutex_unlock(&g_mu);
         if (j->write) cs_write(j->ch, j->parts, &j->want, i);
         else cs_read(j->ch, i);
         pthread_mutex_lock(&g_mu);
+        g_at_it[j->ch] = 0;
         if (g_queued[j->ch] > 0) --g_queued[j->ch];
     }
+    if ((!i || !j) && g_workers == 1) {
+        /* no memory and nobody else to do them: not left as busy for good */
+        for (int k = 0; k < g_qn; ++k) g_queued[g_q[k].ch] = 0;
+        g_qn = 0;
+    }
+    --g_workers;
+    pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
     free(i);
     free(j);
@@ -1186,17 +1206,22 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
     pthread_mutex_lock(&g_mu);
     int rc = -1;
     if (ch < g_n && g_qn < QUEUE && !g_quit_flag) {
-        if (!g_worker && pthread_create(&g_thread, NULL, worker, NULL) == 0) g_worker = 1;
-        if (g_worker) {
-            job_t *j = &g_q[(g_qh + g_qn) % QUEUE];
+        if (g_workers < WORKERS) {
+            pthread_t t;
+            pthread_attr_t a;
+            pthread_attr_init(&a);
+            pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&t, &a, worker, NULL) == 0) ++g_workers;
+            pthread_attr_destroy(&a);
+        }
+        if (g_workers) {
+            job_t *j = &g_q[g_qn++];
             memset(j, 0, sizeof *j);
             j->ch = ch;
             j->write = write;
             j->parts = parts;
             if (want) j->want = *want;
-            ++g_qn;
             ++g_queued[ch];
-            pthread_cond_signal(&g_cv);
             rc = 0;
         }
     }
@@ -1222,12 +1247,7 @@ void cs_shutdown(void)
     pthread_mutex_lock(&g_mu);
     g_quit_flag = 1;
     g_quit = 1;
-    int had = g_worker;
-    g_worker = 0;
-    pthread_cond_broadcast(&g_cv);
-    pthread_mutex_unlock(&g_mu);
-    if (had) pthread_join(g_thread, NULL);
-    pthread_mutex_lock(&g_mu);
+    while (g_workers) pthread_cond_wait(&g_cv, &g_mu);
     g_qn = 0;
     g_quit_flag = 0;
     g_quit = 0;

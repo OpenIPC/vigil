@@ -874,6 +874,215 @@
     style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2') }],
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));
+  const QUAL = ['', T('Lowest'), T('Low'), T('Medium'), T('Good'), T('High'), T('Best')];
+  const fpsList = (min, max) => max - min < 60 ? Array.from({ length: max - min + 1 }, (_, i) => min + i)
+    : [1, 2, 3, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60, 90, 100, 120].filter((f) => f >= min && f <= max);
+  const resNames = (r) => { const m = {}; if (r) r.options.forEach((o, i) => { const n = (r.names || [])[i]; m[o] = n && n !== o ? o + ' (' + n + ')' : o; }); return m; };
+  // Encode: what a choice leaves of the others, by the rules the camera's
+  // answer came with (the core's camset_enc.c, which checks them again):
+  // C() its answer, W() what is changed of it, by part.
+  function rules(C, W) {
+    const src = (part) => { const c = C(); return (c && (/^(main|sub)$/.test(part) ? c.encoding : c)[part]) || {}; };
+    const now = (part, k) => { const s = src(part)[k], w = W()[part]; return k in w ? w[k] : s && s.value; };
+    const px = (p, o) => { const r = src(p).resolution, m = /^(\d+)x(\d+)$/.exec(o); return r && (r.names || [])[r.options.indexOf(o)] === 'D1' ? 720 * 576 : m ? m[1] * m[2] : 0; };
+    const fpsMax = (p) => {
+      const o = p === 'main' ? 'sub' : 'main', r = src(p).fps, w = C().encoding.power, one = px(p, now(p, 'resolution'));
+      if (!w || !one) return r.max;
+      const other = src(o).fps && now(o, 'enabled') !== false ? px(o, now(o, 'resolution')) * now(o, 'fps') : 0;
+      return Math.min(r.max, Math.max(r.min, Math.floor((w - other) / one)));
+    };
+    const rate = (p) => {
+      const v = C().encoding.vbr, t = v && v.rates[now(p, 'resolution')], f = now(p, 'fps'), g = now(p, 'gop'), r = src(p).bitrate;
+      if (!t || !r || !(f > 0) || !(g > 0) || now(p, 'bitrate_mode') !== 'vbr') return null;
+      let b = t[now(p, 'quality') - 1];
+      if (!b) return null;
+      if (/^h265/.test(now(p, 'codec'))) b = Math.floor(b * v.h265_pct / 100);
+      return Math.min(r.max, Math.max(r.min, Math.floor(b * (g * f + v.i_frame) / (g * v.fps + v.i_frame))));
+    };
+    // The sub-stream's resolutions the main one leaves; null: any.
+    const subRes = () => { const r = src('sub').resolution, w = r && r.with_main; return w ? w[now('main', 'resolution')] || r.options : null; };
+    // `part` was changed: put(part, k, v) what that moves. subRes's answer.
+    const fit = (part, put) => {
+      const e = C().encoding, ok = subRes();
+      if (ok) {
+        const r = now('sub', 'resolution'), d = (o) => Math.abs(px('sub', o) - px('sub', r));
+        if (!ok.includes(r)) put('sub', 'resolution', ok.slice().sort((a, b) => d(a) - d(b))[0]);
+      }
+      const both = [part, part === 'main' ? 'sub' : 'main'].filter((p) => e[p] && e[p].fps);
+      both.forEach((p) => { if (now(p, 'enabled') === false) return; const m = fpsMax(p), f = now(p, 'fps'); if (f > m || !(f > 0)) put(p, 'fps', f > 0 ? m : Math.min(m, 25)); });
+      both.forEach((p) => { const b = rate(p), w = W()[p]; if (b != null) put(p, 'bitrate', ['codec', 'resolution', 'fps', 'gop', 'quality', 'bitrate_mode'].some((k) => k in w && !(k === 'codec' && w[k].replace(/\++$/, '') === src(p)[k].value.replace(/\++$/, ''))) ? b : src(p).bitrate.value); });
+      return ok;
+    };
+    return { src, now, fpsMax, rate, fit, subRes };
+  }
+
+  // IPC Settings > All channels: every camera's Encode, or its Light, a
+  // camera a row (the screen's ui_camset_all.c). What is chosen in the first
+  // row goes to every camera that offers it; Save writes those that changed.
+  const LIGHT_COLS = [['image', 'day_night', T('Mode')], ...['day_night_switch', 'day_night_sensitivity', 'white_light', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity', 'backlight'].map((k) => ['light', k, X[k][0]])];
+  const ENC_COLS = [['codec', T('Codec')], ['resolution', T('Resolution')], ['fps', T('Frame rate')], ['bitrate_mode', T('Bitrate mode')], ['quality', T('Quality')], ['bitrate', T('Bitrate, kbit/s')], ['gop', T('GOP, s')], ['audio', T('Sound')]];
+  const AT_ONCE = 4;                                    // cameras asked side by side
+  function allChannels(light, cams, name, onclose) {
+    let gone = false, st = 'main', saving = false, wrote = false;
+    const left = () => w.close();
+    window.addEventListener('hashchange', left);
+    const w = win((light ? T('Light') : T('Encode')) + ': ' + T('All channels'), { cls: 'ipcall', modal: true, onclose: () => { gone = true; window.removeEventListener('hashchange', left); onclose(wrote); } });
+    const cols = () => (light ? LIGHT_COLS : ENC_COLS.map(([k, t]) => [st, k, t]));
+    const none = () => ({ image: {}, light: {}, main: {}, sub: {} });
+    const rows = cams.map((x) => { const r = { n: x.n, name: name(x), cam: null, err: '', busy: '', bad: '', ok: false, pick: none(), want: none(), tr: h('tr') }; r.R = rules(() => r.cam, () => r.want); return r; });
+    const sixQ = (s) => s.min === 1 && s.max === 6;
+    const WORDS = { codec: CODEC, bitrate_mode: { cbr: 'CBR', vbr: 'VBR' }, day_night: DN };
+    // a GOP in frames is told in seconds
+    const secs = (r, p) => { const g = r.R.src(p).gop; return g && g.unit === 's' ? 1 : Number(r.R.now(p, 'fps')) || 25; };
+    const val = (r, p, k) => { const v = r.R.now(p, k); return k === 'gop' && v != null ? Math.round(v * 10 / secs(r, p)) / 10 : v; };
+    const word = (r, p, k, v) => { const s = r && r.R.src(p)[k];
+      if (typeof v === 'boolean') return v ? T('On') : OFF;
+      if (k === 'quality' && (!s || sixQ(s))) return QUAL[v] || String(v);
+      const m = WORDS[k] || (X[k] && X[k][1]);
+      return (m && m[v]) || (v == null ? '-' : String(v)); };
+    const dead = (r, p, k) => {
+      if (light) { if (k !== 'day_night_sensitivity') return false; const sw = r.R.now('light', 'day_night_switch');
+        return (sw != null && sw !== 'auto') || (r.R.now('light', 'day_night_threshold') != null && !['smart', 'white', 'ir', 'plate'].includes(r.R.now('image', 'day_night'))); }
+      if (r.R.now(p, 'enabled') === false) return true;
+      return k === 'bitrate' ? r.R.rate(p) != null : k === 'quality' && !!r.cam.encoding.vbr && r.R.now(p, 'bitrate_mode') === 'cbr';
+    };
+    const choices = (r, p, k) => {
+      const s = r.R.src(p)[k];
+      if (!s) return [];
+      if (k === 'resolution') return (p === 'sub' && r.R.subRes()) || s.options;
+      if (s.options) return s.options;
+      if (typeof s.value === 'boolean') return [false, true];
+      const within = (l) => l.filter((v) => v >= s.min && v <= s.max);
+      if (k === 'fps') return fpsList(s.min, r.R.fpsMax(p));
+      if (k === 'bitrate') return within([128, 256, 384, 512, 768, 1024, 1536, 2048, 2560, 3072, 4096, 5120, 6144, 8192, 10240, 12288, 16384]);
+      if (k === 'white_light_seconds') return within([5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600]);
+      if (k === 'gop') { const n = secs(r, p); return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].filter((v) => v * n >= s.min && v * n <= s.max); }
+      if (s.max - s.min <= 30) return fpsList(s.min, s.max);
+      const l = [], step = Math.ceil((s.max - s.min) / 10);
+      for (let v = s.min; v < s.max; v += step) l.push(v);
+      return [...l, s.max];
+    };
+    // What was chosen, over what the camera has: what it does not offer
+    // left as it is, a number as near as it can.
+    const put = (r) => (p, k, v) => { if (v === r.R.src(p)[k].value) delete r.want[p][k]; else r.want[p][k] = v; };
+    function workOut(r) {
+      r.want = none();
+      if (!r.cam) return;
+      const all = light ? LIGHT_COLS : ['main', 'sub'].flatMap((p) => ENC_COLS.map(([k]) => [p, k]));
+      all.forEach(([p, k]) => {
+        const s = r.R.src(p)[k];
+        let v = r.pick[p][k];
+        if (v === undefined || !s || (!light && r.R.now(p, 'enabled') === false)) return;
+        if (k === 'resolution' || s.options) { if (!(k === 'resolution' ? choices(r, p, k) : s.options).includes(v)) return; }
+        else if (typeof v === 'number') {
+          if (k === 'quality' && sixQ(s) && v > 6) return;
+          v = Math.min(s.max, Math.max(s.min, k === 'gop' ? Math.round(v * secs(r, p)) : v));
+        }
+        put(r)(p, k, v);
+        if (!light) r.R.fit(p, put(r));
+      });
+    }
+    const changed = (r) => Object.values(r.want).some((o) => Object.keys(o).length);
+    const line = h('span.muted.grow'), note = h('p.st-warn.hidden'), head = h('tr'), all = h('tr.all'), body = h('tbody');
+    const tabs = light ? [] : [['main', T('Main stream')], ['sub', T('Sub-stream')]].map(([k, t]) => h('button', { type: 'button', on: { click: () => { st = k; draw(); } } }, t));
+    const save = h('button.primary', { type: 'button', on: { click: write } }, icon('floppy'), T(' Save'));
+    function cell(r, p, k) {
+      const s = r.R.src(p)[k];
+      if (!s) return h('span.muted', '-');
+      const v = val(r, p, k), l = choices(r, p, k), names = k === 'resolution' ? resNames(s) : {};
+      const c = h('select', { title: 'CAM' + r.n, disabled: !!saving || dead(r, p, k) }, (v == null || !l.includes(v) ? [v, ...l] : l).map((o) => h('option', { value: String(o) }, names[o] || word(r, p, k, o))));
+      c.value = String(v);
+      c.className = k in r.want[p] ? 'chg' : '';
+      c.onchange = () => { const o = l.find((x) => String(x) === c.value); if (o === undefined) return; r.pick[p][k] = o; r.bad = ''; r.ok = false; workOut(r); drawRow(r); drawAll(); state(); };
+      return c;
+    }
+    function drawRow(r) {
+      r.tr.textContent = '';
+      r.tr.appendChild(h('th', { title: r.name }, r.name));
+      if (!r.cam) r.tr.appendChild(h('td.muted', { colspan: cols().length }, r.err || T('Reading...')));
+      else cols().forEach(([p, k]) => r.tr.appendChild(h('td', cell(r, p, k))));
+      r.tr.appendChild(h('td.mark' + (r.bad ? '.st-warn' : r.ok ? '.st-ok' : ''), { title: r.bad }, r.busy === 'write' ? icon('refresh') : r.bad ? '⚠' : r.ok ? '✓' : ''));
+    }
+    function drawAll() {
+      all.textContent = '';
+      all.appendChild(h('th', T('To all')));
+      cols().forEach(([p, k]) => {
+        const m = new Map();
+        rows.forEach((r) => { if (!r.cam || !r.R.src(p)[k] || dead(r, p, k)) return; const names = k === 'resolution' ? resNames(r.R.src(p)[k]) : {}; choices(r, p, k).forEach((v) => { if (!m.has(v)) m.set(v, names[v] || word(r, p, k, v)); }); });
+        const area = (v) => { const x = /^(\d+)x(\d+)/.exec(v); return x ? x[1] * x[2] : 0; }, order = Object.keys(WORDS[k] || (X[k] && X[k][1]) || {});
+        const l = [...m.keys()].sort((a, b) => (typeof a === 'number' ? a - b : k === 'resolution' ? area(b) - area(a) : order.indexOf(a) - order.indexOf(b)));
+        const c = h('select', { title: T('To all'), disabled: saving || !l.length }, h('option', { value: '' }, '-'), l.map((v) => h('option', { value: String(v) }, m.get(v))));
+        c.onchange = () => { const v = l.find((x) => String(x) === c.value); if (v === undefined) return; rows.forEach((r) => { r.pick[p][k] = v; r.bad = ''; r.ok = false; workOut(r); }); draw(); };
+        all.appendChild(h('td', c));
+      });
+      all.appendChild(h('td.mark'));
+    }
+    function state() {
+      const wr = rows.some((r) => r.busy === 'write'), rd = rows.some((r) => r.busy === 'read');
+      line.textContent = wr ? T('Writing to the cameras...') : rd ? T('Reading the cameras...') : '';
+      save.disabled = saving || !rows.some(changed);
+      const bad = rows.filter((r) => r.bad);
+      note.textContent = bad.map((r) => 'CAM' + r.n + ': ' + r.bad).join('\n');
+      note.classList.toggle('hidden', !bad.length);
+    }
+    function draw() {
+      tabs.forEach((b, i) => b.classList.toggle('on', (i ? 'sub' : 'main') === st));
+      head.textContent = '';
+      head.append(h('th'), ...cols().map((c) => h('th', c[2])), h('th'));
+      rows.forEach(drawRow);
+      drawAll();
+      state();
+    }
+    const each = async (list, fn) => { let i = 0; await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (i < list.length && !gone) await fn(list[i++]); })); };
+    const took = (r, d) => { const was = JSON.stringify(r.cam && [r.cam.encoding, r.cam.light, r.cam.image]); r.cam = d; r.err = ''; workOut(r); return JSON.stringify([d.encoding, d.light, d.image]) !== was; };
+    async function read(r, cached) {
+      const q = await VG.api('GET', '/channels/' + r.n + '/camera' + (cached ? '?cached=1' : ''));
+      if (gone || r.busy === 'write' || r.wrote) return;
+      const good = q.ok && q.data.state === 'ready';
+      if (cached && !good) return;
+      if (!cached) r.busy = '';
+      if (good) { if (took(r, q.data)) { drawRow(r); drawAll(); } }
+      else if (!r.cam) { r.err = q.ok ? (q.data.state === 'none' ? T('The camera has no settings vigil can set: {0}', q.data.error) : T('The camera cannot be read: {0}', q.data.error || q.data.state)) : errText(q); drawRow(r); }
+      state();
+    }
+    async function write() {
+      if (saving) return;
+      const list = rows.filter(changed);
+      if (!list.length) return;
+      saving = wrote = true;
+      list.forEach((r) => { r.busy = 'write'; r.wrote = true; r.bad = ''; r.ok = false; });
+      draw();
+      // what was chosen goes out even when the window is closed meanwhile
+      let i = 0;
+      await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (i < list.length) {
+        const r = list[i++], b = {};
+        ['image', 'light'].forEach((p) => { if (Object.keys(r.want[p]).length) b[p] = r.want[p]; });
+        ['main', 'sub'].forEach((p) => { if (Object.keys(r.want[p]).length) (b.encoding = b.encoding || {})[p] = r.want[p]; });
+        const q = await VG.api('PUT', '/channels/' + r.n + '/camera?cached=1', b), d = q.data || {};
+        r.busy = '';
+        if (!q.ok) r.bad = errText(q);
+        else if (d.state !== 'ready') r.bad = T('Not written: {0}', d.error || T('the camera refused'));
+        else {
+          r.bad = (d.refused || []).length ? T('The camera refused: {0}', d.refused.join('; ')) : d.verified === false && d.mismatch ? T('{0}It reads back otherwise: {1}', '', d.mismatch) : '';
+          r.pick = none();
+          took(r, d);
+        }
+        r.ok = !r.bad;
+        if (!gone) { drawRow(r); state(); }
+      } }));
+      saving = false;
+      const bad = list.filter((r) => r.bad).length;
+      if (!bad) { VG.toast(T.n(list.length, 'Written to {0} camera and read back', 'Written to {0} cameras and read back', list.length), 'ok'); w.close(); return; }
+      VG.toast(T.n(bad, '{0} camera did not take all of it', '{0} cameras did not take all of it', bad), 'warn');
+      if (!gone) draw();
+    }
+    w.body.append(light ? '' : h('div.bar', tabs), h('div.scroll', h('table', h('thead', head, all), body)), note,
+      h('div.acts', line, h('button', { type: 'button', on: { click: w.close } }, T('Cancel')), save));
+    rows.forEach((r) => { r.busy = 'read'; body.appendChild(r.tr); });
+    draw();
+    each(rows, (r) => read(r, true)).then(() => each(rows, (r) => read(r, false)));
+  }
+
   const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'], 
     ['osd', 'OSD', 'clock'], ['masks', T('Privacy masks'), 'eye-off'], ['roi', T('ROI'), 'focus'], ['detection', T('Detection'), 'cctv'], ['maintenance', T('Maintenance'), 'stethoscope'], ['info', T('Info'), 'info']];
   const LOG_PAGE = 50;
@@ -906,13 +1115,18 @@
       return h('option', { value: x.n }, 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''));
     }));
     const again = h('button.icon-btn', { type: 'button', title: T('Read again') }, icon('refresh'));
+    const every = h('button', { type: 'button', on: { click: async () => {
+      if (!await leave() || gone) return;
+      allChannels(tab === 'light', cams, (x) => { const t = x.c.name || titles[x.n] || ''; return 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''); },
+        (wrote) => { if (wrote && !gone) { ++writes; seen = {}; show(tab); } });
+    } } }, T('All channels'));
     const line = h('span.muted.grow');
     const aside = h('aside'), pane = h('div.pane');
     // Its sub-stream, live, whichever tab is shown.
     const pic = h('div.pic'), eye = VG.can('live') ? h('div.live1', pic) : null;
     let picCh = 0;
     w.box.textContent = '';
-    w.box.appendChild(h('div.set', h('div.shead', h('h3', T('IPC Settings')), pick, again, line,
+    w.box.appendChild(h('div.set', h('div.shead', h('h3', T('IPC Settings')), pick, again, every, line,
       h('button.icon-btn.x', { type: 'button', title: T('Close'), on: { click: async () => { if (await leave()) w.close(); } } }, icon('x'))), aside, eye, pane));
 
     // The tab shown: what it changed (asked about before it is left) and
@@ -934,6 +1148,7 @@
       busy('');
       line.className = 'muted grow';
       pick.value = ch;
+      every.classList.toggle('hidden', tab !== 'encode' && tab !== 'light');
       if (eye && picCh !== ch) {
         if (unlive) unlive();
         picCh = ch;
@@ -996,8 +1211,7 @@
           if (my === gen && c && c.main_capped && r && c.streams && c.streams[0]) { capped = { r, w: c.streams[0].width, h: c.streams[0].height }; if (!changed()) draw(); }
         });
       }
-      const src = (part) => (cam && (/^(main|sub)$/.test(part) ? cam.encoding : cam)[part]) || {};
-      const now = (part, k) => { const s = src(part)[k]; return k in want[part] ? want[part][k] : s && s.value; };
+      const { src, now, fpsMax, rate, fit } = rules(() => cam, () => want);
       // What has no effect as the others stand cannot be changed.
       const sync = () => {
         const dead = (part, k, on) => { if (els[part + '.' + k]) els[part + '.' + k].disabled = on; };
@@ -1021,41 +1235,13 @@
           dead(p, 'quality', !on || !!(cam.encoding.vbr && vbr === 'cbr'));
         });
       };
-      // Encode: what a choice leaves of the others, by the rules the camera's
-      // answer came with (the core's camset_enc.c, which checks them again).
-      const QUAL = ['', T('Lowest'), T('Low'), T('Medium'), T('Good'), T('High'), T('Best')];
-      const fpsList = (min, max) => max - min < 60 ? Array.from({ length: max - min + 1 }, (_, i) => min + i)
-        : [1, 2, 3, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60, 90, 100, 120].filter((f) => f >= min && f <= max);
-      const resNames = (r) => { const m = {}; if (r) r.options.forEach((o, i) => { const n = (r.names || [])[i]; m[o] = n && n !== o ? o + ' (' + n + ')' : o; }); return m; };
-      const px = (p, o) => { const r = src(p).resolution, m = /^(\d+)x(\d+)$/.exec(o); return r && (r.names || [])[r.options.indexOf(o)] === 'D1' ? 720 * 576 : m ? m[1] * m[2] : 0; };
-      const fpsMax = (p) => {
-        const o = p === 'main' ? 'sub' : 'main', r = src(p).fps, w = cam.encoding.power, one = px(p, now(p, 'resolution'));
-        if (!w || !one) return r.max;
-        const other = src(o).fps && now(o, 'enabled') !== false ? px(o, now(o, 'resolution')) * now(o, 'fps') : 0;
-        return Math.min(r.max, Math.max(r.min, Math.floor((w - other) / one)));
-      };
-      const rate = (p) => {
-        const v = cam.encoding.vbr, t = v && v.rates[now(p, 'resolution')], f = now(p, 'fps'), g = now(p, 'gop'), r = src(p).bitrate;
-        if (!t || !r || !(f > 0) || !(g > 0) || now(p, 'bitrate_mode') !== 'vbr') return null;
-        let b = t[now(p, 'quality') - 1];
-        if (!b) return null;
-        if (/^h265/.test(now(p, 'codec'))) b = Math.floor(b * v.h265_pct / 100);
-        return Math.min(r.max, Math.max(r.min, Math.floor(b * (g * f + v.i_frame) / (g * v.fps + v.i_frame))));
-      };
       function encFit(part) {
         const e = cam.encoding, put = (p, k, v) => { if (v === src(p)[k].value) delete want[p][k]; else want[p][k] = v; const el = els[p + '.' + k]; if (el) el.value = v; };
         const fill = (p, k, list, words) => { const el = els[p + '.' + k], v = now(p, k); el.textContent = '';
           list.forEach((o) => el.appendChild(h('option', { value: o }, (words && words[o]) || o))); el.value = v; };
-        const w = e.sub && e.sub.resolution && e.sub.resolution.with_main;
-        if (w) {
-          const ok = w[now('main', 'resolution')] || e.sub.resolution.options, r = now('sub', 'resolution'), d = (o) => Math.abs(px('sub', o) - px('sub', r));
-          if (!ok.includes(r)) put('sub', 'resolution', ok.slice().sort((a, b) => d(a) - d(b))[0]);
-          fill('sub', 'resolution', ok, resNames(e.sub.resolution));
-        }
-        const both = [part, part === 'main' ? 'sub' : 'main'].filter((p) => e[p] && e[p].fps);
-        both.forEach((p) => { if (now(p, 'enabled') === false) return; const m = fpsMax(p), f = now(p, 'fps'); if (f > m || !(f > 0)) put(p, 'fps', f > 0 ? m : Math.min(m, 25)); });
-        both.forEach((p) => { const l = fpsList(e[p].fps.min, fpsMax(p)), f = now(p, 'fps'); fill(p, 'fps', l.includes(f) ? l : [f, ...l]); });
-        both.forEach((p) => { const b = rate(p); if (b != null) put(p, 'bitrate', ['codec', 'resolution', 'fps', 'gop', 'quality', 'bitrate_mode'].some((k) => k in want[p] && !(k === 'codec' && want[p][k].replace(/\++$/, '') === src(p)[k].value.replace(/\++$/, ''))) ? b : src(p).bitrate.value); });
+        const ok = fit(part, put);
+        if (ok) fill('sub', 'resolution', ok, resNames(e.sub.resolution));
+        ['main', 'sub'].filter((p) => e[p] && e[p].fps).forEach((p) => { const l = fpsList(e[p].fps.min, fpsMax(p)), f = now(p, 'fps'); fill(p, 'fps', l.includes(f) ? l : [f, ...l]); });
       }
       // Setting `k` of `s0` (its part's JSON), kept in want[part].
       const ctl = (s0, part, k, label, words) => {

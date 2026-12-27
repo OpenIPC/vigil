@@ -77,7 +77,9 @@ u	%d added	%d añadidas	Добавлено: %d	已添加%d个
 u	%d added, %d not: %s	%d añadidas, %d no: %s	Добавлено: %d, не добавлено: %d — %s	已添加%d个，%d个未添加：%s
 u	%d alarm acknowledged	%d alarma confirmada	Подтверждено тревог: %d	已确认%d条报警
 u	%d alarms acknowledged	%d alarmas confirmadas	Подтверждено тревог: %d	已确认%d条报警
+u	%d camera did not take all of it	%d cámara no lo aceptó todo	Приняли не всё, камер: %d	%d 台摄像机未全部接受
 u	%d cameras	%d cámaras	Камер: %d	%d台摄像机
+u	%d cameras did not take all of it	%d cámaras no lo aceptaron todo	Приняли не всё, камер: %d	%d 台摄像机未全部接受
 u	%d channel in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	%d canal en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: %d. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	%d个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 u	%d channels cleared	%d canales vaciados	Очищено каналов: %d	已清除%d个通道
 u	%d channels in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	%d canales en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: %d. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	%d个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
@@ -513,6 +515,7 @@ u	All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse	Todo\nError
 u	All\nNot added\nAdded	Todos\nNo añadidos\nAñadidos	Все\nНе добавленные\nДобавленные	全部\n未添加\n已添加
 u	All actions	Todas las acciones	Все действия	所有动作
 w	All cameras	Todas las cámaras	Все камеры	所有摄像机
+uw	All channels	Todos los canales	Все каналы	所有通道
 uw	All events	Todos los eventos	Все события	所有事件
 uw	All protocols	Todos los protocolos	Все протоколы	所有协议
 w	All protocols ▾	Todos los protocolos ▾	Все протоколы ▾	所有协议 ▾
@@ -1916,6 +1919,7 @@ u	Not mounted: 	Sin montar: 	Не смонтирован: 	未挂载：
 u	Not moved: %s	No movido: %s	Не перемещено: %s	未移动：%s
 uw	Not probing	Sin sondeo	Не опрашивается	未探测
 w	Not reached at the new address: the previous settings are back	Nadie entró por la nueva dirección: se han restaurado los ajustes anteriores	По новому адресу никто не зашёл: возвращены прежние настройки	新地址无人访问：已恢复之前的设置
+u	Not read	Sin leer	Не прочитано	未读取
 u	Not read yet.	Aún sin leer.	Ещё не прочитано.	尚未读取。
 u	Not recording: no directory set.	Sin grabar: no hay directorio definido.	Нет записи: не задана папка.	未录像：未设置目录。
 u	Not removed: %s	No quitado: %s	Не убрано: %s	未移除：%s
@@ -1958,7 +1962,7 @@ uw	Not verified: this mode fits what the recorder's chips are rated for, but has
 u	Not written: %s	No escrito: %s	Не записано: %s	未写入：%s
 w	Not written: {0}	No escrito: {0}	Не записано: {0}	未写入：{0}
 uw	Nothing before this day	Nada antes de este día	До этого дня ничего нет	此日之前无内容
-w	Nothing changed	Nada cambiado	Ничего не изменено	无任何更改
+uw	Nothing changed	Nada cambiado	Ничего не изменено	无任何更改
 w	Nothing here	Nada aquí	Здесь ничего нет	此处无内容
 u	Nothing here yet: add one with "Add".	Aún no hay nada: añada uno con "Añadir".	Здесь пока ничего нет: нажмите «Добавить».	此处尚无内容：用“添加”添加。
 uw	Nothing here, no zero channel; use the web and the app.	Aquí nada, sin canal cero; use la web y la app.	Экран пуст, нулевого канала нет; используйте веб и приложение.	此处无内容，无零通道；请使用网页和App。
@@ -2206,6 +2210,7 @@ uw	Read-only	Solo lectura	Только чтение	只读
 uw	Read: every block is read (no cache) and timed.	Lectura: se lee cada bloque (sin caché) y se cronometra.	Чтение: каждый блок читается (без кэша) с замером времени.	读取：逐块读取（不经缓存）并计时。
 uw	Reading the camera...	Leyendo la cámara...	Чтение камеры...	正在读取摄像机...
 u	Reading the cameras' titles...	Leyendo los títulos de las cámaras...	Чтение названий камер...	正在读取摄像机标题...
+uw	Reading the cameras...	Leyendo las cámaras...	Чтение камер...	正在读取摄像机...
 uw	Reading...	Leyendo...	Чтение...	读取中...
 w	Reading…	Leyendo…	Чтение…	读取中…
 uw	Reads the drive could not correct	Lecturas que el disco no pudo corregir	Ошибки чтения, которые диск не смог исправить	硬盘无法纠正的读取
@@ -2941,6 +2946,7 @@ u	Titles written to %d camera	Títulos escritos en %d cámara	Названия �
 u	Titles written to %d cameras	Títulos escritos en %d cámaras	Названия записаны, камер: %d	标题已写入%d台摄像机
 uw	Tls	Tls	Tls	Tls
 uw	To	Hasta	По	到
+uw	To all	A todas	Всем	全部设为
 w	Today	Hoy	Сегодня	今天
 u	Today\n3 days\n7 days\n30 days	Hoy\n3 días\n7 días\n30 días	Сегодня\n3 дня\n7 дней\n30 дней	今天\n3天\n7天\n30天
 u	Today\nLast 24 hours\nLast 7 days\nAll\nFrom ... to ...	Hoy\nÚltimas 24 horas\nÚltimos 7 días\nTodo\nDe ... a ...	Сегодня\nПоследние 24 часа\nПоследние 7 дней\nВсё\nС ... по ...	今天\n最近24小时\n最近7天\n全部\n从...到...
@@ -3170,12 +3176,17 @@ uw	Write, as Victoria's: a pattern is written over every block and each write ti
 u	Writing %s	Escribiendo %s	Запись %s	正在写入%s
 uw	Writing the pattern	Escribiendo el patrón	Запись шаблона	正在写入图案
 uw	Writing to the camera...	Escribiendo en la cámara...	Запись в камеру...	正在写入摄像机...
+uw	Writing to the cameras...	Escribiendo en las cámaras...	Запись в камеры...	正在写入摄像机...
 w	Writing {0}	Escribiendo {0}	Запись {0}	正在写入{0}
 uw	Written	Escrito	Записано	已写入
+u	Written to %d camera and read back	Escrito en %d cámara y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
+u	Written to %d cameras and read back	Escrito en %d cámaras y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %s and read back	Escrito en %s y releído	Записано в %s и проверено чтением	已写入%s并回读
 w	Written to CAM{0} and read back	Escrito en CAM{0} y releído	Записано в CAM{0} и проверено чтением	已写入CAM{0}并回读
 w	Written to {0}	Escrito en {0}	Записано в {0}	已写入{0}
 w	Written to {0} and read back	Escrito en {0} y releído	Записано в {0} и проверено чтением	已写入{0}并回读
+w	Written to {0} camera and read back	Escrito en {0} cámara y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
+w	Written to {0} cameras and read back	Escrito en {0} cámaras y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
 u	Wrong user or password	Usuario o contraseña incorrectos	Неверный пользователь или пароль	用户名或密码错误
 uw	XM's NETIP for CMS, VMS and XMEye (netip_server); 34567 is XM's. It also answers XM's search on UDP 34569.	NETIP de XM para CMS, VMS y XMEye (netip_server); el 34567 es el de XM. También responde a la búsqueda de XM en UDP 34569.	NETIP от XM для CMS, VMS и XMEye (netip_server); 34567 — порт XM. Также отвечает на поиск XM по UDP 34569.	供CMS、VMS和XMEye使用的XM NETIP(netip_server)；34567为XM端口。同时在UDP 34569上应答XM搜索。
 uw	XM's clients may change what their user's permissions allow: the channels' cameras and titles, the cameras' own settings, the clock, a reboot, groups and users. Off: they watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not trusted.	Los clientes de XM pueden cambiar lo que permitan los permisos de su usuario: las cámaras y títulos de los canales, los ajustes propios de las cámaras, el reloj, un reinicio, grupos y usuarios. Desactivado: ven, reproducen, hablan, mueven cámaras PTZ y reciben alarmas, y todo cambio se rechaza. El inicio de sesión de NETIP es un hash que cualquiera que vea uno puede repetir: desactívelo donde la LAN no sea de confianza.	Клиенты XM могут менять то, что разрешают права их пользователя: камеры и названия каналов, настройки самих камер, часы, группы и пользователей, а также перезагружать регистратор. Выкл.: доступны просмотр, воспроизведение, аудиосвязь, управление PTZ и получение тревог, а любое изменение отклоняется. При входе NETIP передаётся хеш, и перехвативший его может войти сам: выключите там, где локальной сети нельзя доверять.	XM客户端可更改其用户权限允许的内容：通道的摄像机和标题、摄像机自身设置、时钟、重启、用户组和用户。关：仅观看、回放、对讲、控制PTZ摄像机和接收报警，任何更改都被拒绝。NETIP登录使用哈希值，看到一次登录即可重放：在不可信的局域网中请关闭。
@@ -4457,8 +4468,10 @@ w	{0} and {1}	{0} y {1}	{0} и {1}	{0}和{1}
 w	{0} and {1} cannot both be on port {2}	{0} y {1} no pueden estar ambos en el puerto {2}	{0} и {1} не могут оба использовать порт {2}	{0}和{1}不能同时使用端口{2}
 w	{0} answered, but reads back otherwise: {1}	{0} respondió, pero la lectura da otra cosa: {1}	{0}: при чтении вернулись другие значения: {1}	{0}已应答，但回读结果不同：{1}
 w	{0} build(s) for {1}.	{0} compilación(es) para {1}.	Сборок для {1}: {0}.	{1}有{0}个构建。
+w	{0} camera did not take all of it	{0} cámara no lo aceptó todo	Приняли не всё, камер: {0}	{0} 台摄像机未全部接受
 uw	{0} camera(s) failed	{0} cámara(s) fallaron	камер с ошибкой: {0}	{0}台摄像机失败
 w	{0} cameras	{0} cámaras	Камер: {0}	{0}台摄像机
+w	{0} cameras did not take all of it	{0} cámaras no lo aceptaron todo	Приняли не всё, камер: {0}	{0} 台摄像机未全部接受
 w	{0} cameras do not report animals	Las cámaras {0} no informan de animales	Камеры {0} не сообщают о животных	{0}摄像机不上报动物
 w	{0} cannot run here: {1}	{0} no puede ejecutarse aquí: {1}	{0} здесь не запустится: {1}	{0}无法在此运行：{1}
 w	{0} change found, surest first.	{0} cambio encontrado, los más seguros primero.	Найдено изменений: {0}, самые вероятные первыми.	发现{0}处变化，最确定的在前。
