@@ -617,6 +617,8 @@ static cJSON *status_json(void)
         cJSON_AddBoolToObject(o, "no_decoder", st.no_decoder);
         /* over the Mode's largest picture: shown from its sub-stream */
         if (st.main_capped) cJSON_AddBoolToObject(o, "main_capped", 1);
+        if (st.main_refused) cJSON_AddBoolToObject(o, "main_refused", 1);
+        if (st.slow_link) cJSON_AddBoolToObject(o, "slow_link", 1);
         cJSON_AddBoolToObject(o, "recording", st.recording);
         cJSON_AddStringToObject(o, "rec_state", st.rec_state[0] ? st.rec_state : "off");
         cJSON_AddNumberToObject(o, "rec_bytes", (double)st.rec_bytes);

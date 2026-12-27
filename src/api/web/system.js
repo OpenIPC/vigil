@@ -272,7 +272,7 @@
           const s = on && x.main ? VG.sigStatus(x, x.main.status) : 'empty', k = (x.main_kbps || 0) + (x.sub_kbps || 0);
           sum += k;
           const st = x.streams || [];
-          return h('tr', h('td', String(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
+          return h('tr', h('td', VG.chanNum(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
             cell(s === 'live' ? T('Connected') : stateWord(s, x.main && x.main.state), stateLvl(s)), h('td', on && k ? kbit(k) : '-'));
         })))));
       box.appendChild(h('p', T('Total: {0}', kbit(sum))));
@@ -723,7 +723,7 @@
   // the mode running (the platform's own when none is chosen) is no row
   const noMatch = (d) => h('p.warn', T('The mode running now, {0}, is none of these rows.', d.current.name));
   async function modeNvr(pane, d) {
-    const n = d.nvr, ai = n.analytics !== false;
+    const n = d.nvr, ai = n.analytics !== false, vm = d.video_memory;
     pane.textContent = '';
     title(pane, T('Mode'), ai ? T('Channels, decoding and the analytics, in the video memory.') : T('Channels and decoding, in the video memory.'));
     const resName = (k) => (n.resolutions.find((x) => x.key === k) || {}).name;
@@ -776,7 +776,7 @@
         if (m.analysed) why.appendChild(h('p.note', T.n(m.analysed, 'Detection on up to {0} camera, each every {1} s.', 'Detection on up to {0} cameras, each every {1} s.', m.analysed, (m.look_ms / 1000).toFixed(1))));
       }
       what.textContent = '';
-      if (m.current || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
+      if ((m.current && !(vm && vm.split_needed)) || !m.fits) { what.classList.add('hidden'); act.classList.add('hidden'); return; }
       what.classList.remove('hidden');
       what.appendChild(h('p.warn', T('⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.', m.channels, resName(n.table_max_res), dispName(n.table_display).toLowerCase())));
       act.classList.remove('hidden');
@@ -793,6 +793,9 @@
     pane.appendChild(h('div.panel', h('p.note', (ai ? T('What fits in {0} MB of video memory at {1}.', n.video_mb, resName(n.table_max_res))
       : T('No analytics engine. Video memory: {0} MB at {1}.', n.video_mb, resName(n.table_max_res))) +
       (n.decoder === false ? T(' No decoder yet.') : '') + (n.measured === false ? T(' Estimated, not measured.') : '')),
+      vm && vm.short ? h('p.warn', vm.split_needed
+        ? T('{0} MB of video memory needed, {1} MB set. Applying again sets {2} MB and {3} MB for Linux.', vm.needed_mb, vm.set_mb, vm.split_needed.media_mb, vm.split_needed.linux_mb)
+        : T('{0} MB of video memory needed, {1} MB is the most here: large cameras may show their sub-stream.', vm.needed_mb, vm.set_mb)) : null,
       first ? null : noMatch(d),
       h('table.t.modes', h('thead', h('tr', h('th', T('Channels')), kinds.map((k) => h('th', T(k.name))), h('th', ai ? T('For analytics') : T('Video memory')))), body), why));
     pane.appendChild(what);
@@ -836,7 +839,7 @@
         ? T(' restarts the recorder: the mode is saved{0} and the recorder reboots. Nothing is recorded until it is back, about a minute.', p.data.linux_mb ? T(', Linux gets {0} MB and the video {1} MB of the memory,', p.data.linux_mb, p.data.media_mb) : '')
         : T(' saves it; vigild does not reboot this system, so restart vigild for the new channels.'))));
       if (p.data.moved.length) what.appendChild(h('p', T('Analog inputs come first: {0}.', p.data.moved.map((x) => T('CAM{0} becomes CAM{1}', x.from, x.to)).join(', '))));
-      if (p.data.dropped.length) what.appendChild(h('p.bad', T('No room for {0}, taken off the channels (their recordings stay on the disk): {1}', p.data.dropped.length === 1 ? T('this IP camera') : T('these IP cameras'), p.data.dropped.map((x) => 'CAM' + x.camera + (x.name ? ' ' + x.name : '')).join(', '))));
+      if (p.data.dropped.length) what.appendChild(h('p.bad', T('No room for {0}, taken off the channels (their recordings stay on the disk): {1}', p.data.dropped.length === 1 ? T('this IP camera') : T('these IP cameras'), p.data.dropped.map((x) => VG.chanName(x.camera, x.name)).join(', '))));
       if (!m.verified) what.appendChild(h('p.note', T('Not verified: this mode fits what the recorder\'s chips are rated for, but has not been run on such a board yet.')));
       act.classList.remove('hidden');
     };

@@ -95,10 +95,19 @@
     filter: 'M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z',
     mute: 'M15 8a5 5 0 0 1 1.912 4.934m-1.377 2.602a5 5 0 0 1 -.535 .464|M17.7 5a9 9 0 0 1 2.362 11.086m-1.676 2.299a9 9 0 0 1 -.686 .615|M9.069 5.054l.431 -.554a.8 .8 0 0 1 1.5 .5v2m0 4v8a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l1.294 -1.664|M3 3l18 18',
     down: 'M6 9l6 6l6 -6',
+    slow_link: 'M6 18l0 -3|M10 18l0 .01|M14 18l0 .01|M18 18l0 .01',
     antenna: 'M6 18l0 -3|M10 18l0 -6|M14 18l0 -9|M18 18l0 -12',
     bellbolt: 'M13.5 17h-9.5a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6a2 2 0 1 1 4 0a7 7 0 0 1 4 6v1|M9 17v1a3 3 0 0 0 4.368 2.67|M19 16l-2 3h4l-2 3',
     chartline: 'M4 19l16 0|M4 15l4 -6l4 2l4 -5l4 4',
+    eye: 'M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6',
+    'eye-off': 'M10.585 10.587a2 2 0 0 0 2.829 2.828|M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87|M3 3l18 18',
     // drawn here: the main menu's list and the decoders' film
+    gauge: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0|M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M13.41 10.59l2.59 -2.59|M7 12a5 5 0 0 1 5 -5',
+    focus: 'M11.5 12a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0|M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0|M12 3l0 2|M3 12l2 0|M12 19l0 2|M19 12l2 0',
+    aperture: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0|M3.6 15h10.55|M6.551 4.938l3.26 10.034|M17.032 4.636l-8.535 6.201|M20.559 14.51l-8.535 -6.201|M12.257 20.916l3.261 -10.034',
+    bulb: 'M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7|M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3|M9.7 17l4.6 0',
+    refresh: 'M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4|M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4',
+    power: 'M7 6a7.75 7.75 0 1 0 10 0|M12 4l0 8',
     menu: 'M4 6l16 0|M4 12l16 0|M4 18l16 0',
     film: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z|M8 4l0 16|M16 4l0 16|M4 8l4 0|M4 16l4 0|M4 12l16 0|M16 8l4 0|M16 16l4 0',
   };
@@ -168,6 +177,17 @@
   // screen's) with the reason as their title.
   const LACK = { analytics: T('no camera analytics'), camset: T('no camera settings'), ptz: T('no PTZ'), talk: T('no talk'),
     camera_events: T('no camera events') };
+  // Where a channel's number and its camera's name are shown together, one form (the screen's
+  // ui_chan_label): D01-Gate, A01 for an analog input, each kind counted from 1. `n` is the
+  // channel's own number, from 1.
+  const statusOf = (n) => ((VG.status && VG.status.channels) || [])[n - 1] || {};
+  const analogAt = (n) => statusOf(n).kind === 'analog';
+  VG.chanNum = (n) => {
+    let no = 1;
+    for (let i = 1; i < n; ++i) if (analogAt(i) === analogAt(n)) ++no;
+    return (analogAt(n) ? 'A' : 'D') + String(no).padStart(2, '0');
+  };
+  VG.chanName = (n, name) => { const c = statusOf(n), t = name || c.name || c.title; return VG.chanNum(n) + (t ? '-' + t : ''); };
   VG.lacks = function (cam, cap) {
     const c = ((VG.status && VG.status.channels) || [])[cam - 1];
     if (!c || !Array.isArray(c.caps) || c.caps.indexOf(cap) >= 0) return '';
@@ -267,6 +287,17 @@
       arWatch.observe(box);
     }
     arApply(box, how, r);
+  };
+  // Camera c's (the status' entry) as the recorder's screen shows it
+  // (display.video_aspect, the status' `video_aspect`; stretch the default):
+  // in fit and fill at the camera's shape (its `aspect`, the main stream's,
+  // as the screen shows a sub-stream at), not the stream's own. An analog
+  // input always fills its tile (its picture is the decoder's, 1080N half
+  // its width, whose shape says nothing a tile should keep).
+  VG.aspectCam = function (box, c) {
+    const m = VG.status && VG.status.video_aspect, a = c.aspect;
+    VG.aspectFix(box, c.kind !== 'analog' && (m === 'fit' || m === 'fill') ? m : 'stretch',
+      Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
   };
   VG.aspectForget = function (box) {
     if (arWatch) arWatch.unobserve(box);
@@ -700,6 +731,31 @@
     : parts[0] === 'settings' && parts[1] === 'ai' && parts[2] === 'stats' ? '#/settings/ai/activity' : null));
   // ... and Backup (backup.js).
   VG.aliases.push((parts) => (parts[0] === 'backup' ? '#/settings/backup/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'search') : null));
+  // A recording opened from a page's result (AI's searches): Playback has a
+  // Back to it then (VG.from), and the page, opened again from there by that
+  // Back or the browser's, gets what it gave to keep (VG.kept) and is
+  // scrolled to where it was.
+  let from = null, was = '';
+  VG.from = VG.kept = null;
+  const scrollers = () => [main(), main().querySelector('.pane')];
+  VG.playFrom = (play, keep) => {
+    from = { hash: location.hash, play, keep: keep || null, tops: scrollers().map((e) => (e ? e.scrollTop : 0)),
+      crumbs: [...main().querySelectorAll('.shead h1 span')].map((e) => e.textContent) };
+    VG.go(play);
+  };
+  // The results come after the page: tried until they reach so far down, 5 s
+  // at most, or until the user scrolls or presses something.
+  function scrollBack(tops) {
+    let left = 50;
+    const evs = ['wheel', 'pointerdown', 'keydown'];
+    const end = () => { clearInterval(iv); evs.forEach((n) => document.removeEventListener(n, end, true)); };
+    const iv = setInterval(() => {
+      if (!VG.kept || VG.kept.tops !== tops) { end(); return; }
+      const all = scrollers().map((e, i) => { if (e && tops[i]) e.scrollTop = tops[i]; return !tops[i] || (e && Math.abs(e.scrollTop - tops[i]) < 2); });
+      if (all.every(Boolean) || !--left) end();
+    }, 100);
+    evs.forEach((n) => document.addEventListener(n, end, true));
+  }
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     for (const fn of VG.aliases) {
@@ -714,6 +770,9 @@
       const first = open.find((x) => x.id === 'live') || open.sort((x, y) => x.order - y.order)[0];
       if (first) { location.replace('#/' + first.id); return; }
     }
+    VG.from = from && location.hash === from.play ? from : null;
+    VG.kept = from && location.hash === from.hash && was === from.play ? from : null;
+    was = location.hash;
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
     const el = main();
     el.textContent = '';
@@ -727,6 +786,7 @@
     document.title = p.title + ' - vigil';
     const r = p.render(el, parts.slice(1));
     cleanup = typeof r === 'function' ? r : null;
+    if (VG.kept) scrollBack(VG.kept.tops);
   }
   VG.go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
   VG.route = route;

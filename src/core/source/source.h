@@ -135,8 +135,9 @@ struct source {
     int         metadata;
     vg_audio_info_t audio_info;
     /* Set by the channel, at any time: set the camera's clock to the
-     * recorder's (cameras[].time_sync), where the protocol can (Dahua):
-     * at each connection and twice a day while connected. */
+     * recorder's (cameras[].time_sync), over the connection a NETIP, Dahua
+     * or Hikvision camera has (clock_sync.h says when; the others' over
+     * ONVIF, onvif_time.h). */
     volatile int time_sync;
     /* Set by a local input's poll (capture): the platform says no camera's
      * signal is on the input (its decoder chip's video loss), though its

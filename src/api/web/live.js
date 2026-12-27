@@ -214,6 +214,69 @@
 
   VG.SoftPlayer = SoftPlayer;     // playback.js plays recordings with it too
 
+  // One camera's sub-stream (its main one where it has none) in `box`, for
+  // a page that is about that camera; what is wrong said over it. Returns
+  // how to stop.
+  VG.liveOne = function (box, cam) {
+    const video = h('video', { muted: true, autoplay: true, playsInline: true }), why = h('span.why', T('Connecting…'));
+    video.muted = true;
+    box.appendChild(video);
+    box.appendChild(why);
+    let ws = null, over = false, timer = null, retry = 0;
+    // The shape its tile has in Live.
+    const shape = () => VG.aspectCam(box, ((VG.status && VG.status.channels) || []).find((c) => c.camera === cam) || {});
+    const unstatus = VG.on('status', shape);
+    shape();
+    const say = (t) => { why.textContent = t || ''; why.classList.toggle('hidden', !t); };
+    const codecs = playable(), player = new Player(video, say, () => say(''));
+    const play = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'play', codecs, tiles: [{ id: 0, camera: cam, stream: 'sub' }] })); };
+    video.addEventListener('playing', () => say(''));
+    const h265 = (on) => {
+      const i = codecs.indexOf('h265');
+      if (on === (i >= 0)) return;
+      if (on) codecs.push('h265'); else codecs.splice(i, 1);
+      player.softOk = on;
+      play();
+    };
+    player.onSoftFail = () => { player.reset(); h265(false); };
+    if (codecs.indexOf('h265') < 0) hevcAvailable().then((yes) => { if (yes && !over) h265(true); });
+    function connect() {
+      let hello = false;
+      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/live');
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (e) => {
+        if (typeof e.data !== 'string') {
+          const d = new Uint8Array(e.data, 0, 8), body = e.data.slice(8);
+          if (d[0] === 0x49) player.init(body); else player.media(body, d[2] & 1);
+          return;
+        }
+        let m;
+        try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
+        if (m.type === 'hello') { hello = true; retry = 0; play(); }
+        else if (m.type === 'track') player.track(m);
+        else if (m.type === 'error') { player.reset(); say(m.message); }
+      };
+      ws.onclose = () => {
+        ws = null;
+        if (over) return;
+        player.reset();
+        say(hello ? T('Reconnecting…') : T('No video connection'));
+        timer = setTimeout(connect, 1000 * Math.min(15, 1 << Math.min(retry++, 4)));
+      };
+    }
+    connect();
+    return () => {
+      over = true;
+      clearTimeout(timer);
+      if (ws) ws.close();
+      unstatus();
+      VG.aspectForget(box);
+      player.reset();
+      video.remove();
+      why.remove();
+    };
+  };
+
   // ---- talking to a camera --------------------------------------------------------------
   // One talk at a time from this page: the microphone (getUserMedia, which
   // browsers give only to a secure page: https, or http on localhost), 20 ms
@@ -599,26 +662,14 @@
       return t;
     }
 
-    // How pictures fill their tiles, as on the recorder's screen
-    // (display.video_aspect, the status' `video_aspect`): stretch (the
-    // default) the whole picture over the whole tile; fit at the camera's
-    // shape, bars around; fill at its shape covering the tile, cut off.
-    // An analog input always fills its tile (its picture is the decoder's,
-    // 1080N half its width, whose shape says nothing a tile should keep).
-    function how(c) {
-      if (c.kind === 'analog') return 'stretch';
-      const m = VG.status && VG.status.video_aspect;
-      return m === 'fit' || m === 'fill' ? m : 'stretch';
-    }
-
     function paint(t) {
-      const c = chan(t.cam), a = c.aspect;
-      // stretched, fitted or covering, as the recorder's screen (how); in
-      // fit and fill at the camera's shape (the status' `aspect`, its main
-      // stream's, as the screen shows a sub-stream at), not the stream's own
-      VG.aspectFix(t.el, how(c), Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
+      const c = chan(t.cam);
+      VG.aspectCam(t.el, c);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
+      // Its pictures keep coming late (the status' slow_link), or this
+      // browser keeps falling behind (the stats' keys_only): an icon, no text.
+      if (c.status === 'live' && (c.slow_link || t.behind)) t.icons.appendChild(h('span.ev', icon('slow_link', c.slow_link ? T('Slow camera link') : T('Slow connection to this browser'))));
       if (c.recording) t.icons.appendChild(h('span.rec', icon('rec', T('Recording'))));
       const held = ev[t.cam] || new Set(c.events || []);
       for (const e of held) t.icons.appendChild(h('span.ev', icon(e in EVENTS ? e : 'other', EVENTS[e] || e)));
@@ -1032,8 +1083,15 @@
         else if (m.type === 'stats') {
           for (const s of m.tiles) {
             const x = tiles[s.id];
-            if (x) x.el.classList.toggle('slow', s.keys_only), x.el.dataset.fps = s.fps, x.el.dataset.kbps = s.kbps;
-            if (x && s.keys_only && !/keyframes/.test(x.info.textContent)) x.info.textContent += T(' — keyframes only (slow link)');
+            if (!x) continue;
+            x.el.dataset.fps = s.fps; x.el.dataset.kbps = s.kbps;
+            // behind three times within a minute, until a minute without:
+            // the icon does not come and go with each hiccup
+            const now = Date.now(), late = (x.late || []).filter((at) => now - at < 60000);
+            if (s.keys_only) late.push(now);
+            x.late = late;
+            const behind = late.length > 2 || (x.behind && late.length > 0);
+            if (behind !== !!x.behind) { x.behind = behind; paint(x); }
           }
         } else if (m.type === 'error') { liveMsg = m.message; tiles.forEach((x) => x.cam && paint(x)); }
       };

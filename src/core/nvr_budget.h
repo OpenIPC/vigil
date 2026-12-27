@@ -129,6 +129,7 @@ typedef struct {
     unsigned   grid_kb;                 /* the live grid's decoders */
     unsigned   main_kb;                 /* the main streams' (and the decoder's buffer kept once) */
     unsigned   side_kb;                 /* one of them (and that buffer): beside the grid where shown_only */
+    unsigned   wish_kb;                 /* a large tile's main stream beside small ones (side_subs): not needed to fit */
     int        shown_only;              /* the grid's and all the main streams' not open together */
     int        mains_peak;              /* shown_only: the main streams alone take more than the grid with one */
     char       note[120];               /* fitting, mains_peak: "full screen and a playback take more than ..." */
@@ -201,6 +202,43 @@ int nvr_classes(const hal_mem_budget_t *b, nvr_res_t *out, int max);
  * streams', the planes', the base: everything but the analytics'), KiB:
  * what the platform lays out for them (hal_run_mode_t.dec_kb). */
 unsigned nvr_dec_kb(const nvr_row_t *r);
+
+/* The class where none was chosen: the largest within the budget's default
+ * (def_w x def_h); NONE without a budget. */
+nvr_res_t nvr_res_default(const hal_mem_budget_t *b);
+
+/* The zero channel's video stream of w x h while it is on, KiB, where the
+ * table does not have it in every layout (zero_bpp; else 0). */
+unsigned nvr_zero_kb(const hal_mem_budget_t *b, unsigned w, unsigned h);
+
+/* What the connected cameras send: a stream's size and reference frames
+ * (w 0: not seen). no_sub: the camera has no sub-stream, its tile decodes
+ * the main one. */
+typedef struct {
+    unsigned w, h, refs;
+} nvr_stream_t;
+
+typedef struct {
+    nvr_stream_t main, sub;
+    int          no_sub;
+} nvr_cam_t;
+
+/* The video memory the cameras' decoders take beyond the row's, KiB (0:
+ * they fit it, or the platform's decoders do not follow the streams':
+ * dec_refs). A channel not seen counts as the table costs it; a main
+ * stream over `res` is not decoded. */
+unsigned nvr_cams_extra_kb(const hal_mem_budget_t *b, const nvr_cam_t *cams, int n, int channels, nvr_res_t res,
+                           int disp, int play_n);
+
+/* The split of `total_mb` of RAM the NVR's mode needs (HAL_SPLIT_NVR):
+ * the media memory its row takes (nvr_dec_kb, whole MB) and `extra_kb`
+ * beside it (the zero channel's stream, what the cameras need), Linux the
+ * rest. No size chosen (NONE): the default class, else the largest under
+ * it that leaves Linux `os_min` MB. The extra is given as far as Linux
+ * keeps `os_min`, and so is the row's own wish (wish_kb); *want_mb (may
+ * be NULL) is the media memory with all of the extra. 0, or -1 when the row alone leaves Linux less than `os_min`. */
+int nvr_split(const hal_mem_budget_t *b, unsigned total_mb, unsigned os_min, int channels, nvr_res_t res, int disp,
+              int play_n, unsigned extra_kb, unsigned *mmz_mb, unsigned *os_mb, unsigned *want_mb);
 
 /* The networks' arenas and looks' time of this recorder: an .nvtm's header
  * (NVTM v1: its arena size, the third u32) at `path`; 0 when it is not

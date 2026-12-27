@@ -3238,6 +3238,82 @@ static void test_ai_events(void)
     rec_pool_unmount(&p);
 }
 
+/* The process' peak memory, kB: from now on (reset), or since then. */
+static long peak_kb(int reset)
+{
+    if (reset) {
+        FILE *f = fopen("/proc/self/clear_refs", "w");
+        if (!f) return -1;
+        int ok = fputs("5", f) >= 0;
+        if (fclose(f) != 0 || !ok) return -1;
+    }
+    long kb = -1;
+    char l[128];
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(l, sizeof l, f)) sscanf(l, "VmHWM: %ld", &kb);
+    if (f) fclose(f);
+    return kb;
+}
+
+/* A long log: a page of it, and how many there are, in the memory of a
+ * piece of it (two days of one recorder were 58000 events: all of them in
+ * memory for a page of 210 ended a board with 80 MB). */
+static void test_ai_events_long(void)
+{
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/ai-long", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 8);
+    CHECK(mount_full(&p, &cfg) == 0, "a pool for a long log: %s", p.why);
+    time_t t0 = (time_t)(T0 / 1000000);
+    p.ev_cap = 65536;                   /* a large disk's log (evlog_open), empty yet */
+    int total = 60000;
+    /* one a second for the most part, a dense minute, and a quiet month in the middle */
+    uint64_t at = T0;
+    for (int i = 0; i < total; ++i) {
+        at += i == total / 2 ? 30 * 86400000000ull : i % 20000 < 9000 ? 2000 : 4000000;
+        rec_pool_event(&p, i % 4, REC_EV_MOTION, 1, at);
+        rec_pool_event(&p, i % 4, REC_EV_MOTION, 0, at + 1000);
+        if (i % 256 == 0) rec_pool_tick(&p, (time_t)(at / 1000000), at);
+    }
+    rec_pool_tick(&p, (time_t)(at / 1000000), at);
+    ai_sources_t src = { &p, NULL, NULL };
+    ai_query_t q = { t0 - 86400, (time_t)(at / 1000000) + 10, 0, 0, 0 };
+    ai_event_t *ev = malloc(210 * sizeof *ev);
+    for (int old = 0; ev && old < 2; ++old) {
+        q.oldest_first = old;
+        long before = peak_kb(1);
+        int n = ai_events_search(&src, &q, ev, 210);
+        long used = peak_kb(0) - before;
+        CHECK(n == total, "%d of %d events counted", n, total);
+        int ordered = 1;
+        for (int i = 1; i < 210; ++i) ordered &= old ? ev[i].time >= ev[i - 1].time : ev[i].time <= ev[i - 1].time;
+        CHECK(ordered && (old ? ev[0].time <= t0 + 1 : ev[0].time == (time_t)(at / 1000000)), "the %s 210, in order",
+              old ? "oldest" : "newest");
+#if !defined(__SANITIZE_ADDRESS__)
+        CHECK(before < 0 || used < 6000, "a page of %d events takes %ld kB", total, used);
+#endif
+    }
+    q.oldest_first = 0;
+    q.cams = 1u << 2;
+    int n = ai_events_search(&src, &q, ev, 210);
+    CHECK(n == total / 4 && ev && ev[0].cam == 3 && ev[209].cam == 3, "one camera of four: %d", n);
+    /* every camera's a page further: no event missed or twice at the pieces' edges */
+    q.cams = 0;
+    int sum = 0;
+    for (time_t a = q.from; a < q.to; a += 86400) {
+        ai_query_t d = q;
+        d.from = a;
+        d.to = a + 86400 < q.to ? a + 86400 : q.to;
+        sum += ai_events_search(&src, &d, NULL, 0);
+    }
+    CHECK(sum == total, "a day at a time: %d, the same", sum);
+    free(ev);
+    rec_pool_unmount(&p);
+}
+
 /* ---- licence plates in the event log ------------------------------------------------- */
 
 #define PLATE_RU "\xd0\x90" "123" "\xd0\x92\xd0\xa1" " 77"           /* А123ВС 77 */
@@ -3898,6 +3974,7 @@ int main(int argc, char **argv)
     test_pool_basic();
     test_blk_writes();
     test_ai_events();
+    test_ai_events_long();
     test_plates_store();
     test_images_store();
     test_images_ring();

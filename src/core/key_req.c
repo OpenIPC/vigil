@@ -211,25 +211,6 @@ int key_onvif_body(char *out, size_t cap, int media2, const char *token)
     return n > 0 && (size_t)n < cap ? 0 : -1;
 }
 
-/* A service's XAddr: under capability element `el` (GetCapabilities), or
- * the Service with namespace `ns` (GetServices). 0, or -1. */
-static int service_of(const char *xml, size_t len, const char *el, const char *ns, char *out, size_t cap)
-{
-    size_t c0, c1, after, from = 0;
-    if (el && disc_xml_elem(xml, len, el, 0, NULL, &c0, &c1, NULL) == 0 &&
-        disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-        return 0;
-    while (ns && disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
-        char n[96];
-        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", n, sizeof n, NULL) == 0 && !strcmp(n, ns) &&
-            disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-            return 0;
-        from = after;
-    }
-    out[0] = 0;
-    return -1;
-}
-
 /* The path of profile `tok`'s RTSP URI (GetStreamUri), "" when it gives
  * none. */
 static void uri_path(disc_onvif_t *svc, int m2, const char *tok, char *path, size_t pcap, char *err, size_t cap)
@@ -292,15 +273,15 @@ static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, c
                                    ONVIF_MS, &r, "GetCapabilities", err, cap);
     if (rc == DISC_EAUTH) return -1;
     if (rc == DISC_OK) {
-        service_of(r.body, r.len, "Media", NULL, media, sizeof media);
+        disc_onvif_service(r.body, r.len, "Media", NULL, media, sizeof media);
         free(r.body);
     }
     disc_rc_t rs = disc_onvif_call(dev, NULL, NULL,
                                    "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability>"
                                    "</tds:GetServices>", ONVIF_MS, &r, "GetServices", err, cap);
     if (rs == DISC_OK) {
-        if (!media[0]) service_of(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
-        service_of(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
+        if (!media[0]) disc_onvif_service(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
+        disc_onvif_service(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
         free(r.body);
     } else if (rc != DISC_OK) {
         return -1;
@@ -311,9 +292,7 @@ static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, c
         const char *xa = m2 ? media2 : media;
         if (!xa[0]) continue;
         disc_onvif_t svc;
-        if (disc_onvif_init(&svc, xa, dev->host, dev->user, dev->pass) < 0) continue;
-        svc.clock_offset = dev->clock_offset;
-        svc.stop = dev->stop;
+        if (disc_onvif_sub(&svc, dev, xa, dev->host) < 0) continue;
         rc = disc_onvif_call(&svc, NULL, NULL,
                              m2 ? "<tr2:GetProfiles " TR2 "><tr2:Type>All</tr2:Type></tr2:GetProfiles>"
                                 : "<trt:GetProfiles/>",
@@ -326,7 +305,7 @@ static int onvif_find(key_onvif_t *o, disc_onvif_t *dev, int channel, int sub, c
                             sizeof o->way[0].token, err, cap) == 0;
         free(r.body);
         if (!ok) continue;
-        snprintf(o->way[o->n].xaddr, sizeof o->way[0].xaddr, "%s", xa);
+        snprintf(o->way[o->n].xaddr, sizeof o->way[0].xaddr, "http://%s:%d%s", svc.host, svc.port, svc.path);
         o->way[o->n].media2 = m2;
         ++o->n;
     }

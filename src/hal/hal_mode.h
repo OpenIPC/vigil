@@ -82,6 +82,13 @@ struct hal_run_mode;                    /* hal_run_mode_t, below */
 #define HAL_TICK_HZ        30
 #define HAL_ANALOG_LIVE_HZ 15
 
+/* How the RAM is split between Linux (U-Boot's osmem) and the media
+ * memory: not by the mode; by this budget's figures for the mode's row
+ * (mmz_kb, or the base and the bytes a pixel); or, an NVR's, by its
+ * table's (hal_mem_budget: the channels, the largest picture and the
+ * playback chosen). Linux gets the rest. */
+enum { HAL_SPLIT_NONE = 0, HAL_SPLIT_MODE = 1, HAL_SPLIT_NVR = 2 };
+
 typedef struct {
     int      analog_inputs;             /* BNC inputs; 0: an NVR */
     /* HAL_FMT_BIT of each format the board's decoder chip(s) take: on an
@@ -125,9 +132,10 @@ typedef struct {
      * the base and the bytes per pixel above. */
     uint64_t (*mmz_kb)(const struct hal_run_mode *m);
     unsigned os_min_mb;                 /* the least Linux runs vigild in */
-    int      split;                     /* the split is U-Boot's osmem: applying a mode sets it */
-    /* Where the split is not worked out per mode (split 0) but Linux still
-     * boots with mem=${osmem}: the share vigild sets at start when the one
+    int      split;                     /* HAL_SPLIT_*: the split is U-Boot's osmem, applying a mode sets it */
+    /* Where the split is not worked out per mode but Linux still boots
+     * with mem=${osmem} (HAL_SPLIT_NONE, and HAL_SPLIT_NVR while its
+     * figures cannot be read): the share vigild sets at start when the one
      * in force is below os_min_mb (a fresh board's osmem=32M), and
      * reboots for (mgmt.h, "the split set at start"); 0: os_min_mb. */
     unsigned os_mb;
@@ -230,8 +238,21 @@ typedef struct {
     unsigned plane_kb;                  /* the video plane's frames: the live view's only */
     unsigned gui_kb;                    /* the UI plane: the live view's and the menus' */
     unsigned zero_kb;                   /* the zero channel's encoder: not without a display */
+    /* The zero channel's video stream (hal_zero.h), bytes a pixel of it:
+     * counted only while it is on (nvr_zero_kb); 0: in zero_kb. */
+    unsigned zero_bpp;
     /* One decoder of the live view (hal_dec_cost_t). */
     hal_dec_cost_t dec;
+    /* A main stream's, where costed with more pictures held than the
+     * sub-streams' (cameras send mains with more reference frames, and
+     * one of them is open where every tile has a sub-stream's); 0: as
+     * dec.pics. */
+    unsigned main_pics;
+    /* The reference frames dec.pics counts, where a decoder's pictures
+     * follow its stream's own (the rest of dec.pics are the decoder's):
+     * what the connected cameras need is worked out from their streams
+     * (nvr_cams_extra_kb); 0: not told apart. */
+    unsigned dec_refs;
     /* One channel analysed (its decoder of its own: a bitstream block and
      * the pictures detection holds), by the sub-stream's size. */
     const hal_mem_point_t *det_chan;
@@ -250,6 +271,13 @@ typedef struct {
      * the grid's decoders and the main streams' are not open together,
      * the larger of the two is what the live view needs. */
     int      shown_only;
+    /* ... and a stream refused for want of memory is shown from its
+     * sub-stream until the hidden ones have freed theirs, so a main
+     * stream needs no room beside the whole grid: a row needs the larger
+     * of the two, and the split (nvr_split) asks for a main stream beside
+     * this many sub-streams as well (a split with a large tile) as far as
+     * Linux can spare it. 0: one main stream beside the grid, always. */
+    int      side_subs;
     /* Decoders open at once (0: no limit, as many as memory takes): a live
      * view whose split of every channel needs more does not fit. -1: no
      * decoder at all (the tiles show no picture: nothing decoded). */
@@ -278,6 +306,9 @@ typedef struct {
      * the SDK's sizing rules (the page says so). */
     int      measured;
     unsigned max_w, max_h;              /* the decoder's largest picture */
+    /* The largest picture chosen where the user chose none (0 x 0: the
+     * decoder's largest): larger ones are offered, not the default. */
+    unsigned def_w, def_h;
     /* The analytics' memory beside their networks: detection's (its scaled
      * picture, the motion map), the plates' (a vehicle's picture), the face
      * stage's (crops, its list), face search's (the aligned face). */

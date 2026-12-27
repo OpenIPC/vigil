@@ -680,7 +680,7 @@ def main():
         mv = ((de.get("NetUse.DigitalEncode.[0]") or {}).get("MainFormat") or {}).get("Video") or {}
         check(de.get("Ret") == 100 and mv.get("Resolution") == "1080P" and mv.get("Compression") == "H.264" and
               mv.get("BitRate") == 4096, "DigitalEncode.[0]: CAM1's main stream (%s)" % de)
-        mv["BitRate"] = 2048
+        mv.update({"BitRate": 2048, "BitRateControl": "CBR"})      # in VBR the quality sets it
         r = c.json(1040, {"Name": "NetUse.DigitalEncode.[0]", "SessionID": c.sid(),
                           "NetUse.DigitalEncode.[0]": de.get("NetUse.DigitalEncode.[0]")})
         enc = cs_sets("Simplify.Encode")

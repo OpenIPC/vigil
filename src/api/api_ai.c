@@ -659,8 +659,9 @@ static int h_thumb(struct mg_connection *conn)
     unsigned char *j = NULL;
     size_t len = 0;
     char err[160];
-    if (g_thumb((int)cam, t, has ? box : NULL, &j, &len, err, sizeof err) < 0)
-        return send_error(conn, 404, err, NULL);
+    /* -2: recorded, no decoder for it now: worth asking again */
+    int rc = g_thumb((int)cam, t, has ? box : NULL, &j, &len, err, sizeof err);
+    if (rc < 0) return send_error(conn, rc == -2 ? 503 : 404, err, NULL);
     char cl[24];
     snprintf(cl, sizeof cl, "%zu", len);
     mg_response_header_start(conn, 200);

@@ -23,6 +23,7 @@
 #include "hw_jpeg.h"
 #include "jpeg_enc.h"
 #include "log.h"
+#include "dahua_proto.h"
 #include "hik_proto.h"
 #include "snap_cam.h"
 #include "nas_up.h"
@@ -175,16 +176,14 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
     } else if (cam_is(&cam->addr, "netip")) {
         snprintf(used, ucap, "camera/netip");
         rc = snap_netip(&cam->addr, CAMERA_MS, NULL, j, err, cap);
-        /* An XM camera whose NETIP has no snapshot may still have ONVIF's. */
-        if (rc == SNAP_EUNSUPPORTED) {
-            char e2[160];
-            snap_rc_t r2 = by_onvif(c, ch, user, pass, j, e2, sizeof e2);
-            if (r2 == SNAP_OK) snprintf(used, ucap, "camera/onvif");
-            if (r2 == SNAP_OK || r2 == SNAP_EAUTH) {
-                rc = r2;
-                snprintf(err, cap, "%s", e2);
-            }
-        }
+    } else if (cam_is(&cam->addr, "dahua")) {
+        /* Dahua's own HTTP picture: it may have no ONVIF. */
+        snprintf(used, ucap, "camera/dahua");
+        dh_snapshot_url(host, cam->addr.snapshot_port, cam->addr.channel, snap, sizeof snap);
+        rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
+    } else if (!cam_by_onvif(&cam->addr)) {
+        snprintf(err, cap, "no snapshot over this camera's protocol");
+        rc = SNAP_EUNSUPPORTED;
     } else {
         snprintf(used, ucap, "camera/onvif");
         rc = by_onvif(c, ch, user, pass, j, err, cap);
@@ -1154,8 +1153,9 @@ static void mail_event(const vigil_config_t *c, const job_t *j, int n)
     struct tm tm;
     localtime_r(&j->when, &tm);
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
-    snprintf(subject, sizeof subject, "vigil: CAM%d%s%s%s: %s", j->ch + 1, cam->name[0] ? " (" : "", cam->name,
-             cam->name[0] ? ")" : "", j->kind);
+    char ref[64];
+    config_chan_ref(j->ch, cam->name, ref, sizeof ref);
+    snprintf(subject, sizeof subject, "vigil: %s: %s", ref, j->kind);
     snprintf(body, sizeof body, "Camera %d%s%s%s reported %s at %s.\n%d snapshot%s attached.\n", j->ch + 1,
              cam->name[0] ? " (" : "", cam->name, cam->name[0] ? ")" : "", j->kind, when, n, n == 1 ? "" : "s");
     int rc = mail_send_files(&c->smtp, subject, body, files, n, msg, sizeof msg);

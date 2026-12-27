@@ -42,6 +42,10 @@ void ui_theme_drop_images(void);
 void ui_theme_focus_visible(int on);
 /* Add ui_st_focus to a stock widget (text area, switch, drop-down). */
 void ui_focus_style(lv_obj_t *o);
+/* A password's field, with an eye in it that shows what is typed (not over
+ * "***", one the recorder keeps and does not tell). Returns the eye, for
+ * the caller's focus group. */
+lv_obj_t *ui_secret(lv_obj_t *ta);
 
 /* Let the focus ring of `o`'s children show outside `o` (a tight row of
  * buttons, a field's box): overflow visible, and room for it in what LVGL

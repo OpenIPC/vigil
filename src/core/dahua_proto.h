@@ -248,4 +248,10 @@ int dh_events_parse(const char *json, size_t len, dh_event_t *out, int max);
  * focus, iris: one at a time. */
 const char *dh_ptz_code(const double v[5], int *arg1, int *arg2);
 
+/* ---- a still picture --------------------------------------------------------------------- */
+
+/* Dahua's HTTP picture of the device's channel `ch0` (from 0), its main
+ * stream's; `port` 0: 80. */
+void dh_snapshot_url(const char *host, int port, int ch0, char *out, size_t cap);
+
 #endif /* DAHUA_PROTO_H */

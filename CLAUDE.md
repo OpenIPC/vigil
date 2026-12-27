@@ -76,7 +76,8 @@ comments; options override the file.
 - `src/core/detect*.c` — what the cameras detect and how they are set
   (motion grid, sensitivities, lines, fields), read from and written to
   the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
-  NETIP control connection) or ONVIF's Analytics service; written only
+  NETIP control connection) or ONVIF's Analytics service, a Dahua
+  camera's motion over its own protocol, a Hikvision one's over ISAPI; written only
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
@@ -91,6 +92,8 @@ comments; options override the file.
   the store's boxes' log (`index/boxes.log`, Event search's area) and
   counted into `activity.c`'s per-hour grids (`vigil-activity`, the
   Heatmap; `docs/recording.md`, "Detection boxes and activity grids").
+- `src/core/link_late.c` — a camera on a slow link, told from how late its
+  pictures come (the tiles' icon, the status' `slow_link`), pure.
 - `src/core/loiter.c` — loitering (Recorder events, Loitering): the
   recorder's looks' people and vehicles (else the camera's own boxes)
   tracked, a stay in an area past a time the camera's `loitering` event
@@ -101,11 +104,19 @@ comments; options override the file.
   picture searched for in the camera's recording (`docs/recording.md`,
   "Lost things"); its keyframes decoded and read at the box in
   `src/app/lost_src.c` and `lost_pic.c`.
-- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD),
-  read and written in its protocol behind `cs_ops_t` (`camset_netip.c`:
-  XM's configuration; `camset_onvif.c`: Imaging, Media, Media2), a part
-  one protocol lacks asked of the other; written only when asked, read
-  back after; an encoding change makes the channel connect again.
+- `src/core/camset*.c` — a camera's own settings (image, encoding, OSD,
+  light, exposure, privacy masks, regions of interest and the like), read and written in its protocol behind
+  `cs_ops_t` (`camset_netip.c`:
+  XM's configuration; `camset_dahua.c`: Dahua's configuration tables;
+  `camset_hik.c`: Hikvision's ISAPI documents, changed in place by
+  `hik_xml.c`; `camset_onvif.c`: Imaging, Media, Media2), a camera
+  only ever asked in the protocol it was added with; written only when asked, read
+  back after; an encoding change makes the channel connect again;
+  `camset_enc.c`: what one encoding setting leaves of the others (power,
+  smart codecs, VBR's bitrate by quality), pure.
+  `cam_maint*.c`: what a camera is, its log, a newer firmware looked for
+  (never installed), a reboot, its defaults, behind `cm_ops_t` (NETIP,
+  Dahua's own, ISAPI).
 - `src/core/plate*.c` — the licence plates the cameras read: the hub
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC

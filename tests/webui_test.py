@@ -37,6 +37,7 @@ import gzip
 import http.client as httpc
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -376,7 +377,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Its languages: a script of its own, as the page's policy runs none inside it.
         langs = c.wait("(() => { const s = document.querySelector('.langs select');"
                        " return s && s.options.length ? [...s.options].map((o) => o.textContent).join() + ':' + s.value : ''; })()")
-        check(langs == "English,Español,Русский,简体中文:en", "browser: the login form offers the languages (%s)" % langs)
+        check(langs == "English,Español,Português,Русский,简体中文:en", "browser: the login form offers the languages (%s)" % langs)
         c.js("(() => { const s = document.querySelector('.langs select'); s.value = 'ru'; s.dispatchEvent(new Event('change')); })()")
         check(c.wait("document.querySelector('button').textContent === 'Вход' && /Пароль/.test(document.body.textContent)"),
               "browser: the login form in the language chosen on it")
@@ -496,8 +497,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
         if "h265" not in codecs and c.js("VG.hevcAvailable()"):
             # the buttons add and take out cameras (up to four, as the screen's): CAM2 alone
-            c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
-            c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"D02\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"D01\"]').click()")
             c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
             c.js("(() => { const b = document.querySelector('.pb-bar');"
                  " const s = [...b.querySelectorAll('.sp-rec')].pop();"
@@ -1119,6 +1120,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         add_to = c.js("[...document.querySelectorAll('table.devs tbody tr select option')].map(o => o.textContent).join('|')")
         check(c.js("[...document.querySelectorAll('table.devs tbody tr select option')].filter(o => o.value).every(o => /^Add to channel \\d+$/.test(o.textContent))"),
               "browser: Add to..., the empty channels as the screen says them (%s)" % add_to)
+        # Change IP: a window with the device's addresses, the new one sent
+        # as typed (one a channel has too), what came of it said in it.
+        c.js("(() => { const g = VG.api; window.__ip = null; VG.api = (m, p, b) => { if (p !== '/discovery/ip') return g(m, p, b); window.__ip = b;"
+             " return Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, message: '1 changed, 0 failed',"
+             " results: [{ device: b.device, ip: '192.0.2.108', new_ip: b.ip, done: true, ok: true, message: 'changed' }] } }); }; })()")
+        c.js("document.querySelectorAll('table.devs tbody tr')[1].querySelector('input[type=checkbox]').click()")
+        c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Change IP...').click()")
+        check(c.wait("(document.querySelector('.ask.wform h3') || {}).textContent === 'Change IP: 192.0.2.108' &&"
+                     " document.querySelector('.ask.win').getBoundingClientRect().width <= 502", 5), "browser: Change IP, a small window")
+        c.js("(() => { document.querySelector('.ask.win input').value = '192.0.2.22';"
+             " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Change').click(); })()")
+        check(c.wait("window.__ip && window.__ip.ip === '192.0.2.22' && (document.querySelector('.ask.win .wres') || {}).textContent === 'changed'", 5),
+              "browser: ... another device's address sent, the outcome said in it")
+        c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Close').click()")
         c.js("VG.api = VG._api")
         # Channels' tools, as the screen's (channels.js)
         c.js("location.hash = '#/settings/camera/channels'")
@@ -1138,10 +1153,11 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1' &&"
                      " document.querySelector('.ask.win select').value === 'netip'", 10),
               "browser: Edit CAM1, the Manual add window filled (NETIP)")
-        check(c.wait("(() => { const t = document.querySelector('.ask.win .row select:disabled'), d = document.querySelector('.ask.win input[type=number][max=\"256\"]');"
-                     " return t && t.options.length === 1 && t.options[0].textContent === '1  this camera' && d && d.placeholder === 'All' &&"
-                     " /empty: all of a NETIP or ONVIF device's/.test(document.querySelector('.ask.win').textContent); })()", 5),
-              "browser: ... its channel greyed as the screen's (\"1  this camera\"), Device channel's placeholder All")
+        check(c.wait("(() => { const w = document.querySelector('.ask.win'), t = [...w.querySelectorAll('.row label')].map(l => l.textContent).join(),"
+                     " d = w.querySelector('input[type=number][max=\"256\"]'), r = w.getBoundingClientRect();"
+                     " return /Time sync/.test(t) && !/Events from|Channel,/.test(t) && d.placeholder === 'All' && !w.querySelector('.help:not(:empty)') &&"
+                     " r.width <= 502 && w.scrollHeight <= w.clientHeight; })()", 5),
+              "browser: ... a small window, no hints; Time sync in it, Events from in More settings")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")
@@ -1158,15 +1174,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
                   c.wait("VG.get('/config/cameras').then(l => l[0].host === '%s' && l[0].password === '***')" % host, 8) and
                   c.wait("VG.get('/status').then(d => d.channels[0].host === '%s' && d.channels[0].live)" % host, 25),
                   "browser: Edit CAM1, only the address changed (%s): saved, live with the stored password" % host)
-        # where its events come from: the camera's own (advanced, Auto)
-        for v in ("onvif", "auto"):
+        # its clock set to the recorder's, or not
+        for v in ("on", "off"):
             c.js("document.querySelector('button[title=\"Edit CAM1\"]').click()")
             c.wait("((document.querySelector('.ask.win h3') || {}).textContent || '') === 'Edit CAM1'", 10)
-            c.js("(() => { const s = document.querySelector('.ask.win .row[data-path=\"cameras.events\"] select'); s.value = '%s';"
-                 " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click(); })()" % v)
+            c.js("(() => { document.querySelector('.ask.win .row[data-path=\"cameras.time_sync\"] input').click();"
+                 " [...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Save').click(); })()")
             check(c.wait("!document.querySelector('.ask.win')", 15) and
-                  c.wait("VG.get('/config/cameras').then(l => l[0].events === '%s' && l[0].password === '***')" % v, 8),
-                  "browser: Edit CAM1, Events from %s saved" % v)
+                  c.wait("VG.get('/config/cameras').then(l => l[0].time_sync === '%s' && l[0].enabled !== false && l[0].password === '***')" % v, 8),
+                  "browser: Edit CAM1, Time sync %s saved" % v)
         c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent.trim() === 'Reorder').click()")
         check(c.wait("document.querySelectorAll('.ask.win ol.reo li').length >= 2 && (document.querySelector('.ask.win p') || {}).textContent ==="
                      " 'Drag a channel onto another to trade places, or click one and then the other.'", 10),
@@ -1184,22 +1200,16 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("((document.querySelector('.ask h3') || {}).textContent || '') === 'Delete the camera of channel 1? It is removed at once.'", 5),
               "browser: Delete CAM1 asks as the screen does")
         c.js("[...document.querySelectorAll('.ask button')].find(b => b.textContent === 'Cancel').click()")
-        c.js("location.hash = '#/camset/1/image'")
-        check(c.wait("/CAM1 camera settings/.test(document.querySelector('.shead h1').textContent) &&"
-                     " [...document.querySelectorAll('aside a')].map(a => a.textContent).join() === 'Image,Encoding,OSD,Detection'", 15),
-              "browser: CAM1's camera settings: Image, Encoding, OSD, Detection")
-        check(c.wait("/Read from the camera over (NETIP|ONVIF)|cannot be read|no settings vigil can set/.test(document.querySelector('.pane').textContent) &&"
-                     " !/needs the cameras permission/.test(document.querySelector('.pane').textContent)", 20),
-              "browser: ... the screen's line on how it was read; no permission warning for admin")
+        ipc_settings(c)
         c.js("location.hash = '#/camset/1/detection'")
-        check(c.wait("/WHAT IT DETECTS|no detection settings|could not be read/.test(document.querySelector('.pane').textContent) &&"
-                     " !document.querySelector('.pane select')", 20),
+        check(c.wait("/Detects|no detection settings|could not be read/.test((document.querySelector('.ipc .pane') || {}).textContent) &&"
+                     " !document.querySelector('.ipc .pane select')", 20),
               "browser: CAM1's Detection in its camera form, no camera picker")
-        check(c.wait("!/WHAT IT DETECTS/.test(document.querySelector('.pane').textContent) ||"
-                     " /\\u2713  Read from the camera over (NETIP|ONVIF)/.test(document.querySelector('.pane').textContent)", 10),
-              "browser: ... read: the screen's \"✓  Read from the camera over NETIP\"")
         c.js("location.hash = '#/settings/ai/detection'")
-        check(c.wait("location.hash === '#/camset/1/detection'", 10), "browser: the old AI > Detection lands on the camera form")
+        check(c.wait("location.hash === '#/settings/camera/channels/ipc/1/detection' && document.querySelectorAll('.ipc').length === 1", 10),
+              "browser: the old AI > Detection lands on the camera's")
+        c.js("document.querySelector('.ipc .x').click()")
+        check(c.wait("!document.querySelector('.ipc') && location.hash === '#/settings/camera/channels'", 5), "browser: ... closed: the Channels page")
         # Backup, the screen's Search and Jobs (backup.js)
         c.js("location.hash = '#/backup'")
         check(c.wait("location.hash === '#/settings/backup/search' && document.querySelectorAll('.bk .cal .days button').length >= 28", 10),
@@ -1337,6 +1347,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/playback/1/' + (Math.floor(Date.now() / 1000) - 60)")
         check(c.wait("(() => { const v = document.querySelector('.pb video'); return v && v.currentTime > 0; })() ||"
                      " !!document.querySelector('.pb canvas')", 20), "browser: #/playback/1/<time> plays from then")
+        search_back(c, shots)
         # Live's context menu and tools, Playback's controls (live.js, playback.js)
         c.js("location.hash = '#/live'")
         c.wait("!!document.querySelector('.grid .tile[data-cam=\"1\"]')", 10)
@@ -1560,9 +1571,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("VG.api = window.__api; location.hash = '#/settings/network/ports'")
         # Playback of two cameras at once, the screen's 2x2 (up to four)
         c.js("location.hash = '#/playback'")
-        c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
-        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').classList.contains('on');"
-             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
+        c.wait("!!document.querySelector('.chpick button[title^=\"D01\"]')", 10)
+        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"D0' + n + '\"]').classList.contains('on');"
+             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"D0' + n + '\"]').click(); })()")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track[data-cam]').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
         # The clock on Auto, with a short sub-stream span of CAM1 that day
@@ -1652,7 +1663,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Paused, a camera taken out: the one left stays paused (Pause is the page's)
         c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
         time.sleep(1)
-        c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+        c.js("document.querySelector('.chpick button[title^=\"D01\"]').click()")
         one = lambda: (lambda v: v and len(v) == 1 and v[0] is not None)(json.loads(c.js(tt) or "null"))
         p0 = json.loads(c.js(tt) or "null") if wait_for(one, 15) else None
         time.sleep(3)
@@ -1851,6 +1862,320 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.close()
 
 
+# A camera with every light and parameter, its log, an update (the answers
+# made up here): GET and PUT of /channels/<n>/camera; the last PUT in __put.
+IPC = """(() => { if (window.__ipc) return; const num = (v, max, u) => ({ value: v, min: 0, max: max || 100, unit: u }), on = (v) => ({ value: v });
+  const ch = (v, ...o) => ({ value: v, options: o }), us = [20000, 8333, 4000, 2000, 1000, 500, 250, 100];
+  const st = (w, sub) => ({ enabled: sub ? on(true) : { value: true, fixed: true }, audio: on(!sub), codec: ch('h265+', 'h264', 'h264+', 'h265', 'h265+', 'h265++'),
+    resolution: sub ? { value: w, options: [w, '704x576', '352x288'], names: ['HD1', 'D1', 'CIF'], with_main: { '2560x1440': [w, '352x288'] } } : { value: w, options: [w, '1920x1080'], names: ['4M', '1080P'] },
+    fps: { value: sub ? 15 : 20, min: 1, max: 25 }, bitrate_mode: ch('vbr', 'cbr', 'vbr'),
+    bitrate: num(sub ? 426 : 3316, 16384, 'kbit/s'), gop: num(2, 12, 's'), profile: ch('main', 'main'), quality: { value: 4, min: 1, max: 6 } });
+  const cam = window.__cam = { channel: 1, state: 'ready', error: '', backend: { image: 'netip', encoding: 'netip', osd: 'netip', light: 'netip', params: 'netip' },
+    image: { brightness: num(50), contrast: num(50), saturation: num(50), sharpness: num(50), hue: num(50), mirror: on(false), flip: on(false), wdr: on(false), wdr_level: num(50),
+      day_night: ch('smart', 'auto', 'day', 'night', 'smart', 'white', 'ir', 'plate') },
+    encoding: { main: st('2560x1440'), sub: st('800x448', true), power: 1920 * 1080 * 45, vbr: { fps: 25, h265_pct: 65, i_frame: 9,
+      rates: { '2560x1440': [1536, 3072, 4096, 6144, 8192, 10240], '1920x1080': [1024, 2048, 3072, 4096, 6144, 8192], '800x448': [384, 512, 768, 1024, 1536, 2048], '704x576': [512, 768, 1024, 1536, 2048, 2560], '352x288': [64, 192, 384, 512, 768, 1024] } } },
+    osd: { name: { value: 'Gate', max_length: 31 }, name_shown: on(true), name_position: ch('top_left', 'top_left', 'top_right'), time_shown: on(true), time_position: ch('top_right', 'top_left', 'top_right') },
+    light: { white_light: ch('auto', 'auto', 'on', 'timer', 'off'), white_light_from: { value: '18:00' }, white_light_to: { value: '06:00' }, white_light_brightness: num(50),
+      white_light_seconds: num(60, 600, 's'), white_light_sensitivity: num(3, 5), backlight: ch('off', 'off', 'on', 'auto'), over_exposure_guard: on(false), highlight: num(0),
+      ir_cut: ch('with_light', 'with_light', 'auto'), ir_cut_swap: on(false), day_night_threshold: num(30), day_night_switch: ch('auto', 'auto', 'day', 'night', 'timer'),
+      day_from: { value: '07:00' }, day_to: { value: '18:00' }, day_night_sensitivity: num(3, 5), special_night: on(false) },
+    params: { exposure: { value: 0, options: [0, ...us], unit: 'us' }, exposure_min: { value: 100, options: us, unit: 'us' }, exposure_max: { value: 65536, options: [...us, 65536], unit: 'us' },
+      exposure_level: num(50), exposure_sensitivity: num(5, 10), metering: ch('average', 'average', 'center'), auto_gain: on(true), gain: num(50), slow_shutter: ch('low', 'off', 'low', 'medium', 'high'),
+      auto_iris: on(false), white_balance: ch('auto', 'auto', 'indoor', 'outdoor'), anti_flicker: on(false), noise_day: num(3, 5), noise_night: num(3, 5), defog: on(false), defog_level: num(50),
+      stabilise: on(false), lens_correction: on(false), low_light: on(true), corridor: ch('off', 'off', 'corridor1', 'mirrored', 'corridor2'), speaker_volume: num(60), style: ch('style1', 'default', 'style1', 'style2') },
+    texts: { max: 2, max_length: 31, positions: ['top_left', 'top_right', 'bottom_left', 'bottom_right'], lines: [{ text: 'Dock', position: 'bottom_left' }] },
+    masks: { max: 4, areas: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] },
+    roi: { max: 3, level: { min: 0, max: 5 }, areas: [] } };
+  const det = window.__det = { state: 'ready', backend: 'netip', supported: ['motion', 'human', 'vehicle', 'line_crossing', 'intrusion'],
+    editable: { enabled: ['motion', 'human'], sensitivity: { motion: 20, human: 1 }, motion_region: { columns: 22, rows: 18 }, lines: 4, fields: 4, line_direction: true, field_points: 8,
+      alarm: { siren: true, sounds: [{ id: 520, name: 'Please leave' }, { id: 529, name: 'Howl' }], repeat: 3600, light: true }, traces: true },
+    settings: { enabled: ['motion', 'line_crossing'], sensitivity: { motion: 60, human: 50 }, motion_region: Array.from({ length: 18 }, (_, r) => (r < 9 ? '0' : '1').repeat(22)),
+      lines: [{ a: [0.1, 0.6], b: [0.9, 0.66], direction: 'a_to_b' }], fields: [[[0.2, 0.2], [0.5, 0.2], [0.5, 0.45], [0.2, 0.45]]],
+      alarm: { siren: false, sound: 520, repeat: 0, light: true }, traces: false } };
+  const ok = (data) => Promise.resolve({ ok: true, status: 200, data }), real = window.__ipc = VG.api;
+  VG.api = (m, p, b) => {
+    if (/^[/]channels[/]\\d+[/]detection/.test(p)) {
+      if (m === 'PUT') { window.__detput = b; det.settings = b.settings; }
+      return ok(JSON.parse(JSON.stringify(Object.assign({ verified: true }, det))));
+    }
+    const q = /^[/]channels[/](\\d+)[/]camera(?:[/](\\w+))?/.exec(p);
+    if (!q) return real(m, p, b);
+    if (q[2] === 'info') return ok({ model: 'IPC-DM-G6S', hardware: 'GK7205V300', firmware: 'V5.00.R02', built: '2026-05-25 14:45:45', serial: '0123456789abcdef', ip: '192.0.2.10', mac: '02:00:5e:00:53:01', time: '2026-12-26 12:00:00', run_minutes: 9842 });
+    if (q[2] === 'log') return ok({ lines: [...Array(120).keys()].map((i) => ({ time: '2026-12-26 11:' + String(59 - i % 60).padStart(2, '0') + ':00', type: i % 5 ? 'LogIn' : 'SaveConfig', user: 'admin', text: 'line ' + (120 - i) })) });
+    if (q[2] === 'update') return ok({ newer: true, version: 'V5.00.R03', date: '2026-11-02', notes: 'Night picture improved.', size: 8388608 });
+    if (q[2] === 'defaults') { window.__defaults = (window.__defaults || 0) + 1; return ok({ restored: true }); }
+    if (q[2] === 'reboot') { window.__rebooted = (window.__rebooted || 0) + 1; return ok({ rebooting: true }); }
+    if (m === 'PUT') {
+      window.__put = b; (window.__puts = window.__puts || {})[q[1]] = b;
+      const into = (o, w) => Object.keys(w).forEach((k) => { if (Array.isArray(w[k])) o[k] = w[k]; else if (o[k] && 'value' in o[k]) o[k].value = w[k]; else into(o[k], w[k]); });
+      into(cam, b);
+      const a = Object.assign(JSON.parse(JSON.stringify(cam)), { written: Object.keys(b), verified: true, refused: [] });
+      return new Promise((done) => setTimeout(() => done({ ok: true, status: 200, data: a }), window.__slow || 0));
+    }
+    if (window.__bad === q[1]) return ok({ state: 'error', error: 'no answer from 192.0.2.7 on port 80' });
+    return ok(JSON.parse(JSON.stringify(cam)));
+  }; })()"""
+
+
+def ipc_settings(c):
+    """IPC Settings: the window over the Channels page, its tabs, a write, the log, a reboot."""
+    row = ("[...document.querySelectorAll('.ipc .pane .row')].find(r => r.firstChild.textContent === '%s')"
+           ".querySelector('select, input')")
+    pick = "(() => { const s = " + row + "; s.value = '%s'; s.dispatchEvent(new Event('%s')); })()"
+    tab = "[...document.querySelectorAll('.ipc aside a')].find(a => a.textContent === '%s').click()"
+    btn = "[...document.querySelectorAll('%s button')].find(b => b.textContent.trim() === '%s').click()"
+    text = "document.querySelector('.ipc .pane').textContent"
+    c.js(IPC)
+    c.js("window.__lives = []; window.__WS = WebSocket; window.WebSocket = class extends window.__WS {"
+         " constructor(u) { super(u); if (/[/]live$/.test(u)) window.__lives.push(this); } }")
+    c.js(btn % ("#main", "IPC Settings"))
+    check(c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2 && location.hash === '#/settings/camera/channels' &&"
+                 " [...document.querySelectorAll('.ipc aside a')].map(a => a.textContent).join() ==="
+                 " 'Encode,Light,Image,OSD,Privacy masks,ROI,Detection,Maintenance,Info'", 15),
+          "browser: IPC Settings: a window over Channels, the screen's sub-pages")
+    check(c.js("(() => { const [a, b] = [...document.querySelectorAll('.ipc .cols > div')].map(x => x.getBoundingClientRect());"
+               " const w = document.querySelector('.ipc').getBoundingClientRect();"
+               " return a.top === b.top && b.left >= a.right && w.width < innerWidth && w.height < innerHeight; })()") is True,
+          "browser: ... the main and the sub-stream side by side, the page around the window")
+    # All channels: a table of every camera, a choice in its first row to all of them.
+    cell = "document.querySelectorAll('.ipcall tr.%s')[0].querySelectorAll('td')[%d].querySelector('select')"
+    row1 = "document.querySelectorAll('.ipcall tbody tr')[%d].querySelectorAll('td')[%d].querySelector('select')"
+    setto = "(() => { const s = %s; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"
+    # One that cannot be read: a dash in each column; one switched off in Channels: not there.
+    c.js("window.__bad = '2'")
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("[...document.querySelectorAll('.ipcall tbody tr')].map(r => r.querySelectorAll('select').length).join() === '8,0'"
+                 " && [...document.querySelectorAll('.ipcall tbody tr')[1].querySelectorAll('td:not(.mark)')].map(t => t.textContent).join('') === '--------'", 5) and
+          c.js("!/no answer/.test(document.querySelector('.ipcall').textContent) && /no answer/.test(document.querySelectorAll('.ipcall tbody th')[1].title)") is True,
+          "browser: ... All channels: one that cannot be read has dashes")
+    c.js(btn % (".ipcall", "Cancel"))
+    c.js("delete window.__bad")
+    c.js("window.__get = VG.get; VG.get = (p) => window.__get(p).then((l) => { if (p === '/config/cameras') l[1].enabled = false; return l; })")
+    c.js("document.querySelectorAll('.ipc .shead button').forEach((b, i, l) => { if (i === l.length - 1) b.click(); }); VG.camset(1, 'encode')")
+    c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("[...document.querySelectorAll('.ipcall tbody th')].map(t => t.textContent.slice(0, 3)).join() === 'D01'", 5) and
+          c.js("document.querySelectorAll('.ipc .shead select option').length") == 2, "browser: ... one switched off is not in the table")
+    c.js(btn % (".ipcall", "Cancel"))
+    c.js("VG.get = window.__get; delete window.__get")
+    c.js("document.querySelectorAll('.ipc .shead button').forEach((b, i, l) => { if (i === l.length - 1) b.click(); }); VG.camset(1, 'encode')")
+    c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
+    was = c.js("window.__cam0 = JSON.stringify(window.__cam); 1")
+    c.js(btn % (".ipc", "All channels"))
+    check(c.wait("document.querySelectorAll('.ipcall tbody tr').length >= 2 && [...document.querySelectorAll('.ipcall tbody tr')].every(r => r.querySelectorAll('select').length === 8)", 5),
+          "browser: ... All channels: every camera's encoding in a table")
+    check(c.js("[...document.querySelectorAll('.ipcall thead tr:first-child th')].map(t => t.textContent).join()") ==
+          ",Codec,Resolution,Frame rate,Bitrate mode,Quality,Bitrate, kbit/s,GOP, s,Sound,", "browser: ... its columns, the screen's")
+    c.js(setto % (cell % ("all", 1), "1920x1080"))
+    c.js(setto % (cell % ("all", 2), "12"))
+    c.js(setto % (row1 % (1, 2), "8"))
+    check(c.js(row1 % (0, 1) + ".value + ' ' + " + row1 % (0, 2) + ".value + ' ' + " + row1 % (1, 2) + ".value + ' ' + " + row1 % (0, 5) + ".disabled") ==
+          "1920x1080 12 8 true", "browser: ... to all, and one camera by itself")
+    c.js(btn % (".ipcall", "Save"))
+    check(c.wait("!document.querySelector('.ipcall') && !!window.__puts && Object.keys(window.__puts).length >= 2", 10), "browser: ... saved to each, the window closed")
+    check(c.js("(p => { const k = Object.keys(p); return p[k[0]].encoding.main.fps + ' ' + p[k[1]].encoding.main.fps + ' ' + p[k[0]].encoding.main.resolution + ' ' + ('sub' in p[k[0]].encoding); })(window.__puts)") ==
+          "12 8 1920x1080 false", "browser: ... what changed alone (%s)" % c.js("JSON.stringify(window.__puts)"))
+    c.js("(() => { const b = JSON.parse(window.__cam0); Object.keys(b).forEach(k => { window.__cam[k] = b[k]; }); delete window.__put; })()")
+    c.wait("!/Reading/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js("document.querySelector('.ipc .shead button[title=\"Read again\"]').click()")
+    c.wait("!/Reading/.test(document.querySelector('.ipc .shead').textContent) && document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
+    # Encode: what one choice leaves of the others.
+    col = "(k => [...document.querySelectorAll('.ipc .cols > div')[%d].querySelectorAll('.row')].find(r => r.firstChild.textContent === k).querySelector('select, input'))('%s')"
+    choose = "(() => { const s = " + col + "; s.value = '%s'; s.dispatchEvent(new Event('change')); })()"
+    check(c.js(col % (0, "Enabled") + ".disabled") is True and c.js(col % (1, "Enabled") + ".disabled") is False and
+          c.js(col % (0, "Bitrate, kbit/s") + ".disabled") is True and
+          c.js("[..." + col % (0, "Codec") + ".options].map(o => o.textContent).join()") == "H.264,H.264+,H.265,H.265+,H.265++" and
+          c.js("[..." + col % (1, "Resolution") + ".options].map(o => o.textContent).join()") == "800x448 (HD1),352x288 (CIF)",
+          "browser: ... Encode: the smart codecs, the sub-stream's own sizes, the main stream always on, VBR's bitrate shown")
+    c.js(choose % (0, "Quality", "6"))
+    check(c.js(col % (0, "Bitrate, kbit/s") + ".value") == "5527", "browser: ... the best quality: its bitrate (%s)"
+          % c.js(col % (0, "Bitrate, kbit/s") + ".value"))
+    check(c.js(col % (0, "Frame rate") + ".options.length") == 23, "browser: ... frame rates up to what the camera can (%s)"
+          % c.js(col % (0, "Frame rate") + ".options.length"))
+    named = c.js("(() => { const st = VG.status; VG.status = { channels: ['analog', 'analog', 'ip', 'ip'].map((kind) => ({ kind })) };"
+                 " const r = [1, 2, 3, 4].map((n) => VG.chanName(n, n === 3 ? 'Gate' : '')); VG.status = st; return r.join(' '); })()")
+    check(named == "A01 A02 D01-Gate D02", "browser: two inputs, then IP cameras from D01 (%s)" % named)
+    c.js(choose % (0, "Resolution", "1920x1080"))
+    check(c.js(col % (0, "Frame rate") + ".options.length") == 25 and c.js(col % (1, "Resolution") + ".options.length") == 3,
+          "browser: ... a smaller main stream: more of both")
+    c.js("(() => { const s = " + col % (1, "Enabled") + "; s.checked = false; s.dispatchEvent(new Event('change')); })()")
+    check(c.js(col % (1, "Codec") + ".disabled") is True, "browser: ... a stream switched off: the rest of it grey")
+    c.js(btn % (".ipc", "Cancel"))
+    check(c.js("/^D01/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) &&"
+               " document.querySelectorAll('.ipc .shead select option').length >= 2") is True, "browser: ... the camera in its header")
+    c.js(tab % "Light")
+    check(c.wait("/On from/.test(%s)" % text, 5) and c.js(row % "On from" + ".disabled") is True,
+          "browser: ... Light: the white light's times only with By time")
+    check(c.js(row % "Switching threshold" + ".disabled && !" + row % "Switching sensitivity" + ".disabled && " + row % "Day from" + ".disabled") is True,
+          "browser: ... the sensitivity in a mode with lights, not the threshold")
+    c.js(pick % ("Switching", "timer", "change"))
+    check(c.js(row % "Switching sensitivity" + ".disabled && !" + row % "Day from" + ".disabled") is True, "browser: ... switched by time: the day's hours instead")
+    c.js(pick % ("Switching", "auto", "change"))
+    check(c.wait("document.querySelector('.ipc .pic video').videoWidth > 0 || /cannot play/.test(document.querySelector('.ipc .pic .why').textContent)", 10),
+          "browser: ... its sub-stream live (%s)" % c.js("document.querySelector('.ipc .pic .why').textContent"))
+    fits = "getComputedStyle(document.querySelector('.ipc .pic video')).objectFit"
+    check(c.wait(fits + " === 'fill'", 5), "browser: ... stretched over its box, as its tile in Live (%s)" % c.js(fits))
+    c.js("(() => { const s = JSON.parse(JSON.stringify(VG.status)); s.video_aspect = 'fit'; s.channels.forEach((x) => { x.aspect = [4, 3]; });"
+         " window.__st = VG.status; VG.status = s; VG.emit('status', s); })()")
+    ar = c.js("document.querySelector('.ipc .pic').style.getPropertyValue('--arfix')") or ""
+    check(re.search(r"scale\(0\.7[45]\d*, 1\)", ar) is not None, "browser: ... with Fit at the camera's shape (%s)" % ar)
+    c.js("VG.status = window.__st; VG.emit('status', VG.status)")
+    check(c.wait("(() => { const p = document.querySelector('.ipc .pic').getBoundingClientRect(), a = document.querySelector('.ipc aside').getBoundingClientRect(),"
+                 " n = document.querySelector('.ipc .pane').getBoundingClientRect(); return p.width > 200 && Math.abs(p.width / p.height - 16 / 9) < 0.05 &&"
+                 " p.top >= a.top && p.right <= n.left; })()", 5), "browser: ... the camera's picture under the tabs")
+    c.js(pick % ("Warm Light", "timer", "change"))
+    c.js(pick % ("On from", "25:99", "input"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("/Enter the time as/.test(document.getElementById('toast').textContent)", 5) and c.js("!window.__put") is True,
+          "browser: ... not a time: said, nothing written")
+    c.js(pick % ("On from", "19:30", "input"))
+    c.js(tab % "Image")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5),
+          "browser: ... another tab with changes: asked first")
+    c.js(btn % (".ask:not(.ipc)", "Cancel"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"light\":{\"white_light\":\"timer\",\"white_light_from\":\"19:30\"}}'", 5),
+          "browser: ... written: what was changed, no more (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.js(tab % "Image")
+    c.wait("/Slow shutter/.test(%s)" % text, 5)
+    check(c.js("[...%s.options].slice(0, 3).map(o => o.textContent).join() === 'Auto,1/50 s,1/120 s'" % (row % "Shutter")) is True and
+          c.js(row % "Defog level" + ".disabled") is True, "browser: ... Image: shutter times in words")
+    c.js(pick % ("Shutter", "8333", "change"))
+    check(c.js(row % "Longest" + ".disabled") is True, "browser: ... a fixed time has no limits")
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"params\":{\"exposure\":8333}}'", 5), "browser: ... written as microseconds")
+    # A slow camera: the page stays as set, what is changed meanwhile too, and is written by the next Save after it.
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js("window.__slow = 700; %s.__mark = 1" % (row % "Shutter"))
+    c.js(pick % ("Shutter", "4000", "change"))
+    c.js(btn % (".ipc", "Save"))
+    flip = "(() => { const s = " + row + "; s.checked = !s.checked; s.dispatchEvent(new Event('change')); })()"
+    c.js(flip % "Defog")
+    check(c.js("!document.querySelector('.ask:not(.ipc)') && /Writing/.test(document.querySelector('.ipc .shead').textContent) && " +
+               row % "Shutter" + ".value === '4000'") is True, "browser: ... Save asks nothing, the page stays as set")
+    check(c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5) and
+          c.js("JSON.stringify(window.__put) === '{\"params\":{\"exposure\":4000}}' && " + row % "Defog" + ".checked && " + row % "Shutter" +
+               ".value === '4000' && " + row % "Shutter" + ".__mark === 1") is True,
+          "browser: ... written: what was changed meanwhile is still there, the page not drawn again")
+    c.js(btn % (".ipc", "Save"))
+    c.js(flip % "Stabilization")
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"params\":{\"stabilise\":true}}'", 5) and c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5) and
+          c.js(row % "Defog" + ".checked && " + row % "Stabilization" + ".checked && window.__cam.params.defog.value") is True,
+          "browser: ... Save during a write: written after it (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.js("window.__slow = 0")
+    # OSD: the camera's own lines of text, written together
+    c.js(tab % "OSD")
+    check(c.wait("/Line 1/.test(%s) && /Line 2/.test(%s) && !/Line 3/.test(%s)" % (text, text, text), 5) and c.js(row % "Line 1" + ".value") == "Dock",
+          "browser: ... OSD: its lines of text")
+    c.js(pick % ("Line 2", "Gate 2", "input"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("JSON.stringify(window.__put) === '{\"texts\":{\"lines\":[{\"text\":\"Dock\",\"position\":\"bottom_left\"},"
+                 "{\"text\":\"Gate 2\",\"position\":\"top_left\"}]}}'", 5), "browser: ... written whole (%s)" % c.js("JSON.stringify(window.__put)"))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    # Privacy masks, ROI: rectangles drawn on the picture
+    drag = ("(() => { const cv = document.querySelector('.ipc .areas canvas'), b = cv.getBoundingClientRect(); const e = (t, x, y) => cv.dispatchEvent(new PointerEvent(t,"
+            " { bubbles: true, pointerId: 1, clientX: b.left + b.width * x, clientY: b.top + b.height * y }));"
+            " e('pointerdown', %s, %s); e('pointermove', %s, %s); e('pointerup', %s, %s); })()")
+    areas = ("JSON.stringify(window.__put && window.__put.%s && window.__put.%s.areas.map(a => [a.x, a.y, a.width, a.height].map(v => Math.round(v * 100))"
+             ".concat('level' in a ? [a.level] : [])))")
+    c.js(tab % "Privacy masks")
+    check(c.wait("/1 of 4/.test(%s) && !/Level/.test(%s)" % (text, text), 5), "browser: ... Privacy masks: one of four")
+    c.js(drag % (.5, .5, .8, .7, .8, .7))                       # a new one
+    c.js(drag % (.2, .2, .3, .4, .3, .4))                       # the first moved
+    c.js(drag % (.4, .5, .5, .6, .5, .6))                       # its corner
+    c.js(drag % (.9, .9, .901, .9, .901, .9))                   # a slip: nothing
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("masks", "masks") + " === '[[20,30,30,30],[50,50,30,20]]'", 5) and c.js("/2 of 4/.test(%s)" % text) is True,
+          "browser: ... one moved and sized, one drawn: written (%s)" % c.js(areas % ("masks", "masks")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js(drag % (.25, .35, .25, .35, .25, .35))
+    c.js(btn % (".ipc .areas", "Delete"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("masks", "masks") + " === '[[50,50,30,20]]'", 5), "browser: ... picked and deleted (%s)" % c.js(areas % ("masks", "masks")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    c.js(tab % "ROI")
+    c.wait("/0 of 3/.test(%s)" % text, 5)
+    c.js(drag % (.1, .1, .4, .4, .4, .4))
+    c.js("(() => { const l = document.querySelector('.ipc .areas input'); l.value = 5; l.dispatchEvent(new Event('input')); })()")
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait(areas % ("roi", "roi") + " === '[[10,10,30,30,5]]'", 5), "browser: ... ROI: a region at level 5 (%s)" % c.js(areas % ("roi", "roi")))
+    c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    # A camera with no lines nor fields: left untouched, and with a switch
+    # turned and turned back, nothing is asked
+    c.js("window.__was = JSON.stringify(window.__det); delete window.__det.settings.lines; delete window.__det.settings.fields;"
+         " window.__det.settings.enabled = ['motion', 'human']; window.__det.editable.lines = window.__det.editable.fields = 0")
+    c.js(tab % "Detection")
+    kind = "document.querySelector('.ipc .ai-kinds input.switch')"
+    c.wait("!!" + kind, 10)
+    for turned in (0, 1):
+        if turned:
+            c.js("for (let i = 0; i < 2; ++i) { const s = %s; s.checked = !s.checked; s.dispatchEvent(new Event('change')); }" % kind)
+        c.js(tab % "ROI")
+        check(c.wait("/of 3/.test(%s) && !document.querySelector('.ask:not(.ipc)')" % text, 5),
+              "browser: ... Detection left %s: nothing asked" % ("with a switch turned back" if turned else "untouched"))
+        c.js(tab % "Detection")
+        c.wait("!!" + kind, 10)
+    c.js("%s.click()" % kind)
+    c.js(tab % "ROI")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5), "browser: ... changed: asked")
+    c.js(btn % (".ask:not(.ipc)", "Discard"))
+    c.js("Object.assign(window.__det, JSON.parse(window.__was))")
+    c.js(tab % "Maintenance")
+    check(c.wait("/line 120/.test(%s) && !/line 70/.test(%s) && /1-50 of 120/.test(%s)" % (text, text, text), 5),
+          "browser: ... Maintenance: the camera's log, a page of it")
+    c.js(btn % (".ipc", "Older"))
+    c.js(btn % (".ipc", "Check updates"))
+    check(c.wait("/line 70/.test(%s) && /Newer firmware: V5.00.R03/.test(%s)" % (text, text), 5), "browser: ... older lines, a newer firmware")
+    c.js(btn % (".ipc", "Reboot"))
+    c.wait("!!document.querySelector('.ask:not(.ipc)')", 5)
+    check(c.js("!window.__rebooted") is True, "browser: ... a reboot is asked about")
+    c.js(btn % (".ask:not(.ipc)", "Reboot"))
+    check(c.wait("window.__rebooted === 1 && /The camera restarts/.test(%s)" % text, 5), "browser: ... and sent once")
+    c.js(btn % (".ipc", "Restore defaults"))
+    check(c.wait("/Its address and password stay/.test((document.querySelector('.ask:not(.ipc)') || {}).textContent)", 5) and c.js("!window.__defaults") is True,
+          "browser: ... its defaults are asked about")
+    c.js(btn % (".ask:not(.ipc)", "Restore"))
+    check(c.wait("window.__defaults === 1 && /Defaults restored/.test(%s)" % text, 5), "browser: ... and sent once")
+    c.js(tab % "Info")
+    check(c.wait("/IPC-DM-G6S/.test(%s) && /6 d 20 h/.test(%s)" % (text, text), 5), "browser: ... Info: the model, how long it has run")
+    c.js("(() => { const s = document.querySelector('.ipc .shead select'); s.selectedIndex = 1; s.dispatchEvent(new Event('change')); })()")
+    check(c.wait("/^D02/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) && /IPC-DM-G6S/.test(%s)" % text, 5),
+          "browser: ... another camera, the same tab")
+    # Detection: only what the camera detects, the picture drawn on, the window's own Read again and question
+    c.js(tab % "Detection")
+    check(c.wait("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join() === 'Motion,People,Vehicles,Line crossingOn,IntrusionOff,Siren,Repeat, s,Light,Traces'"
+                 .replace("Vehicles,", "VehiclesOff,"), 5), "browser: ... Detection: what the camera detects, no more (%s)"
+          % c.js("[...document.querySelectorAll('.ipc .kind .what')].map(k => k.textContent).join()"))
+    check(c.js("(() => { const p = document.querySelector('.ai-cv').getBoundingClientRect(), k = document.querySelector('.ai-kinds').getBoundingClientRect();"
+               " return p.right <= k.left && Math.abs(p.width * 9 / 16 - p.height) < 2 && p.width > k.width * 1.5; })()") is True,
+          "browser: ... the picture large, the kinds beside it")
+    c.js("(() => { const cv = document.querySelector('.ai-cv'), b = cv.getBoundingClientRect(); const e = (t, x, y) => cv.dispatchEvent(new PointerEvent(t,"
+         " { bubbles: true, pointerId: 1, clientX: b.left + b.width * x, clientY: b.top + b.height * y }));"
+         " e('pointerdown', 0.02, 0.02); e('pointermove', 0.07, 0.02); e('pointermove', 0.11, 0.02); e('pointerup', 0.11, 0.02); })()")
+    kind = "[...document.querySelectorAll('.ipc .kind')].find(k => k.textContent === '%s').querySelector('input')"
+    check(c.js(kind % "Repeat, s" + ".disabled") is True, "browser: ... no siren: how often it sounds is grey")
+    c.js("(() => { [%s, %s].forEach(s => { s.checked = true; s.onchange(); }); const r = %s; r.value = 30; r.oninput(); })()"
+         % (kind % "Siren", kind % "Traces", kind % "Repeat, s"))
+    c.js(tab % "Info")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5),
+          "browser: ... cells marked, another tab: asked first")
+    c.js(btn % (".ask:not(.ipc)", "Cancel"))
+    c.js(btn % (".ipc", "Save"))
+    check(c.wait("window.__detput && window.__detput.settings.motion_region[0] === '111' + '0'.repeat(19) && window.__detput.settings.lines.length === 1 &&"
+                 " JSON.stringify([window.__detput.settings.alarm, window.__detput.settings.traces]) === '[{\"siren\":true,\"sound\":520,\"repeat\":30,\"light\":true},true]'", 5),
+          "browser: ... written: the cells dragged over, the siren, the traces")
+    c.wait("!document.querySelector('.ask:not(.ipc)')", 5)
+    time.sleep(0.3)
+    c.js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))")
+    check(c.wait("!document.querySelector('.ipc')", 5), "browser: ... Escape closes it")
+    check(c.wait("window.__lives.length > 0 && window.__lives.every(w => w.readyState === 3)", 5),
+          "browser: ... and its live picture's connections (%s)" % c.js("window.__lives.map(w => w.readyState).join()"))
+    c.js("window.WebSocket = window.__WS; delete window.__WS; delete window.__lives")
+    c.js("VG.api = window.__ipc; delete window.__ipc; delete window.__put")
+
+
 def custom_views(c, file_config, shots):
     """Display > Views, with the mouse as a user has it: a panoramic window
     dragged in, two more clicked, one given CAM2, one sized by its corner;
@@ -1922,8 +2247,8 @@ def custom_views(c, file_config, shots):
     pages = c.js("(() => { const v = VG.views.find('Front'); return [VG.views.pages(v, 6), VG.views.cameras(v, 0, 6), VG.views.cameras(v, 1, 6),"
                  " VG.views.cameras(v, 2, 6), VG.views.pages(v, 1), VG.views.cameras(v, 0, 1)].join('|'); })()")
     check(pages == "3|2,1,3|2,4,5|2,6,0|1|0,1,0", "views: CAM2's window on every page of six cameras, the others in order (%s)" % pages)
-    c.js("location.reload()")
-    check(c.wait("window.VG && document.querySelectorAll('.grid .tile').length === 3 && %s === '%s'" % (tiles, made), 15),
+    c.js("window.__before = 1; location.reload()")       # what is looked at is the page after it
+    check(c.wait("!window.__before && window.VG && document.querySelectorAll('.grid .tile').length === 3 && %s === '%s'" % (tiles, made), 15),
           "views: after a reload the same view (%s)" % c.js(tiles))
     c.js("(() => { const t = document.querySelector('.grid .tile'); t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 300, clientY: 300})); })()")
     names = c.js("[...document.querySelectorAll('.ctxmenu .sub button')].map((b) => b.textContent.trim()).slice(-2).join()")
@@ -2149,6 +2474,94 @@ def foreign_disk(vigild, tmp, pw_hash, shots):
         check(stop(vd) == 0, "foreign: vigild stops cleanly")
     if FAILS:
         print("---- foreign vigild log\n" + open(log_path).read()[-3000:])
+
+
+# AI's searches with results to play, answered in the page: 32 faces found,
+# 40 tiles of a day (two pages), one change of a lost thing.
+AI_FOUND = """(() => {
+  window.__api = window.__api || VG.api;
+  const now = Math.floor(Date.now() / 1000), ok = (data) => ({ ok: true, status: 200, data });
+  window.__asked = [];
+  VG.api = async (m, p, b) => {
+    window.__asked.push(m + ' ' + p);
+    if (p === '/ai/recorder') return ok({ face_search: true, kinds: ['face'], unavailable: {}, channels: [] });
+    if (p.startsWith('/ai/events?type=face')) return ok({ total: 1, events: [{ camera: 1, time: now - 60, image: 'f1', pictures: ['target'] }] });
+    if (p.startsWith('/ai/faces/search')) return ok({ total: 32, faces: Array.from({ length: 32 }, (_, i) =>
+      ({ camera: 1, time: now - 60 - i, time_ms: (now - 60 - i) * 1000, image: 'f' + i, similarity: 0.9 })) });
+    if (p.startsWith('/ai/summary')) return ok({ total: 40, events: 40, tiles: Array.from({ length: 12 }, (_, i) =>
+      ({ camera: 1, time: now - 60 - i, picture_time: now - 60 - i, type: 'human', count: 1 })) });
+    if (p === '/record/lost') return ok({ state: 'done', camera: 1, box: '10101010', total: 1, done: 1, changes: [{ kind: 'gone', before: now - 70, after: now - 60 }] });
+    return window.__api(m, p, b);
+  };
+  // the recording's picture, which this platform cannot decode
+  window.__raw = window.__raw || VG.raw;
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36; cv.getContext('2d').fillRect(0, 0, 9, 9);
+  VG.raw = async (m, p, ...a) => (p.startsWith('/ai/frame') ? new Response(await new Promise((r) => cv.toBlob(r)), { status: 200 }) : window.__raw(m, p, ...a));
+})()"""
+
+
+def search_back(c, shots):
+    """A result of AI's searches played, then Playback's Back (or the
+    browser's): the page as it was, nothing searched again."""
+    on_play = "location.hash.startsWith('#/playback/1/') && !!document.querySelector('.pb.from .shead a.back')"
+    crumbs = "[...document.querySelectorAll('.pb .shead h1 span')].map(x => x.textContent).join(' > ')"
+    back = "document.querySelector('.pb .shead a.back').click()"
+    c.js(AI_FOUND)
+    c.js("location.hash = '#/settings/ai/faces'")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 1", 10)
+    c.js("document.querySelector('.ai-sum-tile').click()")
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 32", 10), "browser: Face search: the faces like the one picked")
+    for how, go in (("Back", back), ("the browser's back", "history.back()")):
+        top = c.js("(() => { const p = document.querySelector('.pane'); p.scrollTop = 120; return p.scrollTop; })()")
+        c.js("document.querySelectorAll('.ai-sum-tile')[20].click()")
+        check(c.wait(on_play, 10) and c.js(crumbs) == "AI > Face search > Playback",
+              "browser: ... one played: Playback has Back and says where to (%s)" % c.js(crumbs))
+        if shots and how == "Back":
+            c.shot(os.path.join(shots, "webui-playback-from-faces-1280x800.png"))
+        c.js("window.__asked = []")
+        c.js(go)
+        check(c.wait("location.hash === '#/settings/ai/faces' && document.querySelectorAll('.ai-sum-tile').length === 32 &&"
+                     " Math.abs(document.querySelector('.pane').scrollTop - %d) < 2" % top, 10) and
+              c.js("!window.__asked.some(x => x.includes('/ai/faces/search'))"),
+              "browser: ... %s: the faces found are there, scrolled to where they were (%s)" % (how, top))
+    c.js("location.hash = '#/live'")
+    c.wait("!!document.querySelector('.grid')", 10)
+    c.js("location.hash = '#/settings/ai/faces'")
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 1", 10), "browser: ... opened anew it asks for a face again")
+    # Day summary: yesterday, every event, its second page
+    c.js("location.hash = '#/settings/ai/summary'")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    pick = "(() => { const s = [...document.querySelectorAll('.pane select')]; return s.map(x => x.value).join() + ' ' + (document.querySelector('.pane').textContent.match(/\\d+ \\/ \\d+/) || [''])[0]; })()"
+    c.js("(() => { const s = [...document.querySelectorAll('.pane select')]; s[1].value = 'yesterday'; s[2].value = '0'; s[2].onchange(); })()")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    c.js("[...document.querySelectorAll('.pane button')].find(b => b.textContent === '›').click()")
+    c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10)
+    before = c.js(pick)
+    c.js("document.querySelector('.ai-sum-tile').click()")
+    c.wait(on_play, 10)
+    c.js(back)
+    check(c.wait("document.querySelectorAll('.ai-sum-tile').length === 12", 10) and c.js(pick) == before == "1,yesterday,0 2 / 2",
+          "browser: Day summary, one played and Back: the same day, repeats and page (%s)" % c.js(pick))
+    # Lost things: the box drawn, the moment and how long
+    c.js("location.hash = '#/settings/ai/lost/1/' + (Math.floor(Date.now() / 1000) - 60)")
+    c.wait("!!document.querySelector('.ai-lost-row')", 10)
+    c.js("(() => { const v = document.querySelector('.ai-lost-cv'), r = v.getBoundingClientRect(), ev = (n, x, y) => v.dispatchEvent(new PointerEvent(n,"
+         " {bubbles: true, clientX: r.left + r.width * x, clientY: r.top + r.height * y})); ev('pointerdown', .3, .3); ev('pointermove', .6, .6); ev('pointerup', .6, .6);"
+         " const s = [...document.querySelectorAll('.ai-lost-go select')]; s[0].value = 'before'; s[1].value = '24'; })()")
+    lost = ("(() => [...document.querySelectorAll('.ai-lost-go select')].map(x => x.value).join() + ' ' + document.querySelector('.ai-lost b.tnum').textContent +"
+            " ' ' + !document.querySelector('.ai-lost-go button.primary').disabled)()")
+    c.wait("document.querySelector('.ai-lost-cv').width === 64 && !document.querySelector('.ai-lost-go button.primary').disabled", 10)
+    before = c.js(lost)
+    c.js("[...document.querySelectorAll('.ai-lost-row button')].find(b => /Play/.test(b.textContent)).click()")
+    c.wait(on_play, 10)
+    c.js(back)
+    check(c.wait("!!document.querySelector('.ai-lost-row') && %s === %s" % (lost, json.dumps(before)), 10) and
+          before.startswith("before,24") and before.endswith("true"),
+          "browser: Lost things, a change played and Back: the box, the moment and how long (%s, was %s)" % (c.js(lost), before))
+    c.js("VG.api = window.__api; VG.raw = window.__raw")
+    c.js("location.hash = '#/playback'")
+    check(c.wait("!!document.querySelector('.pb') && !document.querySelector('.pb .shead')", 10),
+          "browser: Playback from the bar has no Back")
 
 
 # A board's network behind Network > Ethernet, answered in the page: a

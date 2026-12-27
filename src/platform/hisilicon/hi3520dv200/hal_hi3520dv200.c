@@ -93,6 +93,7 @@ static hal_caps_t g_caps = {
     .name = "hi3520dv200", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH,
+    .dec_shown_only = 1,                        /* four 1080p decoders at most (hi_dvr_plan.c) */
     .dec_still = 1,                             /* VDEC channel MAX_CH for one keyframe (hal_dec_still) */
     .video_grab = 1,                            /* each VO channel's picture (hal_display_grab) */
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
@@ -1570,6 +1571,7 @@ static void mem_once(void)
     g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = 1, .pic_num = (unsigned)(one * 100 / (1920ull * 1088)),
                                   .pic_den = 100 };
     g_mem.main_decoders = 1;
+    g_mem.shown_only = 1;
     g_mem.max_decoders = HI_DVR_IP_MAX;
     g_mem.measured = 1;
     g_mem.max_w = DEC_MAX_W;

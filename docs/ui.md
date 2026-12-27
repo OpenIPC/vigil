@@ -12,7 +12,14 @@ configuration schema, and how to run and test it without a board.
 Cameras are named by their channel everywhere ("CAM3": menus, lists,
 toasts, notifications, a row's camera), whatever their titles; the
 title is shown where it is the thing itself: on the tile (`display.name`)
-and on the Channels page, where it is set. Where a channel is picked
+and on the Channels page, where it is set. Where the number and
+the camera's name are shown together it is one text, "D03-Gate", or
+"A03-Gate" for an analog input, each kind counted from 1: the IP cameras of
+a mixed Mode start at D01 after the inputs (`ui_chan_label`; the web's
+`VG.chanName`; the core's `config_chan_ref`, in alarm messages and mails).
+That is IPC Settings and its All channels, the alarm rules' camera, Manual
+add's channel, Backup's list, the estimated depth, RTMP's list; the Bitrate
+page numbers its rows so too (`ui_chan_num`). Where a channel is picked
 (the AI searches' and statistics' cameras, PLAYBACK's squares, Backup,
 the alarm rules' camera and PTZ camera, the alarm log's channel, a
 recording schedule, the disk groups) it is its number alone, "3", in a
@@ -27,7 +34,7 @@ takes that capability (`ui_set_chan_pick`, `ui_set_chan_btn`,
 ([Operation](#settings-screens), Mode), is greyed and struck through and
 cannot be chosen, and its reason shows under it while the pointer is on it
 or it has the keyboard's focus, and on a click ("CAM2: analog input, no
-camera events"). Camera settings, PTZ and talk from a tile say the same
+camera events"). IPC Settings, PTZ and talk from a tile say the same
 in a toast for an analog input. AI's Event search, Licence plates, Day
 summary, Heatmap and Activity offer an analog input as any camera: its
 video loss and what the recorder's own detection finds on it are its
@@ -110,7 +117,9 @@ on the picture (see below); in another (bottom right), icons only, a red
 dot while the channel records and an amber icon for each event the camera
 reports now (motion, human, face, vehicle, line crossing, intrusion, video
 loss, tamper, alarm input, other; each while it goes on, or 5 s after a
-momentary report). Where they go, their size and what they stand on are
+momentary report), and weak signal bars while the camera's pictures keep
+coming late (a slow or dropping link: more than a second behind three
+times within a minute, until a whole minute without; `link_late.h`). Where they go, their size and what they stand on are
 `display.*` (Display, below), and so are whether REC and the event icons
 are shown at all, the 1-pixel line around each tile (2 px between two;
 without it the pictures touch), and an alarm frame: a red 3-pixel frame
@@ -1229,7 +1238,7 @@ the largest UI sizes the page then scrolls:
 | Disks | per disk: used of size, or a recording pool's own figures; SMART's verdict and temperature | written above, read below | the disk list and the recording targets every 30 s; SMART as last read (mgmt's cache: never a read or a scan); `/proc/diskstats` |
 | Network shares | mounted of set, those not mounted, the fullest one's room | mounted | mgmt's share states |
 | Recording | per target: record depth (how far back its recordings go), state, write rate; at the top, the write rate and the event images' share, what it holds of what it may ("Images 734 MB of 18 GB") | write rate | the store's targets, in RAM (their oldest video from the chunk table); `ai_img_status` |
-| Alarms | active, which | active | the alarm list |
+| Alarms | active and not acknowledged, which | active | the alarm list |
 | System | uptime, vigild's; the P2P networks connected of those set (when any is) | - | `/proc/uptime`; the camex clients' states (`mgmt_p2p.h`) |
 
 A figure past a limit turns amber, then red: the SoC at 80 and 95 C, the
@@ -1830,7 +1839,7 @@ same way:
   for the camera (off: not looked for). Each page's note says so.
 - **Under the rows:** Camera events, nothing but a note for an analog
   input or an empty channel (where a camera's events come from is its own
-  setting: Channels, its Edit window's Events from; whether they take
+  setting: Channels, a camera's More settings..., Events from; whether they take
   pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
   Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
   while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
@@ -2079,7 +2088,7 @@ as it moves (at most every 250 ms each), **Default** puts them all at 50,
 and they are saved (`cameras[].brightness` ...) when the panel closes.
 Keys: Tab moves between them, the arrows change the focused one. It asks
 for the `cameras` permission. (An IP camera's image settings are the
-camera's own: Camera settings.)
+camera's own: IPC Settings.)
 
 ![Color](../tests/ui/color_panel.png)
 
@@ -2144,7 +2153,9 @@ src/ui/ui_live.c        live view, clock, navigation bar, context menu, events a
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema
 src/ui/ui_channels.c    Channels: camera search (discovery jobs, Preview) and the channel table (Op, Diag, Camera, Order, Enable)
-src/ui/ui_camset.c      Channels -> Camera: a camera's own image, encoding and OSD (src/app/ui_cam_bridge.c, camset.h)
+src/ui/ui_camset.c      Channels -> IPC Settings: a camera's own settings, log, reboot, versions (src/app/ui_cam_bridge.c, camset.h, cam_maint.h)
+src/ui/ui_camset_all.c  its All channels: every camera's Encode or Light in a table
+src/ui/ui_areas.c       a camera's picture with things drawn on it, and its rectangles: IPC Settings' Privacy masks and ROI
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
@@ -2308,15 +2319,16 @@ search starts from the list sorted by address; devices an earlier search
 found are dimmed, "No answer", until they answer this one. While it runs,
 Search is **Stop** (the search ends, keeping what it found), and the list
 stays usable: Add, Add to..., a channel's +, and the Change IP, Mass change,
-Auto add and Manual add pages stop it first (discovery runs one job at a
+Auto add and Manual add windows stop it first (discovery runs one job at a
 time). The two panes share the page equally, each table scrolling inside
 (wheel, drag, or the keyboard's focus). A device row's **Add to...** opens a small menu of the empty
 channels. The buttons act on the checked devices: **Add** puts each on
 the next empty channel, **Change IP...** (one device) and **Mass
-change...** (the checked ones, or all) open a page with the address, mask,
-gateway and the credentials; the mass change's **Preview** shows which
+change...** (the checked ones, or all) open a window with the address, mask,
+gateway and the credentials; one device takes any address, one a channel has
+too, and the window says what came of it; the mass change's **Preview** shows which
 device gets which address (addresses in use skipped) and **Apply** applies
-exactly that. **Auto add all** asks for the credentials and fills the empty
+exactly that. **Auto add all**, a window too, asks for the credentials and fills the empty
 channels with every new device's channels (all of an NVR's or a multi-sensor
 camera's), showing where each went or why not.
 **Add with user / password** are the credentials Add uses (admin, empty
@@ -2364,29 +2376,33 @@ each, and which channels using it took the new password
 ![Set password, done](../tests/ui/channels_setpw_done.png)
 
 **Manual add** (the "+" of an empty channel, or a camera's edit, in the
-Channels table) opens a window for a camera that the search does not find:
-the protocol (NETIP (XMeye), ONVIF, Dahua (TCP 37777, DHIP): Dahua's own
-protocol, with a Transport of Auto, DHIP or DVRIP for its login and calls,
-Dahua RTSP: its RTSP paths, Hikvision: its RTSP paths by channel with
-events, PTZ and pictures over ISAPI on port 80, Generic RTSP), the
-address or host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
-a change of protocol until edited), user and password (any characters),
-the device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
-device's; not for plain RTSP), and for
-Generic RTSP the main and optional sub-stream's paths (`/stream1`; an
-`rtsp://` URL there is taken for its path when it is on the same host and
-port and has no user or password in it). The target channel is a
-drop-down of every channel but the analog inputs (the Mode puts those)
-with the first empty one chosen (or the channel the page was opened for);
-an occupied one is asked about before it is replaced; a camera's edit
-shows its own channel, greyed ("1  this camera"). **Test** connects as a channel would
-and says "OK: H.264 1920x1080", or why not in the tiles' words
-(Authentication error, Offline, Unsupported codec, No video, Not an ONVIF
-device) with the device's message under it. **Save** puts the camera there
-(for ONVIF with the stream URIs the camera gives then) and closes the page.
-**More settings...** opens the camera form for the channel chosen instead,
-for what the window does not show. The title says what Save does: "Add
-channel 3", following the channel chosen.
+Channels table) opens a window over the page for a camera that the search
+does not find, a field per line and no hints: the protocol (NETIP (XMeye),
+ONVIF, Dahua (TCP 37777, DHIP): Dahua's own protocol, with a Transport of
+Auto, DHIP or DVRIP for its login and calls, Dahua RTSP: its RTSP paths,
+Hikvision: its RTSP paths by channel with events, PTZ and pictures over
+ISAPI on port 80, Generic RTSP, RTMP and RTMPS server, HLS), the address or
+host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
+a change of protocol until edited), user and password (any characters), the
+device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
+device's; not for plain RTSP), and for Generic RTSP the main and optional
+sub-stream's paths (`/stream1`; an `rtsp://` URL there is taken for its path
+when it is on the same host and port and has no user or password in it).
+**Channel**, only when adding, is a drop-down of every channel but the
+analog inputs (the Mode puts those) with the first empty one chosen (or the
+channel the window was opened for); an occupied one is asked about in the
+window, "Channel 1 has a camera. Replace it?", Save then being **Replace**.
+**Time sync** (`cameras[].time_sync`; on for a camera being added, by hand or from a
+search) sets the camera's
+clock to the recorder's; an RTMP server's stream and HLS have none. **Test**
+connects as a channel would and says "OK: H.264 1920x1080", or why not in
+the tiles' words (Authentication error, Offline, Unsupported codec, No
+video, Not an ONVIF device) with the device's message under it. **Save**
+puts the camera there (for ONVIF with the stream URIs the camera gives then)
+and closes the window. **More settings...** opens the camera form for the
+channel chosen instead, for what the window does not show, Events from among
+it. The title says what Save does: "Add channel 3", following the channel
+chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
 
@@ -2406,12 +2422,14 @@ on its row), filled in from the camera's fields as the model shows them
 | any other `protocol: rtsp` | Generic RTSP, the paths |
 | `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
 
-The channel is the camera's own (greyed: a camera is not moved here). The
-password shows as dots for the stored "***" ("the stored one; clear it to
-type another"): left so, Test and Save use the camera's stored password,
-whatever else changed (a new address, port, protocol or user: the
-password is not typed again, and goes to the new address); cleared, the
-camera has none.
+The channel is the camera's own and not shown (a camera is not moved here).
+The password shows as dots for the stored "***": left so, Test and Save use
+the camera's stored password, whatever else changed (a new address, port,
+protocol or user: the password is not typed again, and goes to the new
+address); what is typed takes its place; cleared, the camera has none.
+Every password's field, here and on the other pages but the login, has an
+eye in it that shows what is typed (`ui_secret`; the web's `secret()`); not
+over a stored "***", which the recorder does not tell.
 Save rewrites the address only when a field of the window changed (an
 ONVIF camera is then asked for its streams again), else only the name;
 every other setting of the camera (enabled, events, ONVIF port and path,
@@ -2421,11 +2439,7 @@ follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
 elsewhere meanwhile". **More settings...** opens the camera form for it.
 **Enable**, only when editing, switches the camera off or on, as the
-channel table's switch does. **Events from**, only when editing, an
-advanced field (`cameras[].events`): Auto, the default, takes the
-camera's events over the protocol it is connected with; ONVIF for an
-RTSP camera whose events come over ONVIF, majestic for an OpenIPC
-camera's own feed, Off to silence a camera (NETIP also there).
+channel table's switch does.
 
 ![Editing a NETIP camera](../tests/ui/channel_edit_netip.png)
 
@@ -2471,7 +2485,7 @@ showing vigil's name for the channel or else the camera's; the others are
 greyed with why (empty, off, offline, its title cannot be set). Save
 writes each changed name as vigil's name for the channel and as the
 camera's own title, the one it draws on its picture (the OSD name, as
-Camera settings writes it); the cameras are written one at a time after
+IPC Settings writes it); the cameras are written one at a time after
 the window closes, and say how it went in a toast. A name longer than the
 camera takes (in bytes: a letter past ASCII is two or three) is refused
 before anything is saved. A button that does not apply is greyed. Deleting empties the slot: the cameras after it keep
@@ -2522,43 +2536,122 @@ local input has no Diag.
 
 ![Diag: a camera's link](../tests/ui/channels_diag.png)
 
-**Camera** (S on the keyboard) opens the camera's own settings, "CAM*n*
-camera settings", a settings screen with **Image** (brightness,
-contrast, saturation, sharpness, hue; day and night: the IR-cut filter
-auto, day or night; mirror and flip, or "Turned 180 degrees" on a camera
-that only turns its picture; WDR and its level), **Encoding** (the main
-and the sub-stream: codec, resolution, frame rate, bitrate mode, bitrate,
-GOP in the camera's unit, profile for the codec chosen, quality) and
-**OSD** (the name the camera draws, whether it and the date and time are
-drawn, in which corner) and **Detection** (below). Each is built from what the camera offers, in
-its own ranges and choices; what it lacks is not shown, and a sub-page it
-offers nothing of says so. The camera is read when the screen opens and
-with **Read again** (the line beside the camera says from which protocol,
-NETIP or ONVIF: `camset.h` asks the channel's own first, and the other
-for a part the first lacks), through the core's worker (`cs_request_*`,
-`ui_camset_t` in `ui_model.h`): nothing is editable while it is out.
-**Save** writes the sub-page shown, after asking ("Write these encoding
-settings to CAM1? The camera's own settings change"), only what differs,
-and reads it back: the toast says it was taken, or what the camera
-refused, or what reads back otherwise, and the line under the camera
-keeps saying it. An encoding change makes the channel connect again, so
-the recording and the tiles take the new stream at once. Saving needs
-the cameras permission. A local input has none.
+**IPC Settings** (the toolbar's button; **Camera** in a channel's row, S on
+the keyboard, for that one) opens the camera's own settings in a window
+over the page (`ui_page_push_win`: 92 % of the screen, the page under it in
+sight and out of reach). Its header has the camera, a drop-down of every
+camera whose settings can be set (the toolbar's button opens on the first
+one checked, else the first there is; another one chosen keeps the
+sub-page), Read again, Cancel and Save, and Close. Under the list of
+sub-pages is the camera's sub-stream, live, whichever of them is shown
+(`preview_make`): a hole in the UI (`ui_hole`, through the window and the
+page under it) with the camera's tile placed there
+(`ui_live_tiles_lend`), the other tiles hidden until the window closes;
+without a picture, why.
 
-**Detection** (`ui_detect.c`) is the camera's own, as Image and OSD are:
-the camera is the screen's (no camera to pick); Events > Camera events'
+**All channels**, in the header on Encode and Light, opens a table of every
+camera, one a row, over the window (`ui_camset_all.c`): on Encode the codec,
+resolution, frame rate, bitrate mode, quality, bitrate, GOP (in seconds for
+every camera) and sound of the main or the sub-stream; on Light the
+day/night mode, when it switches and how readily, the warm light, how
+bright, how long, how sensitive, and the backlight mode. A choice in the
+first row, **To all**, goes to every camera that offers it; the others keep
+theirs, a number goes as near as the camera takes it. A cell changes one
+camera alone. What differs from the camera is in the accent colour, with
+what one encoding choice leaves of the others, as on Encode. Save writes the
+cameras that changed, four at a time, only the parts that changed, and
+closes the window; when a camera refuses or keeps something else, the window
+stays, its row marked and a line saying what. The cameras are read as it
+opens, four at a time, what was read before shown at once. One that
+cannot be read has a dash in every column; one switched off in Channels is
+not listed.
+
+The sub-pages:
+
+- **Encode**: the main and the sub-stream side by side: enabled (greyed
+  on a camera that never switches its main one off), its sound, codec with
+  the camera's smart modes (H.265+, H.265++), resolution, frame rate,
+  bitrate mode, quality, bitrate, GOP in the camera's unit, profile for
+  the codec chosen. Each choice is followed by the rest (`enc_show`, the
+  rules in `src/core/camset_enc.c`): the frame rates the camera's encoding
+  power leaves, the sub-stream's resolutions under the main one, in VBR the
+  bitrate the quality means, shown and not set; in CBR the quality greyed.
+- **Light**: day and night (Auto, Color, B/W; on a camera with a white and
+  an infrared light also Smart Alert, Warm Light: the white one only, and
+  Infrared; on one that reads plates, Licence plates), which light a camera
+  that sets it apart uses (Infrared, Warm Light, Smart Alert), when it switches (by itself, with
+  its threshold or, in the lights' modes, its sensitivity; always day or
+  night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
+  guard, highlight suppression, on some cameras both and WDR as choices of
+  one mode, each with its level; the warm light (auto, on, by time, off, how
+  bright, how long, how sensitive; mood and music on a lamp that has them).
+- **Image**: brightness, contrast, saturation, sharpness, hue, sliders; the
+  colour style; mirror and flip, or "Turned 180 degrees" on a camera that only
+  turns its picture; corridor mode (two ways round, or mirrored); the
+  shutter and its limits, exposure, metering, slow shutter, iris,
+  anti-flicker; gain, a slider; DWDR (WDR of a camera set over ONVIF: XM's
+  is done in software); noise reduction; white balance, defog,
+  stabilization, lens correction, low light mode; the volume of its
+  speaker, a slider.
+- **OSD**: the name the camera draws, whether it and the date and time are
+  drawn, in which corner; on a camera that can draw them, lines of text of
+  its own, each with its corner (an empty one is removed).
+- **Privacy masks**, **ROI** (`ui_areas.c`): rectangles on the camera's
+  picture, "2 of 4" of those it takes: a drag over the free picture adds
+  one, on one moves it, on its corner sizes it; a click picks one for
+  Delete; Delete all. A mask is covered in the camera itself, before it
+  encodes; a region of interest is encoded better than the rest, by its
+  Level.
+- **Detection** (below).
+- **Maintenance**: whether the camera's maker has a newer firmware (the
+  camera looks on its own server; nothing is installed), a reboot and
+  Restore defaults (its address and password stay), both asked first, and the camera's log of today, 3, 7 or 30 days, 50 lines at a time,
+  the newest first (at most 500).
+- **Info**: model, hardware, firmware and its build date, serial number,
+  address, MAC, the camera's clock and how long it has run.
+
+Each is built from what the camera offers, in its own ranges and choices;
+what it lacks is not shown, a sub-page it offers nothing of says so, and
+what has no effect as the others stand (the warm light's times when it is
+not by time, the limits of a fixed shutter) is greyed. Light, most of
+Image, Maintenance and Info come over NETIP or, for a camera added over it,
+Dahua's own protocol or Hikvision's (`docs/api.md`, Camera settings). A camera is
+asked in the protocol it was added with alone.
+The camera is read when the window opens, when another is chosen and with
+Read again, under what was last read of it, which is shown at once and can be
+changed meanwhile (over NETIP all is asked at once, `netip_ctl_ask`: a camera
+takes as long to a dozen answers as to one) (`camset.h`), through the core's worker (`cs_request_*`,
+`cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
+editable while it is read. **Save** writes what the sub-page shown changed,
+without a question, and reads it back. The page stays as it was set, with
+the header saying it is being written, and can be changed meanwhile: that
+stays too, and a Save goes out after the one under way. It is made anew
+only when the camera answers something else than it shows. The toast says it was taken
+(and that the camera restarts, where a smart codec needs it), or what the camera refused, or what reads back
+otherwise, and a line over the settings keeps saying it. An encoding change
+makes the channel connect again, so the recording and the tiles take the
+new stream at once. Saving and a reboot need the cameras permission. A
+local input has none.
+
+**Detection** (`ui_detect.c`) is the camera's own, as Image and OSD are,
+of the camera in the window's header; Events > Camera events'
 **Area** links (on Motion, Line crossing and Intrusion) open it for the
 camera chosen there. It is read from the camera
 (`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
-ONVIF's Analytics service for the others, as `cameras[].events` says)
+ONVIF's Analytics service for the others, a camera added over Dahua's own protocol that
+alone (motion: its switch, sensitivity and area), ISAPI for a camera added over
+Hikvision's (motion, lines, fields), as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
-made small off the UI thread (`jpeg_dec.c`). On the right a row per kind:
-a switch where the camera can turn it on and off here, its sensitivity
-(0..100 on the camera's steps: XM's motion in 20s), "not supported by this
-camera" where it has none, or "On (set in the camera)" where it cannot be
-switched from here (ONVIF: a line crossed is on while a line is drawn).
-On the picture, in three modes (only those the camera has):
+made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per
+kind the camera has (the others are not listed), a switch where it can be
+turned on and off here, else On or Off (ONVIF: a line crossed is on while
+a line is drawn), and under it its sensitivity (0..100 on the camera's
+steps: XM's motion in 20s). Under it, where the camera has them, On
+motion, what it does itself: its siren, which sound and how often, its
+light; and On the picture: whether it draws the targets' traces.
+On the picture, in three modes (only those the camera has), the modes and
+the shown one's tools in one row over it:
 
 - **Motion area**: the camera's cell grid (22 x 18 on XM), the watched
   cells tinted. A drag from a cell not watched watches the cells it
@@ -2571,24 +2664,31 @@ On the picture, in three modes (only those the camera has):
   corner (or Finish) closes it. Corners and whole fields are dragged;
   a click inside picks one for Delete.
 
-Nothing is sent while drawing. **Save** asks first ("Write these
-detection settings to CAM1? The camera's own settings change"), writes
-them to the camera, reads it back and says how it went: written and read
+Nothing is sent while drawing. **Save** writes them to the camera, reads
+it back and says how it went: written and read
 back, or the camera answered but reads back otherwise (what differs, also
 under the picture: XM's ONVIF answers OK and keeps its rules). Cancel
 returns to what the camera has; Read again with changes asks to discard
 them. Changing a camera's detection needs the
 cameras permission; without it the page says so.
 
-![Camera settings, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
+![IPC Settings, Detection: the camera's picture, its motion cells, a line](../tests/ui/ai_detection.png)
 ![Detection: a line and a field drawn](../tests/ui/ai_shapes.png)
 ![Detection: a camera that kept its own](../tests/ui/ai_mismatch.png)
 
-![Camera settings: Image, from an ONVIF camera](../tests/ui/camset_image.png)
-![Encoding: H.264 or H.265, the profiles of the codec chosen](../tests/ui/camset_encoding.png)
+![IPC Settings: Encode, the streams side by side](../tests/ui/camset_encoding.png)
+![Encode, All channels: a camera a row](../tests/ui/camset_all_encode.png)
+![Light](../tests/ui/camset_light.png)
+![Light, All channels](../tests/ui/camset_all_light.png)
+![Image](../tests/ui/camset_image.png)
+![Image: its gain, a slider](../tests/ui/camset_image_end.png)
 ![OSD: the name and the time](../tests/ui/camset_osd.png)
+![Privacy masks](../tests/ui/camset_masks.png)
+![ROI: a region with its level](../tests/ui/camset_roi.png)
 ![A refusal, said on the page](../tests/ui/camset_refused.png)
 ![A NETIP camera's encoding: XM's resolutions, GOP in seconds](../tests/ui/camset_netip.png)
+![Maintenance: a newer firmware, the camera's log](../tests/ui/camset_maint.png)
+![Info](../tests/ui/camset_info.png)
 ![Every channel checked from the header](../tests/ui/channels_check_all.png)
 
 ![A search running: the first two devices](../tests/ui/channels_searching.png)

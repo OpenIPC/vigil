@@ -101,6 +101,10 @@ void cam_addr_str(const cam_addr_t *a, char *out, size_t cap);
 /* Its ONVIF device service as an http URL without credentials, or ""
  * when unset (found from the host). */
 void cam_addr_onvif_url(const cam_addr_t *a, char *out, size_t cap);
+/* The camera is asked over ONVIF: added over it or over RTSP, which has no
+ * more than the pictures. Never one with a protocol of its own, which may
+ * have no ONVIF; an RTMP or HLS server only where its ONVIF is set. */
+int cam_by_onvif(const cam_addr_t *a);
 /* Its snapshot as an http URL without credentials, or "" when unset. */
 void cam_addr_snapshot_url(const cam_addr_t *a, char *out, size_t cap);
 

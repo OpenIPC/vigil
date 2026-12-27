@@ -29,11 +29,14 @@
 #define REC_THUMB_Q 70
 #define REC_THUMB_DIR "vigil-thumbs"
 #define REC_THUMB_KEEP_BYTES (16u << 20)
+#define REC_THUMB_LATER (-2)
 #define REC_THUMB_WITHIN_S 4            /* a keyframe looked for this long after the moment */
 
 /* Store camera `cam1`'s (1-based) picture at `t` around `box` (0..255:
  * x, y, w, h; NULL the whole picture): 0 with *jpeg (malloc'd) and *len;
- * -1 with `err` (no recording disk, nothing recorded then, no decoder).
+ * -1 with `err` (no recording disk, nothing recorded then);
+ * REC_THUMB_LATER with `err`: it is recorded, but could not be decoded now
+ * (the live view has the decoders' memory): worth asking again soon.
  * Any thread; blocks while it is made (tens of ms, seconds at worst). */
 int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err, size_t cap);
 

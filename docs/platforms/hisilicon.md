@@ -36,11 +36,14 @@ have no analytics engine, so the page says so once and shows the
 decoders' memory per row. The video memory is the MMZ's total as
 `/proc/media-mem` says it (`hi_mmz_total_kb`).
 
-hi3536dv100, hi3521a and hi3521dv100 (`hal_hi_mpp.c`) count a decoder at
-the Mode budget's 7 bytes a pixel (its private pool, references and
-stream buffer). Every layout's part is `mmz_base_mb`. One main stream is
-counted beside the grid. These figures are **estimated**: no NVR row here
-has been measured for this table.
+hi3536dv100, hi3521a and hi3521dv100 (`hal_hi_mpp.c`) count a decoder as
+a user's Hi3536DV100 listed its three: 1.6 bytes a pixel for each picture
+(the reference frames and two more), 2.75 for its stream buffers and
+608 KiB. Every layout's part is `mmz_base_mb`. Only the tiles on the screen
+are decoded, so a row needs the larger of its grid and one main stream.
+These figures are **estimated** on the other SoCs, and for larger pictures
+and more reference frames than that board's: no NVR row here has been
+measured for this table.
 
 hi3520dv200 counts its memory plan's IP decoders at 1080p, as measured on
 the Xiongmai DVR, up to four cameras; an NVR of five to eight counts one
@@ -78,10 +81,15 @@ headers (hi3536dv100's compiled, not linked: its libraries are glibc's).
 Up to 16 channels (the video layer's VHD_MAX_CHN_NUM), shown on HDMI and
 VGA together (DHD0 drives both at one timing). How many a board runs is
 the Mode's: Operation > Mode offers 1, 4, 8, 9 and 16 channels as far as
-the board's RAM can hold them, counting each camera's sub-stream in the
-grid and one main stream. The memory split stays the firmware's
-(load_hisilicon's `totalmem` and `osmem`): the decoders' pools follow what
-each camera sends, which no mode can know ahead. A user's board,
+the board's RAM can hold them, and applying one sets the memory split
+(`osmem`, [architecture.md](../architecture.md#mode-and-capabilities), "An
+NVR's split"; also at start, `mode.auto_split`). Only the tiles on the
+screen are decoded. The figures are a user's board's `/proc/media-mem`
+(2026-12-26, 1080p, three H.265 cameras with one reference frame): 32 MB
+beside the decoders, 22728 KiB for 2304x1296 and 27656 for 2560x1440. Of
+256 MB, 16 channels at 8 MP get 160 MB for the video and 96 for Linux; at
+12 MP 176 and 80. **Not run on a board yet:** the split per mode, decoding
+only what is shown and the fall-back to the sub-stream. A user's board,
 with OpenIPC's U-Boot and the lite image, offered the 16-channel rows and
 showed vigil on VGA (reported 2026-12-05); the quad view is the row in
 `verified` (256 MiB, split 128/128), the others still show "not

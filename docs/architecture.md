@@ -624,11 +624,11 @@ under which Linux thrashes with vigild, two cameras and sound, and a
 platform may not come up at all. So vigild checks it first, before the
 platform starts (`hal_init`), and reboots at once when it sets it: nothing
 else has started yet. On a platform that does not split per mode
-(`split` 0: the Novatek DVRs, Xiongmai, the HiSilicon NVRs) but boots
+(`split` 0: the Novatek DVRs, Xiongmai) but boots
 Linux with `mem=${osmem}`, only a share below the least vigild runs in
 (the budget's `os_min_mb`: Novatek's RAM outside its HDAL region, 64 MB
 elsewhere) is set, to the platform's `os_mb` (Xiongmai 145 MB, 64 MB on
-the XM8520D's 128 MB; HiSilicon 128 MB) or the least, marked and never set
+the XM8520D's 128 MB) or the least, marked and never set
 twice for the same target as below. A Novatek NVR publishes no Mode
 budget and is not checked. With the zero channel's stream on, a platform
 split per mode is checked at start only for that least too: the check
@@ -666,6 +666,34 @@ applying the mode again, and is set at the next start. `GET
 /api/v1/system/mode` reports it (`auto_split`). The generic platform with
 `VIGIL_GENERIC_SPLIT=MB` splits that much RAM so, with made-up figures,
 for `tests/autosplit_test.py` on a fake system.
+
+**An NVR's split** (`split` `HAL_SPLIT_NVR`: the HiSilicon NVRs). Its video
+memory goes to the decoders, so the split comes from their table
+(`nvr_split`, over `hal_mem_budget_t`), with the largest size the mode
+takes (`mode.max_res`; none chosen: the platform's `def_w`x`def_h`, 8 MP,
+larger ones still there to choose):
+
+- Only the tiles on the screen are decoded (`shown_only`, `hal_caps_t`'s
+  `dec_shown_only`), so a mode needs the larger of its sub-streams' grid
+  and its main stream, not both. A sub-stream is planned with two
+  reference frames, the main stream with four (`main_pics`).
+- Asked for beside that, as far as Linux keeps `os_min_mb`: a main stream
+  beside seven sub-streams (`side_subs`, a split with one large tile);
+  the zero channel's stream, when it is on (`zero_bpp`; its automatic size
+  is at most 1280x720 with 256 MB of RAM or less); and what the cameras
+  connected at that moment need past the plan, from the sizes and reference
+  frames they send (`nvr_cams_extra_kb`), kept with the mode as
+  `mode.cams_mb` so that the next start asks for the same.
+- A row is judged by what the RAM can give (`mgmt_mode_mem_budget`), not
+  by the split in force. A camera that needs more later does not reboot
+  the recorder: the Mode page says what is short and offers Apply
+  (`mgmt_mode_need`, `video_memory` in the API).
+
+A main stream whose decoder is refused is shown from its sub-stream
+(`main_refused`, `channel.c`), said once on the screen, and tried again
+when another decoder has been given back: after 250 ms, then four times as
+long each time, up to 64 s. That is also how one camera takes the screen
+from sixteen: the hidden ones give their decoders back first.
 
 The generic platform declares no split; with
 `VIGIL_GENERIC_ANALOG=N` it pretends to be a hybrid DVR of N inputs, for
@@ -1000,6 +1028,10 @@ adding a platform is covered in [porting.md](porting.md).
   try after it, events and the title over DHIP, the video over DVRIP), both streams through the RTSP server (ffprobe),
   the channels' names, the clock, events, PTZ, the LAN search and adding
   over Dahua's own protocol, a test by hand, a camera dropping every connection.
+- `camset_hik`: a Hikvision camera's settings, detection and information
+  over real cameras' published documents; `hik_settings_e2e`: `vigild`
+  against `tests/hik_server.py`, which answers with them and keeps what it
+  is given.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
   emulator, with H.264 and H.265 clips and a wrong password; its alarms
   pushed and refused, and asked for again after a dropped connection

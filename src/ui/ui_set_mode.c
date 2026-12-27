@@ -92,8 +92,8 @@ static void show(lv_obj_t *o, int on)
 static void explain(mode_page_t *m)
 {
     const ui_mode_row_t *r = m->sel >= 0 ? &m->cat->rows[m->sel] : NULL;
-    /* The mode in force again: only to give the zero channel's stream
-     * the split it needs. */
+    /* The mode in force again: only for the split it needs now (the zero
+     * channel's stream, the cameras). */
     int change = r && (!r->current || m->cat->resplit);
     if (m->cat->nvr && r && !r->nvr_fits) change = 0;
     show(m->what, change);
@@ -388,6 +388,7 @@ static void nvr_build(mode_page_t *m)
                                                  _("No analytics engine. Video memory: %u MB at %s."),
              cat->video_mb, ri < cat->n_res ? cat->res_name[ri] : "");
     if (cat->no_decoder) snprintf(note + strlen(note), sizeof note - strlen(note), _(" No decoder yet."));
+    if (cat->zero_note[0]) ui_set_note(sec, cat->zero_note, UI_C(WARN));
     if (cat->estimated) snprintf(note + strlen(note), sizeof note - strlen(note), _(" Estimated, not measured."));
     ui_set_note(sec, note, UI_C(TEXT2));
     nomatch_note(sec, cat);

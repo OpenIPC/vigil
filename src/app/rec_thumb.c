@@ -11,6 +11,7 @@
 
 #include "activity.h"
 #include "day_sum.h"
+#include "hal.h"
 #include "log.h"
 #include "rec_read.h"
 #include "rec_store.h"
@@ -184,6 +185,8 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
         unsigned w = REC_THUMB_W, h = REC_THUMB_H;
         rc = snapshot_key_crop(codec, &si, &k, c.x, c.y, c.w, c.h, &w, &h, REC_THUMB_Q, jpeg, len, &shrunk, err,
                                cap);
+        /* no use asking again where nothing is ever decoded on the side */
+        if (rc < 0 && hal_caps()->dec_still) rc = REC_THUMB_LATER;
     }
     free(au);
     pthread_mutex_lock(&g_make_mu);

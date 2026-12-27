@@ -7,7 +7,7 @@
  * Every 2 s: the CPU (sys_stat.h), memory and the decoders' heap
  * (hal_dec_stats), each interface's and disk's traffic, the cameras'
  * incoming bitrate, the recording targets (the store's table in RAM:
- * nothing is read from the disks), active alarms. Every 30 s: which disks
+ * nothing is read from the disks), active alarms (not those acknowledged). Every 30 s: which disks
  * there are, which of them hold a recording pool, and their last SMART
  * reading (cached by mgmt: never a new read, never a scan). */
 #define _DEFAULT_SOURCE
@@ -286,7 +286,7 @@ static void sample(time_t started)
     int nn = mgmt_nas_status(ns, UI_STAT_SHARES);
     alarm_entry_t al[ALARM_ACTIVE_MAX];
     int na = alarm_list(al, ALARM_ACTIVE_MAX), active = 0;
-    for (int i = 0; i < na; ++i) active += al[i].active;
+    for (int i = 0; i < na; ++i) active += al[i].active && !al[i].acked;
 
     pthread_mutex_lock(&g.lock);
     ui_status_t *s = &g.cur;

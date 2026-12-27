@@ -29,7 +29,7 @@
  *      (channels_apply)
  *   -> SIGINT/SIGTERM: api_stop, alarm_stop (the buzzer off),
  *      ptz_shutdown (every move stopped), talk_shutdown (every talk
- *      ended), det_shutdown, cs_shutdown,
+ *      ended), det_shutdown, cm_shutdown, cs_shutdown,
  *      channels_stop, hal_shutdown.
  */
 #include <dirent.h>
@@ -97,6 +97,7 @@
 #include "ptz.h"
 #include "talk.h"
 #include "talk_local.h"
+#include "cam_maint.h"
 #include "camset.h"
 #include "detect.h"
 #include "cam_io.h"
@@ -978,6 +979,12 @@ static void zero_feed_poll(void)
 /* What the local display shows under an NVR's Mode (HAL_DISP_*, tell_mode). */
 static int g_display = HAL_DISP_LIVE;
 
+/* A stream of the screen's own size takes video memory and encoder time
+ * a small recorder has better use for (16 MB at 1080p on HiSilicon). */
+#define ZERO_SMALL_RAM_MB 256
+#define ZERO_SMALL_W      1280
+#define ZERO_SMALL_H      720
+
 /* What zero_channel asks for, at the size the platform would run it:
  * 1 with *zc, 0 off, -1 the platform cannot (state and why). */
 static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st, char *why, size_t cap)
@@ -1003,7 +1010,13 @@ static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st,
     }
     unsigned w = 0, h = 0;
     if (!strcmp(z->size, "auto") || sscanf(z->size, "%ux%u", &w, &h) != 2) {
-        zero_stream_auto_size(SCREEN_W, SCREEN_H, hc.max_w, hc.max_h, hc.align, &w, &h);
+        unsigned ram = 0, mw = hc.max_w, mh = hc.max_h;
+        mgmt_mode_mem_known(&ram, NULL);
+        if (ram && ram <= ZERO_SMALL_RAM_MB) {
+            if (mw > ZERO_SMALL_W) mw = ZERO_SMALL_W;
+            if (mh > ZERO_SMALL_H) mh = ZERO_SMALL_H;
+        }
+        zero_stream_auto_size(SCREEN_W, SCREEN_H, mw, mh, hc.align, &w, &h);
     } else if (w > hc.max_w || h > hc.max_h || (hc.align > 1 && (w % hc.align || h % hc.align))) {
         *st = ZS_FAILED;
         snprintf(why, cap, "zero_channel.size %s: this platform encodes at most %ux%u, each a multiple of %u", z->size,
@@ -1017,6 +1030,23 @@ static int zero_want(const config_zero_t *z, hal_zero_cfg_t *zc, zs_state_t *st,
     if (!(hc.codecs & (1u << codec))) codec = VG_CODEC_MJPEG;
     *zc = (hal_zero_cfg_t){ w, h, (unsigned)z->fps, (unsigned)z->kbps, codec };
     return 1;
+}
+
+/* The connected cameras' streams, for the video memory they need
+ * (mgmt_mode_cams_mb). */
+static int cams_streams(nvr_cam_t *out, int max)
+{
+    int n = channels_count();
+    if (n > max) n = max;
+    for (int i = 0; i < n; ++i) {
+        channel_status_t st;
+        channels_status(i, &st);
+        memset(&out[i], 0, sizeof out[i]);
+        out[i].main = (nvr_stream_t){ st.streams[0].width, st.streams[0].height, st.streams[0].refs };
+        out[i].sub = (nvr_stream_t){ st.streams[1].width, st.streams[1].height, st.streams[1].refs };
+        out[i].no_sub = st.configured && st.sub_status == CH_EMPTY;
+    }
+    return n;
 }
 
 static void apply_zero(const vigil_config_t *c)
@@ -1043,6 +1073,18 @@ static void apply_zero(const vigil_config_t *c)
          * the media memory the split set aside. */
         int room = chmode_zero_room(b, &row, total, total > os && os ? total - os : 0, &z, NULL, NULL, mwhy,
                                     sizeof mwhy);
+        const hal_mem_budget_t *mb = hal_mem_budget();
+        mgmt_mode_need_t need;
+        if (room == 0 && mgmt_mode_need(b, mb, &row, &c->mode, &z, (unsigned)c->mode.cams_mb, &need) == 0 &&
+            need.is_short) {
+            room = need.helps ? 1 : -1;
+            if (need.helps)
+                snprintf(mwhy, sizeof mwhy, "the memory split in force (%u MB of video memory) has no room for it: applying "
+                         "the mode again (Operation -> Mode) sets %u MB of video memory and %u MB for Linux", need.now_mb,
+                         need.mmz_mb, need.os_mb);
+            else
+                snprintf(mwhy, sizeof mwhy, "%u MB of video memory needed, %u MB there is", need.need_mb, need.now_mb);
+        }
         if (room != 0) {
             want = -1;
             st = ZS_OVER_BUDGET;
@@ -1108,6 +1150,7 @@ static void tell_mode(const vigil_config_t *c)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &row, why, sizeof why);
     if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
+    config_chan_ref_mode(row.analog);
     hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c), 0, 0, 0 };
     /* An NVR's trade (nvr_budget.h): the largest picture decoded and the
      * local display, which the platform lays its video memory out for. */
@@ -1328,14 +1371,24 @@ int main(int argc, char **argv)
     {
         hal_mode_budget_t tmpb, floor;
         const hal_mode_budget_t *bb = chmode_budget(hal_caps(), CHANNEL_MAX, &tmpb);
-        if (bb->split && cfg->zero_channel.stream) {
+        if (bb->split == HAL_SPLIT_MODE && cfg->zero_channel.stream) {
             floor = *bb;
-            floor.split = 0;
+            floor.split = HAL_SPLIT_NONE;
             floor.os_mb = 0;
             bb = &floor;
         }
+        /* An NVR's table counts the stream here already, at the size it
+         * would run at (the encoder's limits are known before it is up). */
+        if (bb->split == HAL_SPLIT_NVR && cfg->zero_channel.stream && strcmp(cfg->mode.display, "none")) {
+            hal_zero_cfg_t zc;
+            zs_state_t zst;
+            char zwhy[256];
+            mgmt_mode_mem(NULL, NULL);
+            if (zero_want(&cfg->zero_channel, &zc, &zst, zwhy, sizeof zwhy) > 0)
+                zero_stream_want(&(chmode_zero_t){ zc.w, zc.h, zc.fps });
+        }
         mgmt_auto_t a;
-        if (mgmt_mode_auto(bb, cfg->mode.auto_split, &a) == MGMT_AUTO_REBOOTING) {
+        if (mgmt_mode_auto(bb, hal_mem_budget(), cfg->mode.auto_split, &a) == MGMT_AUTO_REBOOTING) {
             vg_log("memory split: rebooting now, before the platform starts");
             /* reboot only tells init: S95vigil stop ends vigild on its way
              * down; nothing is started meanwhile */
@@ -1402,6 +1455,7 @@ int main(int argc, char **argv)
 
     vg_rect_t tiles[CHANNEL_MAX];
     frontend_tiles(tiles, CHANNEL_MAX);
+    mgmt_mode_cams_from(cams_streams);
     channels_set_screen(SCREEN_W, SCREEN_H);
     channels_set_aspect(video_aspect(cfg->display.video_aspect));
     int rc = 1;
@@ -1498,8 +1552,8 @@ int main(int argc, char **argv)
             const hal_mode_budget_t *bb = chmode_budget(caps, CHANNEL_MAX, &tmpb);
             /* the exact split here wherever the check at start only
              * raised the least (the stream set, whether or not it runs) */
-            if (bb->split && (zero_stream_wanted(&z) || running->zero_channel.stream))
-                mgmt_mode_auto_start(bb, running->mode.auto_split);
+            if (bb->split == HAL_SPLIT_MODE && (zero_stream_wanted(&z) || running->zero_channel.stream))
+                mgmt_mode_auto_start(bb, NULL, running->mode.auto_split);
         }
         /* The cameras' sound, one at a time, where the board plays sound
          * (or into a WAV file, -a CH:WAV). */
@@ -1543,6 +1597,7 @@ int main(int argc, char **argv)
         talk_shutdown();                /* every camera told to stop talking */
         det_shutdown();
         cam_io_shutdown();
+        cm_shutdown();
         cs_shutdown();
         snapshot_stop();
         nas_up_stop();                  /* before the store goes: a clip may be reading it */

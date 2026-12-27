@@ -301,23 +301,7 @@ long onvif_ev_life(const char *xml, size_t len)
 
 int onvif_ev_service(const char *xml, size_t len, char *out, size_t cap)
 {
-    size_t c0, c1, after, from = 0;
-    if (cap) out[0] = 0;
-    /* GetCapabilities: Capabilities/Events/XAddr. */
-    if (disc_xml_elem(xml, len, "Events", 0, NULL, &c0, &c1, NULL) == 0 &&
-        disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-        return 0;
-    /* GetServices: the Service whose Namespace is the events'. */
-    while (disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
-        char ns[96];
-        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", ns, sizeof ns, NULL) == 0 &&
-            !strcmp(ns, "http://www.onvif.org/ver10/events/wsdl") &&
-            disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-            return 0;
-        from = after;
-    }
-    if (cap) out[0] = 0;
-    return -1;
+    return disc_onvif_service(xml, len, "Events", "http://www.onvif.org/ver10/events/wsdl", out, cap);
 }
 
 /* ---- the watcher ------------------------------------------------------------ */
@@ -477,24 +461,28 @@ static void wsa_header(char *out, size_t cap, const char *action, const char *ad
     snprintf(out, cap, "<wsa:Action>%s</wsa:Action><wsa:To>%s</wsa:To>%s", action, a, refs);
 }
 
+int onvif_ev_addresses(const char *host, const char *onvif_url, char at[ONVIF_EV_ADDRS][192])
+{
+    int n = 0;
+    if (onvif_url && onvif_url[0]) {
+        snprintf(at[n++], sizeof at[0], "%s", onvif_url);
+        return n;
+    }
+    char x[160];
+    if (disc_xaddr_of(host, x, sizeof x) == 0 && !strncasecmp(x, "http://", 7)) snprintf(at[n++], sizeof at[0], "%s", x);
+    int self = atomic_load(&g_self_port);
+    int local = !strncmp(host, "127.", 4) || !strcmp(host, "localhost");
+    if (!(local && self == 80)) snprintf(at[n++], sizeof at[0], "http://%s/onvif/device_service", host);
+    if (!(local && self == 8899)) snprintf(at[n++], sizeof at[0], "http://%s:8899/onvif/device_service", host);
+    return n;
+}
+
 /* Find the events service: 0 with `evx` set and `dev` the device service
  * client; -1 with the reason said. */
 static int find_events(onvif_ev_t *w, disc_onvif_t *dev, char *evx, size_t cap)
 {
-    char cand[4][192];
-    int n = 0;
-    if (w->onvif_url[0]) {
-        snprintf(cand[n++], sizeof cand[0], "%s", w->onvif_url);
-    } else {
-        char x[160];
-        if (disc_xaddr_of(w->host, x, sizeof x) == 0 && !strncasecmp(x, "http://", 7))
-            snprintf(cand[n++], sizeof cand[0], "%s", x);
-        int self = atomic_load(&g_self_port);
-        int local = !strncmp(w->host, "127.", 4) || !strcmp(w->host, "localhost");
-        if (!(local && self == 80)) snprintf(cand[n++], sizeof cand[0], "http://%s/onvif/device_service", w->host);
-        if (!(local && self == 8899))
-            snprintf(cand[n++], sizeof cand[0], "http://%s:8899/onvif/device_service", w->host);
-    }
+    char cand[ONVIF_EV_ADDRS][192];
+    int n = onvif_ev_addresses(w->host, w->onvif_url, cand);
     char why[160] = "no address to try";
     for (int i = 0; i < n && !w->stop; ++i) {
         /* An address of its own (onvif_url) is used as given; one the
@@ -549,9 +537,7 @@ static void learn_channel(onvif_ev_t *w, const disc_onvif_t *dev)
         if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
     int got = mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0];
     free(r.body);
-    if (!got || disc_onvif_init(&m, xa, dev->host, w->user, w->pass) < 0) return;
-    m.clock_offset = dev->clock_offset;
-    m.stop = &w->stop;
+    if (!got || disc_onvif_sub(&m, dev, xa, dev->host) < 0) return;
     if (disc_onvif_call(&m, NULL, NULL, "<trt:GetProfiles/>", CALL_MS, &r, "GetProfiles", err, sizeof err) != DISC_OK)
         return;
     int channels = disc_onvif_channel_tokens(r.body, r.len, w->channel, w->mine, &w->n_mine, w->others,
@@ -567,12 +553,10 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
     disc_onvif_t ev, sub;
     char err[160], addr[256], refs[512], hdr[1024];
     disc_http_t r;
-    if (disc_onvif_init(&ev, evx, dev->host, w->user, w->pass) < 0) {
-        say(w, "the events service's address is not http://");
+    if (disc_onvif_sub(&ev, dev, evx, dev->host) < 0) {
+        say(w, "a bad events service address");
         return;
     }
-    ev.clock_offset = dev->clock_offset;
-    ev.stop = &w->stop;
     char body[256];
     snprintf(body, sizeof body,
              "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT%dS</tev:InitialTerminationTime>"
@@ -586,12 +570,10 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
     long life = 0;
     int got = onvif_ev_subscription(r.body, r.len, addr, sizeof addr, refs, sizeof refs, &life);
     free(r.body);
-    if (got < 0 || disc_onvif_init(&sub, addr, dev->host, w->user, w->pass) < 0) {
+    if (got < 0 || disc_onvif_sub(&sub, dev, addr, dev->host) < 0) {
         say(w, "CreatePullPointSubscription: no subscription address");
         return;
     }
-    sub.clock_offset = dev->clock_offset;
-    sub.stop = &w->stop;
     if (life <= 0) life = LIFE_SECS;
     time_t ends = time(NULL) + life;
     w->last_err[0] = 0;

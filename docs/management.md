@@ -60,7 +60,7 @@ the system is written where the firmware keeps it:
 | Wi-Fi network | U-Boot environment | `fw_setenv wlanssid` / `wlanpass`; the wlan0 stanza turns them into a wpa_supplicant configuration (`wlan_conf`) |
 | Wi-Fi adapter, modem | U-Boot environment | `fw_setenv wlandev <profile>`: `S40network` runs `/etc/wireless/usb` or `/etc/wireless/modem` with it at boot, which loads the driver |
 | The memory split of a Mode | U-Boot environment | `fw_setenv osmem <N>M` (read with `totalmem`): Linux boots with `mem=${osmem}` and `load_hisilicon` gives the rest of `totalmem` to the MMZ; set by Operation > Mode where the platform splits its memory so, then a reboot (`mgmt_mode.c`, [api.md](api.md#mode)) |
-| The split set at start | U-Boot environment | `fw_setenv osmem <N>M` and the marker `fw_setenv vigil_split <linux>M/<total>M` (`totalmem` too where there is none): before the platform starts, where the split in force (the kernel's `mem=`) is not the mode in force's within the budget's rounding, or, on a platform not split per mode (the Novatek DVRs, Xiongmai, the HiSilicon NVRs), Linux has less than vigild runs in (a fresh board's `osmem=32M`), set and rebooted for at once (`mode.auto_split`, default on; Novatek's osmem kept in hex; [architecture.md](architecture.md#mode-and-capabilities)) |
+| The split set at start | U-Boot environment | `fw_setenv osmem <N>M` and the marker `fw_setenv vigil_split <linux>M/<total>M` (`totalmem` too where there is none): before the platform starts, where the split in force (the kernel's `mem=`) is not the mode in force's within the budget's rounding, or, on a platform not split per mode (the Novatek DVRs, Xiongmai), Linux has less than vigild runs in (a fresh board's `osmem=32M`), set and rebooted for at once (`mode.auto_split`, default on; Novatek's osmem kept in hex; [architecture.md](architecture.md#mode-and-capabilities)) |
 | Time zone | `/etc/TZ`, `/etc/timezone` | a POSIX TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) and the zone's name; `/etc/profile`, `rcS` and `S95vigil` export `TZ` from `/etc/TZ` |
 | NTP servers | `/etc/ntp.conf` | `server HOST iburst`, read by the firmware's ntpd (`S49ntpd`) |
 | Clock | the kernel, the RTC | `settimeofday`; `hwclock -w -u` when `/dev/rtc0` is there; `fake-hwclock save` |
@@ -536,10 +536,15 @@ The verdict:
 
 | | When |
 |---|---|
-| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold, or the last self-test failed |
+| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold (not an error rate, below), or the last self-test failed |
 | Warning | a raw count that only grows on a sick disk is not zero: reallocated sectors (5), reallocation events (196), pending sectors (197), offline uncorrectable (198), reported uncorrectable (187), command timeouts (188), spin retries (10), end-to-end errors (184); interface CRC errors (199), which are usually the cable or the connection, not the disk; an attribute that was at its threshold once (worst); hotter than 55 °C (an SSD: 70 °C); an SSD with 10 % of its life left or less |
 | Good | none of that |
 | Unknown | no SMART, or SMART off |
+
+The error rates (raw read 1, seek 7, soft read 13, ECC recovered 195) count
+for none of it: they are scores of the drive's own making that swing with
+use, and on a good Seagate may stand at the threshold. They are shown; a
+drive that takes one for a failure says so itself.
 
 Raw values are decoded where their meaning is common: temperatures with
 the minimum and maximum some drives keep, power-on hours (the low 32
