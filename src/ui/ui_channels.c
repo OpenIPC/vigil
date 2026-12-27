@@ -1714,7 +1714,7 @@ static void tw_poll_cb(lv_timer_t *t)
                 g_tw.set[ch] = info->set;
                 snprintf(g_tw.set[ch].osd.name, sizeof g_tw.set[ch].osd.name, "%s", g_tw.name[ch]);
                 g_tw.gen[ch] = info->gen;
-                if (cs->write(ch, UI_CS_PART_OSD, &g_tw.set[ch]) == 0) {
+                if (cs->write(ch, UI_CS_PART_OSD, &info->set, &g_tw.set[ch]) == 0) {
                     g_tw.queued[ch] = 1;
                     g_tw.tries[ch] = 0;
                 }

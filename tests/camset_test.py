@@ -512,6 +512,14 @@ def main():
         ops = [x["op"] for x in jlines(olog[0])[n2:]]
         check(st == 200 and d.get("verified") is True and [x["text"] for x in d["texts"]["lines"]] == ["Gate 2"] and "DeleteOSD" in ops,
               "CAM2: one of them gone (%s %s)" % (ops, d.get("texts") if d else st))
+        check(ops == ["DeleteOSD"], "CAM2: the one left is not written over the one gone (%s)" % ops)
+        # The name is the camera's first text: hidden, the other would be read as it, and be hidden next.
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"osd": {"name_shown": False}})
+        check(not jlines(olog[0])[n2:], "CAM2: the name is not hidden while there is another text (%s)" % st)
+        st, d = api(api_port, "GET", "/api/v1/channels/2/camera")
+        check(st == 200 and val(d, "osd", "name") == "Yard & gate" and [x["text"] for x in d["texts"]["lines"]] == ["Gate 2"] and
+              "name_shown" not in d["osd"], "CAM2: both as they were (%s %s)" % (d.get("osd"), d.get("texts")))
         check(api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [{"text": "x"}] * 3}})[0] == 400, "three of two: 400")
 
         # ---- CAM3: Media only, a camera that keeps its values ----

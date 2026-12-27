@@ -234,6 +234,9 @@ static const cJSON *enc_info(const cJSON *cap, int sub)
     return NULL;
 }
 
+/* A camera's number that is worked with: never past what the sums take. */
+static int within(int v, int most) { return v < 0 ? 0 : v > most ? most : v; }
+
 static void stream_parse(const cJSON *fmt, const cJSON *cap, int ch, int sub, cs_stream_caps_t *c, cs_stream_t *v)
 {
     const cJSON *vid = item(fmt, "Video");
@@ -268,11 +271,11 @@ static void stream_parse(const cJSON *fmt, const cJSON *cap, int ch, int sub, cs
     }
     if (item(vid, "FPS")) {
         c->fps = range(1, 30);
-        v->fps = num(item(vid, "FPS"), 25);
+        v->fps = within(num(item(vid, "FPS"), 25), 240);
     }
     if (item(vid, "BitRate")) {
         c->bitrate = range(32, 16384);
-        v->bitrate = num(item(vid, "BitRate"), 0);
+        v->bitrate = within(num(item(vid, "BitRate"), 0), 1000000);
     }
     const cJSON *rc = item(vid, "BitRateControl");
     if (cJSON_IsString(rc)) {
@@ -282,11 +285,11 @@ static void stream_parse(const cJSON *fmt, const cJSON *cap, int ch, int sub, cs
     if (item(vid, "GOP")) {
         c->gop = range(1, 12);
         c->gop_secs = 1;
-        v->gop = num(item(vid, "GOP"), 2);
+        v->gop = within(num(item(vid, "GOP"), 2), 1000);
     }
     if (item(vid, "Quality")) {
         c->quality = range(1, 6);
-        v->quality = num(item(vid, "Quality"), 4);
+        v->quality = within(num(item(vid, "Quality"), 4), 100);
     }
 }
 

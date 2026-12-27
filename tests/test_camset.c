@@ -1032,6 +1032,7 @@ static void test_check_json(void)
  * which netip's wins). */
 static cs_caps_t g_nc, g_oc;
 static cs_set_t  g_ns, g_os;
+static int       g_o_down, g_o_silent;  /* no answer; none once it was written */
 static int       g_n_reads, g_o_reads, g_n_writes, g_o_writes, g_refuse_osd, g_stubborn, g_down;
 static unsigned  g_n_parts, g_o_parts, g_o_asked;
 static int       g_reconnect_ch = -1;
@@ -1060,7 +1061,7 @@ static int read_o(const cs_camera_t *cam, const volatile int *quit, unsigned par
     (void)cam, (void)quit;
     g_o_asked = parts;
     ++g_o_reads;
-    if (g_down) {
+    if (g_down || g_o_down) {
         snprintf(err, cap, "connect: Connection refused");
         return -1;
     }
@@ -1097,6 +1098,7 @@ static int write_o(const cs_camera_t *cam, const volatile int *quit, unsigned pa
     ++g_o_writes;
     g_o_parts = parts;
     if (parts & CS_PART_IMAGE) g_os.image = want->image;
+    if (g_o_silent) g_o_down = 1;
     return 0;
 }
 
@@ -1175,11 +1177,13 @@ static void test_side_by_side(void)
     CHECK(ready == CS_CH_MAX && g_side_reads == CS_CH_MAX && g_side_most > 1 && g_side_most <= 4 && !g_side_twice,
           "read side by side, %d at most (%d of %d)", g_side_most, ready, CS_CH_MAX);
     /* two writes of a channel: the later one stays */
+    static cs_set_t was;
     fake_caps(&p.caps, &p.set);
+    was = p.set;
     for (int i = 0; i < 8; ++i)
         for (int v = 1; v <= 2; ++v) {
             p.set.image.brightness = 10 * v + i;
-            queued -= cs_request_write(i, CS_PART_IMAGE, &p.set) == 0;
+            queued -= cs_request_write(i, CS_PART_IMAGE, &was, &p.set) == 0;
         }
     CHECK(queued == CS_CH_MAX - 16, "their writes queued, two each");
     for (int k = 0; k < 500 && right < 8; ++k) {
@@ -1245,7 +1249,7 @@ static void test_channels(void)
     snprintf(w.osd.name, sizeof w.osd.name, "Door");
     g_refuse_osd = 1;
     cs_info_t o;
-    int rc = cs_write(0, P3, &w, &o);
+    int rc = cs_write(0, P3, NULL, &w, &o);
     CHECK(rc == 0 && o.state == CS_READY && g_o_writes == 1 && g_o_parts == CS_PART_IMAGE && g_n_writes == 1 &&
               g_n_parts == (CS_PART_ENC | CS_PART_OSD),
           "each backend once with its parts (onvif %u, netip %u)", g_o_parts, g_n_parts);
@@ -1267,25 +1271,46 @@ static void test_channels(void)
     g_refuse_osd = 0;
     int nw = g_n_writes, ow = g_o_writes;
     g_reconnect_ch = -1;
-    CHECK(cs_write(0, CS_PART_IMAGE | CS_PART_ENC, &o.set, &i) == 0 && i.verified == 1 && !i.written &&
+    CHECK(cs_write(0, CS_PART_IMAGE | CS_PART_ENC, NULL, &o.set, &i) == 0 && i.verified == 1 && !i.written &&
               g_n_writes == nw && g_o_writes == ow && g_reconnect_ch < 0,
           "the same again: nothing sent, no reconnect");
+    /* Set elsewhere meanwhile, beside what is changed here: it stays. */
+    cs_set_t base = o.set;
+    w = base;
+    w.image.brightness = 61;
+    g_os.image.contrast = base.image.contrast + 7;
+    CHECK(cs_write(0, CS_PART_IMAGE, &base, &w, &i) == 0 && i.verified == 1 && g_os.image.brightness == 61 &&
+              g_os.image.contrast == base.image.contrast + 7,
+          "what somebody else set meanwhile stays (%d, %d)", g_os.image.brightness, g_os.image.contrast);
+    /* The part's protocol silent when it is read back: not "verified". */
+    base = i.set;
+    w = base;
+    w.image.brightness = 62;
+    g_o_silent = 1;
+    CHECK(cs_write(0, CS_PART_IMAGE, &base, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "could not read it back") &&
+              i.set.image.brightness == 62 && (cs_parts_offered(&i.caps) & CS_PART_IMAGE),
+          "no answer to the reading back: said, the part still there (%d: %s)", i.verified, i.mismatch);
+    g_o_down = g_o_silent = 0;
+    /* One failed call of it is not "it has nothing" for ten minutes. */
+    CHECK(cs_read(0, &i) == 0 && (cs_parts_offered(&i.caps) & CS_PART_IMAGE), "asked again at the next reading");
+    o = i;
+    nw = g_n_writes;
     /* A check that fails: nothing sent. */
     w = o.set;
     w.stream[1].res = (cs_res_t){ 999, 999, "" };
-    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == -1 && strstr(i.error, "999x999") && g_n_writes == nw,
+    CHECK(cs_write(0, CS_PART_ENC, NULL, &w, &i) == -1 && strstr(i.error, "999x999") && g_n_writes == nw,
           "a resolution it lacks: refused before anything is sent (%s)", i.error);
     /* A part the camera has none of. */
     g_oc.image.brightness = g_oc.image.contrast = (cs_range_t){ 1, 0 };
     g_oc.image.daynight = 0;
     g_oc.image.mirror = g_oc.image.flip = 0;
     cs_caps_none(&g_oc);
-    CHECK(cs_write(0, CS_PART_IMAGE, &o.set, &i) == -1 && strstr(i.error, "no image"), "no image settings: %s", i.error);
+    CHECK(cs_write(0, CS_PART_IMAGE, NULL, &o.set, &i) == -1 && strstr(i.error, "no image"), "no image settings: %s", i.error);
     /* A camera that answers OK and keeps its own. */
     g_stubborn = 1;
     w = o.set;
     w.stream[1].bitrate = 1024;
-    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "sub bitrate 1024 -> 512") &&
+    CHECK(cs_write(0, CS_PART_ENC, NULL, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "sub bitrate 1024 -> 512") &&
               g_reconnect_streams == 2,
           "stubborn: reads back otherwise (%s), the sub-stream told", i.mismatch);
     g_stubborn = 0;
@@ -1307,7 +1332,7 @@ static void test_channels(void)
     CHECK(p.state == CS_READY && p.gen != gen, "the worker read it (%s)", cs_state_name(p.state));
     w = p.set;
     w.osd.time.on = 0;
-    CHECK(cs_request_write(0, CS_PART_OSD, &w) == 0, "a write queued");
+    CHECK(cs_request_write(0, CS_PART_OSD, &p.set, &w) == 0, "a write queued");
     gen = p.gen;
     for (int k = 0; k < 200; ++k) {
         cs_poll(0, &p);

@@ -72,16 +72,18 @@ static int cs_put(struct mg_connection *conn, int ch)
     const char *q = mg_get_request_info(conn)->query_string;
     char k[8] = "";
     if (q) mg_get_var(q, strlen(q), "cached", k, sizeof k);
-    if (k[0] == '1' || !strcmp(k, "true")) cs_poll(ch - 1, cur);
-    else cur->state = CS_IDLE;
-    if (cur->state != CS_READY) cs_read(ch - 1, cur);
+    int kept = k[0] == '1' || !strcmp(k, "true");
+    if (kept) cs_poll(ch - 1, cur);
+    kept = kept && cur->state == CS_READY;
+    unsigned parts;
+    char why[160];
+again:
+    if (!kept) cs_read(ch - 1, cur);
     if (cur->state != CS_READY) {
         rc = send_error(conn, status_of(cur), cur->error[0] ? cur->error : "the camera cannot be read", NULL);
         goto end;
     }
     *want = cur->set;
-    unsigned parts;
-    char why[160];
     if (cs_set_from_json(doc, &cur->caps, want, &parts, why, sizeof why) < 0) {
         rc = send_error(conn, 400, why, NULL);
         goto end;
@@ -97,7 +99,13 @@ static int cs_put(struct mg_connection *conn, int ch)
         rc = send_error(conn, 400, why, NULL);
         goto end;
     }
-    int w = cs_write(ch - 1, parts, want, out);
+    if (kept && !cs_differ(&cur->caps, parts, &cur->set, want)) {
+        /* what is asked is what was read a while ago: not what the camera
+         * has now, perhaps */
+        kept = 0;
+        goto again;
+    }
+    int w = cs_write(ch - 1, parts, &cur->set, want, out);
     if (w == -2) rc = send_error(conn, 404, "no such channel", NULL);
     else if (w < 0)
         rc = send_error(conn, out->state == CS_READY ? 502 : status_of(out),

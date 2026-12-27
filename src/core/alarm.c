@@ -392,7 +392,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     struct tm tm;
     localtime_r(&t, &tm);
     k->e.armed = rule && rule->enabled && alarm_week_armed(rule->day, &tm);
-    char who[48];
+    char who[64];
     who_text(ch, who, sizeof who);
     if (!k->e.armed) {
         hist_add(k, ALARM_REC_START, t, NULL);

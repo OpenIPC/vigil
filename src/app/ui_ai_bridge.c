@@ -319,7 +319,7 @@ static void *worker(void *arg)
         if (k < 0) {
             if (later) {
                 struct timespec until;
-                clock_gettime(CLOCK_REALTIME, &until);
+                clock_gettime(CLOCK_MONOTONIC, &until);
                 until.tv_nsec += 500 * 1000000l;
                 if (until.tv_nsec >= 1000000000l) ++until.tv_sec, until.tv_nsec -= 1000000000l;
                 pthread_cond_timedwait(&g_cv, &g_mu, &until);
@@ -422,6 +422,16 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
      * one a channel. */
     int most = owner == UI_AI_PICS_CHANS ? PICS : 32;
     if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
+        static int timed;
+        if (!timed && !g_workers) {     /* nobody waits on it yet: waits by a clock nobody sets */
+            pthread_condattr_t ca;
+            pthread_condattr_init(&ca);
+            pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+            pthread_cond_destroy(&g_cv);
+            pthread_cond_init(&g_cv, &ca);
+            pthread_condattr_destroy(&ca);
+            timed = 1;
+        }
         while (g_workers < WORKERS && pthread_create(&g_threads[g_workers], NULL, worker, NULL) == 0) ++g_workers;
         if (g_workers) {
             pic_t *p = &pic[g_ns[owner]++];

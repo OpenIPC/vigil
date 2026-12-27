@@ -181,6 +181,18 @@ int det_check(const det_caps_t *caps, const det_set_t *cur, det_set_t *s, char *
  * come back a little off: so near is the same. */
 static int pt_near(det_pt_t a, det_pt_t b) { return abs(a.x - b.x) <= 8 && abs(a.y - b.y) <= 8; }
 
+static int line_near(const det_caps_t *caps, const det_line_t *a, const det_line_t *b)
+{
+    return pt_near(a->a, b->a) && pt_near(a->b, b->b) && (!caps->line_dir || a->dir == b->dir);
+}
+
+static int field_near(const det_field_t *a, const det_field_t *b)
+{
+    int same = a->n == b->n;
+    for (int k = 0; same && k < a->n; ++k) same = pt_near(a->p[k], b->p[k]);
+    return same;
+}
+
 static void addf(char *out, size_t cap, size_t *o, int *n, const char *fmt, ...)
     __attribute__((format(printf, 5, 6)));
 static void addf(char *out, size_t cap, size_t *o, int *n, const char *fmt, ...)
@@ -218,27 +230,35 @@ int det_diff(const det_caps_t *caps, const det_set_t *want, const det_set_t *got
     }
     if (caps->cols > 0 && caps->rows > 0 && memcmp(want->grid, got->grid, sizeof want->grid))
         addf(out, cap, &o, &n, "motion grid");
+    /* Of a kind that is off a camera lists more (its rules not in use): the
+     * ones asked for are there. */
+    unsigned off = ~(want->enabled | got->enabled) & caps->switchable;
     if (caps->max_lines > 0) {
-        if (want->n_lines != got->n_lines) {
+        if ((off & CH_EV_LINE) && want->n_lines < got->n_lines) {
+            for (int i = 0; i < want->n_lines; ++i) {
+                int there = 0;
+                for (int k = 0; k < got->n_lines; ++k) there |= line_near(caps, &want->lines[i], &got->lines[k]);
+                if (!there) addf(out, cap, &o, &n, "line %d", i + 1);
+            }
+        } else if (want->n_lines != got->n_lines) {
             addf(out, cap, &o, &n, "lines %d -> %d", want->n_lines, got->n_lines);
         } else {
-            for (int i = 0; i < want->n_lines; ++i) {
-                const det_line_t *a = &want->lines[i], *b = &got->lines[i];
-                if (!pt_near(a->a, b->a) || !pt_near(a->b, b->b) || (caps->line_dir && a->dir != b->dir))
-                    addf(out, cap, &o, &n, "line %d", i + 1);
-            }
+            for (int i = 0; i < want->n_lines; ++i)
+                if (!line_near(caps, &want->lines[i], &got->lines[i])) addf(out, cap, &o, &n, "line %d", i + 1);
         }
     }
     if (caps->max_fields > 0) {
-        if (want->n_fields != got->n_fields) {
+        if ((off & CH_EV_INTRUSION) && want->n_fields < got->n_fields) {
+            for (int i = 0; i < want->n_fields; ++i) {
+                int there = 0;
+                for (int k = 0; k < got->n_fields; ++k) there |= field_near(&want->fields[i], &got->fields[k]);
+                if (!there) addf(out, cap, &o, &n, "field %d", i + 1);
+            }
+        } else if (want->n_fields != got->n_fields) {
             addf(out, cap, &o, &n, "fields %d -> %d", want->n_fields, got->n_fields);
         } else {
-            for (int i = 0; i < want->n_fields; ++i) {
-                const det_field_t *a = &want->fields[i], *b = &got->fields[i];
-                int same = a->n == b->n;
-                for (int k = 0; same && k < a->n; ++k) same = pt_near(a->p[k], b->p[k]);
-                if (!same) addf(out, cap, &o, &n, "field %d", i + 1);
-            }
+            for (int i = 0; i < want->n_fields; ++i)
+                if (!field_near(&want->fields[i], &got->fields[i])) addf(out, cap, &o, &n, "field %d", i + 1);
         }
     }
     const det_alarm_t *wa = &want->alarm, *ga = &got->alarm;

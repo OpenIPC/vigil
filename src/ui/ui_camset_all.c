@@ -539,9 +539,10 @@ static void tab_cb(lv_event_t *e)
 
 static void ask(row_t *r, int what, unsigned parts)
 {
-    CS()->get(r->ch, &A->cur);
+    /* a write's: as work_out had it, which A->want was made from */
+    if (what == R_READ) CS()->get(r->ch, &A->cur);
     r->gen = A->cur.gen;
-    if ((what == R_READ ? CS()->read(r->ch) : CS()->write(r->ch, parts, &A->want)) == 0) {
+    if ((what == R_READ ? CS()->read(r->ch) : CS()->write(r->ch, parts, &A->cur.set, &A->want)) == 0) {
         r->waiting = what;
     } else if (what == R_WRITE) {
         r->bad = 1;
@@ -554,14 +555,14 @@ static void written(row_t *r, const ui_cs_t *got)
 {
     r->bad = -1;
     r->why[0] = 0;
-    if (got->state != UI_CS_READY)
+    if (ui_camset_failed(got))
         snprintf(r->why, sizeof r->why, _("Not written: %s"), got->error[0] ? ui_tm(got->error) : _("the camera refused"));
     else if (got->n_refused)
         snprintf(r->why, sizeof r->why, "%s%s", _("The camera refused: "), ui_tm(got->refused[0]));
     else if (got->verified == 0 && got->mismatch[0])
         snprintf(r->why, sizeof r->why, _("%sIt reads back otherwise: %s"), "", got->mismatch);
     if (r->why[0]) r->bad = 1;
-    if (got->state == UI_CS_READY)
+    if (!ui_camset_failed(got))         /* what was chosen stays, to be tried again */
         for (int k = 0; k < 2 * COLS; ++k) r->pick[k / COLS][k % COLS] = NONE;
 }
 
@@ -610,15 +611,28 @@ static void save_cb(lv_event_t *e)
         return;
     }
     dd_drop();
-    int n = 0, asked = 0;
+    int n = 0, asked = 0, unread = 0;
     for (int i = 0; i < A->n; ++i) {
         row_t *r = &A->r[i];
         r->bad = 0;
-        unsigned parts = work_out(r) ? parts_changed() : 0;
+        int known = work_out(r), picked = 0;
+        for (int k = 0; k < 2 * COLS; ++k) picked |= r->pick[k / COLS][k % COLS] != NONE;
+        if (!known && picked && r->waiting == R_READ) {     /* what it can do is not known yet: said, not left out in silence */
+            r->bad = 1;
+            snprintf(r->why, sizeof r->why, "%s", _("Not written: its settings are not read yet"));
+            ++unread;
+            continue;
+        }
+        unsigned parts = known ? parts_changed() : 0;
         if (!parts) continue;
         ask(r, R_WRITE, parts);
         asked += r->waiting == R_WRITE;
         ++n;
+    }
+    if (!n && unread) {
+        ui_toast(UI_TOAST_WARN, ui_tn(unread, "%d camera did not take all of it", "%d cameras did not take all of it"), unread);
+        show();
+        return;
     }
     if (!n) {
         ui_toast(UI_TOAST_OK, "%s", _("Nothing changed"));

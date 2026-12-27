@@ -1154,7 +1154,7 @@ static void mail_event(const vigil_config_t *c, const job_t *j, int n)
     struct tm tm;
     localtime_r(&j->when, &tm);
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
-    char ref[48];
+    char ref[64];
     config_chan_ref(j->ch, cam->name, ref, sizeof ref);
     snprintf(subject, sizeof subject, "vigil: %s: %s", ref, j->kind);
     snprintf(body, sizeof body, "Camera %d%s%s%s reported %s at %s.\n%d snapshot%s attached.\n", j->ch + 1,

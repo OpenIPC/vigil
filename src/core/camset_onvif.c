@@ -646,8 +646,9 @@ void cs_onvif_texts(const char *osds, size_t len, const char *opts, size_t olen,
 void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, cs_osd_caps_t *c, cs_osd_t *v)
 {
     if (!opts || !olen) return;
-    osd_t name, time;
-    osd_find(osds, len, opts, olen, &name, &time, NULL);
+    osd_t name, time, more[CS_TEXTS_MAX];
+    int n = osd_find(osds, len, opts, olen, &name, &time, more), others = 0;
+    for (int i = 0; i < n; ++i) others |= more[i].text[0] != 0;
     char t[32];
     size_t from = 0;
     unsigned texts = 0;
@@ -664,7 +665,8 @@ void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, c
     }
     if (texts & 1) {
         c->name_len = CS_NAME_MAX - 1;
-        c->name_switch = 1;
+        /* the name is the first text: hidden, the next would be read as it */
+        c->name_switch = !(name.kind && others);
     }
     if (texts & 2) c->time_switch = 1;
     v->title.on = name.kind != 0;
@@ -1223,16 +1225,41 @@ static int write_osd_item(conn_t *c, const osd_t *have, int time, const cs_osd_i
     return set_call(svc, body, what, refused, max, n) < 0;
 }
 
-/* The texts past the name, in the order the camera lists them. */
+/* The texts past the name. */
 static int write_texts(conn_t *c, const osd_t *have, int n_have, const cs_texts_t *w, char *body, char refused[][160],
                        int max, int *n, int *sent)
 {
     static const osd_t none;
-    int bad = 0;
+    int bad = 0, of[CS_TEXTS_MAX];
+    unsigned used = 0;
+    /* Which of the camera's each line is: the one with its text, else the
+     * one at its place. A line taken out moves the others up: by their
+     * number the next one would be written over it, where it stood. */
+    for (int i = 0; i < CS_TEXTS_MAX; ++i) of[i] = -1;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < CS_TEXTS_MAX; ++i) {
+            if (!w->t[i].s[0] || of[i] >= 0) continue;
+            int best = 0;
+            for (int k = 0; k < n_have; ++k) {
+                int same = !strcmp(have[k].text, w->t[i].s), at = have[k].pos == w->t[i].pos,
+                    score = 4 * same + 2 * at + (k == i) + 1;
+                if ((used & 1u << k) || (!pass && !same) || score <= best) continue;
+                best = score;
+                of[i] = k;
+            }
+            if (of[i] >= 0) used |= 1u << of[i];
+        }
+    /* those gone first: a camera takes only so many */
+    for (int k = 0; k < n_have; ++k) {
+        cs_osd_item_t off = { 0, have[k].pos, 0, 0 };
+        if (!(used & 1u << k)) bad += write_osd_item(c, &have[k], 0, &off, "", 0, body, refused, max, n, sent);
+    }
     for (int i = 0; i < CS_TEXTS_MAX; ++i) {
-        const osd_t *h = i < n_have ? &have[i] : &none;
-        cs_osd_item_t it = { w->t[i].s[0] != 0, w->t[i].pos, 0, 0 };
-        bad += write_osd_item(c, h, 0, &it, w->t[i].s, strcmp(h->text, w->t[i].s) != 0, body, refused, max, n, sent);
+        const osd_t *h = of[i] >= 0 ? &have[of[i]] : &none;
+        cs_osd_item_t it = { 1, w->t[i].pos, 0, 0 };
+        if (it.pos == CS_POS_CUSTOM && h->kind) it.pos = h->pos;        /* where the camera has it */
+        if (w->t[i].s[0])
+            bad += write_osd_item(c, h, 0, &it, w->t[i].s, strcmp(h->text, w->t[i].s) != 0, body, refused, max, n, sent);
     }
     return bad;
 }
@@ -1253,7 +1280,15 @@ static int write_osd(conn_t *c, unsigned parts, const cs_set_t *want, char *body
     free(a.body);
     free(b.body);
     if (parts & CS_PART_OSD) {
-        bad += write_osd_item(c, &name, 0, &want->osd.title, want->osd.name, strcmp(name.text, want->osd.name) != 0,
+        cs_osd_item_t title = want->osd.title;
+        for (int i = 0; i < CS_TEXTS_MAX && !title.on && name.kind; ++i)
+            if ((parts & CS_PART_TEXTS) ? want->texts.t[i].s[0] : i < n_more && more[i].text[0]) {
+                title.on = 1;
+                cs_refuse(refused, max, n, "the name stays while there are other texts");
+                ++bad;
+                ++*sent;
+            }
+        bad += write_osd_item(c, &name, 0, &title, want->osd.name, strcmp(name.text, want->osd.name) != 0,
                               body, refused, max, n, sent);
         bad += write_osd_item(c, &time, 1, &want->osd.time, "", 0, body, refused, max, n, sent);
     }

@@ -55,6 +55,7 @@ typedef struct {
     int       n_map;
     int       x;                        /* UI_CSX_*, or -1 */
     size_t    cap;                      /* B_TEXT */
+    unsigned  seen;                     /* what the widget said when it was last looked at */
 } bind_t;
 
 /* A stream's widgets on Encode, by what they set; NULL: none. */
@@ -171,6 +172,25 @@ static int offered(ui_range_t r) { return r.min <= r.max; }
 
 /* ---- widgets bound to the settings ---------------------------------------------------- */
 
+/* What a widget says, for telling whether it was changed: one that cannot
+ * show the camera's value (a number out of its range, a longer name) says
+ * another from the start, which nobody chose. */
+static unsigned says(const bind_t *b)
+{
+    switch (b->kind) {
+    case B_NUM: return (unsigned)ui_set_number_get(b->w);
+    case B_SLIDE: return (unsigned)lv_slider_get_value(b->w);
+    case B_ROT: return lv_obj_has_state(b->w, LV_STATE_CHECKED);
+    case B_TIME: return (unsigned)ui_read_clock(lv_textarea_get_text(b->w));
+    case B_TEXT: {
+        unsigned h = 2166136261u;
+        for (const char *t = lv_textarea_get_text(b->w); *t; ++t) h = (h ^ (unsigned char)*t) * 16777619u;
+        return h;
+    }
+    default: return 0;                  /* a switch, a list: whatever it is, it shows */
+    }
+}
+
 static bind_t *bind(page_t *p, lv_obj_t *w, int kind, void *v)
 {
     if (p->n >= BINDS_MAX) return NULL;
@@ -180,6 +200,7 @@ static bind_t *bind(page_t *p, lv_obj_t *w, int kind, void *v)
     b->kind = kind;
     b->v = v;
     b->x = -1;
+    b->seen = says(b);
     return b;
 }
 
@@ -204,6 +225,10 @@ static void collect(page_t *p)
     p->bad_time = 0;
     for (int i = 0; i < p->n; ++i) {
         bind_t *b = &p->b[i];
+        unsigned now = says(b);
+        if (b->kind == B_TIME && (int)now < 0) p->bad_time = 1;
+        if (b->kind != B_SW && b->kind != B_DD && b->kind != B_RES && now == b->seen) continue;
+        b->seen = now;
         switch (b->kind) {
         case B_NUM: *(int *)b->v = ui_set_number_get(b->w); break;
         case B_SLIDE: *(int *)b->v = lv_slider_get_value(b->w); break;
@@ -226,9 +251,8 @@ static void collect(page_t *p)
             break;
         }
         case B_TIME: {
-            int t = ui_read_clock(lv_textarea_get_text(b->w));
-            if (t < 0) p->bad_time = 1;
-            else *(int *)b->v = t / 60;
+            int t = (int)now;
+            if (t >= 0) *(int *)b->v = t / 60;
             break;
         }
         case B_TEXT: snprintf(b->v, b->cap, "%s", lv_textarea_get_text(b->w)); break;
@@ -430,13 +454,16 @@ static void start_read(void)
     if (CS()->read(g.ch) < 0) g.waiting = 0;
 }
 
-static void result_of_write(const ui_cs_t *got)
+/* A write that came to nothing: the camera is still what was read of it. */
+int ui_camset_failed(const ui_cs_t *got) { return got->state != UI_CS_READY || (!got->written && got->error[0]); }
+
+static void result_of_write(int ch, const ui_cs_t *got)
 {
     char cam[48];
-    ui_chan_ref(g.ch, cam, sizeof cam);
+    ui_chan_ref(ch, cam, sizeof cam);
     g.result[0] = 0;
     g.result_bad = 0;
-    if (got->state != UI_CS_READY) {
+    if (ui_camset_failed(got)) {
         snprintf(g.result, sizeof g.result, _("Not written: %s"), got->error[0] ? ui_tm(got->error) : _("the camera refused"));
         g.result_bad = 1;
         ui_toast(UI_TOAST_BAD, "%s: %s", cam, got->error[0] ? ui_tm(got->error) : _("the camera refused the settings"));
@@ -462,6 +489,41 @@ static void result_of_write(const ui_cs_t *got)
     if (!g.result[0]) ui_toast(UI_TOAST_OK, _("Written to %s and read back"), cam);
     else if (got->n_refused) ui_toast(UI_TOAST_WARN, _("%s refused part of it: %s"), cam, ui_tm(got->refused[0]));
     else ui_toast(UI_TOAST_WARN, _("%s answered, but reads back otherwise: %s"), cam, got->mismatch);
+}
+
+/* A write under way whose camera is no longer the one shown, or whose
+ * window is closed: what it came to is still told. */
+typedef struct {
+    int      ch;
+    unsigned gen;
+} left_t;
+
+static void left_cb(lv_timer_t *t)
+{
+    left_t *l = lv_timer_get_user_data(t);
+    ui_cs_t got;
+    if (CS()) CS()->get(l->ch, &got);
+    if (CS() && (got.state == UI_CS_BUSY || got.gen == l->gen)) return;
+    if (CS() && (got.written || got.error[0])) {
+        char was[sizeof g.result];
+        int bad = g.result_bad;
+        memcpy(was, g.result, sizeof was);
+        result_of_write(l->ch, &got);
+        memcpy(g.result, was, sizeof was);      /* the page's own line stays */
+        g.result_bad = bad;
+    }
+    lv_timer_delete(t);
+    free(l);
+}
+
+static void write_left(void)
+{
+    if (g.waiting != 2) return;
+    g.waiting = 0;
+    left_t *l = malloc(sizeof *l);
+    if (!l) return;
+    *l = (left_t){ g.ch, g.gen };
+    lv_timer_create(left_cb, POLL_MS, l);
 }
 
 /* Field by field: a resolution is the same size, or the same name. */
@@ -563,10 +625,13 @@ static void poll_cb(lv_timer_t *t)
     int was = g.waiting, noted = g.result[0] != 0, rebuild = 1;
     if (was != 1) collect(p);
     g.waiting = 0;
-    if (was == 2) result_of_write(&got);
+    if (was == 2) result_of_write(g.ch, &got);
+    int failed = was == 2 && ui_camset_failed(&got);
     if (was == 1 || (was == 3 && got.state != UI_CS_READY)) {
         g.cur = got;
         g.edit = got.set;
+    } else if (failed) {
+        if (got.state == UI_CS_READY) g.cur = got;      /* what was set stays on the page, to be saved again */
     } else if (got.state == UI_CS_READY) {
         /* The page shows what was asked for: it is made anew only when the
          * camera has something else, or something to say. */
@@ -576,7 +641,7 @@ static void poll_cb(lv_timer_t *t)
         g.cur = got;
         g.edit = now;
     }
-    int more = g.again_save && got.state == UI_CS_READY && !p->bad_time && changed(p->tab);
+    int more = g.again_save && !failed && got.state == UI_CS_READY && !p->bad_time && changed(p->tab);
     g.again_save = 0;
     if (rebuild) lv_async_call(reopen_async, NULL);
     else head_state("", 0);
@@ -622,13 +687,15 @@ static void head_state(const char *text, int busy)
 static void again_cb(lv_event_t *e)
 {
     (void)e;
-    if (!g.waiting) ui_set_ask(g.s, again_go, NULL);
+    /* a sub-page of its own (Detection, Maintenance, Info) does not wait for the reading */
+    if (!g.waiting || !g.page) ui_set_ask(g.s, again_go, NULL);
 }
 
 static void ch_go(void *u)
 {
     int i = (int)(intptr_t)u;
     lv_dropdown_set_selected(g.dd, (uint32_t)i);
+    write_left();
     g.ch = g.chans[i];
     again_go(NULL);
 }
@@ -677,6 +744,12 @@ static void all_cb(lv_event_t *e)
     ui_set_ask(g.s, all_go, NULL);
 }
 
+static void head_gone(lv_event_t *e)
+{
+    (void)e;
+    write_left();
+}
+
 static void window_head(ui_set_t *s, lv_obj_t *box)
 {
     char opts[64 * 56] = "";
@@ -697,6 +770,7 @@ static void window_head(ui_set_t *s, lv_obj_t *box)
     g.all = ui_set_button(s, box, NULL, _("All channels"));
     lv_obj_add_event_cb(g.all, all_cb, LV_EVENT_CLICKED, NULL);
     g.state = ui_label(box, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_add_event_cb(g.state, head_gone, LV_EVENT_DELETE, NULL);
 }
 
 /* Its button, on the sub-pages that have such a table. */
@@ -1001,6 +1075,7 @@ static void enc_show(page_t *p)
         }
     }
     p->filling = 0;
+    for (int i = 0; i < p->n; ++i) p->b[i].seen = says(&p->b[i]);
 }
 
 static void enc_cb(lv_event_t *e)
@@ -1167,7 +1242,7 @@ static void write_now(page_t *p)
 {
     ui_cs_t now;
     CS()->get(g.ch, &now);
-    if (CS()->write(g.ch, changed(p->tab), &g.edit) < 0) {
+    if (CS()->write(g.ch, changed(p->tab), g.waiting == 2 ? &g.sent : &g.cur.set, &g.edit) < 0) {
         ui_toast(UI_TOAST_BAD, _("The camera is busy: try again"));
         return;
     }
@@ -1238,6 +1313,7 @@ static void det_close(void *st)
 
 typedef struct {
     ui_set_t    *s;
+    int         ch;                     /* the camera asked, whichever the header is at by then */
     int          info;                  /* the Info sub-page, not Maintenance */
     lv_timer_t  *timer;
     unsigned     want;                  /* bits 1 << UI_CM_* still to ask for */
@@ -1405,7 +1481,7 @@ static void maint_next(maint_t *m)
         if (!(m->want & 1u << order[i])) continue;
         m->want &= ~(1u << order[i]);
         m->what = order[i];
-        m->id = CS()->maint(g.ch, m->what, m->days);
+        m->id = CS()->maint(m->ch, m->what, m->days);
     }
     head_state(m->id ? _("Asking the camera...") : "", m->id != 0);
 }
@@ -1465,7 +1541,7 @@ static void reboot_cb(lv_event_t *e)
     }
     static char q[256];
     char cam[48];
-    ui_chan_ref(g.ch, cam, sizeof cam);
+    ui_chan_ref(m->ch, cam, sizeof cam);
     snprintf(q, sizeof q, df ? _("Restore the default settings of %s? Its address and password stay.")
                              : _("Reboot the camera %s?"), cam);
     ui_confirm(q, df ? _("Restore") : _("Reboot"), df ? defaults_yes : reboot_yes, m);
@@ -1477,6 +1553,7 @@ static maint_t *maint_new(ui_set_t *s, lv_obj_t *pane, int info)
     maint_t *m = calloc(1, sizeof *m);
     if (!m) return NULL;
     m->s = s;
+    m->ch = g.ch;
     m->pane = pane;
     m->info = info;
     m->days = DAYS[0];
@@ -1551,8 +1628,8 @@ static void maint_close(void *st)
     if (!m) return;
     lv_timer_delete(m->timer);
     /* What was said yes to goes out all the same. */
-    if (m->want & 1u << UI_CM_DEFAULTS) CS()->maint(g.ch, UI_CM_DEFAULTS, 0);
-    else if (m->want & 1u << UI_CM_REBOOT) CS()->maint(g.ch, UI_CM_REBOOT, 0);
+    if (m->want & 1u << UI_CM_DEFAULTS) CS()->maint(m->ch, UI_CM_DEFAULTS, 0);
+    else if (m->want & 1u << UI_CM_REBOOT) CS()->maint(m->ch, UI_CM_REBOOT, 0);
     CS()->maint_forget();
     free(m->log);
     free(m);

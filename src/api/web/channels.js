@@ -42,7 +42,7 @@
   // A window over the page, as the screen's popups and sub-pages: its title,
   // what it holds, Close; Escape closes it. onclose runs once. opt.form: a
   // form, a field per line beside a narrow column of labels ('wide': with a table);
-  // opt.cls: a class of its own.
+  // opt.cls: a class of its own; opt.onescape: Escape does that instead.
   function win(title, opt) {
     opt = opt || {};
     const body = h('div.wbody');
@@ -57,7 +57,7 @@
       if (opt.onclose) opt.onclose();
     };
     // not while a question is open over it: that one's Escape
-    const key = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.veil')].pop() === veil) close(); };
+    const key = (e) => { if (e.key === 'Escape' && [...document.querySelectorAll('.veil')].pop() === veil) (opt.onescape || close)(); };
     document.addEventListener('keydown', key);
     if (!opt.modal) veil.addEventListener('mousedown', (e) => { if (e.target === veil) close(); });
     document.body.appendChild(veil);
@@ -982,7 +982,8 @@
         if (!light) r.R.fit(p, put(r));
       });
     }
-    const changed = (r) => Object.values(r.want).some((o) => Object.keys(o).length);
+    const some = (w) => Object.values(w).some((o) => Object.keys(o).length);
+    const changed = (r) => some(r.want), waits = (r) => !r.cam && r.busy === 'read' && some(r.pick);
     const line = h('span.muted.grow'), note = h('p.st-warn.hidden'), head = h('tr'), all = h('tr.all'), body = h('tbody');
     const tabs = light ? [] : [['main', T('Main stream')], ['sub', T('Sub-stream')]].map(([k, t]) => h('button', { type: 'button', on: { click: () => { st = k; draw(); } } }, t));
     const save = h('button.primary', { type: 'button', on: { click: write } }, icon('floppy'), T(' Save'));
@@ -1021,7 +1022,7 @@
     function state() {
       const wr = rows.some((r) => r.busy === 'write'), rd = rows.some((r) => r.busy === 'read');
       line.textContent = wr ? T('Writing to the cameras...') : rd ? T('Reading the cameras...') : '';
-      save.disabled = saving || !rows.some(changed);
+      save.disabled = saving || !rows.some((r) => changed(r) || waits(r));
       const bad = rows.filter((r) => r.bad);
       note.textContent = bad.map((r) => 'CAM' + r.n + ': ' + r.bad).join('\n');
       note.classList.toggle('hidden', !bad.length);
@@ -1049,7 +1050,10 @@
     async function write() {
       if (saving) return;
       const list = rows.filter(changed);
-      if (!list.length) return;
+      // what it can do is not known yet: said, not left out in silence
+      const unread = rows.filter(waits);
+      unread.forEach((r) => { r.bad = T('Not written: its settings are not read yet'); });
+      if (!list.length && !unread.length) return;
       saving = wrote = true;
       list.forEach((r) => { r.busy = 'write'; r.wrote = true; r.bad = ''; r.ok = false; });
       draw();
@@ -1072,7 +1076,7 @@
         if (!gone) { drawRow(r); state(); }
       } }));
       saving = false;
-      const bad = list.filter((r) => r.bad).length;
+      const bad = [...list, ...unread].filter((r) => r.bad).length;
       if (!bad) { VG.toast(T.n(list.length, 'Written to {0} camera and read back', 'Written to {0} cameras and read back', list.length), 'ok'); w.close(); return; }
       VG.toast(T.n(bad, '{0} camera did not take all of it', '{0} cameras did not take all of it', bad), 'warn');
       if (!gone) draw();
@@ -1084,7 +1088,7 @@
     each(rows, (r) => read(r, true)).then(() => each(rows, (r) => read(r, false)));
   }
 
-  const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'], 
+  const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'],
     ['osd', 'OSD', 'clock'], ['masks', T('Privacy masks'), 'eye-off'], ['roi', T('ROI'), 'focus'], ['detection', T('Detection'), 'cctv'], ['maintenance', T('Maintenance'), 'stethoscope'], ['info', T('Info'), 'info']];
   const LOG_PAGE = 50;
 
@@ -1103,7 +1107,7 @@
 
     let gone = false, stop = null, unlive = null;
     const left = () => w.close();                       // the browser's Back: another page
-    const w = win(T('IPC Settings'), { cls: 'ipc', modal: true, onclose: () => {
+    const w = win(T('IPC Settings'), { cls: 'ipc', modal: true, onescape: async () => { if (await leave()) w.close(); }, onclose: () => {
       gone = true;
       if (stop) stop();
       if (unlive) unlive();
@@ -1578,6 +1582,7 @@
         says(dfMsg, T('Writing to the camera...'));
         const r = await VG.api('POST', '/channels/' + ch + '/camera/defaults');
         dfBtn.disabled = false;
+        if (r.ok) { ++writes; seen = {}; }              // what the other tabs show is no more
         says(dfMsg, r.ok ? T('Defaults restored') : errText(r), !r.ok);
       } } }, icon('refresh'), ' ', T('Restore defaults'));
       const range = h('select', [1, 3, 7, 30].map((d) => h('option', { value: d }, d === 1 ? T('Today') : T('{0} days', d))));

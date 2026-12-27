@@ -471,8 +471,9 @@ static int check_texts(const cs_texts_caps_t *c, const cs_texts_t *cur, cs_texts
         if (l > (size_t)c->len) return fail(why, cap, "text %d: at most %d bytes", i + 1, c->len);
         int p = s->t[i].pos;
         if (p < 0 || p >= CS_POS_N) p = first;
-        if (p != cur->t[i].pos && !(c->positions & 1u << p))
-            return fail(why, cap, "text %d: a position the camera does not offer", i + 1);
+        int has = c->positions >> p & 1;
+        for (int k = 0; k < CS_TEXTS_MAX; ++k) has |= cur->t[k].s[0] && p == cur->t[k].pos;     /* the lines may have moved up */
+        if (!has) return fail(why, cap, "text %d: a position the camera does not offer", i + 1);
         memcpy(o.t[n].s, s->t[i].s, l);
         o.t[n++].pos = p;
     }
@@ -725,7 +726,7 @@ typedef struct {
 typedef struct {
     int      ch, write;
     unsigned parts;
-    cs_set_t want;
+    cs_set_t base, want;
 } job_t;
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -738,6 +739,7 @@ static chan_t          g_ch[CS_CH_MAX];
 static pthread_mutex_t g_call[CS_CH_MAX];   /* a channel's calls, one at a time */
 static int             g_queued[CS_CH_MAX]; /* g_mu: its jobs in g_q */
 static time_t          g_spare[CS_CH_MAX];  /* g_mu: when its second protocol had nothing; 0 not so */
+static unsigned char   g_gave[CS_CH_MAX];   /* g_mu: its second protocol had something the last time */
 static int             g_n;
 static const cs_ops_t *g_test_ops[BACKENDS_MAX];
 static int             g_n_test;
@@ -792,6 +794,7 @@ void cs_apply(const cs_camera_t *cams, int n)
             ch->info.state = cam_addr_set(&c.addr) && c.enabled ? CS_IDLE : CS_OFF;
             ch->info.gen = gen + 1;
             g_spare[i] = 0;
+            g_gave[i] = 0;
         }
     }
     g_n = n;
@@ -910,9 +913,13 @@ static void do_read(const cs_camera_t *cam, int ch, cs_info_t *out)
         cs_set_none(s);
         why[0] = 0;
         int rc = b[k]->read(cam, &g_quit, CS_PARTS & ~have, c, s, why, sizeof why);
-        if (had && (rc != 0 || !(cs_parts_offered(c) & ~have)) && !g_quit) {
+        if (had && !g_quit) {
+            /* one call that failed, of a protocol known to have some, is not
+             * yet that it has none: the next one is */
+            int some = rc == 0 && (cs_parts_offered(c) & ~have);
             pthread_mutex_lock(&g_mu);
-            g_spare[ch] = clock_sync_mono();
+            if (!some && (rc >= 0 || !g_gave[ch])) g_spare[ch] = clock_sync_mono();
+            g_gave[ch] = some;
             pthread_mutex_unlock(&g_mu);
         }
         if (rc != 0) {
@@ -992,11 +999,12 @@ static unsigned streams_changed(const cs_caps_t *caps, const cs_set_t *a, const 
 }
 
 /* What was last read of the camera, when a write of `parts` can start
- * from it: the backends put only what changed into what the camera has. */
+ * from it: the backends put only what changed into what the camera has.
+ * Not what a write left unconfirmed. */
 static int last_read(const cs_camera_t *cam, int ch, unsigned parts, cs_info_t *out)
 {
     pthread_mutex_lock(&g_mu);
-    int ok = !memcmp(&g_ch[ch].cam, cam, sizeof *cam) && g_ch[ch].info.state == CS_READY;
+    int ok = !memcmp(&g_ch[ch].cam, cam, sizeof *cam) && g_ch[ch].info.state == CS_READY && g_ch[ch].info.verified != 0;
     if (ok) *out = g_ch[ch].info;
     pthread_mutex_unlock(&g_mu);
     if (!ok || (parts & ~cs_parts_offered(&out->caps))) return 0;
@@ -1012,7 +1020,8 @@ static int last_read(const cs_camera_t *cam, int ch, unsigned parts, cs_info_t *
     return 1;
 }
 
-static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
+static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want,
+                        cs_info_t *out)
 {
     cs_info_t *before = malloc(sizeof *before);
     cs_set_t *w = malloc(sizeof *w), *got = malloc(sizeof *got);
@@ -1025,14 +1034,21 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         snprintf(out->error, sizeof out->error, "out of memory");
         return -1;
     }
-    if (!last_read(cam, ch, parts, before)) do_read(cam, ch, before);
-    int rc = -1;
+    int kept = last_read(cam, ch, parts, before), rc = -1;
+    char why[160];
+again:
+    if (!kept) do_read(cam, ch, before);
     if (before->state != CS_READY) {
         *out = *before;
         goto done;
     }
-    *w = *want;
-    char why[160];
+    if (base) {
+        /* what was changed, over what the camera has now */
+        *w = before->set;
+        cs_merge(base, want, w);
+    } else {
+        *w = *want;
+    }
     unsigned offered = cs_parts_offered(&before->caps);
     if (parts & ~offered) {
         *out = *before;
@@ -1047,6 +1063,11 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         goto done;
     }
     unsigned left = cs_differ(&before->caps, parts, &before->set, w), written = 0, back = 0;
+    if (!left && kept) {
+        /* as asked by what was read a while ago: is it still? */
+        kept = 0;
+        goto again;
+    }
     *out = *before;
     char refused[CS_REFUSED][160];
     int n_refused = 0, tried = 0, failed = 0;
@@ -1099,7 +1120,14 @@ static int write_locked(const cs_camera_t *cam, int ch, unsigned parts, const cs
         goto done;
     }
     if (written & ~back) do_read(cam, ch, out);
-    if (out->state == CS_READY) {
+    /* a part whose protocol did not answer this time: as asked, not confirmed */
+    unsigned lost = out->state == CS_READY ? offered & ~cs_parts_offered(&out->caps) : 0;
+    for (int p = 0; p < CS_NPARTS; ++p)
+        if (lost & 1u << p) take_part(out, p, &before->caps, w, before->backend[p]);
+    if (lost & written) {
+        out->verified = 0;
+        snprintf(out->mismatch, sizeof out->mismatch, "could not read it back: %s", cs_part_name(__builtin_ctz(lost & written)));
+    } else if (out->state == CS_READY) {
         int d = cs_diff(&out->caps, written, &before->set, w, &out->set, out->mismatch, sizeof out->mismatch);
         out->verified = d == 0;
         if (d) vg_log("camera settings: CAM%d: the camera reads back otherwise: %s", ch + 1, out->mismatch);
@@ -1134,7 +1162,7 @@ done:
     return rc;
 }
 
-int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
+int cs_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want, cs_info_t *out)
 {
     pthread_once(&g_once, init_once);
     info_init(out);
@@ -1146,7 +1174,7 @@ int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out)
         return -1;
     }
     pthread_mutex_lock(&g_call[ch]);
-    int rc = write_locked(&cam, ch, parts & CS_PARTS, want, out);
+    int rc = write_locked(&cam, ch, parts & CS_PARTS, base, want, out);
     pthread_mutex_unlock(&g_call[ch]);
     publish(ch, &cam, out);
     wipe(&cam, sizeof cam);
@@ -1180,7 +1208,7 @@ static void *worker(void *arg)
     pthread_mutex_lock(&g_mu);
     while (i && j && !g_quit_flag && job_take(j)) {
         pthread_mutex_unlock(&g_mu);
-        if (j->write) cs_write(j->ch, j->parts, &j->want, i);
+        if (j->write) cs_write(j->ch, j->parts, &j->base, &j->want, i);
         else cs_read(j->ch, i);
         pthread_mutex_lock(&g_mu);
         g_at_it[j->ch] = 0;
@@ -1199,7 +1227,7 @@ static void *worker(void *arg)
     return NULL;
 }
 
-static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
+static int enqueue(int ch, int write, unsigned parts, const cs_set_t *base, const cs_set_t *want)
 {
     pthread_once(&g_once, init_once);
     if (ch < 0 || ch >= CS_CH_MAX) return -1;
@@ -1220,7 +1248,10 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
             j->ch = ch;
             j->write = write;
             j->parts = parts;
-            if (want) j->want = *want;
+            if (want) {
+                j->want = *want;
+                j->base = *base;
+            }
             ++g_queued[ch];
             rc = 0;
         }
@@ -1229,8 +1260,11 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *want)
     return rc;
 }
 
-int cs_request_read(int ch) { return enqueue(ch, 0, 0, NULL); }
-int cs_request_write(int ch, unsigned parts, const cs_set_t *want) { return enqueue(ch, 1, parts, want); }
+int cs_request_read(int ch) { return enqueue(ch, 0, 0, NULL, NULL); }
+int cs_request_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want)
+{
+    return enqueue(ch, 1, parts, base, want);
+}
 
 void cs_poll(int ch, cs_info_t *out)
 {

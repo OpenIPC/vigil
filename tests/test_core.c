@@ -3189,6 +3189,13 @@ static void test_link_late(void)
         CHECK(!link_late_slow(&l, t), "%s: not a minute after", w);
         memset(&l, 0, sizeof l);
         CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 1), "%s: one picture a second is no gap", w);
+        memset(&l, 0, sizeof l);
+        int slow = 0;
+        for (int k = 0; k < 60; ++k, t += 2000, pts += 2000000) {
+            link_late_push(&l, stamped ? pts : (uint64_t)t * 1000, t);
+            slow |= link_late_slow(&l, t);
+        }
+        CHECK(!slow, "%s: nor one in two seconds, from its first", w);
     }
     /* A clock a little fast, and one set back and forth: no delay. */
     link_late_t l = { 0 };

@@ -16880,6 +16880,10 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
     g_fcs_parts = parts;
     g_fcs_last = *want;
     cs_set_t *s = fcs_nc(cam) ? &g_fcs_ns : &g_fcs_os;
+    if (g_fcs_refuse_osd == 3) {
+        cs_refuse(refused, max, n, "no answer from the camera");
+        return -1;
+    }
     if (parts & CS_PART_IMAGE) s->image = want->image;
     if (parts & CS_PART_ENC) memcpy(s->stream, want->stream, sizeof s->stream);
     if ((parts & CS_PART_OSD) && g_fcs_refuse_osd == 2) {
@@ -16903,7 +16907,7 @@ static int fcs_write(const cs_camera_t *cam, const volatile int *quit, unsigned 
 static const cs_ops_t k_fcs = { "onvif", fcs_fits, fcs_read, fcs_write, 0 };
 
 /* Its maintenance: 120 lines of log, a newer firmware, a reboot counted. */
-static int g_fcm_reboots, g_fcm_fail;
+static int g_fcm_reboots, g_fcm_fail, g_fcm_slow_ms;
 
 static int fcm_info(const cs_camera_t *cam, const volatile int *quit, cm_info_t *o, char *err, size_t cap)
 {
@@ -16921,6 +16925,7 @@ static int fcm_log(const cs_camera_t *cam, const volatile int *quit, const char 
                    int (*line)(void *u, const cm_log_t *l), void *u, char *err, size_t cap)
 {
     (void)cam, (void)quit, (void)from, (void)to, (void)err, (void)cap;
+    if (g_fcm_slow_ms) usleep((useconds_t)g_fcm_slow_ms * 1000);
     for (int i = 0; i < 120; ++i) {
         cm_log_t l = { "", "LogIn", "admin", "" };
         snprintf(l.time, sizeof l.time, "2026-11-26 00:%02d:%02d", i / 60, i % 60);
@@ -16946,9 +16951,11 @@ static int fcm_reboot(const cs_camera_t *cam, const volatile int *quit, char *er
 }
 
 static int g_fcm_defaults;
+static char g_fcm_whose[64];            /* the camera set to its defaults last */
 static int fcm_defaults(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
 {
-    (void)cam, (void)quit, (void)err, (void)cap;
+    (void)quit, (void)err, (void)cap;
+    snprintf(g_fcm_whose, sizeof g_fcm_whose, "%s", cam->addr.host);
     ++g_fcm_defaults;
     return 0;
 }
@@ -17254,7 +17261,17 @@ static void test_camset_page(void)
     CHECK(camset_save_wait("refused part of it"), "a refusal: the toast says so");
     CHECK(find("The camera refused: DeleteOSD: the OSD cannot be changed", 1), "and the page too");
     shot("camset_refused");
+    /* Nothing taken at all: said so, and what was set stays to be saved again. */
+    g_fcs_refuse_osd = 3;
+    ta = in_row("Name", &lv_textarea_class);
+    if (ta) lv_textarea_set_text(ta, "Hall");
+    CHECK(camset_save_wait("no answer from the camera") && !find("already has these settings", 1), "a write that failed: not told as done");
+    run_slept(200);
+    ta = in_row("Name", &lv_textarea_class);
+    CHECK(ta && !strcmp(lv_textarea_get_text(ta), "Hall") && find("Not written: ", 1), "the name set is still there (%s)",
+          ta ? lv_textarea_get_text(ta) : "-");
     g_fcs_refuse_osd = 0;
+    CHECK(camset_save_wait("Written to CAM1 and read back") && !strcmp(g_fcs_last.osd.name, "Hall"), "and saved the second time");
 
     test_camset_areas();
 
@@ -17333,6 +17350,23 @@ static void test_camset_page(void)
     CHECK(wait_text("This camera has none of these settings.", 3000) && lv_dropdown_get_selected(cam) == 1,
           "discarded: the other camera");
 
+    /* Restore defaults said yes to while the log is still read, and another
+     * camera chosen: it goes to the one it was asked about. */
+    g_fcm_slow_ms = 600;
+    int fd0 = g_fcm_defaults;
+    nav_to("Maintenance");
+    run_slept(200);
+    click_btn("Restore defaults");
+    run(100);
+    CHECK(find("Restore the default settings of CAM2?", 1), "CAM2's defaults are asked about");
+    click_btn("Restore");
+    dd_pick(cam, 0);
+    for (int t = 0; t < 40 && g_fcm_defaults == fd0; ++t) run_slept(100);
+    CHECK(g_fcm_defaults == fd0 + 1 && !strcmp(g_fcm_whose, "192.168.1.11"), "CAM2 restored, not the one chosen after (%s)", g_fcm_whose);
+    g_fcm_slow_ms = 0;
+    dd_pick(cam, 1);
+    run_slept(300);
+
     /* The NETIP camera: XM's names, GOP in seconds, no profile. */
     nav_to("Encode");
     lv_obj_t *res = wait_text("GOP, s", 3000) ? in_row("Resolution", &lv_dropdown_class) : NULL;
@@ -17393,7 +17427,7 @@ static void all_pick(lv_obj_t *dd, const char *text)
     run(50);
 }
 
-static int all_full(int ch, unsigned parts, const ui_cs_set_t *want) { return (void)ch, (void)parts, (void)want, -1; }
+static int all_full(int ch, unsigned parts, const ui_cs_set_t *base, const ui_cs_set_t *want) { return (void)ch, (void)parts, (void)base, (void)want, -1; }
 
 static void test_camset_all(void)
 {

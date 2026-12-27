@@ -1959,6 +1959,7 @@ uw	Not used: every camera, a DVR board's own inputs too, is recorded into the po
 uw	Not verified	Sin verificar	Не проверено	未验证
 uw	Not verified: this mode fits what the recorder's chips are rated for, but has not been run on such a board yet.	Sin verificar: este modo cabe en lo que admiten los chips del grabador, pero aún no se ha probado en una placa así.	Не проверено: режим укладывается в паспортные возможности микросхем регистратора, но на такой плате ещё не запускался.	未验证：该模式在录像机芯片的额定能力内，但尚未在此类主板上实际运行。
 u	Not written: %s	No escrito: %s	Не записано: %s	未写入：%s
+uw	Not written: its settings are not read yet	No escrito: aún no se han leído sus ajustes	Не записано: настройки ещё не прочитаны	未写入：设置尚未读取
 w	Not written: {0}	No escrito: {0}	Не записано: {0}	未写入：{0}
 uw	Nothing before this day	Nada antes de este día	До этого дня ничего нет	此日之前无内容
 uw	Nothing changed	Nada cambiado	Ничего не изменено	无任何更改
@@ -4204,6 +4205,7 @@ uw	the mount options are too long	las opciones de montaje son demasiado largas	�
 uw	the name	el nombre	имя	名称
 u	the name is taken	el nombre está en uso	имя занято	名称已被占用
 uw	the name is too long	el nombre es demasiado largo	слишком длинное имя	名称过长
+uw	the name stays while there are other texts	el nombre se queda mientras haya otros textos	имя остаётся, пока есть другие тексты	有其他文字时名称保留
 uw	the network takes the stream too slowly (nothing went out for {0} s)	la red acepta el flujo demasiado despacio (no salió nada en {0} s)	сеть принимает поток слишком медленно (за {0} с ничего не отправлено)	网络接收码流太慢（{0}秒没有发出任何数据）
 u	the network's secret name	el nombre secreto de la red	секретное имя сети	网络的保密名称
 uw	the new ONVIF camera on channel {0}	la nueva cámara ONVIF en el canal {0}	новая ONVIF-камера на канале {0}	通道{0}上的新ONVIF摄像机

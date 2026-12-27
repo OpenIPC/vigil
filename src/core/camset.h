@@ -318,18 +318,20 @@ void cs_apply(const cs_camera_t *cams, int n);
 int cs_read(int ch, cs_info_t *out);
 
 /* Write the parts `parts` of `want` to channel `ch`'s camera, then read it
- * back. The camera is read first; `want` is checked against what it says
- * it can do now (cs_check: -1 and nothing written when it cannot be).
+ * back. `base`: what `want` was made from; only what differs between the
+ * two is changed, over what the camera has now, so what somebody else set
+ * meanwhile stays (NULL: `want` whole). It is checked against what the
+ * camera can do (cs_check: -1 and nothing written when it cannot be).
  * 0 written (`out`: verified, mismatch, refused), -1 nothing written
  * (`out->error`), -2 no such channel. Blocks. */
-int cs_write(int ch, unsigned parts, const cs_set_t *want, cs_info_t *out);
+int cs_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want, cs_info_t *out);
 
 /* The same off the caller's thread (the UI's): queued for the workers, a
  * channel's in order, several channels side by side; every channel's at
  * once fit. 0, or -1 (no channel, the queue full). cs_poll: what is
  * known now (state BUSY while a call is queued or runs). */
 int  cs_request_read(int ch);
-int  cs_request_write(int ch, unsigned parts, const cs_set_t *want);
+int  cs_request_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want);
 void cs_poll(int ch, cs_info_t *out);
 
 /* After an encoding change was written: channel `ch`'s sessions of the

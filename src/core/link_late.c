@@ -19,7 +19,9 @@ void link_late_push(link_late_t *l, uint64_t pts_us, int64_t now_ms)
     int64_t pts = pts_us ? (int64_t)(pts_us / 1000) : now_ms, off = now_ms - pts;
     to_second(l, now_ms);
     int64_t step = pts - l->pts, gap = now_ms - l->at;
-    if (l->have) {
+    if (l->have && !l->gap16) {
+        l->gap16 = gap * 16;                    /* the first: nothing yet to call it long by */
+    } else if (l->have) {
         if (gap > LATE_MS && gap > l->gap16 / 4) l->late |= 1;      /* 4 of the usual */
         l->gap16 += gap - l->gap16 / 16;
     } else {

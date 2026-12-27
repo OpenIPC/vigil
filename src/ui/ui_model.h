@@ -1705,7 +1705,7 @@ typedef struct {
      * `parts` (UI_CS_PART_*) of `want` to it (only from Save): queued, the outcome in get (state UI_CS_BUSY
      * meanwhile). 0, or -1. */
     int  (*read)(int ch);
-    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);
+    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *base, const ui_cs_set_t *want);   /* what differs of the two */
     void (*get)(int ch, ui_cs_t *out);
     /* What an encoding setting leaves of the others (camset.h, "what one
      * encoding setting leaves"): stream `st`'s highest frame rate, its

@@ -997,6 +997,10 @@ static const struct { const char *k; size_t c, v; } k_color[] = {
 #define CAPS_RANGE(ic, off) (*(const cs_range_t *)((const char *)(ic) + (off)))
 #define IMG_VAL(iv, off)    (*(int *)((char *)(iv) + (off)))
 
+/* DayNightColor for the client: a mode past day and night (smart, white
+ * light, infrared) is automatic to it. */
+static int xc_daynight(int dn) { return dn == CS_DN_DAY ? 1 : dn == CS_DN_NIGHT ? 2 : 0; }
+
 static cJSON *xc_json(int kind, const cs_info_t *i)
 {
     const cs_image_caps_t *ic = &i->caps.image;
@@ -1008,7 +1012,7 @@ static cJSON *xc_json(int kind, const cs_info_t *i)
         char hx[16];
         if (!ic->daynight && !ic->mirror && !ic->flip) goto none;
         if (ic->daynight) {
-            snprintf(hx, sizeof hx, "0x%08X", iv.daynight == CS_DN_DAY ? 1 : iv.daynight == CS_DN_NIGHT ? 2 : 0);
+            snprintf(hx, sizeof hx, "0x%08X", (unsigned)xc_daynight(iv.daynight));
             cJSON_AddStringToObject(o, "DayNightColor", hx);
         }
         if (ic->mirror) cJSON_AddStringToObject(o, "PictureMirror", iv.mirror ? "0x00000001" : "0x00000000");
@@ -1140,7 +1144,9 @@ static int xc_put(int kind, const cJSON *v, const cs_caps_t *caps, cs_set_t *wan
         return CS_PART_ENC;
     }
     if (kind == XC_PARAM) {
-        if (ic->daynight && num_of(v, "DayNightColor", &n)) iv->daynight = n == 1 ? CS_DN_DAY : n == 2 ? CS_DN_NIGHT : CS_DN_AUTO;
+        /* one it was told as another: kept, unless that is changed */
+        if (ic->daynight && num_of(v, "DayNightColor", &n) && n != xc_daynight(iv->daynight))
+            iv->daynight = n == 1 ? CS_DN_DAY : n == 2 ? CS_DN_NIGHT : CS_DN_AUTO;
         if (ic->mirror && num_of(v, "PictureMirror", &n)) iv->mirror = n != 0;
         if (ic->flip && num_of(v, "PictureFlip", &n)) iv->flip = n != 0;
         return CS_PART_IMAGE;
@@ -1185,7 +1191,7 @@ static int xc_apply(conn_t *c, int kind, int ch, const cJSON *v, const cs_info_t
         ret = 100;                      /* nothing changes: the camera is not touched */
         goto done;
     }
-    if (cs_write(ch, (unsigned)part, &want, out) != 0) {
+    if (cs_write(ch, (unsigned)part, &cur->set, &want, out) != 0) {
         snprintf(why, cap, "channel %d: %s", ch + 1, out->error);
         goto done;
     }

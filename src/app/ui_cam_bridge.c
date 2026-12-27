@@ -53,12 +53,13 @@ _Static_assert(SAME(ui_cm_t, cm_result_t) && AT(ui_cm_t, cm_result_t, state) && 
 
 static int read_ui(int ch) { return cs_request_read(ch); }
 
-static int write_ui(int ch, unsigned parts, const ui_cs_set_t *want)
+static int write_ui(int ch, unsigned parts, const ui_cs_set_t *base, const ui_cs_set_t *want)
 {
-    cs_set_t s;
+    cs_set_t b, s;
+    memcpy(&b, base, sizeof b);
     memcpy(&s, want, sizeof s);
     vg_log("camera settings: CAM%d: to be written, asked on the screen", ch + 1);
-    return cs_request_write(ch, parts, &s);
+    return cs_request_write(ch, parts, &b, &s);
 }
 
 static void get_ui(int ch, ui_cs_t *o)

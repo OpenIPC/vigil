@@ -276,6 +276,25 @@ static void test_netip_slots(void)
 
     s.fields[0].p[0].x = 2500;
     det_netip_apply(m, h, NULL, NULL, &c, &s);
+    for (int k = 1; k < 4; ++k)
+        CHECK(cJSON_Compare(cJSON_GetArrayItem(cJSON_GetObjectItem(h, "PedRule"), k),
+                            cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), k), 1), "slot %d, off and not listed: as it was", k);
+    /* A second: over one that is off, the others as they were; taken out
+     * again, the first stays where it is. */
+    cJSON *h2 = cJSON_Duplicate(h, 1);
+    det_set_t two = s;
+    two.fields[two.n_fields++] = (det_field_t){ 3, { { 100, 100 }, { 900, 100 }, { 500, 800 } } };
+    det_netip_apply(m, h2, NULL, NULL, &c, &two);
+    det_netip_parse(m, h2, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 2 && w.fields[0].p[0].x == 2500 && w.fields[1].n == 3 && !det_diff(&c, &two, &w, NULL, 0) &&
+              cJSON_Compare(cJSON_GetArrayItem(cJSON_GetObjectItem(h2, "PedRule"), 3),
+                            cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 3), 1), "a second area: one slot taken (%d)", w.n_fields);
+    /* Switched off, a camera lists its unused rules too: still as asked. */
+    two.enabled &= ~(unsigned)CH_EV_INTRUSION;
+    det_netip_apply(m, h2, NULL, NULL, &c, &two);
+    det_netip_parse(m, h2, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 3 && !det_diff(&c, &two, &w, NULL, 0), "switched off: verified, more listed (%d)", w.n_fields);
+    cJSON_Delete(h2);
     const cJSON *r = cJSON_GetArrayItem(cJSON_GetObjectItem(h, "PedRule"), 0);
     CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "RuleLine"), "Pts"), "StopX")->valueint == 8100,
           "an area moved: its slot's line stays");

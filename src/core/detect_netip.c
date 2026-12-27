@@ -127,6 +127,7 @@ static int rule_area(const cJSON *r, det_field_t *f)
  * only the first on) and are left out; of a kind that is off all are
  * listed, for turning it on again, a repeated one once. */
 typedef struct { int line[DET_LINES_MAX], field[DET_FIELDS_MAX]; } slots_t;
+#define SLOTS_MAX 64                    /* cameras have 8 */
 
 static int same_pts(const det_pt_t *a, const det_pt_t *b, int n)
 {
@@ -157,7 +158,7 @@ static void rules_read(const cJSON *rules, det_set_t *s, slots_t *at)
     int slot = -1;
     cJSON_ArrayForEach(r, rules) {
         int type = num(item(r, "RuleType"), 0), en = on(item(r, "Enable")), dup = 0;
-        ++slot;
+        if (++slot >= SLOTS_MAX) break;
         if (type == 0 && s->n_lines < DET_LINES_MAX && (en || !(s->enabled & CH_EV_LINE))) {
             det_line_t *l = &s->lines[s->n_lines];
             if (!rule_line(r, l)) continue;
@@ -299,25 +300,59 @@ static void put_rule(cJSON *r, const det_line_t *l, const det_field_t *f, int en
     put_num(rr, "PtsNum", n);
 }
 
-/* Lines and areas: nothing written when they are as the camera has them,
- * their switches alone when only those differ. */
+/* Lines and areas into the slots they are in; one that is new into a slot
+ * of a line or area taken out, then an empty one, and over a rule that is
+ * off, which the page does not list, only when there is no other. What is
+ * as the camera has it is not written, and rules not listed stay. */
 static void rules_apply(cJSON *rules, const det_set_t *s)
 {
     det_set_t cur = { 0 };
     slots_t at;
     rules_read(rules, &cur, &at);
-    int slots = cJSON_GetArraySize(rules), k = 0, line = !!(s->enabled & CH_EV_LINE),
-        field = !!(s->enabled & CH_EV_INTRUSION), same = cur.n_lines == s->n_lines && cur.n_fields == s->n_fields;
-    for (int i = 0; same && i < s->n_lines; ++i) same = same_line(&cur.lines[i], &s->lines[i]);
-    for (int i = 0; same && i < s->n_fields; ++i) same = same_field(&cur.fields[i], &s->fields[i]);
-    if (same) {
-        for (int i = 0; i < s->n_lines; ++i) switch_to(cJSON_GetArrayItem(rules, at.line[i]), line);
-        for (int i = 0; i < s->n_fields; ++i) switch_to(cJSON_GetArrayItem(rules, at.field[i]), field);
-        return;
+    int slots = cJSON_GetArraySize(rules), on_of[3] = { 0, !!(s->enabled & CH_EV_LINE), !!(s->enabled & CH_EV_INTRUSION) };
+    if (slots > SLOTS_MAX) slots = SLOTS_MAX;
+    /* what a slot is listed as, and what it is to be: 0 nothing, 1 a line, 2 an area */
+    char was[SLOTS_MAX] = { 0 }, use[SLOTS_MAX] = { 0 };
+    int left[3] = { 0, s->n_lines - cur.n_lines, s->n_fields - cur.n_fields };
+    for (int i = 0; i < cur.n_lines; ++i) {
+        was[at.line[i]] = 1;
+        if (i < s->n_lines) use[at.line[i]] = 1;
     }
-    for (int i = 0; i < s->n_lines && k < slots; ++i, ++k) put_rule(cJSON_GetArrayItem(rules, k), &s->lines[i], NULL, line);
-    for (int i = 0; i < s->n_fields && k < slots; ++i, ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, &s->fields[i], field);
-    for (; k < slots; ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, NULL, 0);
+    for (int i = 0; i < cur.n_fields; ++i) {
+        was[at.field[i]] = 2;
+        if (i < s->n_fields) use[at.field[i]] = 2;
+    }
+    for (int what = 1; what <= 2; ++what)
+        for (int pass = 0; pass < 3; ++pass)
+            for (int k = 0; k < slots && left[what] > 0; ++k) {
+                const cJSON *r = cJSON_GetArrayItem(rules, k);
+                det_line_t l;
+                det_field_t f;
+                int empty = !on(item(r, "Enable")) &&
+                            !(num(item(r, "RuleType"), 0) == 0 ? rule_line(r, &l) : rule_area(r, &f));
+                if (use[k] || (pass == 0 && !was[k]) || (pass == 1 && !empty)) continue;
+                use[k] = (char)what;
+                --left[what];
+            }
+    /* in the slots' order, as they are read */
+    int nl = 0, nf = 0;
+    for (int k = 0; k < slots; ++k) {
+        cJSON *r = cJSON_GetArrayItem(rules, k);
+        int type = num(item(r, "RuleType"), 0);
+        if (use[k] == 1) {
+            const det_line_t *w = &s->lines[nl++];
+            det_line_t l;
+            if (type == 0 && rule_line(r, &l) && same_line(&l, w)) switch_to(r, on_of[1]);
+            else put_rule(r, w, NULL, on_of[1]);
+        } else if (use[k] == 2) {
+            const det_field_t *w = &s->fields[nf++];
+            det_field_t f;
+            if (type == 1 && rule_area(r, &f) && same_field(&f, w)) switch_to(r, on_of[2]);
+            else put_rule(r, NULL, w, on_of[2]);
+        } else if (was[k]) {
+            put_rule(r, NULL, NULL, 0);
+        }
+    }
 }
 
 /* Only what differs from the camera's: the rest stays as it wrote it. */
