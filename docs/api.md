@@ -3481,12 +3481,24 @@ of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,
 `day_night_switch` (`auto`, `day`, `night`, or `timer`: day from `day_from`
 to `day_to`), `day_night_sensitivity` (how readily it switches in the
 modes `smart`, `white`, `ir` and `plate`), `day_night_threshold` (the same
-in the others), `special_night`. `params`: `exposure`, `exposure_min`, `_max`,
+in the others), `special_night`, `lights` (the light a camera with several
+uses in the dark: `infrared`, `white`, or `smart`, white once something
+moves), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure_min`, `_max`,
 `_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
 `auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
 `defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
 `corridor` (`off`, `corridor1`, `mirrored`, `corridor2`), `style`,
-`speaker_volume`.
+`speaker_volume`, `mains` (anti-flicker by the mains' frequency: `off`,
+`50hz`, `60hz`), `noise` (day and night alike). `backlight` is `off`, `on`,
+`auto`, `highlight` (`highlight` its level) or `wdr`, those the camera has.
+
+A camera on Dahua's own protocol (`dahua://`) is read and written over it
+(`backend` `dahua`): the picture, the encoding with the sub-stream's switch
+and the sound, the light, the parameters, regions of interest, and masks
+where it draws them as covers; its name, time and texts come over ONVIF. Its
+picture has a profile for the day, the night and in general: the one in
+force now, by the camera's own clock, is shown and written. Not set: the shutter, the smart codecs, and
+masks on newer cameras, which keep them in a service of their own.
 
 `masks` (privacy masks: covered in the camera, before it encodes), `roi`
 (regions of interest: encoded better than the rest, `level` the higher the
@@ -3503,9 +3515,9 @@ OpenIPC lists masks over NETIP and does not draw them: none are offered.
 
 ## Camera maintenance
 
-Asked of the camera over NETIP, whatever its channel's protocol, with the
-channel's user and password: a camera that does not speak it answers `502`
-with the reason. Each request waits for the camera (seconds). Permission
+Asked of the camera over Dahua's own protocol on a `dahua://` channel, over
+NETIP on every other, with the channel's user and password: a camera that
+does not speak it answers `502` with the reason. Each request waits for the camera (seconds). Permission
 `cameras`; `404` for an empty channel.
 
 | Method and path | |
@@ -3514,7 +3526,7 @@ with the reason. Each request waits for the camera (seconds). Permission
 | `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
 | `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
 | `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
-| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
+| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`; a Dahua camera's picture, light, encoding, texts on the picture and motion detection, table by table), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
 
 ## Event images
 

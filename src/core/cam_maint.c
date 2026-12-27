@@ -41,7 +41,7 @@ static const cm_ops_t *start(int ch, cs_camera_t *cam, char *err, size_t cap)
         return NULL;
     }
     pthread_mutex_lock(&g_mu);
-    const cm_ops_t *o = g_test ? g_test : &cm_netip_ops;
+    const cm_ops_t *o = g_test ? g_test : cam_is(&cam->addr, "dahua") ? &cm_dahua_ops : &cm_netip_ops;
     pthread_mutex_unlock(&g_mu);
     return o;
 }

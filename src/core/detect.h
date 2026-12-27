@@ -57,8 +57,8 @@
 #define DET_PTS_MAX     8
 #define DET_KINDS       6               /* CH_EV_MOTION .. CH_EV_INTRUSION: bits 0..5 */
 
-typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF } det_backend_t;
-const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif" */
+typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF, DET_BACKEND_DAHUA } det_backend_t;
+const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif", "dahua" */
 
 enum { DET_DIR_BOTH = 0, DET_DIR_AB, DET_DIR_BA };
 const char *det_dir_name(int dir);                 /* "both", "a_to_b", "b_to_a" */
@@ -240,7 +240,7 @@ typedef struct {
                  size_t cap);
 } det_ops_t;
 
-extern const det_ops_t det_netip_ops, det_onvif_ops;
+extern const det_ops_t det_netip_ops, det_onvif_ops, det_dahua_ops;
 
 /* Tests: every camera through `ops` (NULL: the real backends again). */
 void det_set_ops_for_tests(const det_ops_t *ops);
@@ -264,6 +264,14 @@ void det_netip_apply_alarm(struct cJSON *motion, struct cJSON *human, const det_
                            const det_alarm_t *want);
 void det_netip_apply(struct cJSON *motion, struct cJSON *human, struct cJSON *face, struct cJSON *car,
                      const det_caps_t *caps, const det_set_t *s);
+
+/* ---- Dahua's wire (pure, for tests) --------------------------------------------------------- */
+
+/* One channel's object of MotionDetect: its switch and sensitivity over
+ * what ONVIF gave. 0, -1 not one. */
+int det_dahua_parse(const struct cJSON *motion, det_caps_t *caps, det_set_t *s);
+/* Into it: 1 changed. */
+int det_dahua_apply(struct cJSON *motion, const det_set_t *want);
 
 /* ---- ONVIF's wire (pure, for tests) --------------------------------------------------------- */
 

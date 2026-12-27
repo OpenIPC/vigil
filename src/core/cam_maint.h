@@ -8,9 +8,9 @@
  * Only asked for by a user. The camera looks for a newer firmware on its
  * own server and says what it found: nothing is downloaded or installed.
  *
- * Protocols sit behind cm_ops_t, as camset.h's do; so far NETIP
- * (cam_maint_netip.c). Another camera is asked over NETIP too, as its
- * settings are: many speak it beside their own protocol.
+ * Protocols sit behind cm_ops_t, as camset.h's do: Dahua's own for its
+ * cameras (cam_maint_dahua.c), NETIP (cam_maint_netip.c) for every other,
+ * as its settings are: many speak it beside their own protocol.
  *
  * cm_info, cm_log, cm_update, cm_reboot and cm_defaults block for seconds, on a
  * connection of their own; the screen asks through cm_request / cm_poll
@@ -93,7 +93,7 @@ typedef struct {
     int (*reboot)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
     int (*defaults)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
 } cm_ops_t;
-extern const cm_ops_t cm_netip_ops;
+extern const cm_ops_t cm_netip_ops, cm_dahua_ops;
 /* Tests: this one instead (NULL: the real one again). */
 void cm_set_ops_for_tests(const cm_ops_t *ops);
 
@@ -106,5 +106,15 @@ void cm_netip_sysinfo(const struct cJSON *si, cm_info_t *o);
 int cm_netip_log_line(const struct cJSON *e, cm_log_t *l, int *pos);
 /* OPVersionReq's answer: 0, or -1 with `err`. */
 int cm_netip_version(const struct cJSON *doc, cm_update_t *o, char *err, size_t cap);
+
+/* ---- Dahua's wire (pure, for tests) ---- */
+
+/* The answers' params: getDeviceType, getSoftwareVersion,
+ * getHardwareVersion, getSerialNo, getNetInterfaces, getUpTime,
+ * getCurrentTime; any may be NULL. */
+void cm_dahua_info(const struct cJSON *type, const struct cJSON *sw, const struct cJSON *hw, const struct cJSON *sn,
+                   const struct cJSON *net, const struct cJSON *up, const struct cJSON *now, cm_info_t *o);
+/* One of log.doFind's items: 0, -1 not one. */
+int cm_dahua_log_line(const struct cJSON *e, cm_log_t *l);
 
 #endif /* CAM_MAINT_H */

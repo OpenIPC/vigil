@@ -334,9 +334,11 @@ u	30 minutes\n1 hour\n2 hours	30 minutos\n1 hora\n2 horas	30 минут\n1 ча�
 u	3rd	tercer	третье	第三个
 u	4th	cuarto	четвёртое	第四个
 uw	5 minutes	5 minutos	5 минут	5分钟
+uw	50 Hz	50 Hz	50 Гц	50 Hz
 uw	587 with STARTTLS, 465 with TLS, 25 without.	587 con STARTTLS, 465 con TLS, 25 sin cifrado.	587 со STARTTLS, 465 с TLS, 25 без них.	STARTTLS用587，TLS用465，无加密用25。
 w	6 hours	6 horas	6 часов	6小时
 u	6.0 Gb/s	6.0 Gb/s	6.0 Гбит/с	6.0 Gb/s
+uw	60 Hz	60 Hz	60 Гц	60 Hz
 u	64 sectors\n128 sectors\n256 sectors\n512 sectors\n1024 sectors\n2048 sectors	64 sectores\n128 sectores\n256 sectores\n512 sectores\n1024 sectores\n2048 sectores	64 сектора\n128 секторов\n256 секторов\n512 секторов\n1024 сектора\n2048 секторов	64扇区\n128扇区\n256扇区\n512扇区\n1024扇区\n2048扇区
 uw	6h	6 h	6 ч	6小时
 w	7 days	7 días	7 дней	7天
@@ -1341,6 +1343,7 @@ w	Hide	Ocultar	Скрыть	隐藏
 uw	High	Alto	Высокий	高
 w	High (8/s)	Alta (8/s)	Высокая (8/с)	高（8/秒）
 uw	Highlight suppression	Supresión de luces	Подавление засветки	强光抑制
+uw	Highlights	Luces fuertes	Засветка	强光抑制
 uw	Hikvision	Hikvision	Hikvision	Hikvision
 uw	Hls	Hls	Hls	HLS
 uw	Hlss	Hlss	Hlss	HLSS
@@ -1703,6 +1706,7 @@ u	NTP	NTP	NTP	NTP
 u	NTP not saved: %s	NTP no guardado: %s	NTP не сохранён: %s	NTP未保存：%s
 uw	NVR	NVR	NVR	NVR
 uw	Name	Nombre	Имя	名称
+uw	Natural	Natural	Естественный	自然光
 w	Needs the live permission	Requiere el permiso de vista en vivo	Нужно право «Онлайн»	需要预览权限
 u	Needs the system and users permissions	Requiere los permisos de sistema y de usuarios	Нужны права «Система» и «Пользователи»	需要系统和用户权限
 uw	Neighbour	Vecino	Сосед	邻居
@@ -2518,6 +2522,7 @@ uw	Snapshots on an alarm come with vigild's snapshots; this one has none.	Las ca
 uw	Snapshots: channels	Capturas: canales	Снимки: каналы	抓图：通道
 uw	Snapshots: events	Capturas: eventos	Снимки: события	抓图：事件
 w	SoC {0}	SoC {0}	SoC {0}	SoC {0}
+uw	Soft	Suave	Мягкий	柔和
 uw	Solid state (SSD)	Estado sólido (SSD)	Твердотельный (SSD)	固态硬盘(SSD)
 uw	Sound	Sonido	Звук	声音
 w	Sound (at 1x, the chosen tile's)	Sonido (a 1x, el de la celda elegida)	Звук (на 1x, из выбранной ячейки)	声音（1倍速时，选中画面的声音）
@@ -2574,6 +2579,7 @@ w	Stream (the chosen tile's)	Flujo (el de la celda elegida)	Поток (выбр
 uw	Stream key	Clave de transmisión	Ключ потока	推流密钥
 u	Stream: no room	Flujo: sin espacio	Поток: нет места	码流：空间不足
 u	Stream: the camera's stream on the screen (main, or sub in a small tile); state, codec, resolution and FPS are that stream's. Main stream: the one recorded. Events: what the camera reports now, until it says they are over (a moment's, a few seconds).	Flujo: el flujo de la cámara en pantalla (principal, o sub en una celda pequeña); estado, códec, resolución y FPS son los de ese flujo. Flujo principal: el que se graba. Eventos: lo que la cámara informa ahora, hasta que indica que han terminado (uno momentáneo, unos segundos).	Поток: поток камеры на экране (основной или доп. в мелкой ячейке); состояние, кодек, разрешение и FPS относятся к нему. Основной поток: тот, что записывается. События: о чём камера сообщает сейчас, пока не сообщит об окончании (для мгновенных — несколько секунд).	码流：屏幕上使用的摄像机码流（主码流，小画面中为子码流）；状态、编码、分辨率和FPS均为该码流的。主码流：录制的码流。事件：摄像机当前上报的事件，直到其报告结束（瞬时事件持续几秒）。
+uw	Street lamps	Farolas	Уличные фонари	路灯
 uw	Stretch	Estirar	Растянуть	拉伸
 uw	Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).	Estirar (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda, sea cual sea su forma. Ajustar: la imagen de cada cámara mantiene su forma en su celda y a pantalla completa, con barras negras donde las formas difieren; un subflujo se muestra con la forma de su flujo principal. Rellenar: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (arriba y abajo en una cámara 4:3 en una celda 16:9).	Растянуть (по умолчанию, как показывают регистраторы): всё изображение заполняет ячейку при любых пропорциях. Вписать: изображение каждой камеры сохраняет пропорции в ячейке и на весь экран, с чёрными полосами там, где пропорции различаются; доп. поток показывается в пропорциях основного. Заполнить: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (верх и низ камеры 4:3 в ячейке 16:9).	拉伸（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口。适应：每个摄像机画面在窗口和全屏中保持原比例，比例不同处显示黑边；子码流按主码流比例显示。填充：画面保持比例并铺满整个窗口，超出部分裁掉（如16:9窗口中4:3摄像机的上下部分）。
 uw	Stretch to the tile	Estirar a la celda	Растянуть по ячейке	拉伸填满画面
@@ -3085,7 +3091,9 @@ w	View {0}	Vista {0}	Вид {0}	视图 {0}
 uw	View, search and play back smart events.	Ver, buscar y reproducir eventos inteligentes.	Просмотр, поиск и воспроизведение интеллектуальных событий.	查看、搜索和回放智能事件。
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
 uw	Views	Vistas	Виды	视图
+uw	Vivid	Vivo	Яркий	鲜艳
 uw	Volume	Volumen	Громкость	音量
+uw	WDR level	Nivel WDR	Уровень WDR	宽动态级别
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
 uw	Warm Light	Luz cálida	Тёплый свет	白光
 uw	Warning	Aviso	Предупреждение	警告
@@ -3545,6 +3553,7 @@ uw	http:// or https:// (over http:// a token or password travels in the clear: o
 uw	https: the server's certificate is checked against the firmware's CA bundle. Off for a server of your own with a self-signed one.	https: el certificado del servidor se comprueba con el paquete de CA del firmware. Desactívelo para un servidor propio con certificado autofirmado.	https: сертификат сервера проверяется по набору CA прошивки. Выключите для своего сервера с самоподписанным.	https：按固件的CA证书包校验服务器证书。使用自签名证书的自建服务器请关闭。
 u	human	persona	человек	人形
 uw	illegal request	petición no permitida	недопустимый запрос	非法请求
+uw	in force once the camera restarts	en vigor cuando se reinicie la cámara	вступит в силу после перезагрузки камеры	摄像机重启后生效
 u	in the last %d minutes	en los últimos %d minutos	за последние %d минут	最近%d分钟内
 u	in use	en uso	используется	使用中
 uw	inactive	inactivo	неактивен	未激活
@@ -4111,6 +4120,7 @@ uw	the camera has no media service	la cámara no tiene servicio multimedia	у к
 uw	the camera has no such sound	la cámara no tiene ese sonido	у камеры нет такого звука	摄像机没有该声音
 uw	the camera has {0} rules for lines and fields together	la cámara tiene {0} reglas para líneas y zonas en total	у камеры {0} правил на линии и зоны вместе	摄像机的线和区域共有{0}条规则
 uw	the camera is talking with another client (Ret 503)	la cámara está hablando con otro cliente (Ret 503)	камера уже ведёт аудиосвязь с другим клиентом (Ret 503)	摄像机正在与其他客户端对讲(Ret 503)
+uw	the camera keeps no log it can show	la cámara no guarda un registro que pueda mostrar	камера не ведёт журнал, который можно показать	摄像机没有可显示的日志
 uw	the camera lists no media profile	la cámara no lista ningún perfil multimedia	камера не вернула ни одного медиапрофиля	摄像机未列出媒体配置文件
 uw	the camera refused	la cámara rechazó	камера отказала	摄像机拒绝
 uw	the camera refused (Ret {0})	la cámara lo rechazó (Ret {0})	камера отказала (Ret {0})	摄像机拒绝（Ret {0}）

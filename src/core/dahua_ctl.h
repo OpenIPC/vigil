@@ -37,7 +37,7 @@ typedef void (*dahua_notify_fn)(void *user, const char *json, size_t len);
  * DVRIP; the others take only theirs. */
 enum { DH_TR_AUTO = 0, DH_TR_DVRIP, DH_TR_DHIP };
 
-typedef struct {
+typedef struct dahua_ctl {
     char     user[CAM_USER_MAX], pass[CAM_PASS_MAX], host[128];
     int      port;                      /* DVRIP's (37777) */
     int      dhip_port;                 /* DHIP's own (5000) */
@@ -85,7 +85,8 @@ int  dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *qui
  * global.login first (its first step sends no password, so a device
  * without DHIP costs no failed attempt), on DH_DHIP_PORT then on the
  * DVRIP port; a device that does not answer in DHIP gets DVRIP's
- * realm/random login. A refusal of the user or password stops there: the
+ * realm/random login. The login a device took last is tried first (its
+ * first step sends no password either). A refusal of the user or password stops there: the
  * next login would count against the account's lockout too. */
 int  dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap);
 /* Close the connection (logged in again on the next call). */

@@ -30,6 +30,10 @@ Serves an Annex-B H.264/H.265 file in a loop as live video in DHAV frames:
                 refused); then client.notifyEventStream calls
               ptz.factory.instance, getCurrentProtocolCaps (--no-ptz:
                 refused), getPresets, start, stop: a simulated head
+              with --settings KEY (a camera of tests/data/dahua_settings.json):
+                configManager.getConfig / setConfig / getDefault of its
+                tables, devVideoInput's and encode's abilities, the log,
+                magicBox.reboot; each setConfig logged with what changed
               devVideoEncode.factory.instance {channel, stream}, then
                 setIFrame on that object: the stream's next frame is the
                 file's next keyframe (--no-iframe: refused; --iframe-late S:
@@ -54,7 +58,7 @@ time, events). --dhip-udp PORT answers Dahua's LAN search
                     [--ctl PORT] [--log FILE] [--dhip-udp PORT]
                     [--mac 02:00:00:00:00:31] [--no-ptz] [--no-events]
                     [--no-factory] [--rpc-split N] [--gop N] [--mid-gop]
-                    [--no-iframe] [--iframe-late S]
+                    [--no-iframe] [--iframe-late S] [--settings KEY] [--clock-ahead H]
 """
 import argparse
 import hashlib
@@ -72,6 +76,7 @@ from fake_audio import load as load_audio  # noqa: E402
 
 LOCK = threading.Lock()
 ARGS = None
+SETTINGS = None
 ENC_OBJ = {}                    # devVideoEncode objects: (channel, stream)
 FORCE_KEY = {}                  # (channel, stream) -> its setIFrame calls so far: the encoder's, so every
                                 # viewer's next frame is a keyframe, whichever login asked (a DHIP
@@ -304,6 +309,83 @@ def dhip_header(session, rid, length):
     return struct.pack("<IIIIIIII", 0x20, 0x50494844, session, rid, length, 0, length, 0)
 
 
+class Settings:
+    """A camera's configuration tables, as one answered them."""
+
+    def __init__(self, key):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "dahua_settings.json")
+        with open(path) as f:
+            self.cam = json.load(f)[key]
+        self.tables = json.loads(json.dumps(self.cam["tables"]))
+        for t in (self.cam["tables"], self.tables):
+            for k, v in t.items():
+                if isinstance(v, list):         # a recorder's: an entry per camera
+                    t[k] = [json.loads(json.dumps(v[0])) for _ in range(ARGS.channels)]
+        self.cam["getConfigCaps"]["caps"] = self.cam["getConfigCaps"]["caps"][:1] * ARGS.channels
+        if ARGS.clock_ahead:                    # the night's profile now, by its own clock alone
+            h = time.localtime(time.time() + ARGS.clock_ahead * 3600).tm_hour
+            t = ["%02d:00:00-%02d:59:59 Night" % (x % 24, x % 24) for x in (h, h + 1)] + ["00:00:00-24:00:00 Day"]
+            for m in self.tables["VideoInMode"]:
+                m.update({"Mode": 3, "TimeSectionV2": [t] * 12})
+        self.lock = threading.Lock()
+
+    def caps(self, config):
+        """encode.getConfigCaps: a smaller main picture takes less."""
+        c = json.loads(json.dumps(self.cam["getConfigCaps"]))
+        if config[0]["MainFormat"][0]["Video"]["Width"] <= 1280:
+            c["caps"][0]["MainFormat"][0]["Video"].update({"BitRateOptions": [256, 2048]})
+        return c
+
+    def rpc(self, method, p):
+        """The answer's result and params, None: no such method, an int: refused with that."""
+        name = p.get("name")
+        if method == "configManager.getConfig":
+            return (True, {"table": self.tables[name]}) if name in self.tables else 268959743
+        if method == "configManager.getDefault":
+            return (True, {"table": self.cam["tables"][name]}) if name in self.cam["tables"] else 268959743
+        if method == "configManager.setConfig":
+            if name not in self.tables:
+                return 268959743
+            with self.lock:
+                was, self.tables[name] = self.tables[name], p["table"]
+            log(what="set", name=name, changed=was != p["table"], table=p["table"])
+            return True, {"options": ["NeedReboot"] if name == "SmartEncode" else None}
+        if method == "devVideoInput.factory.instance":
+            return 2, None
+        if method == "devVideoInput.getCapsEx":
+            return True, {"caps": self.cam["getCapsEx"]}
+        if method == "devVideoInput.getCaps":
+            return True, {"caps": {"CoverCount": self.cam["CoverCount"]}}
+        if method == "devVideoInput.destroy":
+            return True, None
+        if method == "PrivacyMasking.listMethod":
+            return (True, {"method": []}) if self.cam["PrivacyMasking"] else 268632064
+        if method == "encode.getConfigCaps":
+            return (True, self.caps(p["config"])) if isinstance(p.get("config"), list) else -1
+        if method == "magicBox.getSoftwareVersion":
+            return True, {"version": {"Version": "3.120.0.0", "BuildDate": "2025-12-22"}}
+        if method == "magicBox.getHardwareVersion":
+            return True, {"version": "1.00"}
+        if method == "netApp.getNetInterfaces":
+            return True, {"netInterface": [{"Name": "eth0", "PhysicalAddress": ARGS.mac}]}
+        if method == "magicBox.reboot":
+            log(what="reboot")
+            return True, None
+        if method == "log.startFind":
+            self.find = 0
+            return True, {"token": 3}
+        if method == "log.doFind":
+            # 700 lines, the newest first
+            i0, self.find = self.find, min(self.find + p["count"], 700)
+            now = time.time()
+            return True, {"items": [{"User": "admin", "Type": "Account.LogIn", "Detail": {"n": i},
+                                     "Time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - i))}
+                                    for i in range(i0, self.find)]}
+        if method == "log.stopFind":
+            return True, None
+        return None
+
+
 class Main:
     """A logged-in connection: RPC, text commands, monitor, events. `dhip`: its
     RPC framed as DHIP (a login over DHIP), else DVRIP's f6."""
@@ -339,13 +421,19 @@ class Main:
         if req.get("session") != self.session:
             err["error"] = {"code": 287637505, "message": "Invalid session in request data!"}
             return self.reply(rid, err)
-        if method in ("global.keepAlive",):
+        got = SETTINGS.rpc(method, p) if SETTINGS else None
+        if isinstance(got, tuple):
+            ok["result"], ok["params"] = got
+        elif got is not None:
+            err["error"] = {"code": got, "message": "Unknown error!"}
+            return self.reply(rid, err)
+        elif method in ("global.keepAlive",):
             ok["params"] = {"timeout": 60}
         elif method == "global.logout":
             pass
         elif method == "global.getCurrentTime":
             # as a live camera answers it: the time is the result, params null
-            ok["result"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            ok["result"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ARGS.clock_ahead * 3600))
             ok["params"] = None
         elif method == "global.setCurrentTime":
             log(what="time", time=p.get("time"))
@@ -685,7 +773,7 @@ SUB = None
 
 
 def main():
-    global ARGS, MAIN, SUB
+    global ARGS, MAIN, SUB, SETTINGS
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
     ap.add_argument("--host", default="127.0.0.1")
@@ -716,11 +804,15 @@ def main():
     ap.add_argument("--mid-gop", action="store_true")
     ap.add_argument("--no-iframe", action="store_true")
     ap.add_argument("--iframe-late", type=float, default=0)
+    ap.add_argument("--clock-ahead", type=int, default=0, metavar="HOURS", help="its clock, ahead of this one's")
+    ap.add_argument("--settings", default="", help="answer as this camera of tests/data/dahua_settings.json")
     ap.add_argument("--dhip-port", type=int, default=0, help="also serve DHIP (login and RPC) on this TCP port")
     ap.add_argument("--dhip-main", action="store_true", help="take DHIP on the main port too")
     ap.add_argument("--dhip-enc", default="Default", choices=["Default", "OldDigest", "Plain", "Basic"])
     ap.add_argument("--locked", action="store_true", help="refuse every login as a locked account")
     ARGS = ap.parse_args()
+    if ARGS.settings:
+        SETTINGS = Settings(ARGS.settings)
     LOGF[0] = ARGS.log or None
     MAIN = load_clip(ARGS.file)
     SUB = load_clip(ARGS.sub_file) if ARGS.sub_file else None

@@ -859,7 +859,7 @@
     white_light: [T('Warm Light'), { auto: AUTO, on: ON, timer: T('By time'), off: OFF, smart: T('Smart light'), mood: T('Mood light'), music: T('Music light') }], white_light_hours: [T('By time')],
     white_light_from: [T('On from')], white_light_to: [T('On until')], white_light_brightness: [T('Brightness')],
     white_light_seconds: [T('Stays on, s')], white_light_sensitivity: [T('Sensitivity')],
-    backlight: [T('Backlight mode'), { off: OFF, on: ON, auto: AUTO }], over_exposure_guard: [T('Overexposure guard')],
+    backlight: [T('Backlight mode'), { off: OFF, on: ON, auto: AUTO, highlight: T('Highlights'), wdr: 'WDR' }], over_exposure_guard: [T('Overexposure guard')],
     highlight: [T('Highlight suppression')], ir_cut: [T('IR-cut filter'), { with_light: T('With the infrared light'), auto: AUTO }],
     ir_cut_swap: [T('IR-cut reversed')], day_night_threshold: [T('Switching threshold')], day_night_sensitivity: [T('Switching sensitivity')],
     day_night_switch: [T('Switching'), { auto: AUTO, day: T('Day'), night: T('Night'), timer: T('By time') }], day_from: [T('Day from')], day_to: [T('Day until')],
@@ -867,11 +867,13 @@
     exposure: [T('Shutter')], exposure_min: [T('Shortest')], exposure_max: [T('Longest')], exposure_level: [T('Exposure level')],
     exposure_sensitivity: [T('Exposure sensitivity')], metering: [T('Metering'), { average: T('Whole picture'), center: T('Center') }],
     auto_gain: [T('Auto gain (AGC)')], gain: [T('Gain')], slow_shutter: [T('Slow shutter'), { off: OFF, low: T('Low'), medium: T('Medium'), high: T('High') }],
-    auto_iris: [T('Auto iris')], white_balance: [T('White balance'), { auto: AUTO, indoor: T('Indoor'), outdoor: T('Outdoor') }],
+    auto_iris: [T('Auto iris')], white_balance: [T('White balance'), { auto: AUTO, indoor: T('Indoor'), outdoor: T('Outdoor'), natural: T('Natural'), street: T('Street lamps') }],
     anti_flicker: [T('Anti-flicker')], noise_day: [T('By day')], noise_night: [T('By night')], defog: [T('Defog')], defog_level: [T('Defog level')],
     stabilise: [T('Stabilization')], lens_correction: [T('Lens correction')], low_light: [T('Low light mode')], corridor: [T('Corridor mode'), { off: OFF, corridor1: T('Corridor 1'), mirrored: T('Mirrored'), corridor2: T('Corridor 2') }],
     speaker_volume: [T('Speaker volume')],
-    style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2') }],
+    style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2'), soft: T('Soft'), vivid: T('Vivid') }],
+    lights: [T('Light'), { infrared: T('Infrared'), white: T('Warm Light'), smart: T('Smart Alert') }], wdr_strength: [T('WDR level')],
+    mains: [T('Anti-flicker'), { off: OFF, '50hz': T('50 Hz'), '60hz': T('60 Hz') }], noise: [T('Level')],
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));
   const QUAL = ['', T('Lowest'), T('Low'), T('Medium'), T('Good'), T('High'), T('Best')];
@@ -1227,6 +1229,10 @@
         dead('light', 'day_night_sensitivity', fixed || (now('light', 'day_night_threshold') != null && !lights));
         dead('light', 'day_night_threshold', fixed || (now('light', 'day_night_sensitivity') != null && lights));
         ['exposure_min', 'exposure_max'].forEach((k) => dead('params', k, sh > 0));
+        // a level that is one of the backlight modes'
+        const bl = now('light', 'backlight'), blm = (src('light').backlight || {}).options || [];
+        dead('light', 'highlight', blm.includes('highlight') && bl !== 'highlight');
+        dead('light', 'wdr_strength', bl !== 'wdr');
         dead('params', 'defog_level', now('params', 'defog') === false);
         dead('image', 'wdr_level', now('image', 'wdr') === false);
         if (tab === 'encode' && cam && cam.encoding) ['main', 'sub'].forEach((p) => {
@@ -1433,8 +1439,8 @@
               v('bitrate_mode', T('Bitrate mode'), BRM), v('quality', T('Quality'), QUAL), v('bitrate', T('Bitrate, kbit/s')), v('gop', e.gop && e.gop.unit === 's' ? T('GOP, s') : T('GOP, frames')), v('profile', T('Profile'), PROF)]); };
           c = [stream('main', T('Main stream')), stream('sub', T('Sub-stream'))];
         } else if (tab === 'light') {
-          c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'day_night_switch', 'day_from', 'day_to', 'day_night_sensitivity', 'day_night_threshold', 'special_night', 'ir_cut', 'ir_cut_swap')]),
-            sec(T('Backlight'), xs('light', 'backlight', 'over_exposure_guard', 'highlight'))].flat(),
+          c = [[sec(T('Day and night'), [one('day_night', T('Mode'), DN), ...xs('light', 'lights', 'day_night_switch', 'day_from', 'day_to', 'day_night_sensitivity', 'day_night_threshold', 'special_night', 'ir_cut', 'ir_cut_swap')]),
+            sec(T('Backlight'), xs('light', 'backlight', 'over_exposure_guard', 'highlight', 'wdr_strength'))].flat(),
           sec(T('Warm Light'), xs('light', 'white_light', 'white_light_hours', 'white_light_from', 'white_light_to', 'white_light_brightness', 'white_light_seconds', 'white_light_sensitivity'))];
         } else if (tab === 'image') {
           // A camera that only turns its picture takes mirror and flip
@@ -1449,10 +1455,10 @@
           // what XM's cameras call WDR is done in software: DWDR
           const wdr = (cam.backend || {}).image === 'netip' ? 'DWDR' : 'WDR';
           c = [[sec(T('Picture'), [one('brightness', T('Brightness')), one('contrast', T('Contrast')), one('saturation', T('Saturation')), one('sharpness', T('Sharpness')), one('hue', T('Hue')), ...xs('params', 'style')]),
-            sec(T('Exposure'), xs('params', 'exposure', 'exposure_min', 'exposure_max', 'exposure_level', 'exposure_sensitivity', 'metering', 'slow_shutter', 'auto_iris', 'anti_flicker')),
+            sec(T('Exposure'), xs('params', 'exposure', 'exposure_min', 'exposure_max', 'exposure_level', 'exposure_sensitivity', 'metering', 'slow_shutter', 'auto_iris', 'anti_flicker', 'mains')),
             sec(T('Gain'), xs('params', 'auto_gain', 'gain'))].flat(),
           [sec(T('Orientation'), [...orient, ...xs('params', 'corridor')]), sec(wdr, [one('wdr', T('Enabled')), one('wdr_level', T('Level'))]),
-            sec(T('Noise reduction'), xs('params', 'noise_day', 'noise_night')),
+            sec(T('Noise reduction'), xs('params', 'noise_day', 'noise_night', 'noise')),
             sec(T('Enhancement'), xs('params', 'white_balance', 'defog', 'defog_level', 'stabilise', 'lens_correction', 'low_light')), sec(T('Sound'), xs('params', 'speaker_volume'))].flat()];
         } else {
           const o = (k, label, words) => ctl(cam.osd, 'osd', k, label, words);

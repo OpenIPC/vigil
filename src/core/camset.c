@@ -2,7 +2,7 @@
 /* camset.c — the cameras' own settings (camset.h): the names, the checks
  * and comparisons, the channels' cameras and the calls to them one at a
  * time through the backends, the UI's worker, the API's JSON. The
- * protocols are camset_netip.c and camset_onvif.c. */
+ * protocols are camset_netip.c, camset_dahua.c and camset_onvif.c. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdarg.h>
@@ -24,7 +24,7 @@
 
 /* The protocols, best first when they fit a camera equally: a new one
  * (a vendor's own) is a camset_<name>.c and a line here. */
-static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
+static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_dahua_ops, &cs_onvif_ops };
 #define N_BACKENDS ((int)(sizeof k_backends / sizeof k_backends[0]))
 #define BACKENDS_MAX 8
 
@@ -69,12 +69,14 @@ const char *cs_state_name(cs_state_t s)
 static const char *const WHITE[] = { "auto", "on", "timer", "off", "smart", "mood", "music" };
 static const char *const DN_SWITCH[] = { "auto", "day", "night", "timer" };
 static const char *const CORRIDOR[] = { "off", "corridor1", "mirrored", "corridor2" };
-static const char *const BACKLIGHT[] = { "off", "on", "auto" };
+static const char *const BACKLIGHT[] = { "off", "on", "auto", "highlight", "wdr" };
 static const char *const IRCUT[] = { "with_light", "auto" };
 static const char *const METERING[] = { "average", "center" };
 static const char *const SLOW[] = { "off", "low", "medium", "high" };
-static const char *const WB[] = { "auto", "indoor", "outdoor" };
-static const char *const STYLE[] = { "default", "style1", "style2" };
+static const char *const WB[] = { "auto", "indoor", "outdoor", "natural", "street" };
+static const char *const STYLE[] = { "default", "style1", "style2", "soft", "vivid" };
+static const char *const LIGHTS[] = { "infrared", "white", "smart" };
+static const char *const MAINS[] = { "off", "50hz", "60hz" };
 
 #define OPTS(a) a, (int)(sizeof a / sizeof a[0])
 static const cs_x_def_t X[CS_X_N] = {
@@ -118,6 +120,10 @@ static const cs_x_def_t X[CS_X_N] = {
     [CS_X_CORRIDOR] = { "corridor", "corridor mode", CS_PARAM, CS_K_CHOICE, OPTS(CORRIDOR) },
     [CS_X_STYLE] = { "style", "style", CS_PARAM, CS_K_CHOICE, OPTS(STYLE) },
     [CS_X_VOLUME] = { "speaker_volume", "speaker volume", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_LIGHTS] = { "lights", "light", CS_LIGHT, CS_K_CHOICE, OPTS(LIGHTS) },
+    [CS_X_WDR_LEVEL] = { "wdr_strength", "WDR level", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_MAINS] = { "mains", "anti-flicker", CS_PARAM, CS_K_CHOICE, OPTS(MAINS) },
+    [CS_X_NR] = { "noise", "noise reduction", CS_PARAM, CS_K_NUM, NULL, 0 },
 };
 
 const cs_x_def_t *cs_x_def(int id) { return id >= 0 && id < CS_X_N ? &X[id] : NULL; }

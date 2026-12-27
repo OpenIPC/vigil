@@ -19,7 +19,7 @@
 
 const char *det_backend_name(det_backend_t b)
 {
-    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : "";
+    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : b == DET_BACKEND_DAHUA ? "dahua" : "";
 }
 
 static const char *const DIRS[] = { "both", "a_to_b", "b_to_a" };
@@ -345,13 +345,13 @@ static det_backend_t backend_of(const det_camera_t *c)
 {
     if (!strcmp(c->events, "netip")) return DET_BACKEND_NETIP;
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
-    return cam_is(&c->addr, "netip") ? DET_BACKEND_NETIP : DET_BACKEND_ONVIF;
+    return cam_is(&c->addr, "netip") ? DET_BACKEND_NETIP : cam_is(&c->addr, "dahua") ? DET_BACKEND_DAHUA : DET_BACKEND_ONVIF;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)
 {
     if (g_test_ops) return g_test_ops;
-    return b == DET_BACKEND_NETIP ? &det_netip_ops : &det_onvif_ops;
+    return b == DET_BACKEND_NETIP ? &det_netip_ops : b == DET_BACKEND_DAHUA ? &det_dahua_ops : &det_onvif_ops;
 }
 
 static void wipe(void *p, size_t n)

@@ -126,7 +126,7 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_WHITE_SECS] = { N_("Stays on, s"), K_NUM, { 0 } },
     [UI_CSX_WHITE_SENS] = { N_("Sensitivity"), K_NUM, { 0 } },
     [UI_CSX_WHITE_HOURS] = { N_("By time"), K_SW, { 0 } },
-    [UI_CSX_BACKLIGHT] = { N_("Backlight mode"), K_DD, { N_("Off"), N_("On"), N_("Auto") } },
+    [UI_CSX_BACKLIGHT] = { N_("Backlight mode"), K_DD, { N_("Off"), N_("On"), N_("Auto"), N_("Highlights"), "WDR" } },
     [UI_CSX_OVEREXPOSURE] = { N_("Overexposure guard"), K_SW, { 0 } },
     [UI_CSX_HIGHLIGHT] = { N_("Highlight suppression"), K_NUM, { 0 } },
     [UI_CSX_IRCUT] = { N_("IR-cut filter"), K_DD, { N_("With the infrared light"), N_("Auto") } },
@@ -147,7 +147,7 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_GAIN] = { N_("Gain"), K_SLIDE, { 0 } },
     [UI_CSX_SLOW] = { N_("Slow shutter"), K_DD, { N_("Off"), N_("Low"), N_("Medium"), N_("High") } },
     [UI_CSX_IRIS] = { N_("Auto iris"), K_SW, { 0 } },
-    [UI_CSX_WB] = { N_("White balance"), K_DD, { N_("Auto"), N_("Indoor"), N_("Outdoor") } },
+    [UI_CSX_WB] = { N_("White balance"), K_DD, { N_("Auto"), N_("Indoor"), N_("Outdoor"), N_("Natural"), N_("Street lamps") } },
     [UI_CSX_FLICKER] = { N_("Anti-flicker"), K_SW, { 0 } },
     [UI_CSX_NR_DAY] = { N_("By day"), K_NUM, { 0 } },
     [UI_CSX_NR_NIGHT] = { N_("By night"), K_NUM, { 0 } },
@@ -157,8 +157,12 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_LDC] = { N_("Lens correction"), K_SW, { 0 } },
     [UI_CSX_LOW_LIGHT] = { N_("Low light mode"), K_SW, { 0 } },
     [UI_CSX_CORRIDOR] = { N_("Corridor mode"), K_DD, { N_("Off"), N_("Corridor 1"), N_("Mirrored"), N_("Corridor 2") } },
-    [UI_CSX_STYLE] = { N_("Style"), K_DD, { N_("Default"), N_("Style 1"), N_("Style 2") } },
+    [UI_CSX_STYLE] = { N_("Style"), K_DD, { N_("Default"), N_("Style 1"), N_("Style 2"), N_("Soft"), N_("Vivid") } },
     [UI_CSX_VOLUME] = { N_("Speaker volume"), K_SLIDE, { 0 } },
+    [UI_CSX_LIGHTS] = { N_("Light"), K_DD, { N_("Infrared"), N_("Warm Light"), N_("Smart Alert") } },
+    [UI_CSX_WDR_LEVEL] = { N_("WDR level"), K_NUM, { 0 } },
+    [UI_CSX_MAINS] = { N_("Anti-flicker"), K_DD, { N_("Off"), N_("50 Hz"), N_("60 Hz") } },
+    [UI_CSX_NR] = { N_("Level"), K_NUM, { 0 } },
 };
 
 static const char *word_of(const char *const *w, int n, int v) { return v >= 0 && v < n && w[v] ? _(w[v]) : "-"; }
@@ -375,6 +379,9 @@ static void sync_x(page_t *p)
         }
         case UI_CSX_EXP_MIN:
         case UI_CSX_EXP_MAX: dead = on(v, UI_CSX_EXPOSURE) > 0; break;
+        /* a level that is one of the backlight modes' */
+        case UI_CSX_HIGHLIGHT: dead = (g.cur.caps.x.opts[UI_CSX_BACKLIGHT] & 1u << 3) && on(v, UI_CSX_BACKLIGHT) != 3; break;
+        case UI_CSX_WDR_LEVEL: dead = on(v, UI_CSX_BACKLIGHT) != 4; break;
         case UI_CSX_DEFOG_LEVEL: dead = on(v, UI_CSX_DEFOG) == 0; break;
         case UI_CSX_N: dead = g.cur.caps.image.wdr && !g.edit.image.wdr; break;     /* WDR's level */
         default: continue;
@@ -888,9 +895,9 @@ static void *light_open(ui_set_t *s, lv_obj_t *pane)
                 &g.edit.image.daynight, 220);
         lv_obj_add_event_cb(p->b[p->n - 1].w, sync_cb, LV_EVENT_VALUE_CHANGED, p);
     }
-    X_ROWS(p, &dn, UI_CSX_DN_SWITCH, UI_CSX_DAY_FROM, UI_CSX_DAY_TO, UI_CSX_DN_SENS, UI_CSX_DN_LEVEL,
+    X_ROWS(p, &dn, UI_CSX_LIGHTS, UI_CSX_DN_SWITCH, UI_CSX_DAY_FROM, UI_CSX_DAY_TO, UI_CSX_DN_SENS, UI_CSX_DN_LEVEL,
            UI_CSX_SPECIAL_NIGHT, UI_CSX_IRCUT, UI_CSX_IRCUT_SWAP);
-    X_ROWS(p, &bl, UI_CSX_BACKLIGHT, UI_CSX_OVEREXPOSURE, UI_CSX_HIGHLIGHT);
+    X_ROWS(p, &bl, UI_CSX_BACKLIGHT, UI_CSX_OVEREXPOSURE, UI_CSX_HIGHLIGHT, UI_CSX_WDR_LEVEL);
     X_ROWS(p, &wl, UI_CSX_WHITE, UI_CSX_WHITE_HOURS, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS,
            UI_CSX_WHITE_SENS);
     sync_x(p);
@@ -925,7 +932,7 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
         if (offered(k[i].r)) slider_row(p, sect(&pic), k[i].label, k[i].r, k[i].v);
     x_row(p, &pic, UI_CSX_STYLE);
     X_ROWS(p, &ex, UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING,
-           UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER);
+           UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER, UI_CSX_MAINS);
     X_ROWS(p, &ga, UI_CSX_AGC, UI_CSX_GAIN);
     if (c->rotate_only && c->mirror && c->flip) {
         bind(p, ui_set_switch(s, ui_set_row(sect(&o), _("Turned 180 degrees"), NULL), v->mirror && v->flip), B_ROT, NULL);
@@ -942,7 +949,7 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
         number_row(p, sect(&wd), _("Level"), NULL, c->wdr_level, &v->wdr_level);
         p->b[p->n - 1].x = UI_CSX_N;
     }
-    X_ROWS(p, &nr, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT);
+    X_ROWS(p, &nr, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT, UI_CSX_NR);
     X_ROWS(p, &en, UI_CSX_WB, UI_CSX_DEFOG, UI_CSX_DEFOG_LEVEL, UI_CSX_DIS, UI_CSX_LDC, UI_CSX_LOW_LIGHT);
     X_ROWS(p, &so, UI_CSX_VOLUME);
     sync_x(p);
