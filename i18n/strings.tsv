@@ -3743,6 +3743,7 @@ u	no local display	sin pantalla local	нет локального дисплея
 uw	no local display (Operation > Mode)	sin pantalla local (Operación > Modo)	нет локального экрана (Управление > Режим)	无本地显示（操作 > 模式）
 uw	no local display (Operation > Mode): no screen to encode	sin pantalla local (Operación > Modo): no hay pantalla que codificar	нет локального экрана (Управление > Режим): нечего кодировать	无本地显示（操作 > 模式）：没有可编码的屏幕
 uw	no login challenge (not a Dahua device, or an older login)	sin desafío de inicio de sesión (no es un dispositivo Dahua, o un inicio de sesión antiguo)	нет challenge при входе (не устройство Dahua или старый способ входа)	无登录质询（非Dahua设备，或旧版登录方式）
+uw	no motion detection	sin detección de movimiento	нет обнаружения движения	无移动侦测
 uw	no name for it	no hay nombre para él	без имени	没有对应名称
 w	no network change is waiting for a confirmation	ningún cambio de red espera confirmación	нет изменений сети, ожидающих подтверждения	没有等待确认的网络更改
 uw	no network storage type set	no se definió el tipo de almacenamiento en red	тип сетевого хранилища не задан	未设置网络存储类型
