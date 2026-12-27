@@ -14,6 +14,7 @@
 #include "onvif_events.h"
 #include "onvif_time.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define CHECK_S 5                   /* how often the turns are looked at */
 
@@ -114,10 +115,7 @@ static void *worker(void *arg)
         if (ch < 0) {
             for (int i = 0; i < CHANNEL_MAX; ++i) any |= g_cam[i] != NULL;
             if (any) {
-                struct timespec t;
-                clock_gettime(CLOCK_REALTIME, &t);
-                t.tv_sec += CHECK_S;
-                pthread_cond_timedwait(&g_cond, &g_lock, &t);
+                vg_cond_wait_ms(&g_cond, &g_lock, CHECK_S * 1000);
             } else {
                 pthread_cond_wait(&g_cond, &g_lock);
             }

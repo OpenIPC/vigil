@@ -115,13 +115,25 @@ endif()
 # ---- arch: what the core asks of the OS beyond POSIX (src/arch) --------------
 # Declarations in src/arch/*.h, one implementation per OS, so the core keeps
 # no #ifdef: thread names (vg_thread.h), the recorder's vectored writes
-# (vg_io.h).
+# (vg_io.h), waits by the steady clock (vg_wait.h, one per C library).
+include(CheckSymbolExists)
+set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+set(CMAKE_REQUIRED_LIBRARIES Threads::Threads)
+check_symbol_exists(pthread_cond_clockwait pthread.h VIGIL_HAVE_COND_CLOCKWAIT)
+unset(CMAKE_REQUIRED_DEFINITIONS)
+unset(CMAKE_REQUIRED_LIBRARIES)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(vigil_arch STATIC src/arch/thread_linux.c src/arch/io_linux.c)
 else()
   add_library(vigil_arch STATIC src/arch/thread_none.c src/arch/io_none.c)
 endif()
+if(VIGIL_HAVE_COND_CLOCKWAIT)
+  target_sources(vigil_arch PRIVATE src/arch/wait_clock.c)
+else()
+  target_sources(vigil_arch PRIVATE src/arch/wait_timed.c)
+endif()
 target_include_directories(vigil_arch PUBLIC src/arch)
+target_link_libraries(vigil_arch PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(vigil_arch PUBLIC vigil_compat)
 endif()

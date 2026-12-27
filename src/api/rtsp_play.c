@@ -38,6 +38,7 @@
 #include "rec_store.h"
 #include "rtsp_int.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define PLAY_RING_MAIN  (1u << 20)
 #define PLAY_RING_SUB   (512u << 10)
@@ -115,18 +116,8 @@ static void put32(uint8_t *p, uint32_t v)
 /* Wait on p->cv until `until_us` (monotonic; 0: until signalled), p->mu held. */
 static void wait_until(rs_play_t *p, uint64_t until_us)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    uint64_t now = mono_us(), d = until_us > now ? until_us - now : 0;
-    if (!until_us) d = 1000000;
-    if (!d) return;
-    ts.tv_sec += (time_t)(d / 1000000);
-    ts.tv_nsec += (long)(d % 1000000) * 1000;
-    if (ts.tv_nsec >= 1000000000) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000;
-    }
-    pthread_cond_timedwait(&p->cv, &p->mu, &ts);
+    if (!until_us) vg_cond_wait_ms(&p->cv, &p->mu, 1000);
+    else vg_cond_wait_until(&p->cv, &p->mu, (until_us + 999) / 1000);
 }
 
 /* Something for the thread to do besides what it does: a new PLAY, a
@@ -336,14 +327,7 @@ static int wait_room(rs_play_t *p, rs_stream_t *st, size_t need)
         pthread_mutex_unlock(&p->mu);
         pthread_mutex_lock(&st->lock);
         if (quit) return -1;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 100000000;
-        if (ts.tv_nsec >= 1000000000) {
-            ts.tv_sec++;
-            ts.tv_nsec -= 1000000000;
-        }
-        pthread_cond_timedwait(&st->room, &st->lock, &ts);
+        vg_cond_wait_ms(&st->room, &st->lock, 100);
     }
 }
 

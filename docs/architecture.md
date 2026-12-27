@@ -781,6 +781,11 @@ streams drop to their next keyframe sooner.
 
 Each thread names itself as it starts (`vg_thread_name`, `src/arch/vg_thread.h`),
 so `top -H` and `/proc/<pid>/task/<tid>/comm` show which job uses the CPU.
+How long something takes is told by the steady clock (`vg_wait.h`): NTP or a
+clock chip's driver sets the wall one while vigild runs, and a "no video for
+5 s" or a wait measured with it would then be over at once, or last as long
+as the clock went back (glibc). Schedules, recordings and logs are the wall
+clock's.
 N is the camera's number (CAM1 = 1) unless said otherwise.
 
 | Thread | Name | Does |
@@ -1011,6 +1016,9 @@ adding a platform is covered in [porting.md](porting.md).
   invalid configurations refused with every error, redaction, the file
   saved as commented YAML (read back with `vigild -w`), and the pushed
   status, event and configuration messages.
+- `clock_e2e`: the wall clock moved ahead and back under a running `vigild`
+  (`tests/clock_shim.c`, preloaded): the camera stays connected and the
+  watchdog is fed (`tests/clock_test.py`).
 - `secrets_e2e`: passwords set through the API, a user's and the system
   account's, logging in over RTSP, ONVIF and NETIP at once and after a
   restart (the camera's sealed password too); none in the clear in a file,

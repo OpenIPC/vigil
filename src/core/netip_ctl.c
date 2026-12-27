@@ -16,6 +16,7 @@
 #include "netip_ctl.h"
 #include "netip_proto.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define CALL_SECS  4
 #define ANSWER_MAX (256u << 10)
@@ -83,7 +84,7 @@ static int send_buf(netip_ctl_t *c, uint8_t *buf, size_t total)
         hangup(c);
         return -1;
     }
-    c->last_sent = time(NULL);
+    c->last_sent = vg_mono_s();
     return 0;
 }
 
@@ -117,7 +118,7 @@ static int send_msg(netip_ctl_t *c, int msgid, const char *json)
 
 void netip_ctl_keepalive(netip_ctl_t *c)
 {
-    if (c->fd < 0 || time(NULL) - c->last_sent < (c->alive > 0 ? c->alive : 20)) return;
+    if (c->fd < 0 || vg_mono_s() - c->last_sent < (c->alive > 0 ? c->alive : 20)) return;
     char req[96];
     int n = snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", c->session);
     netip_ctl_send(c, NETIP_KEEPALIVE, req, (size_t)n, 1);
@@ -163,7 +164,7 @@ static int recv_all(netip_ctl_t *c, uint8_t *b, size_t len, time_t deadline)
 {
     size_t got = 0;
     while (got < len) {
-        if ((c->quit && *c->quit) || time(NULL) >= deadline) return -2;
+        if ((c->quit && *c->quit) || vg_mono_s() >= deadline) return -2;
         ssize_t r = recv(c->fd, b + got, len - got, 0);
         if (r > 0) {
             got += (size_t)r;
@@ -258,7 +259,7 @@ cJSON *netip_ctl_call(netip_ctl_t *c, int msgid, const char *json, char *err, si
         return NULL;
     }
     int secs = c->wait > 0 ? c->wait : CALL_SECS, id, rc;
-    cJSON *doc = recv_answer(c, &msgid, 1, time(NULL) + secs, &id, &rc);
+    cJSON *doc = recv_answer(c, &msgid, 1, vg_mono_s() + secs, &id, &rc);
     if (rc < 0) {
         snprintf(err, cap, rc == -2 ? "no answer from the camera within %d s" : "the camera closed the connection", secs);
         hangup(c);
@@ -401,7 +402,7 @@ static int ask_round(netip_ctl_t *c, netip_ask_t *q, const int *out, int n)
         rc = readable(c, last ? ASK_LATE_MS : some ? ASK_QUIET_MS : secs * 1000);
         if (rc < 0) return -1;
         if (rc == 0) return last ? 2 : some;
-        cJSON *doc = recv_answer(c, ids, n, time(NULL) + secs, &id, &rc);
+        cJSON *doc = recv_answer(c, ids, n, vg_mono_s() + secs, &id, &rc);
         if (rc < 0) return -1;
         int k = -1;
         if (doc) k = whose(q, out, n, id, doc);

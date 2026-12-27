@@ -23,6 +23,7 @@
 
 #include "venc_reader.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define SELECT_MS  200
 #define AU_MAX     (2u << 20)
@@ -96,7 +97,7 @@ static void drain_one(int chn, reader_t *r)
         vg_au_t au = { .codec = VG_CODEC_H264, .data = r->buf, .len = len, .pts_us = pts,
                        .discont = r->discont };
         r->discont = 0;
-        r->last_data = time(NULL);
+        r->last_data = vg_mono_s();
         r->cb(r->user, &au);
     }
 }
@@ -164,7 +165,7 @@ void venc_reader_stop(int chn)
 
 int venc_reader_active(int chn)
 {
-    return chn >= 0 && chn < VENC_READER_CHANNELS && time(NULL) - g_r[chn].last_data < 2;
+    return chn >= 0 && chn < VENC_READER_CHANNELS && vg_mono_s() - g_r[chn].last_data < 2;
 }
 
 /* This MPP's RequestIDR waits for the GOP's end; its Inst form does not. */

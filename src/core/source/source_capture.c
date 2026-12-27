@@ -14,6 +14,7 @@
 
 #include "hal_capture.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define QLEN       32
 #define CAP_IDR_TRIES 3            /* hal_cap_force_idr failures in a row before it is given up */
@@ -122,10 +123,7 @@ static int cap_poll(source_t *s, au_emit_fn emit, void *user)
     snprintf(s->signal, sizeof s->signal, "%s", st.known && st.signal ? st.format : "");
     pthread_mutex_lock(&c->lock);
     if (!c->n) {
-        struct timespec t;
-        clock_gettime(CLOCK_REALTIME, &t);
-        t.tv_sec += 1;
-        pthread_cond_timedwait(&c->cond, &c->lock, &t);
+        vg_cond_wait_ms(&c->cond, &c->lock, 1000);
     }
     int got = 0;
     while (c->n) {

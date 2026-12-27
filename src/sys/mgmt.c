@@ -36,6 +36,7 @@
 #include "rec_store.h"
 #include "vg_random.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define JOBS          16
 #define NAS_RETRY     60            /* seconds between attempts to mount a share */
@@ -1150,10 +1151,7 @@ static void *timer(void *arg)
 
     pthread_mutex_lock(&g_lock);
     while (!g_stop) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += 1;
-        pthread_cond_timedwait(&g_wake, &g_lock, &ts);
+        vg_cond_wait_ms(&g_wake, &g_lock, 1000);
         if (g_stop) break;
         time_t now = mono();
         /* A network change nobody confirmed: undone here, not queued

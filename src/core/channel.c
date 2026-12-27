@@ -66,6 +66,7 @@
 #include "source.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define NO_DATA_SECS       5        /* reconnect after this long without video */
 #define LIVE_SECS          3        /* "live" while video arrived this recently */
@@ -618,7 +619,7 @@ static void decoder_failed(channel_t *c, sess_t *s, vg_codec_t codec, unsigned f
         events_push(c->idx + 1, "no decoder");
         atomic_store(&c->dec_told, 1);
     }
-    c->dec_failed_at = time(NULL);
+    c->dec_failed_at = vg_mono_s();
     c->dec_failed_frees = frees;
 }
 
@@ -635,11 +636,11 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
      * the (often anamorphic) picture at its own shape first and make the
      * decoder again for the right one a second later. */
     if (s->id == S_SUB && !c->main_known && atomic_load(&g_aspect) != VG_ASPECT_STRETCH) {
-        time_t now = time(NULL);
+        time_t now = vg_mono_s();
         if (!s->info_at) s->info_at = now;
         if (now - s->info_at < MAIN_SPS_WAIT_SECS) return 0;
     }
-    if (c->dec_failed_at && time(NULL) - c->dec_failed_at < DEC_RETRY_SECS &&
+    if (c->dec_failed_at && vg_mono_s() - c->dec_failed_at < DEC_RETRY_SECS &&
         atomic_load(&g_dec_frees) == c->dec_failed_frees) {
         /* it failed before the sub-stream was there to stand in */
         sub_instead(c, s, codec, c->dec_failed_frees);
@@ -936,7 +937,7 @@ static void rec_setup(channel_t *c, vg_codec_t codec)
 /* Recording is off: try again at a keyframe every REC_RETRY_SECS. */
 static void rec_retry(channel_t *c, vg_codec_t codec)
 {
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now - c->rec_retry_at < REC_RETRY_SECS) return;
     c->rec_retry_at = now;
     rec_setup(c, codec);
@@ -950,7 +951,7 @@ static void rec_retry(channel_t *c, vg_codec_t codec)
  * waits for the disk as at the start, rather than trying the files again. */
 static void rec_check(channel_t *c)
 {
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now == c->rec_checked_at) return;
     c->rec_checked_at = now;
     char why[PATH_MAX_WHY];
@@ -1240,7 +1241,7 @@ static void on_audio(void *user, const vg_audio_t *a)
         }
         return;
     }
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (!s->audio_on || now != s->last_audio || !audio_info_same(&s->audio, a->info)) {
         pthread_mutex_lock(c->lock);
         s->audio = *a->info;
@@ -1282,7 +1283,7 @@ static void on_raw_au(void *user, const vg_au_t *au)
     if (au->codec == VG_CODEC_NONE) return;
     /* Only video counts as "the camera is alive": RTCP, audio or info
      * packets must not hold off the no-data reconnect. */
-    s->last_video = time(NULL);
+    s->last_video = vg_mono_s();
     ++s->frames_total;
     s->bytes += au->len;
     unsigned long long came = health_now_ms();
@@ -1410,7 +1411,7 @@ static void *sess_thread(void *arg)
         set_state(s, 0, CH_CONNECTING, "waiting for video");
 
         unsigned long long rate_t0 = health_now_ms();
-        s->last_video = time(NULL);
+        s->last_video = vg_mono_s();
         s->frames_total = 0;
         s->bytes = 0;
         int nosig = 0;                  /* the source said no signal (a local input) */
@@ -1419,7 +1420,7 @@ static void *sess_thread(void *arg)
             health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             if (rc >= 0) key_tick(s);
-            time_t now = time(NULL);
+            time_t now = vg_mono_s();
             if (main && c->self_displayed) sig_note(c, s->src);
             if (s->src->title[0] && !s->title_taken) take_title(s);
             if (atomic_exchange(&s->kick, 0)) {
@@ -1861,7 +1862,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         c->rec_on = 1;
     } else if (cfg->rec_dir) {
         rec_setup(c, VG_CODEC_NONE);
-        if (!c->rec_on) c->rec_retry_at = time(NULL);
+        if (!c->rec_on) c->rec_retry_at = vg_mono_s();
     }
     pthread_mutex_lock(&g_tile_lock);
     c->blanked = 0;

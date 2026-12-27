@@ -18,6 +18,7 @@
 #include "rec_sched.h"
 #include "vg_random.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define RETRY_MAX_S 300
 #define FTP_WAIT_MS 15000
@@ -744,10 +745,7 @@ static void *worker(void *arg)
         }
         item_t *it = next_ready(NULL, now);
         if (!it) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += 1;
-            pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+            vg_cond_wait_ms(&g_cond, &g_lock, 1000);
             continue;
         }
         char share[CONFIG_NAS_NAME_MAX + 1];

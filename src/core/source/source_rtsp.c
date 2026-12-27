@@ -27,6 +27,7 @@
 #include "rtsp_client.h"
 #include "source.h"
 #include "vg_random.h"
+#include "vg_wait.h"
 
 /* Malformed audio packets that drop the track for the connection (when
  * they outnumber the good ones): a camera that sends something else than
@@ -155,7 +156,7 @@ static int rtsp_src_open(source_t *s)
         return -1;
     }
     r->depay_up = 1;
-    r->last_ka = time(NULL);
+    r->last_ka = vg_mono_s();
     r->media_ssrc = 0;
     /* Asked again on each connection: a refusal, or no ONVIF found, may
      * have been a camera still starting (the way found is kept). */
@@ -257,7 +258,7 @@ static int rtsp_src_poll(source_t *s, au_emit_fn emit, void *user)
         if (rtcp_sender_report(p, n, &ntp, &ts)) av_sync_sr(&r->sync, chan == r->rtsp.audio_channel + 1, ntp, ts);
     }
 
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now - r->last_ka >= r->rtsp.session_timeout / 2) {
         rtsp_keepalive(&r->rtsp);
         r->last_ka = now;

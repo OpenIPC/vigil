@@ -18,6 +18,7 @@
 #include "rtmp_push.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define PUSH_BEHIND_MS   3000           /* waiting more than this: dropped back to a keyframe */
 #define PUSH_QUEUE_MAX   (24u << 20)    /* and never more bytes than this waiting */
@@ -191,15 +192,7 @@ static item_t *q_take(push_t *p, int ms)
 {
     pthread_mutex_lock(&p->mu);
     if (!p->head && !p->quit) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += ms / 1000;
-        ts.tv_nsec += (long)(ms % 1000) * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec++;
-            ts.tv_nsec -= 1000000000L;
-        }
-        pthread_cond_timedwait(&p->cv, &p->mu, &ts);
+        vg_cond_wait_ms(&p->cv, &p->mu, (unsigned)ms);
     }
     item_t *it = p->head;
     if (it) {
@@ -723,10 +716,7 @@ static void *run(void *arg)
             pthread_mutex_lock(&p->mu);
             if (p->st.state == RTMP_PUSH_ERROR) p->st.retry_in = left;
             if (!p->quit) {
-                struct timespec ts;
-                clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_sec += 1;
-                pthread_cond_timedwait(&p->cv, &p->mu, &ts);
+                vg_cond_wait_ms(&p->cv, &p->mu, 1000);
             }
             pthread_mutex_unlock(&p->mu);
         }

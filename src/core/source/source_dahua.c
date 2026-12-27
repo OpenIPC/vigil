@@ -59,6 +59,7 @@
 #include "log.h"
 #include "rec_fmt.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define OPEN_SECS     10                    /* each step of starting the stream */
 #define TITLE_SECS    3
@@ -286,9 +287,9 @@ static void text_send(dahua_src_t *d, const char *body)
 static int data_wait(source_t *s, int cmd)
 {
     dahua_src_t *d = s->priv;
-    time_t deadline = time(NULL) + OPEN_SECS;
+    time_t deadline = vg_mono_s() + OPEN_SECS;
     for (;;) {
-        if ((s->stop && *s->stop) || time(NULL) >= deadline) {
+        if ((s->stop && *s->stop) || vg_mono_s() >= deadline) {
             snprintf(s->err, sizeof s->err, "the stream connection was not answered");
             return -1;
         }

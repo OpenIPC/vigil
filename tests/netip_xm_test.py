@@ -786,11 +786,20 @@ def main():
 
         # users and groups. The per-channel rights are the channels in force:
         # the cameras just given back are applied by the main thread a moment
-        # after the write (a new configuration's generation), so wait for them.
+        # after the write (a new configuration's generation), so wait for them:
+        # applied after the last save, and still so a second later (several
+        # saves in a row are applied one behind the other, and until then the
+        # old cameras run).
         def running():
+            log = vlog()
+            if log.rfind(" applied") < log.rfind(" saved"):
+                return False
             st, body = api("GET", "/api/v1/status")
             return st == 200 and any(ch.get("running") for ch in json.loads(body).get("channels", []))
-        wait_for(running, 15)
+        settled, t_end = 0, time.time() + 20
+        while settled < 5 and time.time() < t_end:
+            settled = settled + 1 if running() else 0
+            time.sleep(0.2)
         al = c.json(1470, {"Name": "AuthorityList", "SessionID": c.sid()})
         check(al.get("Ret") == 100 and "Monitor_01" in al.get("AuthorityList", []) and
               "Account" in al.get("AuthorityList", []), "AuthorityList (%s)" % str(al)[:200])

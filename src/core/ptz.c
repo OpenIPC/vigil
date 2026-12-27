@@ -24,6 +24,7 @@
 #include "ptz.h"
 #include "source.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define OPS_MAX        8
 #define RETRY_ERROR_MS 5000         /* an unreachable camera is probed again after */
@@ -552,12 +553,7 @@ static void *worker(void *arg)
             now = mono_ms();
         }
         if (next > now) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            long long ns = ts.tv_nsec + (next - now) * 1000000LL;
-            ts.tv_sec += (time_t)(ns / 1000000000LL);
-            ts.tv_nsec = (long)(ns % 1000000000LL);
-            pthread_cond_timedwait(&s->wake, &s->lock, &ts);
+            vg_cond_wait_ms(&s->wake, &s->lock, (unsigned)(next - now));
         }
     }
     s->done = 1;

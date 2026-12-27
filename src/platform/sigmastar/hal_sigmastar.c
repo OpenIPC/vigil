@@ -72,6 +72,7 @@
 #include "sstar_fb.h"
 #include "sstar_geom.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /*
  * Channels: video layer 0 has 16 input ports (MI_DISP_INPUTPORT_MAX; the
@@ -1549,7 +1550,7 @@ static int dec_recreate(int ch, unsigned buf)
         g_ch[ch].lost = 1;
         g_ch[ch].lost_codec = codec;
         g_ch[ch].lost_buf = buf;
-        g_ch[ch].lost_at = time(NULL);
+        g_ch[ch].lost_at = vg_mono_s();
     }
     return -1;
 }
@@ -1570,12 +1571,12 @@ static void dec_reopen_lost(int ch)
 {
     pthread_mutex_lock(&g_lock);
     if (g_ch[ch].lost && g_ch[ch].codec == VG_CODEC_NONE &&
-        time(NULL) - g_ch[ch].lost_at >= REOPEN_SECS) {
+        vg_mono_s() - g_ch[ch].lost_at >= REOPEN_SECS) {
         vg_stream_info_t si = g_ch[ch].si;
         if (dec_open(ch, g_ch[ch].lost_codec, &si, g_ch[ch].lost_buf) == 0)
             fprintf(stderr, "sigmastar: decoder %d back\n", ch);
         else
-            g_ch[ch].lost_at = time(NULL);
+            g_ch[ch].lost_at = vg_mono_s();
     }
     pthread_mutex_unlock(&g_lock);
 }

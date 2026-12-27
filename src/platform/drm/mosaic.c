@@ -32,6 +32,7 @@
 #include "kms.h"
 #include "mosaic.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define MAX_CH 36                        /* = CHANNEL_MAX */
 
@@ -236,11 +237,7 @@ static void *compositor(void *arg)
         while (!g_stop && !g_wake && !g_shot) {
             /* A signal handler cannot wake the condition: look at the
              * snapshot request every half second. */
-            struct timespec t;
-            clock_gettime(CLOCK_REALTIME, &t);
-            t.tv_nsec += 500000000L;
-            if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; ++t.tv_sec; }
-            pthread_cond_timedwait(&g_wcond, &g_wlock, &t);
+            vg_cond_wait_ms(&g_wcond, &g_wlock, 500);
         }
         int stop = g_stop;
         g_wake = 0;
