@@ -185,6 +185,8 @@
     return h('div.stile' + (level ? '.' + level : ''), h('div.shead', icon(ic), name), h('div.sbig', main),
       (lines || []).filter(Boolean).map((x) => h('div.sline', x)), graph || null);
   }
+  // vigil's version: its date, the commit smaller beside it
+  const vigilVer = (v, hash) => h('span', v || '-', hash ? h('small.vhash', ' (' + hash + ')') : null);
   async function statusPage(pane) {
     title(pane, T('Status'), T('The recorder now, sampled every 2 seconds, as the screen\'s Status page.'));
     const grid = h('div.stiles');
@@ -237,7 +239,7 @@
           rc.images.ready ? [T('Event images: {0}, {1}{2}', rc.images.count, mib(rc.images.used), rc.images.limit ? ' / ' + mib(rc.images.limit) : '')] : []),
         spark(rc.rate_hist)));
       grid.appendChild(tile(T('Alarms'), 'alarm', T('{0} active', d.alarms.active), d.alarms.active ? 'bad' : 'ok', [], spark(d.alarms.active_hist)));
-      grid.appendChild(tile(T('System'), 'info', st.version || '', '', [T('Up {0}', dur(d.uptime)), T('vigild {0}', dur(d.running)),
+      grid.appendChild(tile(T('System'), 'info', vigilVer(st.version, st.hash), '', [T('Up {0}', dur(d.uptime)), T('vigild {0}', dur(d.running)),
         d.p2p.enabled ? T('P2P: {0} / {1} connected', d.p2p.connected, d.p2p.enabled) : null]));
     };
     await draw();
@@ -375,7 +377,7 @@
       if (!fw.managed) body.appendChild(h('p.st-warn', T('vigild does not manage this system (it is not OpenIPC firmware): there is no firmware to upgrade here.')));
       body.appendChild(kv([['SoC', c.soc || c.platform || '-'],
         [T('Firmware'), (c.build || T('unknown')) + (/_/.test(c.platform || '') ? ', ' + c.platform.replace(/.*_/, '') : '')],
-        ['Vigil', fw.vigil || '-']]));
+        ['Vigil', vigilVer(fw.vigil, fw.vigil_hash)]]));
       if (FW_BUSY.includes(u.state) || u.state === 'ready') {
         const sec = h('div.panel');
         sec.appendChild(h('h4', u.state === 'ready' ? T('Ready to upgrade') : T('Getting the firmware')));

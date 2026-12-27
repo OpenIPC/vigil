@@ -15,6 +15,7 @@ import base64
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -221,6 +222,8 @@ def dvr_mode(vigild):
         check([c["protocol"] for c in cams[:6]] == ["capture"] * 4 + ["rtsp"] * 2 and cams[4]["name"] == "A" and
               cams[4]["rec_id"] == 1 and cams[5]["rec_id"] == 2, "DVR: CAM1-4 analog, A and B after them with their recordings")
         status = wait_for(lambda: (lambda s: s if len(s["channels"]) >= 6 else None)(api.json("GET", "/api/v1/status")[2]), 5)
+        check(re.fullmatch(r"\d\d\.\d\d\.\d\d", status["version"]) and re.fullmatch(r"[0-9a-f]*", status["hash"]),
+              "the version is a date, with the commit's hash: %s (%s)" % (status["version"], status["hash"]))
         chans = status["channels"] if status else []
         check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == ["coax", "picture", "signal"] and
               chans[4]["kind"] == "ip" and "analytics" in chans[4]["caps"] and "coax" not in chans[4]["caps"],

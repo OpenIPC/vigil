@@ -661,7 +661,12 @@ static void build(fwup_t *u)
     const char *kind = strrchr(f->from.platform, '_');
     snprintf(t, sizeof t, "%s%s%s", f->from.build[0] ? f->from.build : _("unknown"), kind ? ", " : "", kind ? kind + 1 : "");
     ui_set_info(p, _("Firmware"), t);
-    ui_set_info(p, "Vigil", f->vigil[0] ? f->vigil : "-");
+    lv_obj_t *v = ui_set_info(p, "Vigil", f->vigil[0] ? f->vigil : "-");
+    if (f->vigil_hash[0]) {
+        snprintf(t, sizeof t, "(%s)", f->vigil_hash);
+        lv_obj_t *hash = ui_label(lv_obj_get_parent(v), t, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_style_pad_top(hash, VG_SPACE_SM, 0);
+    }
 
     if (busy_state(f->state) || f->state == UI_FW_READY) {
         lv_obj_t *s = ui_set_section(u->body, f->state == UI_FW_READY ? _("Ready to upgrade") : _("Getting the firmware"));

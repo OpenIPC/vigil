@@ -464,6 +464,7 @@ table.t.modes td.bad { color: var(--vg-color-bad); }
 .stile.bad { border-left-color: var(--vg-color-bad); }
 .stile .shead { color: var(--vg-color-text2); display: flex; gap: 6px; align-items: center; }
 .stile .sbig { font-size: 1.3em; color: var(--vg-color-text); }
+.vhash { color: var(--vg-color-text2); font-size: .75em; }
 .stile .sline { color: var(--vg-color-text2); font-size: .9em; overflow-wrap: anywhere; }
 .stile .spark { width: 100%; height: 32px; }
 .stile.net .shead b { margin-left: auto; color: var(--vg-color-text); font-weight: normal; }

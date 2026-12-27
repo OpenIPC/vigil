@@ -1358,7 +1358,7 @@ int main(int argc, char **argv)
     if (slash) snprintf(slash + 1, sizeof logdir - (size_t)(slash + 1 - logdir), "%s", LOGS_DIR);
     else snprintf(logdir, sizeof logdir, "%s", LOGS_DIR);
     if (logs_start(logdir, alarm_feed_poll) < 0) vg_log("logs: cannot start their thread; the alarm and operation logs stay in memory");
-    oplog_push("", "system", "start", "vigild " VIGIL_VERSION);
+    oplog_push("", "system", "start", *VIGIL_HASH ? "vigild " VIGIL_VERSION " (" VIGIL_HASH ")" : "vigild " VIGIL_VERSION);
     /* The memory split first (mgmt.h, "the split set at start"): a board
      * that boots Linux with too little (a fresh one's osmem=32M) cannot
      * bring its platform up at all, so the split is set and the board

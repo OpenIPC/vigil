@@ -58,6 +58,9 @@ static void cp(char *d, size_t n, const char *s)
 #ifndef VIGIL_VERSION
 #define VIGIL_VERSION "dev"
 #endif
+#ifndef VIGIL_HASH
+#define VIGIL_HASH ""
+#endif
 
 #define CP(dst, src) cp((dst), sizeof(dst), (src))
 
@@ -1070,6 +1073,7 @@ static void fw_status(ui_fw_t *u)
     u->size = s.size;
     fw_build(&u->from, &s.from);
     CP(u->vigil, VIGIL_VERSION);
+    CP(u->vigil_hash, VIGIL_HASH);
     CP(u->to, s.to);
     CP(u->to_id, s.to_id);
     CP(u->note, s.note);
