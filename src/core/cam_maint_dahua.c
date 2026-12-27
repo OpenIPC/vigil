@@ -163,15 +163,6 @@ done:
     return rc;
 }
 
-static int d_update(const cs_camera_t *cam, const volatile int *quit, cm_update_t *out, char *err, size_t cap)
-{
-    (void)cam;
-    (void)quit;
-    memset(out, 0, sizeof *out);
-    snprintf(err, cap, "the camera cannot look for updates");
-    return -1;
-}
-
 /* ---- a reboot, its maker's settings ---- */
 
 static int d_reboot(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
@@ -245,4 +236,4 @@ static int d_defaults(const cs_camera_t *cam, const volatile int *quit, char *er
     return rc;
 }
 
-const cm_ops_t cm_dahua_ops = { "dahua", d_info, d_log, d_update, d_reboot, d_defaults };
+const cm_ops_t cm_dahua_ops = { "dahua", d_info, d_log, NULL, d_reboot, d_defaults };

@@ -3130,8 +3130,8 @@ field entered on their own SoCs, and their events come in already ([Camera
 events](#camera-events)). What vigild does is read and change how each
 camera is set to detect, in the camera's own protocol, chosen as its
 events are (`cameras[].events`: `netip`, `onvif`; `auto`: NETIP for a
-netip camera, Dahua's own for a dahua one, ONVIF for an rtsp one, none yet for
-a hikvision one):
+netip camera, Dahua's own for a dahua one, ISAPI for a hikvision one, ONVIF
+for an rtsp one):
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040):
   `Detect.MotionDetect` (`Enable`, `Level` 1..6, `Region`: a 32-bit mask
@@ -3324,12 +3324,12 @@ some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
 A camera is asked in the protocol it was added with, and in no other: NETIP
-for a netip camera, Dahua's own for a `dahua://` one, ONVIF for an rtsp one (for an RTMP or HLS
+for a netip camera, Dahua's own for a `dahua://` one, ISAPI for a
+`hikvision://` one, ONVIF for an rtsp one (for an RTMP or HLS
 server only where `onvif_port` or `onvif_path` is set).
 What that protocol does not give is not offered, though the camera's ONVIF
-may have it: many have it switched off. A camera added over Hikvision's
-protocol has no settings here yet (`state` `none`). `backend` names the
-protocol, for each part.
+may have it: many have it switched off. `backend` names the
+protocol, for each part (`netip`, `dahua`, `isapi`, `onvif`).
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040, the
   camera's `channel` its index): `AVEnc.VideoColor` (the enabled time section's
@@ -3485,8 +3485,8 @@ of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,
 to `day_to`), `day_night_sensitivity` (how readily it switches in the
 modes `smart`, `white`, `ir` and `plate`), `day_night_threshold` (the same
 in the others), `special_night`, `lights` (the light a camera with several
-uses in the dark: `infrared`, `white`, or `smart`, white once something
-moves), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure_min`, `_max`,
+uses in the dark: `infrared`, `white`, `smart`, white once something
+moves, or `off`), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure_min`, `_max`,
 `_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
 `auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
 `defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
@@ -3507,6 +3507,14 @@ restart, which vigild then asks for: `restarting: true`. Not set: the
 shutter, and masks on newer cameras, which keep them in a service of their
 own.
 
+A Hikvision camera (`hikvision://`) is read and written over ISAPI
+(`backend` `isapi`), every part, each setting only where the camera says
+what it can be ([hikvision.md](hikvision.md#settings-detection-and-maintenance)).
+WDR, backlight and highlight suppression are the one `backlight`: such a
+camera refuses most of them together, and vigild switches the others off
+first. Where a smart codec needs a restart the camera is restarted
+(`restarting: true`), a recorder is not.
+
 `masks` (privacy masks: covered in the camera, before it encodes), `roi`
 (regions of interest: encoded better than the rest, `level` the higher the
 better) and `texts` (lines drawn on the picture beside the name) are lists,
@@ -3524,8 +3532,8 @@ OpenIPC lists masks over NETIP and does not draw them: none are offered.
 ## Camera maintenance
 
 Asked of the camera in the protocol it was added with, and in no other:
-NETIP, or Dahua's own on a `dahua://` channel, with the channel's user and
-password. A camera added over another protocol, or one that does not answer,
+NETIP, Dahua's own on a `dahua://` channel or ISAPI on a `hikvision://`
+one, with the channel's user and password. A camera added over another protocol, or one that does not answer,
 gives `502` with the reason. Each request waits for the camera (seconds). Permission
 `cameras`; `404` for an empty channel.
 
@@ -3535,7 +3543,7 @@ gives `502` with the reason. Each request waits for the camera (seconds). Permis
 | `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
 | `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
 | `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
-| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`; a Dahua camera's picture, light, encoding, texts on the picture and motion detection, table by table), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
+| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`; a Dahua camera's picture, light, encoding, texts on the picture and motion detection, table by table; a Hikvision camera's `factoryReset` in its `basic` mode, `502` on a recorder's channel, as it would be the whole recorder's), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
 
 ## Event images
 

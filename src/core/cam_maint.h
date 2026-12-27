@@ -9,8 +9,9 @@
  * own server and says what it found: nothing is downloaded or installed.
  *
  * Protocols sit behind cm_ops_t, as camset.h's do: NETIP
- * (cam_maint_netip.c) and Dahua's own (cam_maint_dahua.c). A camera is
- * asked in the one it was added with, and in no other.
+ * (cam_maint_netip.c), Dahua's own (cam_maint_dahua.c) and Hikvision's
+ * ISAPI (cam_maint_hik.c). A camera is asked in the one it was added
+ * with, and in no other.
  *
  * cm_info, cm_log, cm_update, cm_reboot and cm_defaults block for seconds, on a
  * connection of their own; the screen asks through cm_request / cm_poll
@@ -88,11 +89,12 @@ typedef struct {
      * each given to `line` (0 stops). */
     int (*log)(const cs_camera_t *cam, const volatile int *quit, const char *from, const char *to,
                int (*line)(void *u, const cm_log_t *l), void *u, char *err, size_t cap);
+    /* NULL: such a camera cannot look. */
     int (*update)(const cs_camera_t *cam, const volatile int *quit, cm_update_t *out, char *err, size_t cap);
     int (*reboot)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
     int (*defaults)(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap);
 } cm_ops_t;
-extern const cm_ops_t cm_netip_ops, cm_dahua_ops;
+extern const cm_ops_t cm_netip_ops, cm_dahua_ops, cm_hik_ops;
 /* Tests: this one instead (NULL: the real one again). */
 void cm_set_ops_for_tests(const cm_ops_t *ops);
 
@@ -105,6 +107,13 @@ void cm_netip_sysinfo(const struct cJSON *si, cm_info_t *o);
 int cm_netip_log_line(const struct cJSON *e, cm_log_t *l, int *pos);
 /* OPVersionReq's answer: 0, or -1 with `err`. */
 int cm_netip_version(const struct cJSON *doc, cm_update_t *o, char *err, size_t cap);
+
+/* ---- Hikvision's wire (pure, for tests) ---- */
+
+/* deviceInfo, status and time; any may be empty. */
+void cm_hik_info(const hx_doc_t *dev, const hx_doc_t *status, const hx_doc_t *time, cm_info_t *o);
+/* One searchMatchItem of its log: 0, -1 not one. */
+int cm_hik_log_line(hx_el_t e, cm_log_t *l);
 
 /* ---- Dahua's wire (pure, for tests) ---- */
 

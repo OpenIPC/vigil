@@ -26,10 +26,10 @@
  *
  * Protocols (backends) sit behind cs_ops_t, one source file each, listed
  * in camset.c (k_backends): NETIP (camset_netip.c, Xiongmai's
- * configuration), Dahua's own (camset_dahua.c) and ONVIF (camset_onvif.c:
- * Media, Media2, Imaging). A camera is read with the backend that fits it
+ * configuration), Dahua's own (camset_dahua.c), Hikvision's ISAPI
+ * (camset_hik.c) and ONVIF (camset_onvif.c: Media, Media2, Imaging). A camera is read with the backend that fits it
  * best (the channel's own protocol: NETIP for a netip:// URL, Dahua's for
- * a dahua:// one, ONVIF for the others); a part
+ * a dahua:// one, ISAPI for a hikvision:// one, ONVIF for the others); a part
  * (image, encoding, ...) that one does not offer is read with the next
  * backend that does, and written back through the same one.
  *
@@ -54,6 +54,7 @@
 #include <stddef.h>
 
 #include "channel.h"
+#include "hik_xml.h"
 
 #define CS_CH_MAX    CHANNEL_MAX
 #define CS_STREAMS   2                  /* main, sub */
@@ -233,7 +234,7 @@ typedef struct {
 } cs_x_def_t;
 const cs_x_def_t *cs_x_def(int id);
 
-#define CS_SHUTTERS 24
+#define CS_SHUTTERS 32
 typedef struct {
     cs_range_t r[CS_X_N];               /* min > max: not offered (every kind) */
     unsigned   opts[CS_X_N];            /* CHOICE: the bits offered */
@@ -454,7 +455,7 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
  *          when the camera restarts now to put it in force. Returns as write. */
 #define CS_RESTARTS (1u << 31)
 typedef struct {
-    const char *name;                   /* "netip", "dahua", "onvif": the API's "backend" */
+    const char *name;                   /* "netip", "dahua", "isapi", "onvif": the API's "backend" */
     int (*fits)(const cs_camera_t *cam);
     int (*read)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set,
                 char *err, size_t cap);
@@ -466,7 +467,7 @@ typedef struct {
                 int *n_refused);
 } cs_ops_t;
 
-extern const cs_ops_t cs_netip_ops, cs_dahua_ops, cs_onvif_ops;
+extern const cs_ops_t cs_netip_ops, cs_dahua_ops, cs_hik_ops, cs_onvif_ops;
 
 /* Tests: these backends instead of the real ones (NULL: those again). */
 void cs_set_ops_for_tests(const cs_ops_t *const *ops, int n);
@@ -558,6 +559,24 @@ int cs_dahua_set(struct dahua_ctl *c, const char *name, const struct cJSON *tabl
 int cs_dahua_smart_restarts(struct dahua_ctl *c);
 /* Restart it: 0, -1 with `err`. */
 int cs_dahua_restart(struct dahua_ctl *c, char *err, size_t cap);
+
+/* ---- Hikvision's wire (pure, for tests) ----------------------------------------------------------- */
+
+/* The documents read (camset_hik.c has their addresses) and what each can
+ * be set to, empty what the camera has not. */
+enum { CS_HK_IMAGE, CS_HK_LIGHT, CS_HK_MAIN, CS_HK_SUB, CS_HK_INPUT, CS_HK_OVERLAY, CS_HK_MASK, CS_HK_ROI, CS_HK_N };
+typedef struct {
+    hx_doc_t d[CS_HK_N], cap[CS_HK_N];
+} cs_hik_t;
+void cs_hik_free(cs_hik_t *h);
+void cs_hik_parse(const cs_hik_t *h, cs_caps_t *caps, cs_set_t *s);
+/* `want` into the documents where it differs from `cur`: which changed,
+ * bits; of the picture's, which sections, and of those the ones that
+ * have to go first (switched off). */
+unsigned cs_hik_apply(cs_hik_t *h, const cs_caps_t *caps, const cs_set_t *cur, const cs_set_t *want, unsigned *sections,
+                      unsigned *first);
+/* Section `i`: its element, *at the end of its address; NULL past them. */
+const char *cs_hik_section(int i, const char **at);
 
 /* ---- ONVIF's wire (pure, for tests) -------------------------------------------------------------- */
 

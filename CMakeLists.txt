@@ -196,6 +196,10 @@ add_library(vigil_core STATIC
   src/core/dahua_ctl.c
   src/core/dahua_proto.c
   src/core/hik_isapi.c
+  src/core/hik_xml.c
+  src/core/camset_hik.c
+  src/core/detect_hik.c
+  src/core/cam_maint_hik.c
   src/core/hik_proto.c
   src/core/key_req.c
   src/core/netip_proto.c

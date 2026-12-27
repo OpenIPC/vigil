@@ -3317,6 +3317,8 @@ uw	an address that does not read	una dirección ilegible	некорректны�
 uw	an address too long	dirección demasiado larga	слишком длинный адрес	地址过长
 w	an alarm sounds the buzzer now: acknowledge it first	una alarma hace sonar el zumbador ahora: confírmela primero	зуммер сейчас включён тревогой: сначала подтвердите её	蜂鸣器正因报警鸣响：请先确认报警
 uw	an analog input stays where the Mode puts it	una entrada analógica se queda donde la pone el Modo	аналоговый вход остаётся там, где его ставит режим	模拟输入固定在模式指定的位置
+uw	an answer that is not XML	una respuesta que no es XML	ответ не в формате XML	应答不是XML
+uw	an answer that is not a log	una respuesta que no es un registro	ответ не содержит журнала	应答不是日志
 uw	an answer's header too long	cabecera de respuesta demasiado larga	слишком длинный заголовок ответа	应答头过长
 uw	an archive is a .tgz file on a disk under /mnt	un archivo de actualización es un .tgz en un disco bajo /mnt	архив — файл .tgz на диске в /mnt	升级包为/mnt下磁盘上的.tgz文件
 uw	an interface name (eth0, wlan0), 12 characters at most	nombre de interfaz (eth0, wlan0), 12 caracteres como máximo	имя интерфейса (eth0, wlan0), не более 12 символов	接口名称(eth0、wlan0)，最多12个字符
@@ -3498,6 +3500,7 @@ u	enabled	activado	включено	已启用
 uw	enabled: a list of kinds	enabled: una lista de tipos	enabled: список видов	enabled：类型列表
 uw	enabled: not a kind of detection	enabled: no es un tipo de detección	enabled: не вид обнаружения	enabled：不是侦测类型
 uw	encoding: "main" and "sub" objects	codificación: objetos "main" y "sub"	encoding: объекты «main» и «sub»	encoding："main"和"sub"对象
+uw	encoding: in force once the camera restarts	codificación: en vigor cuando se reinicie la cámara	кодирование: вступит в силу после перезагрузки камеры	编码：摄像机重启后生效
 uw	end	fin	конец	结束
 uw	ended	terminado	завершено	已结束
 uw	ended, waiting	terminada, en espera	завершена, ожидает	已结束，等待中
@@ -3573,6 +3576,7 @@ uw	it has no snapshot of its own (asked again in {0} s)	no tiene instantánea pr
 uw	it is encrypted in a way vigil does not read (DRM)	está cifrado de una forma que vigil no lee (DRM)	зашифровано способом, который vigil не читает (DRM)	其加密方式vigil无法读取(DRM)
 uw	it is never written	nunca se escribe en él	на него ничего не пишется	从不写入
 uw	it may have arrived	puede que haya llegado	возможно, доставлено	可能已送达
+uw	it would reset the whole recorder	restablecería todo el grabador	это сбросит весь регистратор	这会重置整台录像机
 uw	its JPEG is one the screen cannot decode	su JPEG es uno que la pantalla no puede decodificar	его JPEG экран не может декодировать	其JPEG屏幕无法解码
 uw	its MAC address cannot be read	no se puede leer su dirección MAC	не удаётся прочитать MAC-адрес	无法读取其MAC地址
 uw	its array is what is mounted (Storage > RAID)	lo montado es su matriz (Almacenamiento > RAID)	монтируется его массив (Хранилище > RAID)	挂载的是其所在阵列（存储 > RAID）
@@ -3685,6 +3689,7 @@ uw	no PTZ or Imaging service	sin servicio PTZ ni Imaging	нет службы PTZ
 u	no UTC control	sin control UTC	нет управления UTC	无UTC控制
 w	no UTC control on this channel (not an analog input, or no chip for it)	este canal no tiene control UTC (no es una entrada analógica o no hay chip para ello)	на этом канале нет управления UTC (это не аналоговый вход или нет нужной микросхемы)	此通道没有 UTC 控制（不是模拟输入，或没有相应芯片）
 u	no Wi-Fi adapter	no hay adaptador Wi-Fi	нет адаптера Wi-Fi	无Wi-Fi网卡
+uw	no address to ask	sin dirección a la que preguntar	не указан адрес камеры	没有摄像机地址
 uw	no address to probe	no hay dirección que sondear	нет адреса для пробы	没有可探测的地址
 uw	no address to try	no hay dirección que probar	нет адреса для подключения	没有可尝试的地址
 uw	no analog inputs here	aquí no hay entradas analógicas	аналоговых входов здесь нет	此处无模拟输入
@@ -3723,6 +3728,7 @@ uw	no decoder	sin decodificador	нет декодера	无解码器
 uw	no decoder for it	no hay decodificador para él	для него нет декодера	没有可用的解码器
 uw	no decoder left beside the live view (the driver's sessions)	no queda decodificador junto a la vista en vivo (sesiones del controlador)	при онлайн-просмотре не остаётся декодера (исчерпаны сеансы драйвера)	实时预览之外没有剩余解码器（驱动的会话数）
 uw	no decoder left beside the live view (the engine's time)	no queda decodificador junto a la vista en vivo (tiempo del motor)	при онлайн-просмотре не остаётся декодера (исчерпано время движка)	实时预览之外没有剩余解码器（引擎的时间）
+uw	no detection to set	no hay detección que ajustar	нет настроек обнаружения	没有可设置的侦测
 uw	no disk	sin disco	нет диска	无硬盘
 uw	no disk mounted there	no hay ningún disco montado ahí	там не смонтирован диск	该处未挂载硬盘
 uw	no empty channel left	no queda ningún canal vacío	нет свободных каналов	没有空闲通道

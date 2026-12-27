@@ -19,7 +19,8 @@
 
 const char *det_backend_name(det_backend_t b)
 {
-    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : b == DET_BACKEND_DAHUA ? "dahua" : "";
+    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : b == DET_BACKEND_DAHUA ? "dahua"
+         : b == DET_BACKEND_ISAPI ? "isapi" : "";
 }
 
 static const char *const DIRS[] = { "both", "a_to_b", "b_to_a" };
@@ -347,13 +348,15 @@ static det_backend_t backend_of(const det_camera_t *c)
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
     if (cam_is(&c->addr, "netip")) return DET_BACKEND_NETIP;
     if (cam_is(&c->addr, "dahua")) return DET_BACKEND_DAHUA;
+    if (cam_is(&c->addr, "hikvision")) return DET_BACKEND_ISAPI;
     return cam_by_onvif(&c->addr) ? DET_BACKEND_ONVIF : DET_BACKEND_NONE;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)
 {
     if (g_test_ops) return g_test_ops;
-    return b == DET_BACKEND_NETIP ? &det_netip_ops : b == DET_BACKEND_DAHUA ? &det_dahua_ops : &det_onvif_ops;
+    return b == DET_BACKEND_NETIP ? &det_netip_ops : b == DET_BACKEND_DAHUA ? &det_dahua_ops
+         : b == DET_BACKEND_ISAPI ? &det_hik_ops : &det_onvif_ops;
 }
 
 static void wipe(void *p, size_t n)
