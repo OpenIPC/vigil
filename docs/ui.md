@@ -2638,8 +2638,8 @@ of the camera in the window's header; Events > Camera events'
 **Area** links (on Motion, Line crossing and Intrusion) open it for the
 camera chosen there. It is read from the camera
 (`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
-ONVIF's Analytics service for the others, a Dahua camera's switch and
-sensitivity over its own protocol, as `cameras[].events` says)
+ONVIF's Analytics service for the others, a Dahua camera's motion over
+its own protocol, as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
 made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per

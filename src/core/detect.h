@@ -21,7 +21,7 @@
  *
  * Backends (detect_netip.c, detect_onvif.c), chosen per camera as its
  * events are (cameras[].events: netip, onvif; auto: NETIP for netip,
- * ONVIF for the others):
+ * ONVIF for the others, Dahua's own for dahua):
  *   NETIP  Xiongmai's configuration (ConfigGet 1042 / ConfigSet 1040):
  *          Detect.MotionDetect, Detect.HumanDetection (with its PedRule
  *          lines and areas), Detect.FaceDetection,
@@ -31,6 +31,9 @@
  *          CellLayout), GetRules (CellMotionDetector's ActiveCells,
  *          LineDetector's Segments, FieldDetector's Field);
  *          ModifyAnalyticsModules, ModifyRules, CreateRules, DeleteRules.
+ *
+ *   Dahua  its MotionDetect table (configManager): the switch, the
+ *          sensitivity, the area; lines and fields over ONVIF.
  *
  * Writing changes the camera: it is done only when asked (the API's PUT,
  * the AI page's Save after its question), never by vigild on its own.

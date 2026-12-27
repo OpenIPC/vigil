@@ -77,7 +77,7 @@ comments; options override the file.
   (motion grid, sensitivities, lines, fields), read from and written to
   the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
   NETIP control connection) or ONVIF's Analytics service, a Dahua
-  camera's switch and sensitivity over its own protocol; written only
+  camera's motion over its own protocol; written only
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.

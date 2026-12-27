@@ -130,6 +130,12 @@ def run(vigild, data, tmp, procs):
     check(st == 200 and d.get("verified") is True and v["name"] == "MotionDetect" and v["table"][0]["Enable"] is True and
           v["table"][0]["MotionDetectWindow"][0]["Sensitive"] == 70, "switched on, 70 (%s)" % (d if st != 200 else ""))
 
+    top = ["1" * 22] * 8 + ["111" + "0" * 19] + ["0" * 22] * 9
+    st, d = api.call("PUT", "/api/v1/channels/1/detection", {"motion_region": top})
+    v = sets()[-1]["table"][0]["MotionDetectWindow"][0]["Region"]
+    check(st == 200 and d.get("verified") is True and d["settings"]["motion_region"] == top and v == [4194303] * 8 + [0x380000] + [0] * 9,
+          "its upper half and three cells on the left (%s)" % (d if st != 200 else v))
+
     # ---- what it is, its log, a reboot, its defaults
     base = "/api/v1/channels/1/camera/"
     st, d = api.call("GET", base + "info")

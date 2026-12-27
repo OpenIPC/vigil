@@ -277,6 +277,22 @@ static void test_detect(void)
     CHECK(det_dahua_apply(m, &s) == 1 && cJSON_IsTrue(get(m, "Enable")) &&
               get(at(get(m, "MotionDetectWindow"), 0), "Sensitive")->valueint == 75 &&
               get(at(get(m, "MotionDetectWindow"), 1), "Sensitive")->valueint == 60, "on, the window in use only");
+    CHECK(c.cols == 22 && c.rows == 18 && s.grid[0] == 0x3fffff && s.grid[17] == 0x3fffff, "its area: all of the picture");
+    /* two areas, one cell each: shown as one; what is taken away is taken from both */
+    cJSON *w1 = at(get(m, "MotionDetectWindow"), 1);
+    cJSON_ReplaceItemInArray(get(w1, "Region"), 3, cJSON_CreateNumber(1));
+    for (int i = 0; i < 18; ++i) s.grid[i] = 0;
+    CHECK(det_dahua_apply(m, &s) == 1 && get(at(get(m, "MotionDetectWindow"), 0), "Region")->child->valueint == 0 &&
+              at(get(w1, "Region"), 3)->valueint == 0, "nothing");
+    cJSON *w0 = at(get(m, "MotionDetectWindow"), 0);
+    cJSON_ReplaceItemInArray(get(w0, "Region"), 5, cJSON_CreateNumber(1));      /* the last column */
+    cJSON_ReplaceItemInArray(get(w1, "Region"), 3, cJSON_CreateNumber(1));
+    s.grid[5] = 1u << 21;
+    s.grid[3] = 1u << 21 | 1u;
+    CHECK(det_dahua_apply(m, &s) == 1 && at(get(w1, "Region"), 3)->valueint == 1 && at(get(w0, "Region"), 3)->valueint == 1 << 21,
+          "a cell on the left: the first area's, the second kept");
+    memset(s.grid, 0, sizeof s.grid);
+    CHECK(det_dahua_parse(m, &c, &s) == 0 && s.grid[3] == (1u << 21 | 1u) && s.grid[5] == 1u << 21 && s.grid[0] == 0, "read back as one");
     CHECK(det_dahua_parse(NULL, &c, &s) == -1, "no such table");
     cJSON_Delete(m);
 }
