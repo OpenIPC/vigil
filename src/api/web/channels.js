@@ -872,7 +872,7 @@
     stabilise: [T('Stabilization')], lens_correction: [T('Lens correction')], low_light: [T('Low light mode')], corridor: [T('Corridor mode'), { off: OFF, corridor1: T('Corridor 1'), mirrored: T('Mirrored'), corridor2: T('Corridor 2') }],
     speaker_volume: [T('Speaker volume')],
     style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2'), soft: T('Soft'), vivid: T('Vivid') }],
-    lights: [T('Light'), { infrared: T('Infrared'), white: T('Warm Light'), smart: T('Smart Alert') }], wdr_strength: [T('WDR level')],
+    lights: [T('Light'), { infrared: T('Infrared'), white: T('Warm Light'), smart: T('Smart Alert'), off: T('Off') }], wdr_strength: [T('WDR level')],
     mains: [T('Anti-flicker'), { off: OFF, '50hz': T('50 Hz'), '60hz': T('60 Hz') }], noise: [T('Level')],
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));

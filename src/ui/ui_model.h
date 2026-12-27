@@ -1622,7 +1622,7 @@ enum {
     UI_CSX_N
 };
 enum { UI_WHITE_AUTO, UI_WHITE_ON, UI_WHITE_TIMER, UI_WHITE_OFF, UI_WHITE_SMART, UI_WHITE_MOOD, UI_WHITE_MUSIC, UI_WHITE_N };
-#define UI_CS_SHUTTERS 24
+#define UI_CS_SHUTTERS 32
 typedef struct {
     ui_range_t r[UI_CSX_N];         /* min > max: not offered (every kind) */
     unsigned   opts[UI_CSX_N];      /* a choice's bits */

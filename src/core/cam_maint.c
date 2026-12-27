@@ -44,7 +44,8 @@ static const cm_ops_t *start(int ch, cs_camera_t *cam, char *err, size_t cap)
     const cm_ops_t *t = g_test;
     pthread_mutex_unlock(&g_mu);
     /* Only the protocol it was added with is spoken to it. */
-    const cm_ops_t *o = cam_is(&cam->addr, "netip") ? &cm_netip_ops : cam_is(&cam->addr, "dahua") ? &cm_dahua_ops : NULL;
+    const cm_ops_t *o = cam_is(&cam->addr, "netip") ? &cm_netip_ops : cam_is(&cam->addr, "dahua") ? &cm_dahua_ops
+                      : cam_is(&cam->addr, "hikvision") ? &cm_hik_ops : NULL;
     if (o) return t ? t : o;
     snprintf(err, cap, "not over this camera's protocol, so far");
     wipe(cam, sizeof *cam);
@@ -134,7 +135,8 @@ int cm_update(int ch, cm_update_t *out, char *err, size_t cap)
     cs_camera_t cam;
     memset(out, 0, sizeof *out);
     const cm_ops_t *o = start(ch, &cam, err, cap);
-    return o ? finish(&cam, o->update(&cam, &g_quit, out, err, cap)) : -1;
+    if (o && !o->update) snprintf(err, cap, "the camera cannot look for updates");
+    return o ? finish(&cam, o->update ? o->update(&cam, &g_quit, out, err, cap) : -1) : -1;
 }
 
 int cm_reboot(int ch, char *err, size_t cap)

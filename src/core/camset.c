@@ -2,7 +2,8 @@
 /* camset.c — the cameras' own settings (camset.h): the names, the checks
  * and comparisons, the channels' cameras and the calls to them one at a
  * time through the backends, the UI's worker, the API's JSON. The
- * protocols are camset_netip.c, camset_dahua.c and camset_onvif.c. */
+ * protocols are camset_netip.c, camset_dahua.c, camset_hik.c and
+ * camset_onvif.c. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdarg.h>
@@ -24,7 +25,7 @@
 
 /* The protocols, best first when they fit a camera equally: a new one
  * (a vendor's own) is a camset_<name>.c and a line here. */
-static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_dahua_ops, &cs_onvif_ops };
+static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_dahua_ops, &cs_hik_ops, &cs_onvif_ops };
 #define N_BACKENDS ((int)(sizeof k_backends / sizeof k_backends[0]))
 #define BACKENDS_MAX 8
 
@@ -75,7 +76,7 @@ static const char *const METERING[] = { "average", "center" };
 static const char *const SLOW[] = { "off", "low", "medium", "high" };
 static const char *const WB[] = { "auto", "indoor", "outdoor", "natural", "street" };
 static const char *const STYLE[] = { "default", "style1", "style2", "soft", "vivid" };
-static const char *const LIGHTS[] = { "infrared", "white", "smart" };
+static const char *const LIGHTS[] = { "infrared", "white", "smart", "off" };
 static const char *const MAINS[] = { "off", "50hz", "60hz" };
 
 #define OPTS(a) a, (int)(sizeof a / sizeof a[0])

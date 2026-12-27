@@ -77,7 +77,7 @@ comments; options override the file.
   (motion grid, sensitivities, lines, fields), read from and written to
   the camera over NETIP's `Detect.*` configuration (`netip_ctl.c`, a
   NETIP control connection) or ONVIF's Analytics service, a Dahua
-  camera's motion over its own protocol; written only
+  camera's motion over its own protocol, a Hikvision one's over ISAPI; written only
   when asked, read back after. `ai_events.c`: their events found again
   (the store's event log, the alarm log, the pictures) and counted, for
   the AI page and `/api/v1/ai/*`.
@@ -108,14 +108,15 @@ comments; options override the file.
   light, exposure, privacy masks, regions of interest and the like), read and written in its protocol behind
   `cs_ops_t` (`camset_netip.c`:
   XM's configuration; `camset_dahua.c`: Dahua's configuration tables;
-  `camset_onvif.c`: Imaging, Media, Media2), a camera
+  `camset_hik.c`: Hikvision's ISAPI documents, changed in place by
+  `hik_xml.c`; `camset_onvif.c`: Imaging, Media, Media2), a camera
   only ever asked in the protocol it was added with; written only when asked, read
   back after; an encoding change makes the channel connect again;
   `camset_enc.c`: what one encoding setting leaves of the others (power,
   smart codecs, VBR's bitrate by quality), pure.
   `cam_maint*.c`: what a camera is, its log, a newer firmware looked for
   (never installed), a reboot, its defaults, behind `cm_ops_t` (NETIP,
-  Dahua's own).
+  Dahua's own, ISAPI).
 - `src/core/plate*.c` — the licence plates the cameras read: the hub
   (one event per plate, look-alike matching, `plate.c`), the ONVIF
   analytics metadata track's documents (`plate_onvif.c`) and OpenIPC

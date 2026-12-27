@@ -21,7 +21,7 @@
  *
  * Backends (detect_netip.c, detect_onvif.c), chosen per camera as its
  * events are (cameras[].events: netip, onvif; auto: NETIP for netip,
- * ONVIF for the others, Dahua's own for dahua):
+ * ONVIF for the others, Dahua's own for dahua, ISAPI for hikvision):
  *   NETIP  Xiongmai's configuration (ConfigGet 1042 / ConfigSet 1040):
  *          Detect.MotionDetect, Detect.HumanDetection (with its PedRule
  *          lines and areas), Detect.FaceDetection,
@@ -34,6 +34,8 @@
  *
  *   Dahua  its MotionDetect table (configManager): the switch, the
  *          sensitivity, the area.
+ *   ISAPI  Hikvision's MotionDetection, LineDetection and FieldDetection
+ *          documents (detect_hik.c).
  *
  * Writing changes the camera: it is done only when asked (the API's PUT,
  * the AI page's Save after its question), never by vigild on its own.
@@ -51,6 +53,7 @@
 #include <stdint.h>
 
 #include "channel.h"
+#include "hik_xml.h"
 
 #define DET_CH_MAX      CHANNEL_MAX
 #define DET_COORD       10000
@@ -60,8 +63,9 @@
 #define DET_PTS_MAX     8
 #define DET_KINDS       6               /* CH_EV_MOTION .. CH_EV_INTRUSION: bits 0..5 */
 
-typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF, DET_BACKEND_DAHUA } det_backend_t;
-const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif", "dahua" */
+typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF, DET_BACKEND_DAHUA,
+               DET_BACKEND_ISAPI } det_backend_t;
+const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif", "dahua", "isapi" */
 
 enum { DET_DIR_BOTH = 0, DET_DIR_AB, DET_DIR_BA };
 const char *det_dir_name(int dir);                 /* "both", "a_to_b", "b_to_a" */
@@ -243,7 +247,7 @@ typedef struct {
                  size_t cap);
 } det_ops_t;
 
-extern const det_ops_t det_netip_ops, det_onvif_ops, det_dahua_ops;
+extern const det_ops_t det_netip_ops, det_onvif_ops, det_dahua_ops, det_hik_ops;
 
 /* Tests: every camera through `ops` (NULL: the real backends again). */
 void det_set_ops_for_tests(const det_ops_t *ops);
@@ -275,6 +279,19 @@ void det_netip_apply(struct cJSON *motion, struct cJSON *human, struct cJSON *fa
 int det_dahua_parse(const struct cJSON *motion, det_caps_t *caps, det_set_t *s);
 /* Into it: 1 changed. */
 int det_dahua_apply(struct cJSON *motion, const det_set_t *want);
+
+/* ---- Hikvision's wire (pure, for tests) ------------------------------------------------------ */
+
+/* The documents, empty what the camera has not; motion's sensitivity range
+ * is in its capabilities. */
+enum { DET_HK_MOTION, DET_HK_LINE, DET_HK_FIELD, DET_HK_N };
+typedef struct {
+    hx_doc_t d[DET_HK_N], motion_caps;
+} det_hik_t;
+void det_hik_free(det_hik_t *h);
+void det_hik_parse(const det_hik_t *h, det_caps_t *caps, det_set_t *s);
+/* `want` into them: which changed, bits. */
+unsigned det_hik_apply(det_hik_t *h, const det_set_t *want);
 
 /* ---- ONVIF's wire (pure, for tests) --------------------------------------------------------- */
 

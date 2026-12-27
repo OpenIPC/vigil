@@ -1028,6 +1028,10 @@ adding a platform is covered in [porting.md](porting.md).
   try after it, events and the title over DHIP, the video over DVRIP), both streams through the RTSP server (ffprobe),
   the channels' names, the clock, events, PTZ, the LAN search and adding
   over Dahua's own protocol, a test by hand, a camera dropping every connection.
+- `camset_hik`: a Hikvision camera's settings, detection and information
+  over real cameras' published documents; `hik_settings_e2e`: `vigild`
+  against `tests/hik_server.py`, which answers with them and keeps what it
+  is given.
 - `netip_*`: `vigild` against `tests/netip_server.py`, a NETIP camera
   emulator, with H.264 and H.265 clips and a wrong password; its alarms
   pushed and refused, and asked for again after a dropped connection
