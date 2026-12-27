@@ -93,6 +93,7 @@ static hal_caps_t g_caps = {
     .name = "hi3520dv200", .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = DEC_MAX_W, .dec_max_h = DEC_MAX_H,
     .max_channels = MAX_CH,
+    .dec_shown_only = 1,                        /* four 1080p decoders at most (hi_dvr_plan.c) */
     .dec_still = 1,                             /* VDEC channel MAX_CH for one keyframe (hal_dec_still) */
     .video_grab = 1,                            /* each VO channel's picture (hal_display_grab) */
     .zoom = 1,                                  /* the VPSS crop and the VO rectangle */
@@ -130,7 +131,7 @@ static void caps_init(void)
 {
     unsigned load = mmz_load_kb();
     hi_dvr_mmz_load_set(load);
-    fprintf(stderr, "hi3520dv200: the modules hold %u KiB of the MMZ%s\n", hi_dvr_mmz_load_kb(),
+    fprintf(stderr, "hi3520dv200: the modules hold %u KB of the MMZ%s\n", hi_dvr_mmz_load_kb(),
             load ? "" : " (assumed: /proc/media-mem not read)");
     int n;
     const afe_dev_t *devs = hi_video_pipe_chips(&n);
@@ -275,7 +276,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         vb.astCommPool[i].u32BlkCnt = pools[i].count;
         total += (uint64_t)pools[i].size * pools[i].count;
     }
-    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KiB; the mode's MMZ %llu KiB\n",
+    fprintf(stderr, "hi3520dv200: mode %d analog%s%s + %d IP: %d common pools, %llu KB; the mode's MMZ %llu KB\n",
             g_run.analog, analog ? " at " : "", analog ? hi_dvr_class(g_run.afmt) : "", g_run.ip, np,
             (unsigned long long)(total >> 10), (unsigned long long)hi_dvr_mode_mmz_kb(&g_run));
     if (hi_display_sys_start(&vb) < 0) return -1;
@@ -1007,8 +1008,8 @@ static void vo_unmap(vo_map_t *m)
  * out without the next one. Not run on a board yet. */
 #define STILL_CHN MAX_CH
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     if (codec != VG_CODEC_H264) {
         snprintf(why, cap, "%s is not decoded here", vg_codec_name(codec));
@@ -1077,7 +1078,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "the decoder's picture is format %d: not SP420", f.stVFrame.enPixelFormat);
         goto done;
     }
-    out = hi_pic_copy(&m.p, pic);
+    out = hi_pic_copy(&m.p, shrink, pic);
     vo_unmap(&m);
     if (out < 0) snprintf(why, cap, "out of memory");
 done:
@@ -1147,7 +1148,7 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
             vo_map_t m;
             int rc = -1;
             if (vo_map(&fi.stVFrame, &m) == 0) {
-                rc = hi_pic_copy(&m.p, pic);
+                rc = hi_pic_copy(&m.p, 1, pic);
                 vo_unmap(&m);
             }
             HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &fi);
@@ -1536,6 +1537,7 @@ void hal_audio_in_close(void)
 }
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
@@ -1569,6 +1571,7 @@ static void mem_once(void)
     g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = 1, .pic_num = (unsigned)(one * 100 / (1920ull * 1088)),
                                   .pic_den = 100 };
     g_mem.main_decoders = 1;
+    g_mem.shown_only = 1;
     g_mem.max_decoders = HI_DVR_IP_MAX;
     g_mem.measured = 1;
     g_mem.max_w = DEC_MAX_W;

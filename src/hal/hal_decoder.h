@@ -35,13 +35,16 @@ void hal_dec_close(int ch);
  * size (the tile's decoder puts out what the tile shows: the sub-stream
  * in a grid): `key`, a keyframe with its parameter sets in front
  * (au_norm.h), decoded on a decoder of its own, made and given back here,
- * the channels' decoders left alone. On success 0 with *pic as
+ * the channels' decoders left alone. `shrink` 1: its own size; 2 or 4: that
+ * many times smaller each way (pic_room.h: a board short of memory), made
+ * as it is copied out of the media memory, so the whole picture is never in
+ * the process (sp420_shrink). On success 0 with *pic as
  * hal_display_still's (4:2:0, video range, one malloc'd block at pic->y);
  * -1 with `why` (no room in the media memory or no decoder number free
  * now, nothing in time, or the platform cannot: then the caller takes the
  * tile's picture). Any thread; one at a time is enough (the caller
  * serialises). */
-int  hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms,
+int  hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
                    hal_pic_t *pic, char *why, size_t cap);
 
 /* What the decoders take now (Operation -> Status): decoders open and the

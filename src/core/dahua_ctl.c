@@ -4,6 +4,7 @@
 #define _DEFAULT_SOURCE
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,9 +16,50 @@
 #include "dahua_ctl.h"
 #include "net.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define LOGIN_SECS 10
 #define RPC_MAX    (1u << 20)               /* an answer longer than this is not one we asked for */
+
+/* How each device was logged in to last: DH_TR_AUTO starts with that. A
+ * device without DHIP keeps silent until the call for it times out, four
+ * seconds before each connection. */
+#define KNOWN_MAX 64
+static pthread_mutex_t g_known_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct known {
+    char host[128];
+    int  port, dhip_port;                   /* dhip_port 0: DVRIP's login */
+} g_known[KNOWN_MAX];
+static unsigned g_known_at;
+
+/* The DHIP port, 0 for DVRIP's login, -1 not known. */
+static int known_get(const dahua_ctl_t *c)
+{
+    int got = -1;
+    pthread_mutex_lock(&g_known_mu);
+    for (int i = 0; got < 0 && i < KNOWN_MAX; ++i)
+        if (g_known[i].host[0] && g_known[i].port == c->port && !strcmp(g_known[i].host, c->host)) got = g_known[i].dhip_port;
+    pthread_mutex_unlock(&g_known_mu);
+    return got;
+}
+
+/* `dhip_port` as known_get returns it; -1 forgets. */
+static void known_set(const dahua_ctl_t *c, int dhip_port)
+{
+    pthread_mutex_lock(&g_known_mu);
+    struct known *k = NULL;
+    for (int i = 0; !k && i < KNOWN_MAX; ++i)
+        if (g_known[i].host[0] && g_known[i].port == c->port && !strcmp(g_known[i].host, c->host)) k = &g_known[i];
+    if (dhip_port < 0) {
+        if (k) k->host[0] = 0;
+    } else {
+        if (!k) k = &g_known[g_known_at++ % KNOWN_MAX];
+        snprintf(k->host, sizeof k->host, "%s", c->host);
+        k->port = c->port;
+        k->dhip_port = dhip_port;
+    }
+    pthread_mutex_unlock(&g_known_mu);
+}
 
 int dahua_ctl_init(dahua_ctl_t *c, const cam_addr_t *a, const volatile int *quit, char *err, size_t cap)
 {
@@ -98,7 +140,7 @@ int dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body
         m.msg_iov[0].iov_base = (uint8_t *)m.msg_iov[0].iov_base + k;
         m.msg_iov[0].iov_len -= k;
     }
-    c->last_sent = time(NULL);
+    c->last_sent = vg_mono_s();
     return 0;
 }
 
@@ -106,7 +148,7 @@ void dahua_ctl_heartbeat(dahua_ctl_t *c)
 {
     int every = c->dhip && c->keepalive_s > 0 ? c->keepalive_s * 2 / 3 : DAHUA_HEARTBEAT_S;
     if (every < 5) every = 5;
-    if (c->fd < 0 || time(NULL) - c->last_sent < every) return;
+    if (c->fd < 0 || vg_mono_s() - c->last_sent < every) return;
     uint8_t h[DH_HDR_LEN];
     if (!c->dhip) {
         dh_header(h, DH_CMD_HEARTBEAT, 0);
@@ -242,9 +284,9 @@ static void handle(dahua_ctl_t *c)
  * 0, -1 (connection gone: hung up), -2 (no answer in time). */
 static int wait_for(dahua_ctl_t *c, int (*done)(const dahua_ctl_t *), int secs, char *err, size_t cap)
 {
-    time_t deadline = time(NULL) + secs;
+    time_t deadline = vg_mono_s() + secs;
     while (!done(c)) {
-        if ((c->quit && *c->quit) || time(NULL) >= deadline) {
+        if ((c->quit && *c->quit) || vg_mono_s() >= deadline) {
             snprintf(err, cap, "no answer within %d s", secs);
             return -2;
         }
@@ -262,7 +304,7 @@ static int wait_for(dahua_ctl_t *c, int (*done)(const dahua_ctl_t *), int secs, 
 static int next_packet(dahua_ctl_t *c, time_t deadline, char *err, size_t cap)
 {
     for (;;) {
-        if ((c->quit && *c->quit) || time(NULL) >= deadline) {
+        if ((c->quit && *c->quit) || vg_mono_s() >= deadline) {
             snprintf(err, cap, "no answer to the login");
             return -2;
         }
@@ -272,7 +314,8 @@ static int next_packet(dahua_ctl_t *c, time_t deadline, char *err, size_t cap)
 }
 
 /* DVRIP's login on c->port: the realm/random challenge [B][C]. */
-static int login_dvrip(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t cap)
+/* *linked: it could be connected to. */
+static int login_dvrip(dahua_ctl_t *c, int *linked, int *auth, int *unreach, char *err, size_t cap)
 {
     net_rx_reset(&c->rx);
     c->pending = 0;
@@ -282,7 +325,8 @@ static int login_dvrip(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_
         if (unreach) *unreach = 1;
         return -1;
     }
-    time_t deadline = time(NULL) + LOGIN_SECS;
+    *linked = 1;
+    time_t deadline = vg_mono_s() + LOGIN_SECS;
     uint8_t h[DH_HDR_LEN];
     dh_realm_request(h);
     char realm[128] = "", rnd[64] = "", body[CAM_USER_MAX + 80];
@@ -325,7 +369,7 @@ static int login_dvrip(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_
     c->session = l.session;
     c->channels = l.channels;
     c->version = l.version;
-    c->last_sent = time(NULL);
+    c->last_sent = vg_mono_s();
     return 0;
 fail:
     if (r == -1 && unreach) *unreach = 1;
@@ -593,7 +637,7 @@ static int login_dhip(dahua_ctl_t *c, int port, int *auth, int *unreach, char *e
     cJSON_Delete(a);
     free(u);
     if (rc < 0) dahua_ctl_hangup(c);
-    else c->last_sent = time(NULL);
+    else c->last_sent = vg_mono_s();
     return rc;
 }
 
@@ -602,13 +646,30 @@ int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t c
     if (auth) *auth = 0;
     if (unreach) *unreach = 0;
     if (c->fd >= 0) return 0;
+    int linked = 0, known = c->transport == DH_TR_AUTO ? known_get(c) : -1;
+    if (known == 0) {
+        int a = 0, u = 0;
+        if (login_dvrip(c, &linked, &a, &u, err, cap) == 0) return 0;
+        /* Not there now: the same next time. Anything else: from the start. */
+        if (linked) known_set(c, -1);
+        if (auth) *auth = a;
+        if (unreach) *unreach = u;
+        if (a || u) return -1;
+    }
     if (c->transport != DH_TR_DVRIP) {
         /* DHIP's own port, then the DVRIP port (newer firmware serves both
-         * framings there). */
+         * framings there); the one that answered last time first. */
         int ports[2] = { c->dhip_port, c->port }, np = c->dhip_port == c->port ? 1 : 2;
+        if (np == 2 && known == c->port) {
+            ports[0] = c->port;
+            ports[1] = c->dhip_port;
+        }
         for (int i = 0; i < np; ++i) {
             int r = login_dhip(c, ports[i], auth, unreach, err, cap);
-            if (r == 0) return 0;
+            if (r == 0) {
+                known_set(c, ports[i]);
+                return 0;
+            }
             if (r == -1) return -1;         /* refused: no other login on top of it */
         }
         if (c->transport == DH_TR_DHIP) {
@@ -617,7 +678,9 @@ int dahua_ctl_login(dahua_ctl_t *c, int *auth, int *unreach, char *err, size_t c
             return -1;
         }
     }
-    return login_dvrip(c, auth, unreach, err, cap);
+    int rc = login_dvrip(c, &linked, auth, unreach, err, cap);
+    if (rc == 0 && c->transport == DH_TR_AUTO) known_set(c, 0);
+    return rc;
 }
 
 int dahua_ctl_text(dahua_ctl_t *c, const char *body, char *reply, size_t rcap, int secs, char *err, size_t cap)

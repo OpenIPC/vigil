@@ -75,6 +75,7 @@ static long long ms_since(const struct timespec *t0)
 typedef struct {
     lost_req_t      r;
     lost_sampler_fn fn;
+    unsigned        shrink;             /* the reference picture's, and so every other's */
 } job_t;
 
 static void set_phase(const char *p)
@@ -132,8 +133,9 @@ static int refine_pass(const job_t *j, int stream, const lost_sample_t *ref, los
     char err[160] = "";
     for (int k = 0; k < LOST_REFINE_KEYS && t <= end && !g_cancel; ++k) {
         uint64_t key = 0;
-        unsigned w = 0, h = 0;
-        int rc = j->fn(j->r.cam1, stream, t, step ? step : end - t + 1, &j->r.box, smp, &key, &w, &h, err, sizeof err);
+        unsigned w = 0, h = 0, by = j->shrink;
+        int rc = j->fn(j->r.cam1, stream, t, step ? step : end - t + 1, &j->r.box, smp, &key, &w, &h, &by, err,
+                       sizeof err);
         if (rc != 0) {                          /* the answer so far stands */
             stop = rc;
             break;
@@ -200,13 +202,14 @@ static void *job_main(void *arg)
     unsigned w = 0, h = 0;
     int rc = 1;
     if (stream != 0) {
-        rc = j->fn(j->r.cam1, 1, j->r.at_us, within, &j->r.box, ref, &key, &w, &h, err, sizeof err);
+        rc = j->fn(j->r.cam1, 1, j->r.at_us, within, &j->r.box, ref, &key, &w, &h, &j->shrink, err, sizeof err);
         if (rc == 0) count_decode();
         if (rc == 0 && stream < 0 && (j->r.box.w * w < LOST_SUB_MIN_W || j->r.box.h * h < LOST_SUB_MIN_H)) rc = 1;
         if (rc == 0) stream = 1;
     }
     if (rc != 0 && j->r.stream != 1) {
-        rc = j->fn(j->r.cam1, 0, j->r.at_us, within, &j->r.box, ref, &key, &w, &h, err, sizeof err);
+        j->shrink = 0;
+        rc = j->fn(j->r.cam1, 0, j->r.at_us, within, &j->r.box, ref, &key, &w, &h, &j->shrink, err, sizeof err);
         if (rc == 0) count_decode();
         stream = 0;
     }
@@ -233,7 +236,7 @@ static void *job_main(void *arg)
     uint64_t last_key = 0;
     int have_last = 0, i = 0, failed = 0, tried = 0;
     for (uint64_t t = j->r.from_us; t < j->r.to_us && !g_cancel; t += j->r.step_us, ++i) {
-        rc = j->fn(j->r.cam1, stream, t, j->r.step_us, &j->r.box, smp, &key, &w, &h, err, sizeof err);
+        rc = j->fn(j->r.cam1, stream, t, j->r.step_us, &j->r.box, smp, &key, &w, &h, &j->shrink, err, sizeof err);
         ++tried;
         if (rc < 0) {
             /* a keyframe that will not decode is a gap; a decoder that
@@ -354,6 +357,7 @@ static int start(const lost_req_t *r, char *err, size_t cap)
     }
     j->r = q;
     j->fn = g_sampler;
+    j->shrink = 0;
     /* the one before ended: its thread is gone or going */
     if (g_thread_on) {
         pthread_t t = g_thread;

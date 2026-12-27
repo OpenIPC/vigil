@@ -20,6 +20,7 @@
 #include "rec_fmt.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* AUs queued per channel between the worker's rounds, at most: a decoder
  * fed late shows an old picture, so past this the queue is dropped and
@@ -357,14 +358,14 @@ static void feed(int ch)
         qau_t *a = &q[i];
         if (a->key && a->si.width &&
             (!c->dec_open || a->codec != c->dec_codec || memcmp(&a->si, &c->dec_si, sizeof a->si))) {
-            if (c->dec_failed_at && time(NULL) - c->dec_failed_at < RETRY_S) {
+            if (c->dec_failed_at && vg_mono_s() - c->dec_failed_at < RETRY_S) {
                 free(a->data);
                 continue;
             }
             if (hal_det_open(ch, a->codec, &a->si) < 0) {
                 if (c->dec_open) hal_det_close(ch);
                 set_state(c, 0, "no decoder for it");
-                c->dec_failed_at = time(NULL);
+                c->dec_failed_at = vg_mono_s();
                 vg_log("CAM%d: recorder detection: no decoder for %s %ux%u; tried again in %d s", ch + 1,
                        vg_codec_name(a->codec), a->si.width, a->si.height, RETRY_S);
                 free(a->data);
@@ -380,7 +381,7 @@ static void feed(int ch)
             if (hal_det_send(ch, &au) == -2) {
                 hal_det_close(ch);
                 set_state(c, 0, "the decoder cannot take it");
-                c->dec_failed_at = time(NULL);
+                c->dec_failed_at = vg_mono_s();
             }
         }
         free(a->data);
@@ -787,15 +788,8 @@ static void *worker(void *arg)
         }
         if (pick < 0) {
             /* nothing owed: wait for AUs or the next credit (a tenth of a second at most) */
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 100 * 1000 * 1000;
-            if (ts.tv_nsec >= 1000000000) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000;
-            }
             pthread_mutex_lock(&g_lock);
-            if (!g_stop) pthread_cond_timedwait(&g_cond, &g_lock, &ts);
+            if (!g_stop) vg_cond_wait_ms(&g_cond, &g_lock, 100);
             pthread_mutex_unlock(&g_lock);
             continue;
         }

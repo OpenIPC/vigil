@@ -29,7 +29,7 @@
 typedef struct ui_set ui_set_t;
 
 typedef struct {
-    const char           *label;
+    const char           *label;    /* English, marked N_(): translated where it is shown */
     const lv_image_dsc_t *icon;
     /* Build the sub-page into `pane`; returns its state (passed to the
      * others), or NULL. Widgets that take the keyboard join
@@ -44,6 +44,24 @@ typedef struct {
 /* Open the screen `title` with `n` sub-pages, showing `first`. The items
  * must outlive the screen (static tables). */
 void ui_settings_open(const char *title, const ui_set_item_t *items, int n, int first);
+/* The same in a window over the page shown (ui_page_push_win); `head`
+ * adds to its header, after the title, `under` below its list of sub-pages
+ * (ui_set_under_nav), before the first is built (NULL: nothing). NULL: not
+ * opened. */
+ui_set_t *ui_settings_open_win(const char *title, const ui_set_item_t *items, int n, int first,
+                               void (*head)(ui_set_t *s, lv_obj_t *box), void (*under)(ui_set_t *s));
+/* Room under the list of a window's sub-pages, there whichever is shown;
+ * the list as wide as `w` (before the UI's scale) where the sub-pages
+ * leave it that. */
+lv_obj_t *ui_set_under_nav(ui_set_t *s, int32_t w);
+/* The sub-page's room, in pixels, its padding left out. */
+void ui_set_pane_size(ui_set_t *s, int32_t *w, int32_t *h);
+/* Do `go(user)`, asking first when the sub-page shown has changes (which
+ * are then dropped). */
+void ui_set_ask(ui_set_t *s, void (*go)(void *user), void *user);
+/* Two columns in `pane`, side by side, for sections (ui_set_section):
+ * their rows' labels narrower (until the next sub-page). */
+void ui_set_columns(lv_obj_t *pane, lv_obj_t *col[2]);
 
 /* The management row's screens (ui_set_*.c). `first`: the sub-page. */
 void ui_network_open(int first);
@@ -95,10 +113,15 @@ int  ui_ai_area_open(void);
 void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const char *hint,
                      void (*done)(void *user, const ui_ai_area_t *a), void *user);
 
-/* A camera's own settings (ui_camset.c): channel `ch`'s (0-based) image,
- * encoding, OSD and detection, read from the camera and written to it;
- * `first` the sub-page. Saving needs the cameras permission. */
-enum { UI_CAMSET_IMAGE, UI_CAMSET_ENCODING, UI_CAMSET_OSD, UI_CAMSET_DETECTION };
+/* IPC Settings (ui_camset.c), a window: channel `ch`'s (0-based; -1: the
+ * first camera's) own settings, read from the camera and written to it,
+ * its log, reboot and versions; `first` the sub-page. Another camera is
+ * chosen in its header. Saving needs the cameras permission. */
+enum {
+    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_OSD, UI_CAMSET_MASKS,
+    UI_CAMSET_ROI, UI_CAMSET_DETECTION, UI_CAMSET_MAINT, UI_CAMSET_INFO,
+    UI_CAMSET_N
+};
 void ui_camset_open(int ch, int first);
 
 /* The camera settings' Detection (ui_detect.c): channel `ch`'s own
@@ -112,8 +135,14 @@ void  ui_det_close(void *st);
 int   ui_det_picture_area(lv_area_t *out);
 
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
-enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD };
+enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD, UI_DISPLAY_VIEWS };
 void ui_display_open_at(int first);
+/* Its Views (ui_set_views.c): splits of the user's own. ui_views_new: that
+ * page with a new one. ui_views_canvas: where its small screen is (the
+ * tests'), 0, or -1 when it is not shown. */
+extern const ui_set_item_t ui_views_item;
+void ui_views_new(void);
+int  ui_views_canvas(lv_area_t *a);
 
 /* Storage's sub-pages, for the context menu's Record. */
 enum { UI_STORAGE_BASIC, UI_STORAGE_SCHEDULE, UI_STORAGE_REC_MODE, UI_STORAGE_DISKS, UI_STORAGE_RAID, UI_STORAGE_GROUPS,
@@ -168,6 +197,32 @@ void        ui_set_reopen(ui_set_t *s);
 void        ui_set_goto(ui_set_t *s, int i);
 
 /* Section `key` of the model's settings, or -1. */
+/* A camera's picture to draw on (ui_areas.c), 16:9 and as large as the
+ * sub-page has room for, `beside` px left at its side; polled until it is
+ * there. ui_campic_area: where the picture itself is on the screen. */
+typedef struct {
+    lv_obj_t      *pic, *img, *none;
+    lv_image_dsc_t dsc;
+    int            ch, have, w, h;
+    lv_area_t      in;                  /* the picture inside `pic` */
+} ui_campic_t;
+void ui_campic_make(ui_campic_t *c, ui_set_t *s, lv_obj_t *parent, int ch, int beside);
+void ui_campic_size(ui_campic_t *c, ui_set_t *s, int beside);
+void ui_campic_poll(ui_campic_t *c);
+void ui_campic_area(const ui_campic_t *c, lv_area_t *a);
+void ui_campic_drop(void);
+void ui_draw_dot(lv_layer_t *layer, lv_point_t p, int r, lv_color_t fill, lv_color_t border);
+void ui_draw_tag(lv_layer_t *layer, lv_point_t p, const char *t, lv_color_t c);
+
+/* Rectangles on it, `v` edited in place, as `c` allows: the camera's
+ * privacy masks (`mask`) or its regions of interest. ui_areas_picture:
+ * the picture's place (the tests'): 0, 1 while the picture is awaited,
+ * -1 when it is not shown. */
+typedef struct ui_areas ui_areas_t;
+ui_areas_t *ui_areas_open(ui_set_t *s, lv_obj_t *pane, int ch, const ui_cs_areas_caps_t *c, ui_cs_areas_t *v, int mask);
+void ui_areas_close(ui_areas_t *e);
+int  ui_areas_picture(lv_area_t *out);
+
 int ui_set_section_index(const char *key);
 /* A form of the object section `key` inside `parent` (NULL if none). */
 ui_form_t *ui_set_form(ui_set_t *s, lv_obj_t *parent, const char *key);
@@ -222,8 +277,17 @@ lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w);
 /* A number: - [ n ] + within min..max (Up/Down step it). */
 lv_obj_t *ui_set_number(ui_set_t *s, lv_obj_t *box, int value, int min, int max);
 int       ui_set_number_get(lv_obj_t *ta);
+/* A slider, its value beside it; lv_slider_get_value() reads it. */
+lv_obj_t *ui_set_slider(ui_set_t *s, lv_obj_t *box, int value, int min, int max);
 lv_obj_t *ui_set_switch(ui_set_t *s, lv_obj_t *box, int on);
-/* A drop-down of '\n'-separated `options`, `sel` selected. */
+/* The width of a column of names (VG_FONT_SM_LV): `w` px (at 100 %), more
+ * when one of the `n` names is longer in the language used. */
+int32_t   ui_names_width(int w, const char *const *names, size_t n);
+/* Drop-down `d` made wider when its longest option would run under the
+ * arrow: other languages' words are longer. */
+void      ui_dropdown_fit(lv_obj_t *d);
+/* A drop-down of '\n'-separated `options`, `sel` selected; `w` px (at
+ * 100 %), or as wide as its options take. */
 lv_obj_t *ui_set_dropdown(ui_set_t *s, lv_obj_t *box, const char *options, int sel, int w);
 lv_obj_t *ui_set_button(ui_set_t *s, lv_obj_t *box, const char *symbol, const char *text);
 /* A row of widgets side by side (inside a row's box). */

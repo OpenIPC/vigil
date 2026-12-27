@@ -20,6 +20,7 @@
 #include "rtsp_client.h"
 #include "talk.h"
 #include "vg_random.h"
+#include "vg_wait.h"
 
 #define CONNECT_MS 3000
 #define FRAME      160              /* samples a packet: 20 ms at 8 kHz */
@@ -107,7 +108,7 @@ static int open_(void *v, vg_acodec_t *codec, unsigned *frame, char *err, size_t
     t->ssrc = (uint32_t)rnd[6] << 24 | (uint32_t)rnd[7] << 16 | (uint32_t)rnd[8] << 8 | rnd[9];
     t->first = 1;
     t->open = 1;
-    t->alive_at = time(NULL);
+    t->alive_at = vg_mono_s();
     *codec = t->bc.codec;
     *frame = FRAME;
     return 0;
@@ -136,8 +137,8 @@ static int poll_(void *v, char *err, size_t cap)
         return -1;
     }
     int half = t->r.session_timeout > 4 ? t->r.session_timeout / 2 : 2;
-    if (time(NULL) - t->alive_at >= half) {
-        t->alive_at = time(NULL);
+    if (vg_mono_s() - t->alive_at >= half) {
+        t->alive_at = vg_mono_s();
         if (rtsp_keepalive(&t->r) < 0) {
             snprintf(err, cap, "the camera closed the back channel");
             return -1;

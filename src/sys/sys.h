@@ -66,7 +66,17 @@ typedef struct {
      * server is asked this way: looking at the mount itself would hang
      * on an NFS server that went away. */
     int (*reach)(const char *host, int port, int timeout_ms);
+    /* The speeds an Ethernet port offers its peer (autonegotiation stays
+     * on: a speed forced without it leaves the other end at half duplex).
+     * `want` 0 all it can, 10, 100 or 1000 that one alone, -1 only asked;
+     * a link that has to change goes down for the seconds it negotiates.
+     * Returns what is offered then (0, or the one speed), -1 when the
+     * driver does not say or cannot. `can` (may be NULL) gets the speeds
+     * the port has, SYS_LINK_*. */
+    int (*link_speed)(const char *ifname, int want, unsigned *can);
 } sys_ops_t;
+
+enum { SYS_LINK_10 = 1, SYS_LINK_100 = 2, SYS_LINK_1000 = 4 };
 
 /* Replace the actions; NULL members (or a NULL ops) are the real ones. */
 void sys_set_ops(const sys_ops_t *ops);

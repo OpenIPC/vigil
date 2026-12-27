@@ -10,6 +10,7 @@
 #include "lost.h"
 
 int lost_src_sample(int cam1, int stream, uint64_t at_us, uint64_t within_us, const lost_box_t *box,
-                    lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, char *err, size_t cap);
+                    lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, unsigned *shrink,
+                    char *err, size_t cap);
 
 #endif /* LOST_SRC_H */

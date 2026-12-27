@@ -118,7 +118,11 @@ copied, and the channel given back. Refused, with why, when the heap has
 no room for it beside the channels' decoders. One such picture is in
 memory at a time, on every platform (`snapshot_key_pic`): a camera's 4K
 one is 12 MiB, 15 with its JPEG, and an SSR621Q, with 80 MiB for
-everything, has no room for two.
+everything, has no room for two. Nor always for one: with 13 MiB
+available a 2592x1944 picture had the kernel kill vigild for memory. So
+the memory available is read first (`pic_room.h`, every platform), and
+where it is short the picture is made 2 or 4 times smaller each way as it
+is copied out of the media memory.
 
 **Single JPEGs** (`hal_zero_jpeg`: the Console's pictures, the snapshots
 and `/image.jpg` at a size) come from the same JPEG engine on a channel of
@@ -309,6 +313,23 @@ AVI infoframe gave a green picture on boards (the UI too) while VGA was
 right; opensigmastar's `hdmi-color` change sends RGB444 by default
 (`color=yuv444` has the transmitter convert to YCbCr for a sink that wants
 it).
+
+### B-frames
+
+`mi_vdec` gives pictures out as it decodes them, whatever the channel's
+display mode, with the firmware it loads by default
+(`chagall-latency.bin`): a stream with B-frames, which cameras do not send
+and HLS nearly always has, showed them out of order. With the other
+firmware (`chagall-normal.bin`, `MI_VDEC_InitDev`'s `bDisableLowLatency`)
+`mi_sys` stopped within seconds of eight decoders bound to the display, also
+after the module was loaded afresh. So the decoder of a stream whose SPS
+says it reorders pictures is not bound to the display: `order_main` takes
+its pictures, puts them in order (`pic_order.h`) and injects them into the
+display's port (`MI_SYS_ChnPortInjectBuf`, nothing copied). A picture
+injected is gone from the process, its mapping too: reading it afterwards
+was a kernel oops, so the zero channel and the snapshots get a copy made
+before. On an SSR621Q, a 25 fps clip with its frame numbers drawn in, read
+off the zero channel: 13 of 65 readings went back before, none of 58 after.
 
 ## Video memory: the Mode's table
 
@@ -671,10 +692,14 @@ sources and binaries, implemented from the SDK's headers and audio demo:
   `drvHDMITx.c`); nothing is needed from vigild for that, as read from the
   source.
 
-Unknown until a board: whether the HDMI tap is after the gain stage (the
+`u32ChnCnt` is 2 for stereo. With 1, `libmi_ao` takes the interleaved samples
+for mono and doubles each: the output then takes them at half their rate,
+and half the sound is dropped. On an SSR621Q (line out) with 2, the output
+takes 192000 bytes a second, all of 48 kHz stereo.
+
+Not checked on a board: whether the HDMI tap is after the gain stage (the
 volume heard at all), whether device 3 needs the line out's codec set up
-(`u32CodecChnCnt`) or picks HDMI alone, whether `u32ChnCnt` 1 with stereo
-frames is right for this SDK, whether CTS is measured by the transmitter
+(`u32CodecChnCnt`) or picks HDMI alone, whether CTS is measured by the transmitter
 at 1080p (bank 0x1125 reg 0x30 bit 0, never written), the audio block's
 clocks, whether keeping the device open with silence avoids the TV's
 resync clicks, and lip sync: the sound goes out as it is decoded, about

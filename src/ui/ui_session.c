@@ -68,15 +68,15 @@ static void close_all(void)
 void ui_logout(int idle)
 {
     if (!S.in) return;
-    char why[48] = "";
-    if (idle) snprintf(why, sizeof why, "after %d min without use", S.idle_min);
+    char why[64] = "";
+    if (idle) snprintf(why, sizeof why, _("after %d min without use"), S.idle_min);
     ui_logs_audit("logout", why);
     S.in = 0;
     S.perms = 0;
     close_all();
     if (idle) {                         /* nobody asked: a line in the bell's list */
         char t[96];
-        snprintf(t, sizeof t, "%s (%d min without use)", TR(S_LOGGED_OUT), S.idle_min);
+        snprintf(t, sizeof t, _("%s (%d min without use)"), TR(S_LOGGED_OUT), S.idle_min);
         ui_note(UI_NOTE_INFO, NULL, NULL, t);
     } else {
         ui_toast(UI_TOAST_OK, "%s", TR(S_LOGGED_OUT));
@@ -110,7 +110,7 @@ static void login_try(void)
     unsigned perms = 0;
     int rc = MG() && MG()->login ? MG()->login(user, pass, &perms, why, sizeof why) : -1;
     if (rc != 1) {
-        lv_label_set_text(S.err, rc == 0 ? TR(S_WRONG_LOGIN) : why[0] ? why : TR(S_WRONG_LOGIN));
+        lv_label_set_text(S.err, rc == 0 ? TR(S_WRONG_LOGIN) : why[0] ? ui_tm(why) : TR(S_WRONG_LOGIN));
         lv_obj_remove_flag(S.err, LV_OBJ_FLAG_HIDDEN);
         lv_textarea_set_text(S.pass_ta, "");
         return;

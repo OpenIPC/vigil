@@ -17,6 +17,7 @@
 #include "resample.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define Q_N          64             /* frames queued: 1.3 s of 20 ms G.711, 4 s of AAC at 16 kHz */
 #define Q_BYTES      4096           /* the largest frame queued (an AAC AU is a few hundred bytes) */
@@ -228,6 +229,7 @@ typedef struct {
     uint64_t        start_at, start_cpu;  /* the thread's start, for its total at the end */
     double          played_s;           /* seconds out */
     unsigned        frames, behind, bad;    /* camera frames: played, dropped (ahead), broken */
+    unsigned        lost_told;          /* dropped, up to the last minute's line */
 } player_t;
 
 static void player_reset(player_t *p)
@@ -276,7 +278,7 @@ static void player_switch(player_t *p, int ch, int fed)
         return;
     }
     p->tap = stream_tap_open_av(ch, 0, NULL, on_frame, (void *)(uintptr_t)gen);
-    p->tap_retry = time(NULL) + TAP_RETRY_S;
+    p->tap_retry = vg_mono_s() + TAP_RETRY_S;
     p->last_frame_at = mono_us();
     set_status(ch, 0, NULL, p->tap ? "waiting for the camera's sound" : "the camera is not running");
 }
@@ -349,7 +351,7 @@ static void player_frame(player_t *p, const qframe_t *f)
     if (gain < 100)
         for (size_t i = 0; i < got * oc; ++i) out[i] = (int16_t)(out[i] * (int)gain / 100);
 
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     /* another format than the output is open at (another camera, or its
      * rate changed): opened again at this one */
     if (p->sink_up && (p->sink_rate != p->out_rate || p->sink_ch != oc)) {
@@ -417,7 +419,7 @@ static void *audio_thread(void *arg)
     pthread_mutex_lock(&A.lock);
     while (!A.stop) {
         int want = A.want, fed = A.want_fed;
-        if (want != p.ch || fed != p.fed || (p.ch >= 0 && !p.fed && !p.tap && time(NULL) >= p.tap_retry)) {
+        if (want != p.ch || fed != p.fed || (p.ch >= 0 && !p.fed && !p.tap && vg_mono_s() >= p.tap_retry)) {
             pthread_mutex_unlock(&A.lock);
             player_switch(&p, want, fed);
             pthread_mutex_lock(&A.lock);
@@ -429,20 +431,13 @@ static void *audio_thread(void *arg)
             p.have_next = 0;
         }
         if (!A.qn) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 200 * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec += 1;
-                ts.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&A.cond, &A.lock, &ts);
+            vg_cond_wait_ms(&A.cond, &A.lock, 200);
             if (!A.qn && p.ch >= 0 && A.st.playing && mono_us() - p.last_frame_at > 1000000u) {
                 A.st.playing = 0;
                 snprintf(A.st.why, sizeof A.st.why, "%s", p.fed ? "no sound recorded here" : "no sound from the camera");
             }
         }
-        /* The CPU it takes, said once a minute while it plays. */
+        /* The CPU it takes and what was dropped, said once a minute. */
         uint64_t now = mono_us();
         if (now - p.cpu_at >= (uint64_t)CPU_SECS * 1000000u) {
             uint64_t cpu = thread_cpu_us();
@@ -450,10 +445,12 @@ static void *audio_thread(void *arg)
             int playing = A.st.playing;
             char t[48];
             audio_info_text(&A.st.ai, t, sizeof t);
-            unsigned pm = A.st.cpu_permille;
+            unsigned pm = A.st.cpu_permille, lost = A.dropped + p.behind - p.lost_told;
+            p.lost_told += lost;
             pthread_mutex_unlock(&A.lock);
             if (playing)
                 vg_log("audio: CH%d %s to %u Hz: %u.%u%% of a core", p.ch + 1, t, p.out_rate, pm / 10, pm % 10);
+            if (lost) vg_log("audio: %u frames of sound dropped in %d s: the output takes it too slowly", lost, CPU_SECS);
             pthread_mutex_lock(&A.lock);
             p.cpu_at = now;
             p.cpu_t0 = cpu;

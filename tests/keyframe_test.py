@@ -79,15 +79,16 @@ def start(vigild, clip, tmp, mode, procs, gop=GOP):
     return port, log, srv_log
 
 
-def wait_for(path, pattern, secs):
-    end = time.time() + secs
+def wait_for(path, pattern, secs, kinds=1):
+    """What the pattern finds once it has `kinds` different first groups (both streams), or at the end."""
+    m, end = [], time.time() + secs
     while time.time() < end:
         with open(path) as f:
             m = re.findall(pattern, f.read())
-        if m:
+        if len({x[0] if isinstance(x, tuple) else x for x in m}) >= kinds:
             return m
         time.sleep(0.1)
-    return []
+    return m
 
 
 def first_iframe(port, stream, secs):
@@ -113,8 +114,8 @@ def first_iframe(port, stream, secs):
 
 def case_answer(vigild, clip, tmp, procs, measure):
     port, log, srv = start(vigild, clip, tmp, "answer", procs)
-    got = wait_for(log, r"CAM1( sub)?: keyframe (\d+) ms after asking \(NETIP OPForceIframe\)", 8)
-    asked = wait_for(srv, r"keyframe asked ch0 stream (\d)", 1)
+    got = wait_for(log, r"CAM1( sub)?: keyframe (\d+) ms after asking \(NETIP OPForceIframe\)", 8, 2)
+    asked = wait_for(srv, r"keyframe asked ch0 stream (\d)", 1, 2)
     check(len({g[0] for g in got}) == 2 and all(int(g[1]) < 1000 for g in got) and set(asked) == {"0", "1"},
           "connected mid-GOP: both streams asked (1562, channel and stream in the header), keyframes in %s ms"
           % [g[1] for g in got])
@@ -143,7 +144,7 @@ def case_answer(vigild, clip, tmp, procs, measure):
 def case_ignore(vigild, clip, tmp, procs, measure):
     gop = GOP if measure else 250
     port, log, srv = start(vigild, clip, tmp, "ignore", procs, gop)
-    said = wait_for(log, r"CAM1( sub)? 127\.0\.0\.1: no keyframe came for 3 requests in a row", 10)
+    said = wait_for(log, r"CAM1( sub)? 127\.0\.0\.1: no keyframe came for 3 requests in a row", 10, 2)
     time.sleep(3)
     with open(srv) as f:
         text = f.read()

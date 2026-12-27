@@ -32,6 +32,7 @@
 #include "chmode.h"
 #include "nas_up.h"
 #include "config.h"
+#include "nvr_budget.h"
 #include "sys_alias.h"
 #include "sys_disk.h"
 #include "sys_fwup.h"
@@ -73,20 +74,35 @@ void mgmt_stop(void);
 
 /* ---- network ----------------------------------------------------------------------- */
 
-/* A network change waits this long for a confirmation, then is undone. */
-#define MGMT_CONFIRM_SECS 60
+/* A network change that waits to be reached is undone after this long:
+ * time enough to find the new address, open it and log in. */
+#define MGMT_CONFIRM_SECS 120
 
 /* Apply `cfg` (validated now: MGMT_EINVAL with field and err) as a job,
  * after a second, so that the answer to the request that asked for it
  * still goes out over the old address. With `confirm` the change is
- * undone unless mgmt_net_confirm comes within MGMT_CONFIRM_SECS. Returns
- * the job id (> 0) or an error. */
+ * undone unless vigild is reached at the interface's new address
+ * (mgmt_net_reached), or mgmt_net_confirm comes, within
+ * MGMT_CONFIRM_SECS; without it the change just stays. A VLAN's (eth0.10)
+ * is never waited for: its port keeps its address. Returns the job id (> 0)
+ * or an error. */
 int mgmt_net_apply(const net_cfg_t *cfg, int confirm, char *field, size_t fcap, char *err, size_t cap);
 
 /* The change waiting for a confirmation: 1 with its interface and the
  * seconds left, 0 when none. */
 int mgmt_net_pending(char *ifname, size_t cap, int *secs_left);
 int mgmt_net_confirm(void);         /* 0, or -1 when nothing waits */
+/* A request came in on the recorder's own address `local`: from someone
+ * logged in (`token` NULL), or with the token of the change that waits
+ * (the link the page gives to the new address). Keeps that change when
+ * `local` is what its interface has now. Returns 1 when it did. */
+int mgmt_net_reached(const char *local, const char *token);
+/* The token of the change just asked for with `confirm` (32 hex). */
+void mgmt_net_token(char *out, size_t cap);
+
+/* Remove the VLAN `ifname` (eth0.10) and its aliases: the job id, or an
+ * error. A port cannot be removed. */
+int mgmt_net_remove(const char *ifname, char *err, size_t cap);
 /* For the tests: a shorter wait (and no pause before applying). */
 void mgmt_set_confirm_secs(int secs);
 /* For the tests: a share that is not mounted is tried again this often
@@ -221,6 +237,48 @@ int mgmt_mode_bootargs_ok(const char *bootargs, char *why, size_t cap);
  * when the platform cannot run it. */
 int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmode_plan_t *plan, unsigned *mmz_mb,
                       unsigned *os_mb, char *err, size_t cap);
+/* The same for an NVR's row with its trade (`mb`, `max_res`, `display`,
+ * `play` as mgmt_mode_apply_nvr_play's): the split is its table's where
+ * the platform says so (HAL_SPLIT_NVR). */
+int mgmt_mode_preview_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                          const char *max_res, const char *display, int play, chmode_plan_t *plan, unsigned *mmz_mb,
+                          unsigned *os_mb, char *err, size_t cap);
+/* The split `row` needs of `total` MB (0: the budget's guess), as
+ * chmode_split_zero: an NVR's from its table at the trade's keys
+ * (HAL_SPLIT_NVR) with the zero channel's stream `z` and `cams_mb` beside
+ * it as far as Linux can spare them (nvr_split; *want, may be NULL, with
+ * all of them), any other from the Mode's budget. */
+int mgmt_mode_split(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row, const char *res,
+                    const char *disp, int play, unsigned total, const chmode_zero_t *z, unsigned cams_mb, unsigned *mmz,
+                    unsigned *os, unsigned *want);
+/* What the connected cameras send (nvr_cam_t, a channel each; their
+ * number), asked of `fn`: set by the app, before the Mode's calls. */
+void mgmt_mode_cams_from(int (*fn)(nvr_cam_t *out, int max));
+/* The video memory the connected cameras' decoders take beyond the row's,
+ * MB (nvr_cams_extra_kb); 0 where the split is not the NVR's table's. */
+unsigned mgmt_mode_cams_mb(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                           const char *res, const char *disp, int play);
+/* The video memory the mode in force needs against what the split in
+ * force gives (HAL_SPLIT_NVR on a managed system; `mb` hal_mem_budget's
+ * own): with the zero channel's stream when it is on and what the
+ * connected cameras send. */
+typedef struct {
+    unsigned need_mb, now_mb;           /* needed; the media memory there is */
+    unsigned mmz_mb, os_mb;             /* what applying the mode again would set */
+    int      is_short;                  /* needed is past now by the budget's step or more */
+    int      helps;                     /* ... and applying again gives a step or more of it */
+} mgmt_mode_need_t;
+/* 0, or -1 where there is nothing to say (another kind of split). */
+int mgmt_mode_need(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                   const config_mode_t *m, const chmode_zero_t *z, unsigned cams_mb, mgmt_mode_need_t *out);
+/* What the Mode's table judges its rows by: `mb`, and where applying one
+ * splits the RAM for it (HAL_SPLIT_NVR on a managed system) a copy in
+ * `tmp` whose video memory is the most a row may take, the RAM (as
+ * mgmt_mode_mem_known has it) less what Linux needs, not what the split
+ * in force happens to leave. What the split in force holds (the playback's
+ * limits) is asked of hal_mem_budget itself. NULL for NULL. */
+const hal_mem_budget_t *mgmt_mode_mem_budget(const hal_mode_budget_t *b, const hal_mem_budget_t *mb,
+                                             hal_mem_budget_t *tmp);
 
 /* Apply `row`: the configuration rewritten for it (config_mode_apply:
  * the cameras moved, analog inputs CAM1..), osmem set where the platform
@@ -261,7 +319,8 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
  * images), far short of what vigild needs for Linux. At start vigild
  * compares the split in force (the kernel's mem=, /proc/cmdline; the rest
  * of totalmem is the MMZ, as load_hisilicon gives it) with the mode in
- * force's (chmode_split_zero: the zero channel's stream counted when on)
+ * force's (chmode_split_zero: the zero channel's stream counted when on;
+ * an NVR's by its table, nvr_split)
  * and, where it differs by a step of the budget's rounding or more, writes
  * osmem (and totalmem where the environment has none) and a marker,
  * vigil_split=<linux>M/<total>M, then reboots once. The marker sits in the
@@ -298,10 +357,13 @@ const char *mgmt_auto_state_key(mgmt_auto_state_t s);
 /* The check, here and now (fw_printenv and fw_setenv: seconds), and the
  * writes it calls for; the outcome also kept for mgmt_mode_auto_status.
  * MGMT_AUTO_REBOOTING: the environment is written, the caller reboots
- * (mgmt_mode_auto_due). */
-mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_auto_t *out);
-/* mgmt_mode_auto in a thread of its own (`b` copied). */
-void mgmt_mode_auto_start(const hal_mode_budget_t *b, int enabled);
+ * (mgmt_mode_auto_due). `mb`: the NVR's table where the split is its
+ * (HAL_SPLIT_NVR); NULL there: only the least share, as where the split is
+ * not the mode's. */
+mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, int enabled,
+                                 mgmt_auto_t *out);
+/* mgmt_mode_auto in a thread of its own (`b` copied, `mb` the platform's own). */
+void mgmt_mode_auto_start(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, int enabled);
 void mgmt_mode_auto_status(mgmt_auto_t *out);
 /* For the main loop: 1, once, MGMT_AUTO_DELAY_S after the split was
  * written, so that the notice is on the screen first; then it asks for

@@ -19,6 +19,24 @@
 
 #define UI_LAYOUT_MAX 64             /* cells of a page at most */
 
+/* The views of the user's own (views[], the core's view_tiles.h): windows on
+ * a grid of UI_VIEW_GRID x UI_VIEW_GRID units over the screen, each with its
+ * camera (from 1) or the next in order (0). View i is the layout
+ * UI_LAYOUT_VIEW + i of every function here, as ui_layout_views gave them. */
+#define UI_LAYOUT_VIEW   1000
+#define UI_VIEWS_MAX     12
+#define UI_VIEW_TILES    36
+#define UI_VIEW_GRID     24
+#define UI_VIEW_TILE_MIN 3
+typedef struct {
+    unsigned char x, y, w, h, cam;
+} ui_view_tile_t;
+typedef struct {
+    char           name[48];
+    int            n;
+    ui_view_tile_t t[UI_VIEW_TILES];
+} ui_view_t;
+
 typedef struct {
     int ch;                 /* channel shown in this cell (0-based), -1: none */
     int x, y, w, h;
@@ -58,5 +76,29 @@ int ui_layout_cells(int sw, int sh, int layout, int page, int n_ch, ui_cell_t *c
 
 /* The page of `layout` that shows channel `ch`. */
 int ui_layout_page_of(int layout, int ch);
+
+/* The views there are now (copied; the UI's thread). */
+void ui_layout_views(const ui_view_t *v, int n);
+
+/* The channel (0-based, -1 none) each window of `v` shows on `page`: a
+ * window's own camera on every page, the others' the remaining channels in
+ * order. */
+void ui_view_channels(const ui_view_t *v, int page, int n_ch, int *ch);
+
+/* ---- making a view ------------------------------------------------------------------ */
+
+/* Nothing but window `skip` (-1 none) in the rectangle, all on the grid. */
+int ui_view_free(const ui_view_t *v, int skip, int x, int y, int w, int h);
+/* The free place for w x h nearest to *x, *y, at most `reach` units away
+ * either way; 0 with it in *x, *y, -1 none. */
+int ui_view_fit(const ui_view_t *v, int skip, int *x, int *y, int w, int h, int reach);
+/* *x, *y moved to the screen's edges, or a window's, less than the smallest
+ * window away: a gap nothing fits in is not left by accident. */
+void ui_view_snap(const ui_view_t *v, int skip, int *x, int *y, int w, int h);
+/* The windows top to bottom, left to right: the order cameras take them.
+ * Returns where window `sel` went. */
+int ui_view_sort(ui_view_t *v, int sel);
+/* `layout`'s windows as `v`'s; -1 when the grid does not divide so. */
+int ui_view_from(ui_view_t *v, int layout);
 
 #endif /* UI_LAYOUT_H */

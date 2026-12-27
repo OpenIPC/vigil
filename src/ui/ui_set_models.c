@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -104,19 +105,19 @@ static void countries(const char *codes, char *out, size_t cap)
 
 static const char *where_text(const char *w)
 {
-    return !strcmp(w, "custom") ? "your directory" : !strcmp(w, "disk") ? "the disk" : !strcmp(w, "firmware") ? "firmware" : w;
+    return !strcmp(w, "custom") ? _("your directory") : !strcmp(w, "disk") ? _("the disk") : !strcmp(w, "firmware") ? _("firmware") : w;
 }
 
 static const char *state_text(const char *s)
 {
-    return !strcmp(s, "same") ? "installed" : !strcmp(s, "differs") ? "another release" : !strcmp(s, "partial") ? "incomplete"
-           : !strcmp(s, "installed") ? "installed (copied)" : "-";
+    return !strcmp(s, "same") ? _("installed") : !strcmp(s, "differs") ? _("another release") : !strcmp(s, "partial") ? _("incomplete")
+           : !strcmp(s, "installed") ? _("installed (copied)") : "-";
 }
 
 static int may_change(void)
 {
     if (ui_allowed(UI_PERM_SYSTEM)) return 1;
-    ui_toast(UI_TOAST_WARN, "Changing the models needs the system permission");
+    ui_toast(UI_TOAST_WARN, _("Changing the models needs the system permission"));
     return 0;
 }
 
@@ -153,7 +154,7 @@ static void refresh(models_t *p)
         char t[320], a[24], b[24];
         ui_set_size_text(p->st.dl_done, a, sizeof a);
         ui_set_size_text(p->st.dl_total, b, sizeof b);
-        snprintf(t, sizeof t, "%s: %s of %s (%d %%), file %d of %d: %s", p->st.dl_id, a, b, p->st.dl_percent,
+        snprintf(t, sizeof t, _("%s: %s of %s (%d %%), file %d of %d: %s"), p->st.dl_id, a, b, p->st.dl_percent,
                  p->st.dl_file_no, p->st.dl_files, p->st.dl_file);
         lv_label_set_text(p->prog, t);
     }
@@ -167,9 +168,9 @@ static void apply_cb(lv_event_t *e)
     if (!may_change()) return;
     char err[200];
     if (MD()->set(lv_textarea_get_text(p->path_ta), p->st.plates, err, sizeof err) < 0)
-        ui_toast(UI_TOAST_BAD, "%s", err);
+        ui_toast(UI_TOAST_BAD, "%s", ui_tm(err));
     else
-        ui_toast(UI_TOAST_OK, "Saved");
+        ui_toast(UI_TOAST_OK, _("Saved"));
     refresh(p);
 }
 
@@ -180,9 +181,9 @@ static void use_cb(lv_event_t *e)
     if (!may_change() || i < 0 || i >= p->st.n_installed) return;
     char err[200];
     const char *name = p->st.installed[i].selected ? "" : p->st.installed[i].name;
-    if (MD()->set(p->st.path, name, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
-    else if (*name) ui_toast(UI_TOAST_OK, "The recorder reads plates with %s", name);
-    else ui_toast(UI_TOAST_OK, "No plate model set in use");
+    if (MD()->set(p->st.path, name, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", ui_tm(err));
+    else if (*name) ui_toast(UI_TOAST_OK, _("The recorder reads plates with %s"), name);
+    else ui_toast(UI_TOAST_OK, _("No plate model set in use"));
     refresh(p);
 }
 
@@ -191,8 +192,8 @@ static void remove_yes(void *user)
     models_t *p = user;
     p->asking = 0;
     char err[200];
-    if (MD()->remove(p->pending, p->pending_dir, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
-    else ui_toast(UI_TOAST_OK, "%s removed", p->pending);
+    if (MD()->remove(p->pending, p->pending_dir, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", ui_tm(err));
+    else ui_toast(UI_TOAST_OK, _("%s removed"), p->pending);
     refresh(p);
 }
 
@@ -209,9 +210,9 @@ static void remove_cb(lv_event_t *e)
     snprintf(p->pending, sizeof p->pending, "%s", face ? p->st.faces[i].name : p->st.installed[i].name);
     snprintf(p->pending_dir, sizeof p->pending_dir, "%s", p->st.install_dir);
     char q[400];
-    snprintf(q, sizeof q, "Remove %.60s from %.200s? It can be downloaded again.", p->pending, p->st.install_dir);
+    snprintf(q, sizeof q, _("Remove %.60s from %.200s? It can be downloaded again."), p->pending, p->st.install_dir);
     p->asking = 1;
-    ui_confirm_danger(q, "Remove", remove_yes, p);
+    ui_confirm_danger(q, _("Remove"), remove_yes, p);
 }
 
 static void check_cb(lv_event_t *e)
@@ -219,7 +220,7 @@ static void check_cb(lv_event_t *e)
     models_t *p = lv_event_get_user_data(e);
     if (!may_change()) return;
     char err[200];
-    if (MD()->check(err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
+    if (MD()->check(err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", ui_tm(err));
     refresh(p);
 }
 
@@ -229,7 +230,7 @@ static void download_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
     if (!may_change() || i < 0 || i >= p->st.n_offers) return;
     char err[240];
-    if (MD()->download(p->st.offers[i].id, 0, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", err);
+    if (MD()->download(p->st.offers[i].id, 0, err, sizeof err) < 0) ui_toast(UI_TOAST_BAD, "%s", ui_tm(err));
     refresh(p);
 }
 
@@ -247,13 +248,13 @@ static void installed_build(models_t *p, lv_obj_t *sec)
     lv_obj_t *t = column(sec);
     lv_obj_set_style_pad_row(t, 0, 0);
     lv_obj_t *h = trow(t, 1);
-    cell(h, "Installed", 190, UI_C(TEXT2));
-    cell(h, "Countries", 200, UI_C(TEXT2));
-    cell(h, "Release", 80, UI_C(TEXT2));
-    cell(h, "Where", 120, UI_C(TEXT2));
-    cell(h, "Size", 80, UI_C(TEXT2));
+    cell(h, _("Installed"), 190, UI_C(TEXT2));
+    cell(h, _("Countries"), 200, UI_C(TEXT2));
+    cell(h, _("Release"), 80, UI_C(TEXT2));
+    cell(h, _("Where"), 120, UI_C(TEXT2));
+    cell(h, _("Size"), 80, UI_C(TEXT2));
     if (!st->n_installed) {
-        ui_set_empty(t, "No plate model set installed: download one below, or copy one into the models directory.");
+        ui_set_empty(t, _("No plate model set installed: download one below, or copy one into the models directory."));
         return;
     }
     for (int i = 0; i < st->n_installed; ++i) {
@@ -263,18 +264,18 @@ static void installed_build(models_t *p, lv_obj_t *sec)
         snprintf(name, sizeof name, "%s%s", s->selected ? LV_SYMBOL_OK " " : "", s->name);
         cell(r, name, 190, s->selected ? UI_C(OK) : UI_C(TEXT));
         countries(s->countries, c, sizeof c);
-        cell(r, s->fixed ? "RU (fixed names)" : c, 200, UI_C(TEXT));
-        cell(r, s->release[0] ? s->release : "copied", 80, UI_C(TEXT2));
+        cell(r, s->fixed ? _("RU (fixed names)") : c, 200, UI_C(TEXT));
+        cell(r, s->release[0] ? s->release : _("copied"), 80, UI_C(TEXT2));
         cell(r, where_text(s->where), 120, UI_C(TEXT2));
         if (s->complete) ui_set_size_text(s->bytes, size, sizeof size);
-        else snprintf(size, sizeof size, "incomplete");
+        else snprintf(size, sizeof size, _("incomplete"));
         cell(r, size, 80, s->complete ? UI_C(TEXT2) : UI_C(WARN));
-        lv_obj_t *u = ui_set_button(p->s, r, NULL, s->selected ? "Stop using" : "Use");
+        lv_obj_t *u = ui_set_button(p->s, r, NULL, s->selected ? _("Stop using") : _("Use"));
         lv_obj_set_user_data(u, (void *)(intptr_t)i);
         lv_obj_add_event_cb(u, use_cb, LV_EVENT_CLICKED, p);
         if (!s->complete && !s->selected) lv_obj_add_state(u, LV_STATE_DISABLED);
         if (s->removable) {
-            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_TRASH, "Remove");
+            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_TRASH, _("Remove"));
             lv_obj_set_user_data(b, (void *)(intptr_t)i);
             lv_obj_add_event_cb(b, remove_cb, LV_EVENT_CLICKED, p);
         }
@@ -285,17 +286,17 @@ static void offers_build(models_t *p, lv_obj_t *sec)
 {
     const ui_models_st_t *st = &p->st;
     lv_obj_t *row = ui_set_hbox(sec);
-    lv_obj_t *btn = ui_set_button(p->s, row, LV_SYMBOL_REFRESH, st->checking ? "Checking..." : "Check GitHub");
+    lv_obj_t *btn = ui_set_button(p->s, row, LV_SYMBOL_REFRESH, st->checking ? _("Checking...") : _("Check GitHub"));
     lv_obj_add_event_cb(btn, check_cb, LV_EVENT_CLICKED, p);
     if (st->checking) lv_obj_add_state(btn, LV_STATE_DISABLED);
     char t[320], when[32];
     if (!st->checked) {
-        ui_label(row, "  The plate model sets in OpenIPC/nvtnpu-models' releases.", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(row, _("  The plate model sets in OpenIPC/nvtnpu-models' releases."), VG_FONT_SM_LV, UI_C(TEXT2));
         return;
     }
     ui_set_time_text(st->checked, when, sizeof when);
     if (st->check_error[0]) {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  The check at %s failed: %s", when, st->check_error);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  The check at %s failed: %s"), when, st->check_error);
         ui_set_note(sec, t, UI_C(WARN));
         return;
     }
@@ -305,18 +306,18 @@ static void offers_build(models_t *p, lv_obj_t *sec)
             ++sets;
             master |= st->offers[i].unreleased;
         }
-    snprintf(t, sizeof t, "  Checked %s: %d set%s in OpenIPC/nvtnpu-models' releases%s.", when, sets, sets == 1 ? "" : "s",
-             master ? " and on its master" : "");
+    snprintf(t, sizeof t, ui_tn(sets, "  Checked %s: %d set in OpenIPC/nvtnpu-models' releases%s.", "  Checked %s: %d sets in OpenIPC/nvtnpu-models' releases%s."), when, sets,
+             master ? _(" and on its master") : "");
     ui_label(row, t, VG_FONT_SM_LV, UI_C(TEXT2));
     if (!sets) return;
     lv_obj_t *tb = column(sec);
     lv_obj_set_style_pad_row(tb, 0, 0);
     lv_obj_t *h = trow(tb, 1);
-    cell(h, "On GitHub", 190, UI_C(TEXT2));
-    cell(h, "Countries", 200, UI_C(TEXT2));
-    cell(h, "Release", 80, UI_C(TEXT2));
-    cell(h, "Here", 120, UI_C(TEXT2));
-    cell(h, "Size", 80, UI_C(TEXT2));
+    cell(h, _("On GitHub"), 190, UI_C(TEXT2));
+    cell(h, _("Countries"), 200, UI_C(TEXT2));
+    cell(h, _("Release"), 80, UI_C(TEXT2));
+    cell(h, _("Here"), 120, UI_C(TEXT2));
+    cell(h, _("Size"), 80, UI_C(TEXT2));
     int busy = !strcmp(st->dl_state, "downloading");
     for (int i = 0; i < st->n_offers; ++i) {
         const ui_model_set_t *s = &st->offers[i];
@@ -325,18 +326,18 @@ static void offers_build(models_t *p, lv_obj_t *sec)
         char c[80], size[24];
         cell(r, s->name, 190, UI_C(TEXT));
         countries(s->countries, c, sizeof c);
-        cell(r, s->fixed ? "RU (fixed names)" : c, 200, UI_C(TEXT));
+        cell(r, s->fixed ? _("RU (fixed names)") : c, 200, UI_C(TEXT));
         cell(r, s->unreleased ? "master*" : s->release, 80, s->unreleased ? UI_C(WARN) : UI_C(TEXT2));
-        cell(r, state_text(s->state), 120, !strcmp(s->state, "same") ? UI_C(OK) : UI_C(TEXT2));
+        cell(r, ui_tm(state_text(s->state)), 120, !strcmp(s->state, "same") ? UI_C(OK) : UI_C(TEXT2));
         ui_set_size_text(s->bytes, size, sizeof size);
         cell(r, size, 80, UI_C(TEXT2));
-        lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_DOWNLOAD, !strcmp(s->state, "same") ? "Again" : "Download");
+        lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_DOWNLOAD, !strcmp(s->state, "same") ? _("Again") : _("Download"));
         lv_obj_set_user_data(b, (void *)(intptr_t)i);
         lv_obj_add_event_cb(b, download_cb, LV_EVENT_CLICKED, p);
         if (busy || !st->install_dir[0]) lv_obj_add_state(b, LV_STATE_DISABLED);
         else if (strcmp(s->state, "same")) ui_btn_accent(b);
     }
-    if (master) ui_set_note(sec, "* From master (unreleased): in no release of nvtnpu-models yet.", UI_C(TEXT2));
+    if (master) ui_set_note(sec, _("* From master (unreleased): in no release of nvtnpu-models yet."), UI_C(TEXT2));
 }
 
 /* The face networks: each one's state here and where the catalogue offers it. */
@@ -345,15 +346,15 @@ static void faces_build(models_t *p, lv_obj_t *sec)
     const ui_models_st_t *st = &p->st;
     static const struct {
         const char *kind, *name, *what;
-    } k[UI_MODEL_FACES] = { { "face", "yunet-160x160", "Face detection" }, { "face_embed", "sface-112", "Face search" } };
+    } k[UI_MODEL_FACES] = { { "face", "yunet-160x160", N_("Face detection") }, { "face_embed", "sface-112", N_("Face search") } };
     lv_obj_t *tb = column(sec);
     lv_obj_set_style_pad_row(tb, 0, 0);
     lv_obj_t *h = trow(tb, 1);
-    cell(h, "Face models", 190, UI_C(TEXT2));
-    cell(h, "For", 140, UI_C(TEXT2));
-    cell(h, "Offered", 140, UI_C(TEXT2));
-    cell(h, "Here", 120, UI_C(TEXT2));
-    cell(h, "Size", 80, UI_C(TEXT2));
+    cell(h, _("Face models"), 190, UI_C(TEXT2));
+    cell(h, _("For"), 140, UI_C(TEXT2));
+    cell(h, _("Offered"), 140, UI_C(TEXT2));
+    cell(h, _("Here"), 120, UI_C(TEXT2));
+    cell(h, _("Size"), 80, UI_C(TEXT2));
     int busy = !strcmp(st->dl_state, "downloading");
     for (int f = 0; f < UI_MODEL_FACES; ++f) {
         const ui_model_set_t *in = NULL, *of = NULL;
@@ -366,9 +367,9 @@ static void faces_build(models_t *p, lv_obj_t *sec)
         char src[64], size[24];
         cell(r, in ? in->name : of ? of->name : k[f].name, 190, in ? UI_C(TEXT) : UI_C(TEXT2));
         cell(r, k[f].what, 140, UI_C(TEXT));
-        if (of && of->unreleased) snprintf(src, sizeof src, "master (unreleased)");
-        else if (of) snprintf(src, sizeof src, "release %s", of->release);
-        else snprintf(src, sizeof src, "%s", !st->checked ? "-" : st->check_error[0] ? "not known" : "not published yet");
+        if (of && of->unreleased) snprintf(src, sizeof src, _("master (unreleased)"));
+        else if (of) snprintf(src, sizeof src, _("release %s"), of->release);
+        else snprintf(src, sizeof src, "%s", !st->checked ? "-" : st->check_error[0] ? _("not known") : _("not published yet"));
         cell(r, src, 140, of && of->unreleased ? UI_C(WARN) : UI_C(TEXT2));
         cell(r, in ? where_text(in->where) : "-", 120, in ? UI_C(OK) : UI_C(TEXT2));
         if (in || of) ui_set_size_text(in ? in->bytes : of->bytes, size, sizeof size);
@@ -376,14 +377,14 @@ static void faces_build(models_t *p, lv_obj_t *sec)
         cell(r, size, 80, UI_C(TEXT2));
         if (of) {
             int same = !strcmp(of->state, "same");
-            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_DOWNLOAD, same ? "Again" : "Download");
+            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_DOWNLOAD, same ? _("Again") : _("Download"));
             lv_obj_set_user_data(b, (void *)(intptr_t)oi);
             lv_obj_add_event_cb(b, download_cb, LV_EVENT_CLICKED, p);
             if (busy || !st->install_dir[0]) lv_obj_add_state(b, LV_STATE_DISABLED);
             else if (!same) ui_btn_accent(b);
         }
         if (in && in->removable) {
-            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_TRASH, "Remove");
+            lv_obj_t *b = ui_set_button(p->s, r, LV_SYMBOL_TRASH, _("Remove"));
             lv_obj_set_user_data(b, (void *)(intptr_t)(FACE_BASE + ii));
             lv_obj_add_event_cb(b, remove_cb, LV_EVENT_CLICKED, p);
         }
@@ -411,7 +412,7 @@ static void download_build(models_t *p, lv_obj_t *sec)
         lv_obj_set_style_radius(p->fill, 4, 0);
         lv_obj_t *hb = ui_set_hbox(sec);
         p->prog = ui_label(hb, "", VG_FONT_MD_LV, UI_C(TEXT2));
-        lv_obj_t *c = ui_set_button(p->s, hb, LV_SYMBOL_CLOSE, "Cancel");
+        lv_obj_t *c = ui_set_button(p->s, hb, LV_SYMBOL_CLOSE, _("Cancel"));
         lv_obj_add_event_cb(c, cancel_cb, LV_EVENT_CLICKED, p);
         return;
     }
@@ -428,11 +429,11 @@ static void build(models_t *p)
     char t[400], free_t[24];
     if (st->install_dir[0]) {
         ui_set_size_text(st->free_bytes, free_t, sizeof free_t);
-        snprintf(t, sizeof t, "Downloads go to %s (%s), %s free.", st->install_dir,
-                 !strcmp(st->install_kind, "custom") ? "your directory" : "the recording disk", free_t);
+        snprintf(t, sizeof t, _("Downloads go to %s (%s), %s free."), st->install_dir,
+                 !strcmp(st->install_kind, "custom") ? _("your directory") : _("the recording disk"), free_t);
         ui_set_note(p->body, t, UI_C(TEXT2));
     } else {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  Nowhere to download to: %s", st->install_error);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  Nowhere to download to: %s"), st->install_error);
         ui_set_note(p->body, t, UI_C(WARN));
     }
     int there = 0;
@@ -445,15 +446,15 @@ static void build(models_t *p)
             size_t l = strlen(others);
             snprintf(others + l, sizeof others - l, "%s%.47s", n++ ? ", " : "", st->installed[i].name);
         }
-        snprintf(t, sizeof t, "%s%s is the plate model set in use%s.%s%s%s", there ? "" : LV_SYMBOL_WARNING "  ",
-                 st->plates, there ? (st->engine_plates ? ", read by the engine now" : "") : ", but it is not installed",
-                 others[0] ? " Installed: " : "", others, others[0] ? " (Use, below)." : "");
+        snprintf(t, sizeof t, _("%s%s is the plate model set in use%s.%s%s%s"), there ? "" : LV_SYMBOL_WARNING "  ",
+                 st->plates, there ? (st->engine_plates ? _(", read by the engine now") : "") : _(", but it is not installed"),
+                 others[0] ? _(" Installed: ") : "", others, others[0] ? _(" (Use, below).") : "");
         ui_set_note(p->body, t, there ? UI_C(TEXT) : UI_C(WARN));
     }
     /* a set there and still no plates read: the board's reason (memory,
      * the networks refused), not a model to download */
     if (st->engine && !st->engine_plates && st->plates_why[0] && st->n_installed && (there || !st->plates[0])) {
-        snprintf(t, sizeof t, LV_SYMBOL_WARNING "  The recorder does not read plates: %s.", st->plates_why);
+        snprintf(t, sizeof t, _(LV_SYMBOL_WARNING "  The recorder does not read plates: %s."), ui_tm(st->plates_why));
         ui_set_note(p->body, t, UI_C(WARN));
     }
     installed_build(p, p->body);
@@ -470,22 +471,22 @@ void *ui_models_open(ui_set_t *s, lv_obj_t *pane)
     if (!p) return NULL;
     p->s = s;
     MD()->status(&p->st);
-    lv_obj_t *sec = ui_set_section(pane, "Plate models");
+    lv_obj_t *sec = ui_set_section(pane, _("Plate models"));
     lv_obj_set_style_pad_row(sec, VG_SPACE_SM, 0);
-    lv_obj_t *box = ui_set_row(sec, "Models directory", NULL);
+    lv_obj_t *box = ui_set_row(sec, _("Models directory"), NULL);
     lv_obj_t *hb = ui_set_hbox(box);
     p->path_ta = ui_set_text(s, hb, p->st.path, 159, 420);
-    lv_textarea_set_placeholder_text(p->path_ta, "the recording disk's vigil-models");
-    lv_obj_t *ap = ui_set_button(s, hb, LV_SYMBOL_OK, "Apply");
+    lv_textarea_set_placeholder_text(p->path_ta, _("the recording disk's vigil-models"));
+    lv_obj_t *ap = ui_set_button(s, hb, LV_SYMBOL_OK, _("Apply"));
     lv_obj_add_event_cb(ap, apply_cb, LV_EVENT_CLICKED, p);
     p->body = column(sec);
     signature(&p->st, p->sig, sizeof p->sig);
     build(p);
-    ui_set_note(pane, "The licence-plate networks are too big for the firmware's flash: they live on the recording "
+    ui_set_note(pane, _("The licence-plate networks are too big for the firmware's flash: they live on the recording "
                       "disk (vigil-models), or in a directory of your own such as a mounted NFS share, looked in "
                       "first. Download takes a set or a face model from OpenIPC/nvtnpu-models' releases (one no "
                       "release has yet, from its master), each file checked against its size and sha256; one "
-                      "stopped half way continues where it was.",
+                      "stopped half way continues where it was."),
                 UI_C(TEXT2));
     p->timer = lv_timer_create(tick, TICK_MS, p);
     return p;

@@ -24,6 +24,7 @@
 #include "rec_pool.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define LINE_MAX_   512
 #define HEADROOM    (16ull << 20)       /* left free on the disk beside the reserve */
@@ -898,7 +899,7 @@ static void look(void)
             char err[200];
             if (ai_img_open(&G.st, root, err, sizeof err) == 0) {
                 open = 1;
-                vg_log("event images: in %s, %d day%s, %llu KiB", root, G.st.n_days, G.st.n_days == 1 ? "" : "s",
+                vg_log("event images: in %s, %d day%s, %llu KB", root, G.st.n_days, G.st.n_days == 1 ? "" : "s",
                        (unsigned long long)(G.st.used >> 10));
             } else {
                 snprintf(why, sizeof why, "%.150s", err);
@@ -919,7 +920,7 @@ static void look(void)
         if (fl) share = fl;
         if (!fl && limit < share) {
             short_of = limit ? limit : 1;
-            snprintf(why, sizeof why, "only %llu of the share's %llu MiB free beside the recording pool (an older "
+            snprintf(why, sizeof why, "only %llu of the share's %llu MB free beside the recording pool (an older "
                      "pool is not made smaller)", (unsigned long long)(limit >> 20), (unsigned long long)(share >> 20));
         }
     }
@@ -978,10 +979,7 @@ static void *writer(void *arg)
         }
         if (!G.qn) {
             if (G.stop) break;
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += 1;
-            pthread_cond_timedwait(&G.cv, &G.mu, &ts);
+            vg_cond_wait_ms(&G.cv, &G.mu, 1000);
             continue;
         }
         item_t it = G.q[0];

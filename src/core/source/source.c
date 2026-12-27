@@ -14,6 +14,8 @@ extern const source_ops_t source_hik_ops;
 extern const source_ops_t source_capture_ops;
 extern const source_ops_t source_rtmp_ops;
 extern const source_ops_t source_rtmps_ops;
+extern const source_ops_t source_hls_ops;
+extern const source_ops_t source_hlss_ops;
 
 static const source_ops_t *const g_sources[] = {
     &source_rtsp_ops,
@@ -22,12 +24,14 @@ static const source_ops_t *const g_sources[] = {
     &source_hik_ops,
     &source_rtmp_ops,
     &source_rtmps_ops,
+    &source_hls_ops,
+    &source_hlss_ops,
     &source_capture_ops,
 };
 
 const char *source_schemes(void)
 {
-    return "rtsp, netip, dahua, hikvision, rtmp, rtmps, capture";
+    return "rtsp, netip, dahua, hikvision, rtmp, rtmps, hls, hlss, capture";
 }
 
 source_t *source_create(const cam_addr_t *a, int index)

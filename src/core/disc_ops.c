@@ -29,6 +29,7 @@
 #include "disc_ops.h"
 #include "md5.h"
 #include "net.h"
+#include "onvif_proto.h"
 #include "rtsp_client.h"
 #include "sha1.h"
 #include "vg_random.h"
@@ -306,6 +307,25 @@ int disc_onvif_init(disc_onvif_t *o, const char *xaddr, const char *ip, const ch
     return o->port > 0 && o->port < 65536 ? 0 : -1;
 }
 
+int disc_onvif_sub(disc_onvif_t *o, const disc_onvif_t *dev, const char *xaddr, const char *ip)
+{
+    char u[256];
+    int tls = !strncasecmp(xaddr, "https://", 8);
+    if (tls) {
+        const char *h = xaddr + 8, *path = strchr(h, '/');
+        int n = snprintf(u, sizeof u, "http://%.*s%s", (int)strcspn(h, ":/"), h, path ? path : "");
+        if (n < 0 || (size_t)n >= sizeof u) return -1;
+        xaddr = u;
+    }
+    disc_onvif_t s;
+    if (disc_onvif_init(&s, xaddr, ip, dev->user, dev->pass) < 0) return -1;
+    if (tls) s.port = dev->port;
+    s.clock_offset = dev->clock_offset;
+    s.stop = dev->stop;
+    *o = s;
+    return 0;
+}
+
 static int onvif_init(onvif_t *o, const char *xaddr, const disc_device_t *d, const char *user, const char *pass)
 {
     return disc_onvif_init(o, xaddr, d ? d->ip : NULL, user, pass);
@@ -415,41 +435,81 @@ disc_rc_t disc_onvif_call(disc_onvif_t *o, const char *path, const char *hdr_xml
                    err, errcap);
 }
 
-static void onvif_clock(onvif_t *o);
-void disc_onvif_clock(disc_onvif_t *o) { onvif_clock(o); }
+/* `el` (UTCDateTime, LocalDateTime) of a GetSystemDateAndTime answer as if
+ * it were UTC; -1 when it is not there or no date. */
+static time_t date_of(const disc_http_t *r, const char *el)
+{
+    static const char *const keys[] = { "Year", "Month", "Day", "Hour", "Minute", "Second" };
+    char v[16];
+    int vals[6];
+    size_t c0, c1;
+    if (disc_xml_elem(r->body, r->len, el, 0, NULL, &c0, &c1, NULL) < 0) return (time_t)-1;
+    for (int i = 0; i < 6; ++i) {
+        if (disc_xml_text(r->body + c0, c1 - c0, keys[i], v, sizeof v, NULL) < 0) return (time_t)-1;
+        vals[i] = atoi(v);
+    }
+    if (vals[0] <= 1969 || vals[1] < 1 || vals[1] > 12) return (time_t)-1;
+    struct tm tm = { .tm_year = vals[0] - 1900, .tm_mon = vals[1] - 1, .tm_mday = vals[2],
+                     .tm_hour = vals[3], .tm_min = vals[4], .tm_sec = vals[5] };
+    return timegm(&tm);
+}
+
+disc_rc_t disc_onvif_time(disc_onvif_t *o, long *local_off, char *tz, size_t tzcap, char *err, size_t errcap)
+{
+    disc_http_t r;
+    *local_off = 0x7fffffff;
+    if (tzcap) tz[0] = 0;
+    /* Asked without a login first: the login's own time must be close to
+     * the device's, which is what is being asked. */
+    disc_rc_t rc = soap(o, o->path, "<tds:GetSystemDateAndTime/>", 0, &r, "GetSystemDateAndTime", err, errcap);
+    if (rc == DISC_EAUTH)
+        rc = soap(o, o->path, "<tds:GetSystemDateAndTime/>", 1, &r, "GetSystemDateAndTime", err, errcap);
+    if (rc != DISC_OK) return rc;
+    time_t utc = date_of(&r, "UTCDateTime"), local = date_of(&r, "LocalDateTime");
+    if (tzcap && disc_xml_text(r.body, r.len, "TZ", tz, tzcap, NULL) < 0) tz[0] = 0;
+    free(r.body);
+    if (utc == (time_t)-1) {
+        snprintf(err, errcap, "GetSystemDateAndTime: no time in the answer");
+        return DISC_EPROTO;
+    }
+    o->clock_offset = (long)(utc - time(NULL));
+    if (local != (time_t)-1) *local_off = (long)(local - utc);
+    return DISC_OK;
+}
 
 /* The device's clock: WS-Security's Created must be close to it. */
 static void onvif_clock(onvif_t *o)
 {
+    char err[64], tz[2];
+    long local;
+    disc_onvif_time(o, &local, tz, 0, err, sizeof err);
+}
+
+void disc_onvif_clock(disc_onvif_t *o) { onvif_clock(o); }
+
+disc_rc_t disc_onvif_set_time(disc_onvif_t *o, time_t when, const char *tz, int dst, char *err, size_t errcap)
+{
+    char zone[256] = "", body[1024], esc[192];
+    struct tm t;
     disc_http_t r;
-    char err[64];
-    if (soap(o, o->path, "<tds:GetSystemDateAndTime/>", 0, &r, "GetSystemDateAndTime", err, sizeof err) != DISC_OK)
-        return;
-    char v[16];
-    struct tm tm = { 0 };
-    const char *b = r.body;
-    const char *u = strstr(b, "UTCDateTime");
-    if (u) {
-        size_t off = (size_t)(u - b), n = r.len - off;
-        int ok = 1;
-        static const char *keys[] = { "Year", "Month", "Day", "Hour", "Minute", "Second" };
-        int vals[6];
-        for (int i = 0; i < 6 && ok; ++i) {
-            ok = disc_xml_text(u, n, keys[i], v, sizeof v, NULL) == 0;
-            vals[i] = ok ? atoi(v) : 0;
+    if (tz && tz[0]) {
+        if (onvif_xml_escape(tz, esc, sizeof esc) < 0) {
+            snprintf(err, errcap, "the time zone is too long");
+            return DISC_EINVAL;
         }
-        if (ok && vals[0] > 2000 && vals[1] >= 1 && vals[1] <= 12) {
-            tm.tm_year = vals[0] - 1900;
-            tm.tm_mon = vals[1] - 1;
-            tm.tm_mday = vals[2];
-            tm.tm_hour = vals[3];
-            tm.tm_min = vals[4];
-            tm.tm_sec = vals[5];
-            time_t dev = timegm(&tm);
-            if (dev > 0) o->clock_offset = (long)(dev - time(NULL));
-        }
+        snprintf(zone, sizeof zone, "<tds:TimeZone><tt:TZ>%s</tt:TZ></tds:TimeZone>", esc);
     }
-    free(r.body);
+    gmtime_r(&when, &t);
+    snprintf(body, sizeof body,
+             "<tds:SetSystemDateAndTime><tds:DateTimeType>Manual</tds:DateTimeType>"
+             "<tds:DaylightSavings>%s</tds:DaylightSavings>%s<tds:UTCDateTime>"
+             "<tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time>"
+             "<tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date>"
+             "</tds:UTCDateTime></tds:SetSystemDateAndTime>",
+             dst ? "true" : "false", zone, t.tm_hour, t.tm_min, t.tm_sec, t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    disc_rc_t rc = soap(o, o->path, body, 1, &r, "SetSystemDateAndTime", err, errcap);
+    if (rc == DISC_OK) free(r.body);
+    return rc;
 }
 
 disc_rc_t disc_onvif_stream_uris(const disc_device_t *d, const char *user, const char *pass, int channel,
@@ -486,9 +546,7 @@ disc_rc_t disc_onvif_stream_uris_ex(const disc_device_t *d, const char *user, co
     for (const char *q = r.body; (q = strstr(q, "Media")) != NULL; ++q)
         if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
     if (mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0]) {
-        if (onvif_init(&m, xa, d, user, pass) < 0) m = o;
-        m.clock_offset = o.clock_offset;
-        m.stop = stop;
+        if (disc_onvif_sub(&m, &o, xa, d->ip) < 0) m = o;
     }
     free(r.body);
 

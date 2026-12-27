@@ -230,7 +230,10 @@ int vc8kd_h264_regs(uint32_t *r, const vc8kd_h264_in_t *in, uint8_t *tab, uint32
             vc8kd_pp384(r, vw, vh, s->crop_left, s->crop_top, in->out.w, in->out.h, in->out.y, in->out.c,
                         in->out.stride);
         } else {
-            vc8kd_pp(r, vw, vh, s->crop_left, s->crop_top, in->out.w, in->out.h);
+            /* the XM8536D's post-processor reads the rows below a shorter
+             * window as chroma (vc8kd_h265.c): the bottom crop is not
+             * applied, as there */
+            vc8kd_pp(r, vw, s->height - s->crop_top, s->crop_left, s->crop_top, in->out.w, in->out.h);
             SET(r, VF_PP_OUT_LU_BASE_U_LSB, in->out.y);
             SET(r, VF_PP_OUT_CH_BASE_U_LSB, in->out.c);
             SET(r, VF_PP_OUT_Y_STRIDE, in->out.stride);

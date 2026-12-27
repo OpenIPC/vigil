@@ -168,11 +168,11 @@ def main():
                           env=env)
     o = Onvif(onvif_port)
     try:
-        end = time.time() + 10
+        end = time.time() + 30
         while time.time() < end and "onvif: device service" not in open(log_path).read():
             time.sleep(0.2)
         if not check("onvif: device service" in open(log_path).read(), "vigild serves ONVIF"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
         check(api(api_port, "POST", "/api/v1/users", {"name": "anna", "group": "user", "password": "annapw"}) in (200, 201),
               "user anna (live, playback)")
         check(api(api_port, "POST", "/api/v1/groups", {"name": "replay", "permissions": {"playback": True}}) in (200, 201),

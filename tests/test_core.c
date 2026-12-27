@@ -21,6 +21,7 @@
 
 #include <pthread.h>
 
+#include "view_tiles.h"
 #include "activity.h"
 #include "ai_events.h"
 #include "ai_img.h"
@@ -91,6 +92,7 @@
 #include "hi_mmz.h"
 #include "hi_pic.h"
 #include "sp420.h"
+#include "pic_room.h"
 #include "px_scale.h"
 #include "nvt_gs.h"
 #include "blkq.h"
@@ -99,6 +101,7 @@
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "link_late.h"
 #include "lldp.h"
 #include "hook_tmpl.h"
 #include "snap_cam.h"
@@ -257,19 +260,19 @@ static void test_yunet(void)
 
 static void test_sps(void)
 {
-    static const struct { const char *file; vg_codec_t c; int sps; unsigned w, h, refs, sar_w, sar_h; } T[] = {
+    static const struct { const char *file; vg_codec_t c; int sps; unsigned w, h, refs, sar_w, sar_h, reorder; } T[] = {
         /* x264 and x265 say 1:1 */
-        { "testsrc_640x360.h264", VG_CODEC_H264, 7, 640, 360, 2, 1, 1 },
+        { "testsrc_640x360.h264", VG_CODEC_H264, 7, 640, 360, 2, 1, 1, 0 },
         /* x265 ref=1 still signals a DPB of 3 (max_dec_pic_buffering_minus1 = 2) */
-        { "testsrc_640x360.h265", VG_CODEC_H265, 33, 640, 360, 2, 1, 1 },
-        { "majestic_1080p.h265", VG_CODEC_H265, 33, 1920, 1080, 1, 0, 0 },   /* no VUI SAR */
+        { "testsrc_640x360.h265", VG_CODEC_H265, 33, 640, 360, 2, 1, 1, 0 },
+        { "majestic_1080p.h265", VG_CODEC_H265, 33, 1920, 1080, 1, 0, 0, 0 },   /* no VUI SAR */
         /* anamorphic D1 and CIF: a 16:9 D1 (aspect_ratio_idc 4), a 4:3 CIF
          * in H.265 (idc 2) after scaling lists and predicted short-term
          * reference picture sets */
-        { "testsrc_704x576_sar16x11.h264", VG_CODEC_H264, 7, 704, 576, 1, 16, 11 },
-        { "testsrc_352x288_sar12x11.h265", VG_CODEC_H265, 33, 352, 288, 3, 12, 11 },
+        { "testsrc_704x576_sar16x11.h264", VG_CODEC_H264, 7, 704, 576, 1, 16, 11, 0 },
+        { "testsrc_352x288_sar12x11.h265", VG_CODEC_H265, 33, 352, 288, 3, 12, 11, 0 },
         /* square pixels, as many D1 cameras claim */
-        { "testsrc_704x576.h264", VG_CODEC_H264, 7, 704, 576, 1, 1, 1 },
+        { "testsrc_704x576.h264", VG_CODEC_H264, 7, 704, 576, 1, 1, 1, 0 },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; ++i) {
         size_t len, nl;
@@ -280,6 +283,7 @@ static void test_sps(void)
         CHECK(si.width == T[i].w && si.height == T[i].h && si.refs == T[i].refs,
               "%s: %ux%u refs %u", T[i].file, si.width, si.height, si.refs);
         CHECK(si.sar_w == T[i].sar_w && si.sar_h == T[i].sar_h, "%s: SAR %u:%u", T[i].file, si.sar_w, si.sar_h);
+        CHECK(si.reorder == T[i].reorder, "%s: %u pictures reordered", T[i].file, si.reorder);
         /* a VUI cut short leaves the SAR unknown, never the size */
         vg_stream_info_t cut;
         CHECK(sps_parse(T[i].c, sps, nl - 2 > 12 ? 12 : nl - 2, &cut) < 0 ||
@@ -1582,7 +1586,7 @@ static void test_hi_pic(void)
           dy[0], dy[1], dy[2], dy[3], dy[DW], dy[DW + 1], du[0], dv[0], dv[1]);
     /* The still: whole, planar, packed rows. */
     hal_pic_t st;
-    CHECK(hi_pic_copy(&src, &st) == 0 && st.w == SW && st.h == SH && st.ys == SW && st.cs == SW / 2 &&
+    CHECK(hi_pic_copy(&src, 1, &st) == 0 && st.w == SW && st.h == SH && st.ys == SW && st.cs == SW / 2 &&
           st.y[1 * SW + 3] == 31 && st.u[1 * (SW / 2) + 2] == 201 && st.v[2] == 102 && st.u == st.y + SW * SH &&
           st.v == st.u + SW * SH / 4, "hi_pic_copy");
     free(st.y);
@@ -1607,6 +1611,79 @@ static void test_hi_pic(void)
     r = (vg_rect_t){ 0, 0, 8, 4 };
     sp420_draw(&dst, &r, &nv12, row);
     CHECK(du[0] == 100 && dv[0] == 200 && du[1] == 101, "sp420_draw NV12: U %u V %u", du[0], dv[0]);
+}
+
+/* A picture made smaller as it is copied out: each pixel the mean of those
+ * it covers, the chroma's planes by the layout, the padding never read. */
+static void test_sp420_shrink(void)
+{
+    enum { W = 20, H = 12, S = 32 };
+    unsigned char y[S * H], c[S * H / 2];
+    memset(y, 0xee, sizeof y);
+    memset(c, 0xee, sizeof c);
+    for (int r = 0; r < H; ++r)
+        for (int x = 0; x < W; ++x) y[r * S + x] = (unsigned char)(x + 10 * r);
+    for (int r = 0; r < H / 2; ++r)
+        for (int x = 0; x < W / 2; ++x) {
+            c[r * S + 2 * x] = (unsigned char)(100 + x);        /* NV12: U first */
+            c[r * S + 2 * x + 1] = (unsigned char)(200 + r);
+        }
+    for (int vu = 0; vu < 2; ++vu) {
+        sp420_t s = { y, c, W, H, S, S, vu };
+        hal_pic_t p;
+        CHECK(sp420_shrink(&s, 1, &p) == 0 && p.w == W && p.h == H && p.y[W + 3] == 13, "sp420_shrink by 1: a copy");
+        free(p.y);
+        for (int by = 2; by <= 4; by += 2) {
+            int w = W / by & ~1, h = H / by & ~1, bad = 0;
+            if (sp420_shrink(&s, (unsigned)by, &p) != 0) {
+                CHECK(0, "sp420_shrink by %d", by);
+                continue;
+            }
+            const unsigned char *a = vu ? p.v : p.u, *b = vu ? p.u : p.v;
+            for (int r = 0; r < h; ++r)
+                for (int x = 0; x < w; ++x) {
+                    /* the mean of a ramp: its middle, .5 rounded up */
+                    int twice = 2 * (x * by + 10 * r * by) + 11 * (by - 1);
+                    bad += p.y[r * w + x] != (twice + 1) / 2;
+                }
+            for (int r = 0; r < h / 2; ++r)
+                for (int x = 0; x < w / 2; ++x) {
+                    bad += a[r * (w / 2) + x] != 100 + (2 * x * by + by) / 2;
+                    bad += b[r * (w / 2) + x] != 200 + (2 * r * by + by) / 2;
+                }
+            CHECK((int)p.w == w && (int)p.h == h && (int)p.ys == w && (int)p.cs == w / 2 && !bad,
+                  "sp420_shrink by %d, %s: %ux%u, %d wrong", by, vu ? "NV21" : "NV12", p.w, p.h, bad);
+            free(p.y);
+        }
+        CHECK(sp420_shrink(&s, 3, &p) < 0, "sp420_shrink by 3 refused");
+        s.w = 6;
+        CHECK(sp420_shrink(&s, 4, &p) < 0, "sp420_shrink: nothing left of 6 pixels by 4");
+    }
+}
+
+static void test_pic_room(void)
+{
+    const long long K = 1024;
+    /* the second pictures: a size asked, a part cut out whatever its size */
+    const long long big[3] = { 6 << 20 }, hd[3] = { 1920 * 1080 * 3 / 2, 0, 0 };
+    const long long part[3] = { 1280 * 720 * 3 / 2, 1280 * 720 * 3 / 2, 648 * 486 * 3 / 2 };
+    CHECK(pic_room(3840, 2160, NULL, -1) == 1, "pic_room: memory not known: as it is");
+    CHECK(pic_room(2592, 1944, NULL, 34500 * K) == 1, "pic_room: 5 MP with 34 MiB (made on an SSR621Q)");
+    CHECK(pic_room(2592, 1944, NULL, 13500 * K) == 2, "pic_room: 5 MP with 13 MiB (killed the recorder there): halved");
+    CHECK(pic_room(2592, 1944, big, 22000 * K) == 2 &&
+              pic_room(2592, 1944, NULL, 22000 * K) == 1,
+          "pic_room: a second picture beside it counts");
+    CHECK(pic_room(3840, 2160, NULL, 27000 * K) == 1 &&
+              pic_room(3840, 2160, NULL, 15000 * K) == 2 &&
+              pic_room(3840, 2160, NULL, 13500 * K) == 4, "pic_room: 4K, less and less");
+    CHECK(pic_room(640, 360, NULL, 3600 * K) == 1 && pic_room(3840, 2160, NULL, 4200 * K) == 4 &&
+              pic_room(640, 360, NULL, 3000 * K) == 0 && pic_room(3840, 2160, NULL, 3900 * K) == 0,
+          "pic_room: a small one with less kept, never without");
+    CHECK(pic_room(7680, 4320, NULL, 5000 * K) == 0, "pic_room: 8K with 5 MiB: none");
+    CHECK(pic_room(3840, 2160, hd, 13 * 1024 * K) == 4,
+          "pic_room: made smaller than was asked for: no second picture, so none counted");
+    CHECK(pic_room(2592, 1944, NULL, 3700 * K) == 4 && pic_room(2592, 1944, part, 3700 * K) == 0,
+          "pic_room: a part of it cut out is a second picture whatever its size");
 }
 
 static void test_aspect_zoom(void)
@@ -3141,6 +3218,58 @@ static int count_files(const char *dir)
     return n;
 }
 
+/* A camera's link told from how its pictures come (link_late.h). */
+static int late_run(link_late_t *l, int64_t *t, uint64_t *pts, int secs, int stall_every, int stamped, int fps)
+{
+    int slow = 0, step = 1000 / fps;
+    int64_t held = 0;
+    for (int64_t e = *t + secs * 1000; *t < e; *t += step, *pts += (uint64_t)step * 1000) {
+        /* a stall of 1.5 s: what was sent meanwhile comes in one go after it */
+        int64_t in = stall_every ? *t / 1000 % stall_every * 1000 + *t % 1000 : 5000;
+        held = in < 1500 ? *t - in + 1500 : *t;
+        link_late_push(l, stamped ? *pts : (uint64_t)held * 1000, held);
+        slow |= link_late_slow(l, held);
+    }
+    return slow;
+}
+
+static void test_link_late(void)
+{
+    for (int stamped = 0; stamped < 2; ++stamped) {
+        const char *w = stamped ? "the camera's stamps" : "stamped as they come";
+        link_late_t l = { 0 };
+        int64_t t = 100000;
+        uint64_t pts = 7000000;
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 25), "%s: a good link", w);
+        CHECK(!late_run(&l, &t, &pts, 90, 100, stamped, 25), "%s: one stall is not a slow link", w);
+        CHECK(late_run(&l, &t, &pts, 60, 10, stamped, 25), "%s: a stall every 10 s is", w);
+        late_run(&l, &t, &pts, 40, 0, stamped, 25);
+        CHECK(link_late_slow(&l, t), "%s: still said 40 s after", w);
+        late_run(&l, &t, &pts, 30, 0, stamped, 25);
+        CHECK(!link_late_slow(&l, t), "%s: not a minute after", w);
+        memset(&l, 0, sizeof l);
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 1), "%s: one picture a second is no gap", w);
+        memset(&l, 0, sizeof l);
+        int slow = 0;
+        for (int k = 0; k < 60; ++k, t += 2000, pts += 2000000) {
+            link_late_push(&l, stamped ? pts : (uint64_t)t * 1000, t);
+            slow |= link_late_slow(&l, t);
+        }
+        CHECK(!slow, "%s: nor one in two seconds, from its first", w);
+    }
+    /* A clock a little fast, and one set back and forth: no delay. */
+    link_late_t l = { 0 };
+    int slow = 0;
+    for (int64_t t = 0; t < 3600000; t += 40) {
+        uint64_t pts = (uint64_t)(100000000 + t * 1004);
+        if (t > 1200000) pts -= 60000000;
+        if (t > 2400000) pts += 3600000000ull;
+        link_late_push(&l, pts, t);
+        slow |= link_late_slow(&l, t);
+    }
+    CHECK(!slow, "a camera's clock 0.4 %% fast, set back a minute, forward an hour");
+}
+
 static void test_seg_writer(void)
 {
     char dir[] = "/tmp/vigil-test-XXXXXX";
@@ -3788,7 +3917,7 @@ static void test_config_file(void)
           strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
           strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
                       "  # default 60.\n  segment: 300\n") &&
-          strstr(raw, "  # pool is made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
+          strstr(raw, "  # made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
           strstr(raw, "# Cameras: In tile order: the first is CAM1. One per channel at most. Each\n# one:\n#   protocol: Protocol.") &&
           strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
           "YAML with the help as comments:\n%s", raw ? raw : "");
@@ -4964,6 +5093,7 @@ const hal_caps_t *hal_caps(void) { return &g_fake_caps; }
 
 static pthread_mutex_t g_dec_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_dec_slots;                     /* decoders the fake platform has */
+static unsigned g_dec_room_w;               /* no memory for a wider stream (0: for any) */
 static int g_dec_open[CHANNEL_MAX];         /* channel holds one */
 static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNEL_MAX];
 /* How decoders start: the first AU after each open not a keyframe (never
@@ -4990,7 +5120,7 @@ int hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si)
     pthread_mutex_lock(&g_dec_lock);
     int used = 0;
     for (int i = 0; i < CHANNEL_MAX; ++i) used += g_dec_open[i] && i != ch;
-    int ok = used < g_dec_slots;
+    int ok = used < g_dec_slots && (!g_dec_room_w || si->width <= g_dec_room_w);
     g_dec_open[ch] = ok;
     ++*(ok ? &g_dec_opens[ch] : &g_dec_fails[ch]);
     g_dec_first[ch] = ok;
@@ -5424,7 +5554,9 @@ static void test_channel_decode(void)
     int has = dec_count(g_dec_open, 0) ? 0 : 1, other = 1 - has;
     CHECK(dec_count(g_dec_open, has) && dec_count(g_dec_sent, has) > 0, "one channel decodes");
     CHECK(!dec_count(g_dec_open, other) && dec_count(g_dec_fails, other) > 0, "the other has no decoder");
+    /* Said a moment after the decoder refused. */
     channel_status_t st;
+    WAIT_FOR((channels_status(other, &st), st.no_decoder), 2000);
     channels_status(other, &st);
     CHECK(st.no_decoder && !st.decoding, "its status says no decoder");
     channels_status(has, &st);
@@ -5482,14 +5614,78 @@ static void test_channel_dec_refused(void)
           st.decoding);
     CHECK(!dec_count(g_dec_open, 0), "the refusing decoder is closed");
     /* Several keyframes later (the clip's GOP is shorter than this), still
-     * one open: it waits for the retry rather than reopening at each. */
+     * one open of each stream (the sub-stream's in the main one's place): it
+     * waits for the retry rather than reopening at each. */
     usleep(3000 * 1000);
-    CHECK(dec_count(g_dec_opens, 0) - opens0 == 1, "opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
+    CHECK(dec_count(g_dec_opens, 0) - opens0 <= 2, "each stream opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
     channels_stop();
     cam_stop();
     pthread_mutex_lock(&g_dec_lock);
     g_dec_refuse[0] = 0;
     pthread_mutex_unlock(&g_dec_lock);
+    g_fake_caps.dec_shown_only = 0;
+    g_dec_slots = 0;
+}
+
+/* No memory for the main stream's decoder: its camera's sub-stream is
+ * shown full screen, not "no decoder", and the main stream comes back once
+ * a decoder is given back with room for it, or the tile changes; not tried
+ * at every keyframe, as each try takes the picture down. */
+static int view_is(int ch, const char *view, unsigned w);
+static void test_channel_main_refused(void)
+{
+    int port = cam_start("majestic_1080p.h265", "testsrc_640x360.h264");
+    if (!port) return;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/?ch=0&stream=main", port);
+    g_fake_caps.dec_shown_only = 1;
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_slots = 2;
+    g_dec_room_w = 640;
+    int fails0 = g_dec_fails[0];
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_screen(1280, 720);
+    vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } }, wide[CHANNEL_MAX] = { { 0, 0, 1280, 720 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, full) == 0, "start");
+    channel_status_t st = { 0 };
+    WAIT_FOR((channels_status(0, &st), st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(!st.main_refused, "not said in the first moment");
+    WAIT_FOR((channels_status(0, &st), st.main_refused && st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(st.main_refused && st.decoding && !strcmp(st.view, "sub") && !st.no_decoder && st.status == CH_LIVE,
+          "the sub-stream shown (refused %d, decoding %d, view '%s', no decoder %d)", st.main_refused, st.decoding,
+          st.view, st.no_decoder);
+    CHECK(st.streams[0].width == 1920 && st.streams[0].refs > 0 && st.streams[1].width == 640,
+          "both streams' sizes and references known (%u, %u refs)", st.streams[0].width, st.streams[0].refs);
+    int fails = dec_count(g_dec_fails, 0);
+    usleep(2500 * 1000);
+    CHECK(dec_count(g_dec_fails, 0) == fails && fails - fails0 <= 2, "not tried again with nothing freed (%d, %d)",
+          fails - fails0, dec_count(g_dec_fails, 0) - fails);
+
+    /* memory given back elsewhere */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_decoder_freed();
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    channels_status(0, &st);
+    CHECK(view_is(0, "main", 1920) && !st.main_refused, "a decoder freed: the main stream (view '%s')", st.view);
+
+    /* another tile: tried at once, and again the sub-stream without room */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 640;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_reconnect(0, 1);
+    WAIT_FOR((channels_status(0, &st), st.main_refused && !strcmp(st.view, "sub")), 10000);
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_tiles(wide);
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    CHECK(view_is(0, "main", 1920), "another tile: the main stream");
+    channels_stop();
+    cam_stop();
+    channels_set_screen(0, 0);
     g_fake_caps.dec_shown_only = 0;
     g_dec_slots = 0;
 }
@@ -5605,6 +5801,20 @@ static void test_channel_substream(void)
     WAIT_FOR(view_is(0, "sub", 640), 5000);
     CHECK(view_is(0, "sub", 640), "2x2 again: the sub-stream");
     CHECK(atomic_load(&g_cam.streaming[1]) == 1, "the sub-stream's connection was kept");
+
+    /* Two windows over a quarter of the screen (a view of the user's own):
+     * the largest has the main stream, the other its sub-stream. */
+    vg_rect_t two[CHANNEL_MAX] = { { 0, 0, 480, 720 }, { 480, 0, 800, 720 } };
+    channels_set_tiles(two);
+    usleep(300 * 1000);
+    CHECK(view_is(0, "sub", 640), "not the largest: the sub-stream");
+    two[0].w = 800;
+    two[1] = (vg_rect_t){ 800, 0, 480, 720 };
+    channels_set_tiles(two);
+    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    CHECK(view_is(0, "main", 1920), "the largest: the main stream");
+    channels_set_tiles(quad);
+    WAIT_FOR(view_is(0, "sub", 640), 5000);
 
     /* Off screen: no decoder; both streams stay connected, the main one
      * recording. */
@@ -6489,6 +6699,89 @@ static void test_netip_ctl(void)
     CHECK(!doc && c.fd < 0, "a length past the answer's limit: refused (%s)", err);
     cJSON_Delete(doc);
     close(sv[1]);
+}
+
+/* Many questions at once, against a camera of the test's own: `mode` 0
+ * answers in order but never "B" and refuses "C" without its name, 1 takes
+ * only the first of what it reads at once, 2 closes at "B". */
+typedef struct {
+    int fd, mode, asked;
+} ask_cam_t;
+
+static void *ask_cam(void *arg)
+{
+    ask_cam_t *a = arg;
+    static uint8_t m[4096], in[8192];
+    for (;;) {
+        ssize_t n = recv(a->fd, in, sizeof in, 0);
+        if (n <= 0) break;
+        for (size_t o = 0; o + NETIP_HDR_LEN <= (size_t)n;) {
+            netip_hdr_t h;
+            if (netip_hdr_get(in + o, &h) < 0 || o + NETIP_HDR_LEN + h.len > (size_t)n) break;
+            const char *b = (const char *)in + o + NETIP_HDR_LEN, *nm = strstr(b, "\"Name\":\"");
+            char name = nm ? nm[8] : '?', out[160];
+            o += NETIP_HDR_LEN + h.len;
+            ++a->asked;
+            if (name == 'B' && a->mode == 2) goto end;
+            if (name == 'B' && !a->mode) continue;
+            if (name == 'C') snprintf(out, sizeof out, "{\"Ret\":607}\n");
+            else snprintf(out, sizeof out, "{\"Name\":\"%c\",\"Ret\":100,\"%c\":{\"id\":%d}}\n", name, name, h.msgid);
+            size_t len = netip_msg(m, h.msgid + 1, 0, 0, out, (uint32_t)strlen(out));
+            if (send(a->fd, m, len, MSG_NOSIGNAL) != (ssize_t)len) goto end;
+            if (a->mode == 1) break;
+        }
+        usleep(20000);                  /* what is asked meanwhile comes in one read */
+    }
+end:
+    shutdown(a->fd, SHUT_RDWR);
+    return NULL;
+}
+
+static void test_netip_ask(void)
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
+        netip_ctl_t c;
+        char err[128] = "";
+        CHECK(netip_ctl_init(&c, CAM("netip://admin:@cam/"), NULL, err, sizeof err) == 0, "init: %s", err);
+        c.fd = sv[0];
+        ask_cam_t cam = { .fd = sv[1], .mode = mode };
+        pthread_t t;
+        if (pthread_create(&t, NULL, ask_cam, &cam)) return;
+        netip_ask_t q[] = { { .id = 1042, .name = "A" }, { .id = 1360, .name = "C" }, { .id = 1360, .name = "B" },
+                            { .id = 1360, .name = "D" }, { .id = 1042, .name = "E" } };
+        int rc = netip_ctl_ask(&c, q, 5, err, sizeof err);
+        CHECK(rc == 0, "asked together (%d): %s", mode, err);
+        for (int i = 0; i < 5; ++i) {
+            const cJSON *id = cJSON_GetObjectItemCaseSensitive(q[i].v, "id");
+            CHECK(!q[i].v || (q[i].got == NETIP_ASK_GOT && id && id->valueint == q[i].id), "%s is its own answer (%d)",
+                  q[i].name, mode);
+        }
+        if (mode == 0) {
+            CHECK(q[0].v && q[3].v && q[4].v, "answered: three values");
+            CHECK(q[2].got == NETIP_ASK_SILENT && !q[2].v, "one never answered is told so, not waited 4 s for (%d)", q[2].got);
+            CHECK(q[1].got == NETIP_ASK_GOT && q[1].ret == 607, "a refusal without a name is the right one's (%d, %d)",
+                  q[1].got, q[1].ret);
+            CHECK(c.fd >= 0, "still connected");
+            /* The one never answered, alone: known in two rounds. */
+            netip_ask_t b[] = { { .id = 1360, .name = "B" } };
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            CHECK(netip_ctl_ask(&c, b, 1, err, sizeof err) == 0 && b[0].got == NETIP_ASK_SILENT, "alone: told so too (%d)",
+                  b[0].got);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            CHECK(t1.tv_sec - t0.tv_sec < 3, "... without the 4 s an answer may take");
+        } else {
+            CHECK(q[0].got == NETIP_ASK_GOT && q[4].got == NETIP_ASK_NOT && c.fd < 0,
+                  "one that does not take them together (%d): the rest to be asked by themselves", mode);
+            for (int i = 0; i < 5; ++i) CHECK(q[i].got != NETIP_ASK_SILENT, "nothing said of %s (%d)", q[i].name, mode);
+        }
+        for (int i = 0; i < 5; ++i) cJSON_Delete(q[i].v);
+        netip_ctl_close(&c);
+        pthread_join(t, NULL);
+        close(sv[1]);
+    }
 }
 
 static void test_netip_server_proto(void)
@@ -9119,6 +9412,52 @@ static void test_secrets(void)
     fs_rm_rf(dir);
 }
 
+/* A split view's windows (view_tiles.h) read, refused and written back, and
+ * views[] in the store: names unique, and no layout's. */
+static void test_views(void)
+{
+    view_tile_t t[VIEW_TILES_MAX];
+    char msg[80] = "", out[sizeof((config_view_t *)0)->tiles];
+    const char *pano = "0,0,24,12,3 0,12,12,12 12,12,4,12";
+    CHECK(view_tiles_parse(pano, t, msg, sizeof msg) == 3 && t[0].w == 24 && t[0].h == 12 && t[0].cam == 3 &&
+              t[1].cam == 0 && t[2].x == 12 && t[2].w == 4, "a panoramic, a usual and a corridor window: %s", msg);
+    view_tiles_text(t, 3, out, sizeof out);
+    CHECK(!strcmp(out, pano), "written back: %s", out);
+    static const char *const bad[] = { "", " ", "0,0,24", "0,0,24,24,1,2", "0,0,25,12", "20,0,6,6", "0,0,2,12", "a,0,6,6",
+                                       "0,0,12,12 11,0,6,6", "0,0,6,6,1 6,0,6,6,1", "0,0,6,6,0", "0,0,6,6,37", "0,0,6,6,",
+                                       "-1,0,6,6", "0,0,6,6;6,0,6,6", "0,0,6,0006" };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+        CHECK(view_tiles_parse(bad[i], t, msg, sizeof msg) < 0 && msg[0], "refused: '%s'", bad[i]);
+    /* the most there can be, each with a camera: read, and it fits its setting */
+    for (int i = 0; i < VIEW_TILES_MAX; ++i)
+        t[i] = (view_tile_t){ (unsigned char)(i % 6 * 4), (unsigned char)(i / 6 * 4), 4, 4, (unsigned char)(i + 1) };
+    view_tiles_text(t, VIEW_TILES_MAX, out, sizeof out);
+    CHECK(view_tiles_parse(out, t, msg, sizeof msg) == VIEW_TILES_MAX && t[35].cam == 36, "36 windows: %s", msg);
+    strcat(out, " 0,0,3,3");
+    CHECK(view_tiles_parse(out, t, msg, sizeof msg) < 0, "37 refused");
+
+    char dir[] = "/tmp/vigil-views-XXXXXX", path[128];
+    if (!mkdtemp(dir)) return;
+    snprintf(path, sizeof path, "%s/vigil.yaml", dir);
+    write_file(path, "live:\n  view: Двор\nviews:\n  - name: Двор\n    tiles: \"0,0,24,12,3 0,12,12,12\"\n");
+    CHECK(config_init(path) == 0, "a view loads");
+    static vigil_config_t c;
+    config_get(&c);
+    CHECK(c.n_views == 1 && !strcmp(c.views[0].name, "Двор") && !strcmp(c.live.view, "Двор"), "its name in Russian");
+    schema_errors_t e = { 0 };
+    const char *body = "[{\"name\":\"a\",\"tiles\":\"0,0,24,24\"},{\"name\":\"a\",\"tiles\":\"0,0,12,12\"}]";
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "views[1].name"),
+          "a name twice refused");
+    body = "[{\"name\":\"2x2\",\"tiles\":\"0,0,24,24\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL, "a layout's name refused");
+    body = "[{\"name\":\"a\",\"tiles\":\"0,0,12,12 6,6,12,12\"}]";
+    e = (schema_errors_t){ 0 };
+    CHECK(config_put_json("views", body, strlen(body), &e) == CONFIG_EINVAL && !strcmp(e.e[0].path, "views[0].tiles") &&
+              strstr(e.e[0].msg, "overlap"), "one window over another refused: %s", e.e[0].msg);
+    fs_rm_rf(dir);
+}
+
 /* Quotas: an older file's per-camera entries become quotas of one
  * channel each, named after it, in the file too; a list in that shape
  * PUT through the API the same; a channel in two quotas, a name twice
@@ -10131,6 +10470,32 @@ static void test_snap_cam(void)
     CHECK(snap_jpeg_check(pad, &n, NULL, NULL) == 0 && n == len, "trailing \"\\n\\0\" cut off");
     n = len / 2;
     CHECK(snap_jpeg_check(jpg, &n, NULL, NULL) < 0, "half a JPEG is refused");
+    /* a comment longer than it says, as a Dahua camera's */
+    uint8_t *com = malloc(len + 12);
+    memcpy(com, jpg, 2);
+    memcpy(com + 2, "\xFF\xFE\x00\x04" "abcd\0\0\0", 12 - 1);
+    com[12 + 1] = 0;
+    memcpy(com + 14, jpg + 2, len - 2);
+    n = len + 12;
+    w = 0;
+    CHECK(snap_jpeg_check(com, &n, &w, &h) == 0 && w == 640 && h == 360, "bytes between two markers passed over (%ux%u)", w, h);
+    free(com);
+    static const struct { const char *proto; int port, by; } ov[] = {
+        { "rtsp", 0, 1 }, { "netip", 0, 0 }, { "netip", 80, 0 }, { "dahua", 80, 0 }, { "hikvision", 80, 0 },
+        { "hls", 0, 0 },  { "hls", 80, 1 },  { "rtmp", 0, 0 },   { "capture", 0, 0 }, { "", 0, 0 },
+    };
+    for (size_t i = 0; i < sizeof ov / sizeof *ov; ++i) {
+        cam_addr_t oa;
+        memset(&oa, 0, sizeof oa);
+        snprintf(oa.protocol, sizeof oa.protocol, "%s", ov[i].proto);
+        oa.onvif_port = ov[i].port;
+        CHECK(cam_by_onvif(&oa) == ov[i].by, "%s, ONVIF port %d: by ONVIF %d", ov[i].proto, ov[i].port, ov[i].by);
+    }
+    char su[128];
+    dh_snapshot_url("10.0.0.5", 0, 2, su, sizeof su);
+    CHECK(!strcmp(su, "http://10.0.0.5/cgi-bin/snapshot.cgi?channel=3"), "Dahua's picture: %s", su);
+    dh_snapshot_url("fe80::1", 8000, 0, su, sizeof su);
+    CHECK(!strcmp(su, "http://[fe80::1]:8000/cgi-bin/snapshot.cgi?channel=1"), "... %s", su);
     n = 4;
     CHECK(snap_jpeg_check((const uint8_t *)"{\"Re", &n, NULL, NULL) < 0, "JSON is not a JPEG");
 
@@ -11285,6 +11650,7 @@ int main(int argc, char **argv)
     test_secret_cipher(keydir);
     test_random_pool(keydir);
     test_export_pieces();
+    test_link_late();
     test_sps();
     test_h264_streams();
     test_h264_frame_num_gap();
@@ -11327,6 +11693,8 @@ int main(int argc, char **argv)
     test_picture();
     test_output_adj_config();
     test_aspect_fill();
+    test_sp420_shrink();
+    test_pic_room();
     test_aspect_zoom();
     test_hi_pic();
     test_hi_mmz();
@@ -11335,6 +11703,7 @@ int main(int argc, char **argv)
     test_capture_signal();
     test_channel_decode();
     test_channel_dec_refused();
+    test_channel_main_refused();
     test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
@@ -11346,6 +11715,7 @@ int main(int argc, char **argv)
     test_netip_server_proto();
     test_onvif_channel_profiles();
     test_netip_ctl();
+    test_netip_ask();
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();
@@ -11374,6 +11744,7 @@ int main(int argc, char **argv)
     test_ai_img_retell();
     test_rec_policies();
     test_secrets();
+    test_views();
     test_config_quota();
     test_rec_block_depth();
     test_config_rec_mode();

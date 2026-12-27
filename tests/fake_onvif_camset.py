@@ -32,7 +32,7 @@ top right. A Set outside what the options list is a fault
 (ter:InvalidArgVal) and changes nothing.
 
 --no-media2: Media only (no H.265, no bitrate mode, as older cameras).
---stubborn: every Set answered OK and ignored. --refuse-osd: SetOSD,
+--osd-xy: no corners named, positions by coordinates alone. --stubborn: every Set answered OK and ignored. --refuse-osd: SetOSD,
 CreateOSD and DeleteOSD answered with a fault. --no-imaging: no Imaging
 service. Every Set is a JSON line in --log: time, op, what it carried.
 """
@@ -171,8 +171,8 @@ class State:
                else "<tt:Type>%s</tt:Type><tt:DateFormat>yyyy-MM-dd</tt:DateFormat><tt:TimeFormat>HH:mm:ss"
                     "</tt:TimeFormat>" % o["text"])
         return ('<%s token="%s"><tt:VideoSourceConfigurationToken>VSC_1</tt:VideoSourceConfigurationToken>'
-                '<tt:Type>Text</tt:Type><tt:Position><tt:Type>%s</tt:Type></tt:Position><tt:TextString>%s'
-                '</tt:TextString></%s>' % (el, tok, o["pos"], txt, el))
+                '<tt:Type>Text</tt:Type><tt:Position><tt:Type>%s</tt:Type>%s</tt:Position><tt:TextString>%s'
+                '</tt:TextString></%s>' % (el, tok, o["pos"], '<tt:Pos x="%s" y="%s"></tt:Pos>' % o["xy"] if o.get("xy") else "", txt, el))
 
     # ---- the changes ----
 
@@ -311,6 +311,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<tds:GetCapabilitiesResponse><tds:Capabilities>%s<tt:Media><tt:XAddr>"
                                    "%s/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities>"
                                    "</tds:GetCapabilitiesResponse>" % (img, base))
+        if op == "GetDeviceInformation" and self.server.args.osd_xy:
+            return self.reply(200, "<tds:GetDeviceInformationResponse><tds:Manufacturer>Dahua</tds:Manufacturer>"
+                                   "<tds:Model>X</tds:Model></tds:GetDeviceInformationResponse>")
         if op == "GetServices":
             svc = [("http://www.onvif.org/ver10/media/wsdl", "media_service")]
             if not a.no_media2:
@@ -382,8 +385,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<trt:GetOSDsResponse>%s</trt:GetOSDsResponse>"
                               % "".join(STATE.osd_xml(t, "trt:OSDs") for t in sorted(STATE.osds)))
         if op == "GetOSDOptions":
+            if a.osd_xy:            # as Dahua's: coordinates alone
+                return self.reply(200, '<trt:GetOSDOptionsResponse><trt:OSDOptions><tt:MaximumNumberOfOSDs Total="3" '
+                                       'PlainText="2" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>Custom'
+                                       '</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type><tt:Type>DateAndTime'
+                                       '</tt:Type></tt:TextOption></trt:OSDOptions></trt:GetOSDOptionsResponse>')
             return self.reply(200, '<trt:GetOSDOptionsResponse><trt:OSDOptions><tt:MaximumNumberOfOSDs Total="4" '
-                                   'PlainText="2" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>UpperLeft'
+                                   'PlainText="3" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>UpperLeft'
                                    '</tt:PositionOption><tt:PositionOption>UpperRight</tt:PositionOption>'
                                    '<tt:PositionOption>LowerLeft</tt:PositionOption><tt:PositionOption>LowerRight'
                                    '</tt:PositionOption><tt:PositionOption>Custom</tt:PositionOption><tt:TextOption>'
@@ -407,6 +415,12 @@ class Handler(BaseHTTPRequestHandler):
                     ttype not in ("Plain", "DateAndTime", "Date", "Time"):
                 raise Bad("an OSD of %s at %s" % (ttype, pos))
             new = {"text": ttype, "plain": unesc(xml_text(body, "PlainText")), "pos": pos}
+            if pos == "Custom":
+                new["xy"] = (xml_attr(body, "Pos", "x"), xml_attr(body, "Pos", "y"))
+                if not all(-1 <= float(v or "9") <= 1 for v in new["xy"]):
+                    raise Bad("a Custom position without its coordinates")
+            elif a.osd_xy:
+                raise Bad("no position " + pos)
             if op == "SetOSD" and tok not in STATE.osds:
                 raise Bad("no OSD " + tok)
             if op == "CreateOSD":
@@ -485,7 +499,11 @@ def main():
     ap.add_argument("--no-imaging", action="store_true")
     ap.add_argument("--stubborn", action="store_true")
     ap.add_argument("--refuse-osd", action="store_true")
+    ap.add_argument("--osd-xy", action="store_true", help="its OSDs are placed by coordinates alone")
     args = ap.parse_args()
+    if args.osd_xy:                 # as Dahua's come
+        STATE.osds["OSD_1"].update(pos="Custom", xy=("-0.963867", "-0.833740"))
+        STATE.osds["OSD_2"].update(pos="Custom", xy=("0.298584", "0.914062"))
     srv = Server((args.host, args.port), Handler)
     srv.args = args
     log("camera on http://%s:%d/onvif/device_service" % (args.host, args.port))

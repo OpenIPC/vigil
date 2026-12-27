@@ -80,9 +80,11 @@ int snap_jpeg_check(const unsigned char *p, size_t *len, unsigned *w, unsigned *
     size_t i = 2;
     int sof = 0;
     while (i + 4 <= n) {
-        if (p[i] != 0xFF) return -1;
+        /* Bytes between two markers, a comment longer than it says (a Dahua
+         * camera's): passed over, as every decoder does. */
+        if (p[i] != 0xFF) { ++i; continue; }
         unsigned m = p[i + 1];
-        if (m == 0xFF) { ++i; continue; }
+        if (m == 0xFF || m == 0) { ++i; continue; }
         if (m == 0xD8 || (m >= 0xD0 && m <= 0xD7) || m == 0x01) { i += 2; continue; }
         size_t sl = (size_t)p[i + 2] << 8 | p[i + 3];
         if (sl < 2 || i + 2 + sl > n) return -1;
@@ -150,7 +152,7 @@ int snap_netip_take(snap_netip_rx_t *rx, const netip_hdr_t *h, const uint8_t *bo
     }
     if (rx->framed && rx->jpeg.len + len > rx->want) len = rx->want - rx->jpeg.len;
     if (snap_jpeg_put(&rx->jpeg, body, len) < 0) {
-        snprintf(err, cap, "the snapshot is larger than %u MiB", SNAP_JPEG_MAX >> 20);
+        snprintf(err, cap, "the snapshot is larger than %u MB", SNAP_JPEG_MAX >> 20);
         return -1;
     }
     ++rx->chunks;
@@ -482,7 +484,7 @@ static int http_get_once(const char *host, int port, const char *path, const cha
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
         if (n <= 0) break;
         if (snap_jpeg_put(&raw, buf, (size_t)n) < 0) {
-            snprintf(err, cap, "the answer is larger than %u MiB", SNAP_JPEG_MAX >> 20);
+            snprintf(err, cap, "the answer is larger than %u MB", SNAP_JPEG_MAX >> 20);
             rc = -1;
             break;
         }
@@ -727,9 +729,7 @@ static snap_rc_t snapshot_uri(disc_onvif_t *dev, int channel, char *uri, size_t 
         if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
     if (mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0]) {
         /* reached where the device service was, whatever host it names */
-        if (disc_onvif_init(&m, xa, dev->host, dev->user, dev->pass) < 0) m = *dev;
-        m.clock_offset = dev->clock_offset;
-        m.stop = dev->stop;
+        if (disc_onvif_sub(&m, dev, xa, dev->host) < 0) m = *dev;
     }
     free(r.body);
     if (!mp) {

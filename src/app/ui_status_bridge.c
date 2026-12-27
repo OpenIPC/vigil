@@ -7,7 +7,7 @@
  * Every 2 s: the CPU (sys_stat.h), memory and the decoders' heap
  * (hal_dec_stats), each interface's and disk's traffic, the cameras'
  * incoming bitrate, the recording targets (the store's table in RAM:
- * nothing is read from the disks), active alarms. Every 30 s: which disks
+ * nothing is read from the disks), active alarms (not those acknowledged). Every 30 s: which disks
  * there are, which of them hold a recording pool, and their last SMART
  * reading (cached by mgmt: never a new read, never a scan). */
 #define _DEFAULT_SOURCE
@@ -30,9 +30,11 @@
 #include "mgmt_p2p.h"
 #include "rec_store.h"
 #include "sys.h"
+#include "sys_net.h"
 #include "sys_stat.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
+#include "ui_i18n.h"
 
 _Static_assert(UI_STAT_N == STAT_HIST_N, "a graph is the ring");
 _Static_assert(UI_STAT_NONE == STAT_NONE, "unknown samples");
@@ -220,6 +222,15 @@ static unsigned ms_since(const struct timespec *a, const struct timespec *b)
     return ms > 0 ? (unsigned)ms : 0;
 }
 
+static int is_vlan(const char *ifname)
+{
+    char p[64];
+    snprintf(p, sizeof p, "/proc/net/vlan/%.31s", ifname);
+    return net_vlan_id(ifname, NULL, 0) || access(p, F_OK) == 0;
+}
+
+static int name_cmp(const void *a, const void *b) { return strcmp(a, b); }
+
 static void sample(time_t started)
 {
     struct timespec now;
@@ -234,6 +245,10 @@ static void sample(time_t started)
         p.have_cpu = 1;
     }
     int32_t temp = sys_temp_read(NULL, 0);
+    if (temp == STAT_NONE) {
+        int t = hal_soc_temp();
+        if (t != HAL_TEMP_NONE) temp = t;
+    }
     sys_mem_t mem = { 0, 0 };
     sys_mem_read(&mem);
     hal_dec_stats_t dec;
@@ -242,11 +257,14 @@ static void sample(time_t started)
     sys_counter_t net[SYS_COUNTERS_MAX], dsk[SYS_COUNTERS_MAX];
     int n_net = sys_netdev_read(net, SYS_COUNTERS_MAX), n_dsk = sys_diskstats_read(dsk, SYS_COUNTERS_MAX);
 
-    /* The interfaces that ever moved a byte (no idle tunnels or bridges' slaves at 0). */
+    /* The interfaces that ever moved a byte (no idle tunnels or bridges'
+     * slaves at 0), but no VLAN: its port counts the same bytes. */
     char if_names[UI_STAT_IFS][32];
     int n_if = 0;
     for (int i = 0; i < n_net && n_if < UI_STAT_IFS; ++i)
-        if (net[i].in || net[i].out) snprintf(if_names[n_if++], 32, "%.31s", net[i].name);
+        if ((net[i].in || net[i].out) && !is_vlan(net[i].name)) snprintf(if_names[n_if++], 32, "%.31s", net[i].name);
+    /* By name: the kernel lists them in no order of use. */
+    qsort(if_names, (size_t)n_if, sizeof if_names[0], name_cmp);
 
     rec_target_status_t *ts = calloc(REC_TARGETS, sizeof *ts);
     int nt = ts ? rec_store_targets(ts, REC_TARGETS) : 0;
@@ -268,7 +286,7 @@ static void sample(time_t started)
     int nn = mgmt_nas_status(ns, UI_STAT_SHARES);
     alarm_entry_t al[ALARM_ACTIVE_MAX];
     int na = alarm_list(al, ALARM_ACTIVE_MAX), active = 0;
-    for (int i = 0; i < na; ++i) active += al[i].active;
+    for (int i = 0; i < na; ++i) active += al[i].active && !al[i].acked;
 
     pthread_mutex_lock(&g.lock);
     ui_status_t *s = &g.cur;

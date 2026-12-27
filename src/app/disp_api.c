@@ -22,6 +22,7 @@
 #include "hal.h"
 #include "hal_display.h"
 #include "log.h"
+#include "vg_wait.h"
 
 enum { R_NONE, R_INFO, R_TRY, R_KEEP, R_UNDO };
 
@@ -191,12 +192,10 @@ static int call(int req, const char *out, int secs, char *back_out, size_t ocap,
     snprintf(g_q.out, sizeof g_q.out, "%s", out ? out : "");
     g_q.secs = secs;
     unsigned long me = ++g_q.seq;
-    struct timespec dl;
-    clock_gettime(CLOCK_REALTIME, &dl);
-    dl.tv_sec += 10;
+    unsigned long long until = vg_mono_ms() + 10000;
     int rc = -2;
     while (g_q.answered != me)
-        if (pthread_cond_timedwait(&g_done, &g_lock, &dl) != 0) break;
+        if (vg_cond_wait_until(&g_done, &g_lock, until) != 0) break;
     if (g_q.answered == me) {
         rc = g_q.rc;
         if (status) *status = g_q.status;

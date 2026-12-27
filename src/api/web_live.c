@@ -48,6 +48,7 @@
 #include "users.h"
 #include "web_int.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define LIVE_MAX     8                  /* browsers; web.live_viewers says how many may come */
 #define LIVE_TILES   16                 /* a browser's tiles: 4x4 */
@@ -617,14 +618,7 @@ static void *writer(void *arg)
     for (;;) {
         pthread_mutex_lock(&g_lock);
         while (!v->stop && !v->head) {
-            struct timespec t;
-            clock_gettime(CLOCK_REALTIME, &t);
-            t.tv_nsec += 250 * 1000000L;
-            if (t.tv_nsec >= 1000000000L) {
-                ++t.tv_sec;
-                t.tv_nsec -= 1000000000L;
-            }
-            if (pthread_cond_timedwait(&g_cond, &g_lock, &t) != 0) break;
+            if (vg_cond_wait_ms(&g_cond, &g_lock, 250) != 0) break;
         }
         item_t *it = v->stop ? NULL : v->head;
         if (it) {

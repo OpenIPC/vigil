@@ -294,6 +294,55 @@ hik_rc_t hik_request(hik_conn_t *c, const char *method, const char *path, const 
     return HIK_EAUTH;
 }
 
+hik_rc_t hik_get_xml(hik_conn_t *c, const char *path, int timeout_ms, hx_doc_t *d, int *status, char *err, size_t cap)
+{
+    snap_jpeg_t a;
+    hx_doc_free(d);
+    hik_rc_t rc = hik_request(c, "GET", path, NULL, timeout_ms, &a, status, err, cap);
+    if (rc == HIK_OK && (!a.p || hx_doc_set(d, (const char *)a.p, a.len) < 0)) {
+        snprintf(err, cap, "an answer that is not XML");
+        rc = HIK_EFAIL;
+    }
+    snap_jpeg_free(&a);
+    return rc;
+}
+
+/* A ResponseStatus: 1 done, 7 done once it restarts, any other a refusal
+ * whatever the HTTP status over it says. */
+#define ST_OK      1
+#define ST_RESTART 7
+hik_rc_t hik_put_xml(hik_conn_t *c, const char *path, const char *xml, int timeout_ms, int *restart, char *err, size_t cap)
+{
+    snap_jpeg_t a;
+    int status, code = ST_OK;
+    char sub[48] = "";
+    if (restart) *restart = 0;
+    hik_rc_t rc = hik_request(c, "PUT", path, xml, timeout_ms, &a, &status, err, cap);
+    if (rc == HIK_OK && a.p && hik_status_parse((const char *)a.p, a.len, &code, sub, sizeof sub) == 0 && code != ST_OK &&
+        code != ST_RESTART) {
+        snprintf(err, cap, "refused: %s", sub[0] ? sub : "error");
+        rc = HIK_EFAIL;
+    }
+    snap_jpeg_free(&a);
+    if (rc == HIK_EFAIL && strcasestr(err, "rebootRequired")) {
+        rc = HIK_OK;
+        code = ST_RESTART;
+    }
+    if (rc == HIK_OK && restart) *restart = code == ST_RESTART;
+    return rc;
+}
+
+int hik_is_recorder(hik_conn_t *c)
+{
+    hx_doc_t d = { NULL, 0 };
+    char t[32] = "", err[96];
+    int status;
+    if (hik_get_xml(c, "/ISAPI/System/deviceInfo", 5000, &d, &status, err, sizeof err) == HIK_OK)
+        hx_text(hx_root(&d), "deviceType", t, sizeof t);
+    hx_doc_free(&d);
+    return strcasestr(t, "NVR") || strcasestr(t, "DVR") || strcasestr(t, "HVR");
+}
+
 /* ---- the alert stream ------------------------------------------------------------------- */
 
 /* An incremental chunked decoder: fed the raw body, it hands on the data. */

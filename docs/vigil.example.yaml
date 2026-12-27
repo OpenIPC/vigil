@@ -51,20 +51,25 @@ mode:
   # (Operation > Mode). Applied by a reboot. 1 up to the device's channels,
   # default 1.
   play_n: 1
+  # The cameras' extra video memory: Video memory, MB, the cameras needed
+  # beyond the mode's own when it was applied. Set by applying a mode, not by
+  # hand. 0..4096, default 0.
+  cams_mb: 0
 
 # Cameras: In tile order: the first is CAM1. One per channel at most. Each
 # one:
 #   protocol: Protocol. How the camera is reached: rtsp, netip (Xiongmai),
 #     dahua (Dahua's own protocol), hikvision (its RTSP streams by channel,
 #     ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP
-#     server: a camera that pushes to one, a media server's), capture (a local
-#     video input of a DVR board). Empty: no camera in this channel (the list
-#     is in channel order). One of: "", rtsp, netip, dahua, hikvision, rtmp,
-#     rtmps, capture. Default "".
+#     server: a camera that pushes to one, a media server's), hls and hlss
+#     (HTTP Live Streaming over http and https, experimental), capture (a
+#     local video input of a DVR board). Empty: no camera in this channel (the
+#     list is in channel order). One of: "", rtsp, netip, dahua, hikvision,
+#     rtmp, rtmps, hls, hlss, capture. Default "".
 #   host: Host. The camera's address or host name (not for capture).
 #   port: Port. 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777,
 #     Hikvision its RTSP 554, its HTTP port for ISAPI is snapshot_port; RTMP
-#     1935, RTMPS 443). 0..65535, default 0.
+#     1935, RTMPS 443, HLS 80, HLSS 443). 0..65535, default 0.
 #   user: User. Logs in to the camera for everything vigil asks of it: its
 #     streams, snapshots, PTZ, talk, settings, ONVIF. Empty: admin for NETIP,
 #     Dahua and Hikvision, none for RTSP. Any characters.
@@ -87,7 +92,8 @@ mode:
 #   path: RTSP path. RTSP: the main stream's path and query on the camera,
 #     /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the
 #     application and the stream on the server, /live/cam1 (a query after it,
-#     ?token=..., goes with the stream).
+#     ?token=..., goes with the stream). HLS: the playlist's,
+#     /stream/index.m3u8; its small size is the sub-stream.
 #   sub_path: RTSP sub-stream path. RTSP and RTMP: the sub-stream's path and
 #     query, used in multi-window views (the main stream full screen and for
 #     recording). Empty: none, the main stream everywhere. NETIP, Dahua and
@@ -111,8 +117,8 @@ mode:
 #     itself, on a board with a neural-network engine (Events > Recorder
 #     events): how often. low: once a second; normal: 4 times; high: 8 times;
 #     off. Each look waits for something to move (the camera's alarms, or the
-#     picture). motion, from older files, is read as normal. What for is
-#     Recorder events' switches (alarm_rules rec_human, rec_vehicle,
+#     picture). motion, from older files, is read as normal. What it looks for
+#     is set by Recorder events' switches (alarm_rules rec_human, rec_vehicle,
 #     rec_animal, rec_face, rec_plate enabled for it), kept in step: a kind
 #     switched on makes off normal, the last one off makes it off. The engine
 #     is shared by every camera: when they ask for more than it has, each gets
@@ -203,11 +209,10 @@ mode:
 #     camera pushes them; plates; people; faces; all (plates, people, faces);
 #     off. A kind the camera refuses is asked again an hour later. One of:
 #     auto, plates, people, faces, all, off. Default auto.
-#   time_sync: Set its clock. on: the camera's clock is set to the recorder's
-#     (its local time) when it connects and twice a day, for the time it draws
-#     on the picture and keeps in its own recordings; where its protocol can
-#     (a dahua camera). off: its clock is left alone. One of: off, on. Default
-#     off.
+#   time_sync: Time sync. on: the camera's clock is set to the recorder's (its
+#     local time) when it connects and twice a day, for the time it draws on
+#     the picture and keeps in its own recordings. off: its clock is left
+#     alone. One of: off, on. Default off.
 #   rec_id: Recording number. The number its recordings are kept under; 0: its
 #     channel's. Set when a new Mode moves the camera to another channel, so
 #     its recordings follow it. Not to be edited by hand. 0 up to the device's
@@ -408,7 +413,7 @@ record:
   on_full: overwrite
   # Block size: How a continuous recording is cut into segments, the items
   # playback, search and backup list (each backed up as a file of its own):
-  # time, every block_min minutes; size, every block_mb MiB. A segment also
+  # time, every block_min minutes; size, every block_mb MB. A segment also
   # ends where recording stops or its kind changes (continuous, event). Only a
   # mark in the index: the pool's chunks are filled whole either way. One of:
   # time, size. Default time.
@@ -416,16 +421,16 @@ record:
   # Block length (min): With block time: a segment ends at the first keyframe
   # this long after it began. 1..120, default 60.
   block_min: 60
-  # Block size (MiB): With block size: a segment ends at the first keyframe
+  # Block size (MB): With block size: a segment ends at the first keyframe
   # once it holds this much. 16..8192, default 1024.
   block_mb: 1024
-  # Chunk size (MiB): The pool's files, all this size, each one camera's
-  # stream for a while (256 MiB: about 8 minutes at 4 Mbit/s). Set when the
-  # pool is made; a pool keeps its own. 4..1024, default 256.
+  # Chunk size (MB): The pool's files, all this size, each one camera's stream
+  # for a while (256 MB: about 8 minutes at 4 Mbit/s). Set when the pool is
+  # made; a pool keeps its own. 4..1024, default 256.
   chunk_mb: 256
-  # Pool size (MiB): The most the pool takes on the disk. 0: all of it but a
-  # reserve (2%, at least 1 GiB, less on small media). A pool grows to a
-  # larger value, never shrinks. 0..100000000, default 0.
+  # Pool size (MB): The most the pool takes on the disk. 0: all of it but a
+  # reserve (2%, at least 1 GB, less on small media). A pool grows to a larger
+  # value, never shrinks. 0..100000000, default 0.
   pool_mb: 0
   # Longest fragment (s): A fragment starts at every keyframe and at least
   # this often. 1..10, default 4.
@@ -448,7 +453,7 @@ record:
   sub_share: 0
   # Pre-record (s): Event half hours (schedule): a recording starts this long
   # before the event (from the last seconds kept in memory, whole GOPs: up to
-  # one GOP more). With many busy cameras the memory set aside for it (16 MiB)
+  # one GOP more). With many busy cameras the memory set aside for it (16 MB)
   # shortens it for the busiest. 0: from the event. 0..30, default 5.
   pre_s: 5
   # Post-record (s): Event half hours (schedule): a recording goes on this
@@ -578,6 +583,16 @@ snapshot:
 #   sun: Sunday. Default CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.
 schedule: []
 
+# Views: Split views of your own, in the live view's Split menu after the
+# ready ones (Display > Views). At most 12. Each one:
+#   name: Name. What the Split menu calls it; unique. Required.
+#   tiles: Windows. Each window as x,y,w,h on a grid of 24 x 24 over the
+#     screen, spaces between them; x,y,w,h,N keeps CAMn in it on every page,
+#     the others take the remaining cameras in order. "0,0,24,12,1 0,12,12,12
+#     12,12,12,12": a panoramic CAM1 across the top, two cameras under it. 36
+#     at most, none over another; what none covers stays black. Required.
+views: []
+
 # Disk quota: Limits on what channels keep, each shared by its channels; a
 # channel in none is limited only by the disk. An entry of an older file,
 # {camera: N, ...}, is read as a quota of that channel alone, named CAMN. One
@@ -692,9 +707,9 @@ smtp:
   # Password: Shown as ***; sent back as *** it is kept. Sealed in this file
   # (docs/security.md).
   password: ""
-  # From: The sender's address.
+  # Sender: The sender's address.
   from: ""
-  # To: Addresses, separated by commas.
+  # Recipients: Addresses, separated by commas.
   to: ""
 
 # Telegram
@@ -972,9 +987,9 @@ reboot:
   # Day: weekly: the day of the week. One of: mon, tue, wed, thu, fri, sat,
   # sun. Default sun.
   day: sun
-  # Time: HH:MM, local time (System, General: the time zone). On the night the
-  # clocks go forward, a time they skip is the first minute after the jump; on
-  # the night they go back, the first of the two. Default 03:00.
+  # Time: Local time (System, General: the time zone). On the night the clocks
+  # go forward, a time they skip is the first minute after the jump; on the
+  # night they go back, the first of the two. Default 03:00.
   time: "03:00"
 
 # Watchdog: The board's hardware watchdog, fed while vigild is healthy
@@ -990,7 +1005,8 @@ watchdog:
 
 # On-screen UI
 ui:
-  # Language: Of the on-screen UI. One of: en. Default en.
+  # Language: Of the menus on the screen, and of the web interface where a
+  # browser has not chosen its own. One of: en, es, pt, ru, zh. Default en.
   language: en
   # Date format. One of: YYYY-MM-DD, DD.MM.YYYY, MM/DD/YYYY. Default
   # YYYY-MM-DD.
@@ -1133,6 +1149,9 @@ live:
   # CAM1-CAM4), 2 the next, ...; past the last page, the last. 1..64, default
   # 1.
   page: 1
+  # View: A view of your own (views[].name) shown instead of the layout;
+  # empty, or one that is not there: the layout.
+  view: ""
 
 # HTTP API
 api:
@@ -1158,10 +1177,10 @@ api:
 
 # Web interface
 web:
-  # On: The web interface at http://<this recorder>/ (docs/web.md): the live
-  # view and the settings, each user with what the group's permissions allow,
-  # and the zero channel, this screen with its mouse and keyboard in a browser
-  # (docs/api.md, Zero channel), for groups with the remote permission
+  # Enabled: The web interface at http://<this recorder>/ (docs/web.md): the
+  # live view and the settings, each user with what the group's permissions
+  # allow, and the zero channel, this screen with its mouse and keyboard in a
+  # browser (docs/api.md, Zero channel), for groups with the remote permission
   # (admin). Nobody gets in until an account has a password. Default true.
   enabled: true
   # Listen on: IPv4 address and port of its web server, or just the port.
@@ -1194,8 +1213,8 @@ zero_channel:
   # docs/api.md, Zero channel). Default false.
   stream: false
   # Size: The stream's picture: auto, the screen's shape at the largest size
-  # the platform encodes it (720x400 for a 16:9 screen on hi3520dv200), or
-  # WxH, at most the platform's. Default auto.
+  # the platform encodes it, at most 1280x720 on a recorder with 256 MB of
+  # memory or less; or WxH, at most the platform's. Default auto.
   size: auto
   # Pictures a second. 1..30, default 10.
   fps: 10
@@ -1208,15 +1227,15 @@ zero_channel:
 # NETIP server: The cameras over Xiongmai's NETIP (DVRIP), for XM's clients
 # (docs/api.md, NETIP server).
 netip_server:
-  # On: Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder
-  # as an XM one: they find it by its search, play live and recorded video,
-  # talk, move PTZ cameras, take snapshots, get the alarms and read the log;
-  # and, as the logged-in vigil user's permissions allow, change the channels'
-  # cameras and titles and the cameras' own settings (cameras), set the clock
-  # and reboot (system), and change groups and users (users; passwords only
-  # here or on the web page), unless Changes is off. Its login is XM's
-  # 8-character hash over plain TCP: keep it to the LAN, or turn it off.
-  # Default true.
+  # Enabled: Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this
+  # recorder as an XM one: they find it by its search, play live and recorded
+  # video, talk, move PTZ cameras, take snapshots, get the alarms and read the
+  # log; and, as the logged-in vigil user's permissions allow, change the
+  # channels' cameras and titles and the cameras' own settings (cameras), set
+  # the clock and reboot (system), and change groups and users (users;
+  # passwords only here or on the web page), unless Changes is off. Its login
+  # is XM's 8-character hash over plain TCP: keep it to the LAN, or turn it
+  # off. Default true.
   enabled: true
   # TCP port: NETIP's port, 34567 on XM devices. 1..65535, default 34567.
   port: 34567
@@ -1252,10 +1271,11 @@ discovery:
 
 # ONVIF server
 onvif_server:
-  # On: Be an ONVIF device for video management software and other recorders:
-  # a profile for each camera's main and sub-stream with its RTSP address, and
-  # WS-Discovery so they find this recorder (docs/onvif.md). They log in as
-  # vigil's users; the video needs the live permission. Default true.
+  # Enabled: Be an ONVIF device for video management software and other
+  # recorders: a profile for each camera's main and sub-stream with its RTSP
+  # address, and WS-Discovery so they find this recorder (docs/onvif.md). They
+  # log in as vigil's users; the video needs the live permission. Default
+  # true.
   enabled: true
   # Port: TCP port of its web service, whose device service is
   # /onvif/device_service (port 80 is the zero channel's). Discovery tells
@@ -1265,11 +1285,8 @@ onvif_server:
 # Network: The interfaces themselves are set in /etc/network/interfaces.d
 # (Network -> Ethernet, Wi-Fi); these are vigild's own additions.
 network:
-  # VNIC: A camera added at a private address (10/8, 172.16/12, 192.168/16)
-  # that none of the recorder's addresses reaches gets an address in its /24
-  # on eth0: an automatic alias, the highest free one from .250 down (asked by
-  # ARP first). It goes again when no camera is left in that subnet. XM
-  # cameras come at 192.168.1.10. Default false.
+  # VNIC: Automatically adds an alias for cameras in a different subnet.
+  # Default false.
   vnic: false
 
 # IP aliases: More IPv4 addresses for an interface, beside its own (static or
@@ -1325,10 +1342,10 @@ lldp:
 
 # RTSP server
 rtsp_server:
-  # On: The cameras' streams to other clients (a VMS, VLC, another recorder)
-  # at rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras send them,
-  # and their recordings at /ch1/main?start=<time> (docs/rtsp.md). Default
-  # true.
+  # Enabled: The cameras' streams to other clients (a VMS, VLC, another
+  # recorder) at rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras
+  # send them, and their recordings at /ch1/main?start=<time> (docs/rtsp.md).
+  # Default true.
   enabled: true
   # Port: Its TCP port; RTP over UDP goes from a pair of ports from 6970 up.
   # 1..65535, default 554.
@@ -1339,7 +1356,7 @@ rtsp_server:
   # recordings. Default true.
   auth: true
   # Clients at once, at most: Clients being sent a stream at the same time.
-  # Clients of one stream share its buffer (2 to 4 MiB for a main stream, less
+  # Clients of one stream share its buffer (2 to 4 MB for a main stream, less
   # for a sub-stream). 1..32, default 8.
   max_clients: 8
 

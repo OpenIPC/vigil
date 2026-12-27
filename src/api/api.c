@@ -28,6 +28,7 @@
 #include "events.h"
 #include "hal.h"
 #include "log.h"
+#include "mgmt.h"
 #include "logs.h"
 #include "md5.h"
 #include "net.h"
@@ -444,6 +445,7 @@ static int auth_handler(struct mg_connection *conn, void *cbdata)
     char user[128];
     unsigned perms = 0;
     if (!api_http_login(conn, user, sizeof user, &perms)) return 0;
+    mgmt_net_reached(mg_get_request_info(conn)->server_addr, NULL);
     t_perms = perms;
     snprintf(t_user, sizeof t_user, "%s", user);
     return 1;
@@ -519,6 +521,10 @@ static cJSON *status_json(void)
     }
     cJSON_AddNumberToObject(doc, "uptime", (double)(mono() - g_t0));
     cJSON_AddNumberToObject(doc, "time", (double)time(NULL));
+    /* ui.date_format, ui.time_format: how the web's pages write dates and times */
+    cJSON *fmt = cJSON_AddObjectToObject(doc, "formats");
+    cJSON_AddStringToObject(fmt, "date", c->ui.date_format);
+    cJSON_AddStringToObject(fmt, "time", c->ui.time_format);
     cJSON *cfg = cJSON_AddObjectToObject(doc, "config");
     cJSON_AddNumberToObject(cfg, "generation", gen);
     cJSON_AddNumberToObject(cfg, "applied", config_applied());
@@ -611,6 +617,8 @@ static cJSON *status_json(void)
         cJSON_AddBoolToObject(o, "no_decoder", st.no_decoder);
         /* over the Mode's largest picture: shown from its sub-stream */
         if (st.main_capped) cJSON_AddBoolToObject(o, "main_capped", 1);
+        if (st.main_refused) cJSON_AddBoolToObject(o, "main_refused", 1);
+        if (st.slow_link) cJSON_AddBoolToObject(o, "slow_link", 1);
         cJSON_AddBoolToObject(o, "recording", st.recording);
         cJSON_AddStringToObject(o, "rec_state", st.rec_state[0] ? st.rec_state : "off");
         cJSON_AddNumberToObject(o, "rec_bytes", (double)st.rec_bytes);

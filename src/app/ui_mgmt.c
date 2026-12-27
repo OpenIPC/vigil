@@ -29,6 +29,8 @@
 #include "sys_nas.h"
 #include "sys_smart.h"
 #include "ui_bridge.h"
+#include "ui_i18n.h"
+#include "vg_thread.h"
 #include "wdog.h"
 #ifdef VIGIL_HAVE_USERS
 #include "api.h"
@@ -38,7 +40,6 @@
 #include "rtsp_server.h"
 #include "users.h"
 #include "web.h"
-#include "vg_thread.h"
 #endif
 
 #define ETH "eth0"
@@ -128,36 +129,77 @@ static int aliases_set(int vnic, const ui_alias_t *list, int n, char *err, size_
                                                                                           : UI_MGMT_EFAIL;
 }
 
-static void eth_get(ui_net_cfg_t *c, ui_net_status_t *st)
+static void cfg_out(ui_net_cfg_t *c, const net_cfg_t *n)
+{
+    memset(c, 0, sizeof *c);
+    c->dhcp = n->dhcp;
+    CP(c->address, n->address);
+    CP(c->netmask, n->netmask);
+    CP(c->gateway, n->gateway);
+    CP(c->dns1, n->dns1);
+    CP(c->dns2, n->dns2);
+    c->mtu = n->mtu;
+    c->speed = n->speed;
+}
+
+static void cfg_in(net_cfg_t *n, const ui_net_cfg_t *c)
+{
+    n->dhcp = c->dhcp;
+    CP(n->address, c->address);
+    CP(n->netmask, c->netmask);
+    CP(n->gateway, c->gateway);
+    CP(n->dns1, c->dns1);
+    CP(n->dns2, c->dns2);
+    n->mtu = c->mtu;
+    n->speed = c->speed;
+}
+
+static int ifaces_get(ui_iface_t *out, int max, int *vlans)
+{
+    net_cfg_t v[NET_IFACES_MAX];
+    int n = net_ifaces(v, NET_IFACES_MAX), k = 0;
+    if (vlans) *vlans = net_vlan_supported();
+    for (int i = 0; i < n && k < max; ++i, ++k) {
+        ui_iface_t *u = &out[k];
+        memset(u, 0, sizeof *u);
+        CP(u->name, v[i].ifname);
+        u->vlan = net_vlan_id(u->name, u->on, sizeof u->on);
+        u->kind = u->vlan ? UI_IF_VLAN : UI_IF_PORT;
+        cfg_out(&u->cfg, &v[i]);
+        status_copy(u->name, &u->st);
+        if (u->vlan) continue;
+        unsigned can = 0;
+        sys_ops()->link_speed(u->name, -1, &can);
+        if (can & SYS_LINK_10) u->speeds[u->n_speeds++] = 10;
+        if (can & SYS_LINK_100) u->speeds[u->n_speeds++] = 100;
+        if (can & SYS_LINK_1000) u->speeds[u->n_speeds++] = 1000;
+        u->vnic = !strcmp(u->name, ETH);
+    }
+    char radio[2][16];
+    net_radio_ifs(radio[0], radio[1]);
+    for (int i = 0; i < 2 && k < max; ++i) {
+        if (!radio[i][0]) continue;
+        ui_iface_t *u = &out[k++];
+        net_cfg_t c;
+        char err[128];
+        memset(u, 0, sizeof *u);
+        CP(u->name, radio[i]);
+        u->kind = i ? UI_IF_LTE : UI_IF_WIFI;
+        net_read(u->name, &c, err, sizeof err);
+        cfg_out(&u->cfg, &c);
+        status_copy(u->name, &u->st);
+    }
+    return k;
+}
+
+static int iface_apply(const char *name, const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
 {
     net_cfg_t n;
-    char err[128];
-    net_read(ETH, &n, err, sizeof err);
-    memset(c, 0, sizeof *c);
-    c->dhcp = n.dhcp;
-    CP(c->address, n.address);
-    CP(c->netmask, n.netmask);
-    CP(c->gateway, n.gateway);
-    CP(c->dns1, n.dns1);
-    CP(c->dns2, n.dns2);
-    c->mtu = n.mtu;
-    status_copy(ETH, st);
+    memset(&n, 0, sizeof n);
+    CP(n.ifname, name);
+    cfg_in(&n, c);
+    return mgmt_net_apply(&n, 0, field, fcap, err, cap);
 }
-
-static int eth_apply(const ui_net_cfg_t *c, char *field, size_t fcap, char *err, size_t cap)
-{
-    net_cfg_t n = { .ifname = ETH, .dhcp = c->dhcp, .mtu = c->mtu };
-    CP(n.address, c->address);
-    CP(n.netmask, c->netmask);
-    CP(n.gateway, c->gateway);
-    CP(n.dns1, c->dns1);
-    CP(n.dns2, c->dns2);
-    return mgmt_net_apply(&n, 1, field, fcap, err, cap);
-}
-
-static int net_pending(int *secs) { return mgmt_net_pending(NULL, 0, secs); }
-static int net_confirm(void) { return mgmt_net_confirm(); }
-static int net_revert(void) { return mgmt_net_revert(); }
 
 static void radios_copy(ui_radio_t *u, int *nu, const usb_radio_t *r, int n)
 {
@@ -190,7 +232,7 @@ static int scan_now(ui_wifi_net_t *out, int max, char *err, size_t cap)
     wifi_info_t w;
     wifi_info(&w);
     if (!w.ifname[0]) {
-        snprintf(err, cap, "no Wi-Fi adapter");
+        snprintf(err, cap, _("no Wi-Fi adapter"));
         return -1;
     }
     wifi_net_t nets[32];
@@ -232,7 +274,7 @@ static void *scan_main(void *arg)
 static int wifi_scan_start(char *err, size_t cap)
 {
     if (!sys_have("iw")) {
-        snprintf(err, cap, "this firmware has no iw to scan with");
+        snprintf(err, cap, _("this firmware has no iw to scan with"));
         return UI_MGMT_EFAIL;
     }
     pthread_mutex_lock(&g_scan_lock);
@@ -250,7 +292,7 @@ static int wifi_scan_start(char *err, size_t cap)
         pthread_mutex_lock(&g_scan_lock);
         g_scan.running = 0;
         pthread_mutex_unlock(&g_scan_lock);
-        snprintf(err, cap, "cannot start the scan");
+        snprintf(err, cap, _("cannot start the scan"));
         return UI_MGMT_EFAIL;
     }
     return 0;
@@ -272,7 +314,7 @@ static int wifi_set_(const char *ssid, const char *pass, const char *profile, ch
     wifi_info_t w;
     wifi_info(&w);
     if (!w.ifname[0] && !w.n_adapters) {
-        snprintf(err, cap, "no Wi-Fi adapter");
+        snprintf(err, cap, _("no Wi-Fi adapter"));
         return UI_MGMT_EINVAL;
     }
     if ((!profile || !*profile) && !w.profile[0] && w.n_adapters) profile = w.adapters[0].profile;
@@ -583,14 +625,14 @@ static int rec_takeover(const char *id, const char *user, char *err, size_t cap)
     for (int i = 0; id && i < nt; ++i) foreign |= ts[i].foreign && !strcmp(ts[i].id, id);
     free(ts);
     if (!foreign) {
-        snprintf(err, cap, "%s holds no pool of another recorder", id && id[0] ? id : "the target");
+        snprintf(err, cap, _("%s holds no pool of another recorder"), id && id[0] ? id : _("the target"));
         return -1;
     }
     char *arg = strdup(id);
     pthread_t th;
     if (!arg || pthread_create(&th, NULL, takeover_main, arg) != 0) {
         free(arg);
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     pthread_detach(th);
@@ -814,7 +856,7 @@ static int ntp_set(int enabled, const char *list, int interval, char *err, size_
         p += l;
     }
     if (!n && enabled) {
-        snprintf(err, cap, "give at least one NTP server");
+        snprintf(err, cap, _("give at least one NTP server"));
         return UI_MGMT_EINVAL;
     }
     return mgmt_ntp_set(enabled, servers, n, interval, err, cap);
@@ -829,9 +871,9 @@ static int urc(users_rc_t rc, const users_err_t *e, char *field, size_t fcap, ch
     if (field) snprintf(field, fcap, "%s", e->field);
     snprintf(err, cap, "%s", e->msg);
     if (rc == USERS_OK) return 0;
-    if (!err[0]) snprintf(err, cap, rc == USERS_ENOENT ? "no such name" : rc == USERS_EEXIST ? "the name is taken"
-                                    : rc == USERS_EPROTECTED ? "a built-in group cannot be changed so"
-                                    : rc == USERS_EINUSE ? "the group still has users" : "cannot save");
+    if (!err[0]) snprintf(err, cap, rc == USERS_ENOENT ? _("no such name") : rc == USERS_EEXIST ? _("the name is taken")
+                                    : rc == USERS_EPROTECTED ? _("a built-in group cannot be changed so")
+                                    : rc == USERS_EINUSE ? _("the group still has users") : _("cannot save"));
     return rc == USERS_EIO ? UI_MGMT_EFAIL : UI_MGMT_EINVAL;
 }
 
@@ -926,7 +968,7 @@ static int system_password(const char *current, const char *pass, char *field, s
     int rc = users_login(user, current, &perms, why, sizeof why);
     if (rc != 1) {
         snprintf(field, fcap, "current");
-        snprintf(err, cap, "%s", rc < 0 ? why : "not the current password");
+        snprintf(err, cap, "%s", rc < 0 ? why : _("not the current password"));
         return -1;
     }
     users_err_t e = { 0 };
@@ -1079,14 +1121,14 @@ static int fw_files(ui_fw_file_t *out, int max, int *others)
 static int fw_start(int source, const char *what, int wipe, int confirm, char *err, size_t cap)
 {
     int rc = mgmt_fw_start(source, what, wipe, confirm, err, cap);
-    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, _("vigild does not manage this system (it is not OpenIPC firmware)"));
     return rc;
 }
 
 static int fw_check(char *err, size_t cap)
 {
     int rc = mgmt_fw_check(err, cap);
-    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system (it is not OpenIPC firmware)");
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, _("vigild does not manage this system (it is not OpenIPC firmware)"));
     return rc;
 }
 
@@ -1147,7 +1189,7 @@ static void *cfg_worker(void *arg)
         free(s);
         pthread_mutex_lock(&g_cj.lock);
         g_cj.r.rc = UI_CFG_EIO;
-        snprintf(g_cj.r.msg, sizeof g_cj.r.msg, "out of memory");
+        snprintf(g_cj.r.msg, sizeof g_cj.r.msg, _("out of memory"));
         g_cj.busy = 0;
         g_cj.done = 1;
         pthread_mutex_unlock(&g_cj.lock);
@@ -1155,7 +1197,7 @@ static void *cfg_worker(void *arg)
     }
     if (g_cj.op == 0) {
         r->rc = backup_export_to(g_cj.dir, g_cj.pw[0] ? g_cj.pw : NULL, r->path, sizeof r->path, err, sizeof err);
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Saved as %s", r->path);
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, _("Saved as %s"), r->path);
     } else if (g_cj.op == 1) {
         backup_import_opts_t o = { .password = g_cj.pw, .apply = g_cj.apply, .hostname = g_cj.hostname };
         r->rc = backup_import_file(g_cj.path, &o, s, err, sizeof err);
@@ -1168,16 +1210,16 @@ static void *cfg_worker(void *arg)
             CP(r->line[i], s->line[i]);
         }
         r->n_lines = s->n_lines < UI_CFG_LINES ? s->n_lines : UI_CFG_LINES;
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "%s", s->applied ? "Imported" : "Checked");
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "%s", s->applied ? _("Imported") : _("Checked"));
     } else if (g_cj.level == 0) {
         r->rc = backup_reset_vigil(g_cj.network, &r->reboot, err, sizeof err);
         if (r->rc == BACKUP_OK)
-            snprintf(err, sizeof err, "vigil's settings are the image's again%s",
-                     r->reboot ? "; rebooting for the network" : "");
+            snprintf(err, sizeof err, _("vigil's settings are the image's again%s"),
+                     r->reboot ? _("; rebooting for the network") : "");
     } else {
         r->rc = backup_reset_factory(err, sizeof err);
         r->reboot = r->rc == BACKUP_OK;
-        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, "Factory reset: vigild stops, the firmware resets and reboots");
+        if (r->rc == BACKUP_OK) snprintf(err, sizeof err, _("Factory reset: vigild stops, the firmware resets and reboots"));
     }
     CP(r->msg, err);
     pthread_mutex_lock(&g_cj.lock);
@@ -1206,7 +1248,7 @@ static int cfg_start_locked(char *err, size_t cap)
     if (rc != 0) {
         g_cj.busy = 0;
         secret_wipe(g_cj.pw, sizeof g_cj.pw);
-        snprintf(err, cap, "cannot start it (no thread)");
+        snprintf(err, cap, _("cannot start it (no thread)"));
         return UI_MGMT_EFAIL;
     }
     return 0;
@@ -1217,7 +1259,7 @@ static int cfg_begin(char *err, size_t cap)
     pthread_mutex_lock(&g_cj.lock);
     if (g_cj.busy) {
         pthread_mutex_unlock(&g_cj.lock);
-        snprintf(err, cap, "another export, import or reset is under way");
+        snprintf(err, cap, _("another export, import or reset is under way"));
         return UI_MGMT_EBUSY;
     }
     return 0;
@@ -1372,8 +1414,8 @@ static int p2p_states(ui_p2p_state_t *out, int max)
 static const ui_mgmt_t g_mgmt = {
     .managed = managed,
     .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
-    .eth_get = eth_get, .eth_apply = eth_apply, .net_pending = net_pending, .net_confirm = net_confirm,
-    .net_revert = net_revert, .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
+    .ifaces_get = ifaces_get, .iface_apply = iface_apply, .iface_remove = mgmt_net_remove,
+    .wifi_get = wifi_get, .wifi_scan_start = wifi_scan_start, .wifi_scan = wifi_scan_, .wifi_set = wifi_set_,
     .lte_get = lte_get, .lte_profile = mgmt_lte_profile,
     .services = services, .ddns_update = mgmt_ddns_update, .smtp_test = mgmt_smtp_test,
     .telegram_state = telegram_state, .telegram_test = mgmt_telegram_test,

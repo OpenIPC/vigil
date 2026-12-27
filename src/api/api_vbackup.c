@@ -81,6 +81,9 @@ static cJSON *job_json(const bak_job_t *j)
     cJSON_AddStringToObject(d, "gaps", bak_gaps_name(j->gaps));
     cJSON_AddBoolToObject(d, "eject", j->eject);
     cJSON_AddBoolToObject(d, "ejected", j->ejected);
+    /* mgmt_backup.c puts why an unmount asked for did not come off after the summary */
+    const char *left = j->ejected ? NULL : strstr(j->msg, "not unmounted: ");
+    if (left) cJSON_AddStringToObject(d, "eject_note", left);
     cJSON_AddBoolToObject(d, "planned", j->planned);
     cJSON_AddNumberToObject(d, "files_total", j->n_files);
     cJSON_AddNumberToObject(d, "files_done", j->files_done);
@@ -356,7 +359,7 @@ static int create(struct mg_connection *conn)
     const cJSON *split = cJSON_GetObjectItemCaseSensitive(b, "split_mb");
     if (!bad && split && !cJSON_IsNull(split)) {
         if (!cJSON_IsNumber(split) || split->valuedouble < 0 || split->valuedouble > 1048576)
-            bad = "split_mb", why = "files at most this many MiB (0: auto, under 4 GiB on vfat)";
+            bad = "split_mb", why = "files at most this many MB (0: auto, under 4 GB on vfat)";
         else r->split_bytes = (uint64_t)split->valuedouble << 20;
     }
     r->eject = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "eject"));

@@ -102,8 +102,93 @@ static vigil_config_t *current(const hal_mode_budget_t *b, chmode_row_t *cur, un
     return c;
 }
 
+/* The trade as tell_mode (main.c) reads it: without a size there is none. */
+static void trade(const char *res, const char *disp, int *play, nvr_res_t *rs, int *d)
+{
+    *rs = nvr_res_parse(res);
+    *d = disp && *disp ? nvr_disp_parse(disp) : HAL_DISP_LIVE;
+    if (*rs == NVR_RES_NONE || *d < 0) *d = HAL_DISP_LIVE;
+    if (*rs == NVR_RES_NONE) *play = 0;
+}
+
+static int by_table(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row)
+{
+    return b->split == HAL_SPLIT_NVR && mb && !row->analog;
+}
+
+int mgmt_mode_split(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row, const char *res,
+                    const char *disp, int play, unsigned total, const chmode_zero_t *z, unsigned cams_mb, unsigned *mmz,
+                    unsigned *os, unsigned *want)
+{
+    if (!by_table(b, mb, row)) {
+        int rc = chmode_split_zero(b, row, total, z, mmz, os);
+        if (want) *want = *mmz;
+        return rc;
+    }
+    nvr_res_t rs;
+    int d;
+    trade(res, disp, &play, &rs, &d);
+    unsigned extra = cams_mb * 1024 + (z && d != HAL_DISP_NONE ? nvr_zero_kb(mb, z->w, z->h) : 0);
+    return nvr_split(mb, total ? total : b->mem_mb, b->os_min_mb, chmode_row_channels(row), rs, d, play, extra, mmz, os,
+                     want);
+}
+
+static int (*_Atomic g_cams)(nvr_cam_t *out, int max);
+
+void mgmt_mode_cams_from(int (*fn)(nvr_cam_t *out, int max)) { atomic_store(&g_cams, fn); }
+
+unsigned mgmt_mode_cams_mb(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                           const char *res, const char *disp, int play)
+{
+    int (*fn)(nvr_cam_t *, int) = atomic_load(&g_cams);
+    if (!fn || !by_table(b, mb, row)) return 0;
+    nvr_res_t rs;
+    int d;
+    trade(res, disp, &play, &rs, &d);
+    nvr_cam_t cams[CHANNEL_MAX];
+    int n = fn(cams, CHANNEL_MAX);
+    return (nvr_cams_extra_kb(mb, cams, n, chmode_row_channels(row), rs, d, play) + 1023) / 1024;
+}
+
+int mgmt_mode_need(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                   const config_mode_t *m, const chmode_zero_t *z, unsigned cams_mb, mgmt_mode_need_t *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!by_table(b, mb, row) || !sys_managed()) return -1;
+    unsigned total = 0;
+    mgmt_mode_mem_known(&total, NULL);
+    if (mgmt_mode_split(b, mb, row, m->max_res, m->display, m->play_n, total, z, cams_mb, &out->mmz_mb, &out->os_mb,
+                        &out->need_mb) < 0)
+        return -1;
+    out->now_mb = mb->video_kb / 1024;
+    unsigned step = b->mmz_step_mb ? b->mmz_step_mb : 1;
+    out->is_short = out->need_mb >= out->now_mb + step;
+    out->helps = out->is_short && out->mmz_mb >= out->now_mb + step;
+    return 0;
+}
+
+const hal_mem_budget_t *mgmt_mode_mem_budget(const hal_mode_budget_t *b, const hal_mem_budget_t *mb,
+                                             hal_mem_budget_t *tmp)
+{
+    if (!mb || b->split != HAL_SPLIT_NVR || !sys_managed()) return mb;
+    unsigned total = 0;
+    mgmt_mode_mem_known(&total, NULL);
+    if (!total) total = b->mem_mb;
+    if (total <= b->os_min_mb) return mb;
+    *tmp = *mb;
+    tmp->video_kb = (total - b->os_min_mb) * 1024;
+    return tmp;
+}
+
 int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmode_plan_t *plan, unsigned *mmz_mb,
                       unsigned *os_mb, char *err, size_t cap)
+{
+    return mgmt_mode_preview_nvr(b, NULL, row, NULL, NULL, 0, plan, mmz_mb, os_mb, err, cap);
+}
+
+int mgmt_mode_preview_nvr(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, const chmode_row_t *row,
+                          const char *max_res, const char *display, int play, chmode_plan_t *plan, unsigned *mmz_mb,
+                          unsigned *os_mb, char *err, size_t cap)
 {
     unsigned total = 0;
     chmode_row_t cur;
@@ -121,7 +206,10 @@ int mgmt_mode_preview(const hal_mode_budget_t *b, const chmode_row_t *row, chmod
     }
     unsigned mmz = 0, os = 0;
     chmode_zero_t z;
-    chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os);
+    const char *res = max_res ? max_res : c->mode.max_res, *disp = display ? display : c->mode.display;
+    if (play <= 0) play = c->mode.play_n;
+    mgmt_mode_split(b, mb, row, res, disp, play, total, zero_stream_wanted(&z) ? &z : NULL,
+                    mgmt_mode_cams_mb(b, mb, row, res, disp, play), &mmz, &os, NULL);
     if (mmz_mb) *mmz_mb = b->split ? mmz : 0;
     if (os_mb) *os_mb = b->split && sys_managed() ? os : 0;
     free(c);
@@ -342,6 +430,9 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
         c->mode.max_res[0] = 0;
         snprintf(c->mode.display, sizeof c->mode.display, "live");
     }
+    /* what the cameras connected now ask beyond the row's: kept with the
+     * mode, so that the check at start asks for this same split */
+    c->mode.cams_mb = (int)mgmt_mode_cams_mb(b, mb, row, c->mode.max_res, c->mode.display, c->mode.play_n);
     char id[CHMODE_ID_MAX];
     chmode_row_id(row, id, sizeof id);
 
@@ -355,7 +446,9 @@ int mgmt_mode_apply_nvr_play(const hal_mode_budget_t *b, const hal_mem_budget_t 
     if (split) {
         mgmt_mode_mem(NULL, &was_os);
         chmode_zero_t z;
-        if (chmode_split_zero(b, row, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
+        /* c has the trade asked for already */
+        if (mgmt_mode_split(b, mb, row, c->mode.max_res, c->mode.display, c->mode.play_n, total,
+                            zero_stream_wanted(&z) ? &z : NULL, (unsigned)c->mode.cams_mb, &mmz, &os, NULL) < 0) {
             snprintf(err, cap, "%u MB of RAM leaves Linux too little for it", total ? total : b->mem_mb);
             free(c);
             return MGMT_EINVAL;
@@ -497,14 +590,15 @@ static mgmt_auto_state_t auto_end(mgmt_auto_t *a, mgmt_auto_state_t st, mgmt_aut
     return st;
 }
 
-mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_auto_t *out)
+mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, int enabled,
+                                 mgmt_auto_t *out)
 {
     mgmt_auto_t a = { .state = MGMT_AUTO_NONE };
     /* A platform that does not split its memory per mode (b->split 0)
      * still boots Linux with mem=${osmem} where it has a least share
      * (os_min_mb): only a share below that is set, to b->os_mb (else the
      * least), so that vigild can run at all. */
-    int fixed = !b->split;
+    int fixed = !b->split || (b->split == HAL_SPLIT_NVR && !mb);
     if (!sys_managed() || (fixed && !b->os_min_mb)) return auto_end(&a, MGMT_AUTO_NONE, out);
     if (!enabled) return auto_end(&a, MGMT_AUTO_OFF, out);
     a.state = MGMT_AUTO_CHECKING;
@@ -520,6 +614,7 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
     config_get(c);
     chmode_row_t cur;
     config_mode_row(c, b, total, &cur, NULL, 0);
+    const config_mode_t now = c->mode;
     free(c);
     chmode_row_name(&cur, a.mode, sizeof a.mode);
     unsigned mmz = 0, os = 0, ram = total ? total : b->mem_mb;
@@ -563,7 +658,8 @@ mgmt_auto_state_t mgmt_mode_auto(const hal_mode_budget_t *b, int enabled, mgmt_a
         mmz = ram - os;
     } else {
         chmode_zero_t z;
-        if (chmode_split_zero(b, &cur, total, zero_stream_wanted(&z) ? &z : NULL, &mmz, &os) < 0) {
+        if (mgmt_mode_split(b, mb, &cur, now.max_res, now.display, now.play_n, total,
+                            zero_stream_wanted(&z) ? &z : NULL, (unsigned)now.cams_mb, &mmz, &os, NULL) < 0) {
             snprintf(a.msg, sizeof a.msg, "%u MB of RAM leaves Linux too little for mode %s", ram, a.mode);
             vg_log("memory split: %s", a.msg);
             return auto_end(&a, MGMT_AUTO_FAILED, out);
@@ -633,6 +729,7 @@ failed:
 
 typedef struct {
     hal_mode_budget_t b;
+    const hal_mem_budget_t *mb;
     int enabled;
 } auto_arg_t;
 
@@ -640,16 +737,17 @@ static void *auto_main(void *arg)
 {
     vg_thread_name("mode-auto");
     auto_arg_t *x = arg;
-    mgmt_mode_auto(&x->b, x->enabled, NULL);
+    mgmt_mode_auto(&x->b, x->mb, x->enabled, NULL);
     free(x);
     return NULL;
 }
 
-void mgmt_mode_auto_start(const hal_mode_budget_t *b, int enabled)
+void mgmt_mode_auto_start(const hal_mode_budget_t *b, const hal_mem_budget_t *mb, int enabled)
 {
     auto_arg_t *x = malloc(sizeof *x);
     if (!x) return;
     x->b = *b;
+    x->mb = mb;
     x->enabled = enabled;
     pthread_t t;
     pthread_attr_t at;

@@ -27,12 +27,19 @@ if(NOT WIN32)                       # the mosaic is Linux's KMS
   target_include_directories(test_catch_up PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/drm ${CMAKE_SOURCE_DIR}/src/platform/pic)
   target_link_libraries(test_catch_up PRIVATE vigil_core)
   add_test(NAME catch_up COMMAND test_catch_up)
+  # Decoded pictures put in the order they are shown.
+  add_executable(test_pic_order test_pic_order.c)
+  target_include_directories(test_pic_order PRIVATE ${CMAKE_SOURCE_DIR}/src/platform/pic)
+  add_test(NAME pic_order COMMAND test_pic_order)
 endif()
 # The FTP client and the uploads to FTP shares, against a small FTP
 # server of the test's own; the FTP share in the configuration.
 add_executable(test_ftp test_ftp.c)
 target_link_libraries(test_ftp PRIVATE vigil_core)
 add_test(NAME ftp COMMAND test_ftp)
+add_executable(test_hls test_hls.c)
+target_link_libraries(test_hls PRIVATE vigil_core)
+add_test(NAME hls COMMAND test_hls)
 # Lost things: the box's comparison, the scan, the search over a made-up recording.
 add_executable(test_lost test_lost.c ${PROJECT_SOURCE_DIR}/src/app/lost_pic.c)
 target_include_directories(test_lost PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
@@ -158,6 +165,12 @@ add_test(NAME detect COMMAND test_detect)
 add_executable(test_camset test_camset.c)
 target_link_libraries(test_camset PRIVATE vigil_core)
 add_test(NAME camset COMMAND test_camset)
+add_executable(test_camset_dahua test_camset_dahua.c)
+target_link_libraries(test_camset_dahua PRIVATE vigil_core)
+add_test(NAME camset_dahua COMMAND test_camset_dahua ${CMAKE_CURRENT_SOURCE_DIR}/data)
+add_executable(test_camset_hik test_camset_hik.c)
+target_link_libraries(test_camset_hik PRIVATE vigil_core m)
+add_test(NAME camset_hik COMMAND test_camset_hik ${CMAKE_CURRENT_SOURCE_DIR}/data)
 # The recorder's Mode: rows from made-up budgets, the cameras moved, the
 # settings and store numbers that follow them, the channels' capabilities.
 add_executable(test_mode test_mode.c)
@@ -271,6 +284,9 @@ add_test(NAME cli_too_long COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/run_cli.sh $<TARG
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
+  # Every text the menus show is in i18n/strings.tsv, translated (docs/i18n.md)
+  add_test(NAME i18n COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/i18n.py check)
+  set_tests_properties(i18n PROPERTIES ENVIRONMENT "CC=${CMAKE_C_COMPILER}")
   # src/ui/theme_tokens.h and web/theme.css are generated from src/ui/theme.json
   # and committed: they must match it.
   add_test(NAME theme_tokens COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/gen-theme.py --check)
@@ -334,6 +350,10 @@ if(Python3_FOUND)
     add_test(NAME webui_e2e COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_test.py
                                     $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(webui_e2e PROPERTIES SKIP_RETURN_CODE 77)
+    # Its texts fit their places in every language, on a desktop and a phone.
+    add_test(NAME webui_fit COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/webui_fit.py
+                                    $<TARGET_FILE:vigild> ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(webui_fit PROPERTIES SKIP_RETURN_CODE 77)
     # The RTSP server: logins, both codecs over TCP and UDP (ffprobe), and
     # a second vigild recording the first one's stream.
     add_test(NAME rtsp_server_e2e
@@ -432,6 +452,31 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(dahua_e2e PROPERTIES TIMEOUT 240)
+    # The recorder's clock set while it runs, by a preloaded library: not
+    # with the sanitizers, whose own has to come first.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
+      add_library(clock_shim MODULE clock_shim.c)
+      add_test(NAME clock_e2e
+               COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/clock_test.py $<TARGET_FILE:vigild>
+                       $<TARGET_FILE:clock_shim> ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+      set_tests_properties(clock_e2e PROPERTIES TIMEOUT 90)
+    endif()
+    # A Dahua camera's settings, motion switch, information, log and
+    # defaults over its own protocol, from what real ones answered.
+    add_test(NAME dahua_settings_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_settings_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(dahua_settings_e2e PROPERTIES TIMEOUT 120)
+    # A Hikvision camera's settings, detection and maintenance over ISAPI.
+    add_test(NAME hik_settings_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hik_settings_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    set_tests_properties(hik_settings_e2e PROPERTIES TIMEOUT 120)
+    # The cameras' clocks set to the recorder's, over NETIP and ONVIF.
+    add_test(NAME time_sync_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/time_sync_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(time_sync_e2e PROPERTIES TIMEOUT 120)
     # The cameras' sound: RTSP and NETIP cameras with G.711, AAC and Opus,
     # through vigild's RTSP server (ffprobe, ffmpeg) and NETIP server.
     add_test(NAME audio_e2e
@@ -445,6 +490,11 @@ if(Python3_FOUND)
                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/alsa_test.py $<TARGET_FILE:vigild>
                        ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
     endif()
+    # HLS: live streams made with ffmpeg behind a small web server, two
+    # sizes, encrypted, and a transport stream without a playlist.
+    add_test(NAME hls_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hls_test.py $<TARGET_FILE:vigild>)
+    set_tests_properties(hls_e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     # RTMP: pushes to ffmpeg playing the servers (H.264 with the camera's
     # G.711 as AAC, silence, none; H.265 with its AAC; rtmps:// through
     # socat, a certificate refused) and cameras pulled from it (docs/rtmp.md).
@@ -541,6 +591,10 @@ if(Python3_FOUND)
     add_test(NAME autosplit_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild>)
     set_tests_properties(autosplit_e2e PROPERTIES TIMEOUT 180)
+    # an NVR split by its decoders' table (HAL_SPLIT_NVR)
+    add_test(NAME autosplit_nvr_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/autosplit_test.py $<TARGET_FILE:vigild> nvr)
+    set_tests_properties(autosplit_nvr_e2e PROPERTIES TIMEOUT 120)
     # Licence plates from a fake RTSP camera's ONVIF metadata track and a fake
     # majestic feed: one event per plate, the store, the search, pictures,
     # the WebSocket, the alarm for a listed plate.

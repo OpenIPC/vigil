@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 
 #include "config.h"
 #include "disc_proto.h"
@@ -13,6 +14,7 @@
 #define IP_SECS     5
 #define ARPING_SECS 5
 #define ADDRS_OUT   (16u << 10)
+#define ROUTES_OUT  (16u << 10)
 
 static void label_of(const char *ifname, char *out, size_t cap)
 {
@@ -189,7 +191,24 @@ int net_alias_sync(const char *ifname, const char *const *want, int n, net_sync_
 
 int net_private(uint32_t ip)
 {
-    return (ip >> 24) == 10 || (ip >> 20) == (0xac10u >> 4) || (ip >> 16) == 0xc0a8u;
+    return (ip >> 24) == 10 || (ip >> 20) == (0xac10u >> 4) || (ip >> 16) == 0xc0a8u || (ip >> 22) == (0x6440u >> 6);
+}
+
+int net_routed(const char *ifname, uint32_t ip)
+{
+    enum { UP = 1, REJECT = 0x200 };        /* RTF_UP, RTF_REJECT */
+    int found = 0;
+    char *buf = malloc(ROUTES_OUT);
+    if (buf && sys_read("/proc/net/route", buf, ROUTES_OUT) > 0)
+        for (char *l = strchr(buf, '\n'); l && *++l && !found; l = strchr(l, '\n')) {
+            char dev[32];
+            unsigned dst, gw, flags, mask;      /* addresses as they lie in memory */
+            if (sscanf(l, "%31s %x %x %x %*s %*s %*s %x", dev, &dst, &gw, &flags, &mask) != 5) continue;
+            if (!mask || !(flags & UP) || (flags & REJECT) || (!gw && !strcmp(dev, ifname))) continue;
+            found = (htonl(ip) & mask) == dst;
+        }
+    free(buf);
+    return found;
 }
 
 int net_covers(const net_addr_t *a, int n, uint32_t ip)

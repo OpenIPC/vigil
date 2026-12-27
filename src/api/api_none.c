@@ -121,3 +121,7 @@ void api_set_outputs(int (*fn)(void)) { (void)fn; }
 void api_set_display(const api_display_ops_t *ops) { (void)ops; }
 void api_set_display_modes(const char *const *names, int n) { (void)names; (void)n; }
 void api_set_cam_tools(const api_cam_tools_t *t) { (void)t; }
+void api_set_thumb(int (*fn)(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, size_t *len, char *err,
+                             size_t cap)) { (void)fn; }
+void api_set_frame(int (*fn)(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
+                             size_t *len, unsigned *w, unsigned *h, char *err, size_t cap)) { (void)fn; }

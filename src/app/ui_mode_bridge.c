@@ -19,6 +19,7 @@
 #include "sys.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
+#include "ui_i18n.h"
 
 static const hal_mode_budget_t *g_override;
 static hal_mode_budget_t        g_tmp;
@@ -112,11 +113,11 @@ static int catalogue(ui_mode_cat_t *o)
         o->resplit = room == 1;
         if (room == 1)
             snprintf(o->zero_note, sizeof o->zero_note,
-                     "The zero channel's video stream is on, and the memory split in force has no room for it: "
-                     "applying the mode in force again sets %u MB of video memory and %u MB for Linux.", rm, ro);
+                     _("The zero channel's video stream is on, and the memory split in force has no room for it: "
+                     "applying the mode in force again sets %u MB of video memory and %u MB for Linux."), rm, ro);
         else if (room < 0 && chmode_check(b, &g_row, total, CHANNEL_MAX, NULL, 0) == 0)
-            snprintf(o->zero_note, sizeof o->zero_note, "The zero channel's video stream is on but does not fit "
-                                                        "the mode in force: %.150s.", why);
+            snprintf(o->zero_note, sizeof o->zero_note, _("The zero channel's video stream is on but does not fit "
+                                                        "the mode in force: %.150s."), why);
     }
     chmode_row_id(&g_row, o->current, sizeof o->current);
     chmode_row_label(b, &g_row, o->current_name, sizeof o->current_name);
@@ -167,7 +168,11 @@ static const hal_mem_budget_t *g_mem_override;
 
 void ui_mode_bridge_mem(const hal_mem_budget_t *b) { g_mem_override = b; }
 
-static const hal_mem_budget_t *mem_budget(void) { return g_mem_override ? g_mem_override : hal_mem_budget(); }
+/* What the table judges its rows by (`tmp`: mgmt_mode_mem_budget's). */
+static const hal_mem_budget_t *mem_budget(hal_mem_budget_t *tmp)
+{
+    return g_mem_override ? g_mem_override : mgmt_mode_mem_budget(ui_mode_budget(), hal_mem_budget(), tmp);
+}
 
 /* The networks as found (their files' arenas), read off the UI's thread
  * when the page asks; the board's defaults until then. */
@@ -216,7 +221,8 @@ static void models_known(nvr_models_t *out)
 static int catalogue_nvr(const char *res, const char *disp, int play, ui_mode_cat_t *o)
 {
     if (catalogue(o) < 0) return -1;
-    const hal_mem_budget_t *mb = mem_budget();
+    hal_mem_budget_t most;
+    const hal_mem_budget_t *mb = mem_budget(&most);
     const vigil_config_t *c = cfg();
     if (o->dvr || !mb || !c) return 0;
     o->nvr = 1;
@@ -224,15 +230,34 @@ static int catalogue_nvr(const char *res, const char *disp, int play, ui_mode_ca
     snprintf(o->disp_now, sizeof o->disp_now, "%s", c->mode.display[0] ? c->mode.display : "live");
     o->pending = nvr_boot_pending(c->mode.max_res, c->mode.display, chmode_row_channels(&g_row)) ||
                  nvr_boot_play_pending(c->mode.play_n);
+    /* the split in force short of what the mode, the zero channel's stream
+     * and the connected cameras need */
+    chmode_zero_t z;
+    mgmt_mode_need_t need;
+    const hal_mode_budget_t *mode_b = ui_mode_budget();
+    const hal_mem_budget_t *own = hal_mem_budget();
+    if (mgmt_mode_need(mode_b, own, &g_row, &c->mode, zero_stream_wanted(&z) ? &z : NULL,
+                       mgmt_mode_cams_mb(mode_b, own, &g_row, c->mode.max_res, c->mode.display, c->mode.play_n), &need) == 0 &&
+        need.is_short) {
+        o->resplit = need.helps;
+        if (need.helps)
+            snprintf(o->zero_note, sizeof o->zero_note,
+                     _("%u MB of video memory needed, %u MB set. Applying again sets %u MB and %u MB for Linux."),
+                     need.need_mb, need.now_mb, need.mmz_mb, need.os_mb);
+        else
+            snprintf(o->zero_note, sizeof o->zero_note,
+                     _("%u MB of video memory needed, %u MB is the most here: large cameras may show their sub-stream."),
+                     need.need_mb, need.now_mb);
+    }
     nvr_res_t cls[NVR_RES_N];
     int nc = nvr_classes(mb, cls, NVR_RES_N);
     for (int i = 0; i < nc && o->n_res < UI_NVR_RES; ++i) {
         snprintf(o->res[o->n_res], sizeof o->res[0], "%s", nvr_res_key(cls[i]));
         snprintf(o->res_name[o->n_res++], sizeof o->res_name[0], "%s", nvr_res_name(cls[i]));
     }
-    /* the size asked for, else the one in force, else the largest offered */
+    /* the size asked for, else the one in force, else the default */
     nvr_res_t r = nvr_res_parse(res ? res : o->res_now);
-    if (r == NVR_RES_NONE && nc) r = cls[nc - 1];
+    if (r == NVR_RES_NONE) r = nvr_res_default(mb);
     int d = nvr_disp_parse(disp ? disp : o->disp_now);
     if (d < 0) d = HAL_DISP_LIVE;
     snprintf(o->res_sel, sizeof o->res_sel, "%s", nvr_res_key(r));
@@ -291,7 +316,7 @@ static int catalogue_nvr(const char *res, const char *disp, int play, ui_mode_ca
 static void ref(const vigil_config_t *c, int slot, char *out, size_t cap)
 {
     const char *name = slot < c->n_cameras ? c->cameras[slot].name : "";
-    snprintf(out, cap, "CAM%d%s%.38s", slot + 1, name[0] ? " " : "", name);
+    snprintf(out, cap, "D%02d%s%.38s", config_chan_no(c, &g_row, slot), name[0] ? "-" : "", name);    /* only IP cameras are taken off */
 }
 
 static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
@@ -299,11 +324,13 @@ static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
     memset(o, 0, sizeof *o);
     chmode_row_t row;
     if (chmode_row_parse(id, &row) < 0) {
-        snprintf(err, cap, "no such mode");
+        snprintf(err, cap, _("no such mode"));
         return -1;
     }
     chmode_plan_t p;
-    if (mgmt_mode_preview(ui_mode_budget(), &row, &p, &o->mmz_mb, &o->os_mb, err, cap) != MGMT_OK) return -1;
+    hal_mem_budget_t most;
+    if (mgmt_mode_preview_nvr(ui_mode_budget(), mem_budget(&most), &row, NULL, NULL, 0, &p, &o->mmz_mb, &o->os_mb, err,
+                              cap) != MGMT_OK) return -1;
     const vigil_config_t *c = cfg();
     if (!c) return -1;
     o->moved = p.moved;
@@ -313,10 +340,10 @@ static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)
         int to = p.new_of_old[i];
         if (to < 0 || to == i || !c->cameras[i].addr.protocol[0] || cam_is(&c->cameras[i].addr, "capture")) continue;
         if (shown++ == 3) {
-            snprintf(o->moves + k, sizeof o->moves - k, " and %d more", p.moved - 3);
+            snprintf(o->moves + k, sizeof o->moves - k, _(" and %d more"), p.moved - 3);
             break;
         }
-        k += (size_t)snprintf(o->moves + k, sizeof o->moves - k, "%sCAM%d becomes CAM%d", k ? ", " : "", i + 1, to + 1);
+        k += (size_t)snprintf(o->moves + k, sizeof o->moves - k, _("%sCAM%d becomes CAM%d"), k ? ", " : "", i + 1, to + 1);
     }
     for (int i = 0; i < p.n_dropped && o->n_dropped < UI_MODE_DROPPED; ++i)
         ref(c, p.dropped[i], o->dropped[o->n_dropped++], sizeof o->dropped[0]);
@@ -346,7 +373,8 @@ static void *apply_main(void *arg)
     snprintf(disp, sizeof disp, "%s", g_ap.disp);
     int play = g_ap.play;
     pthread_mutex_unlock(&g_ap.lock);
-    int rc = mgmt_mode_apply_nvr_play(ui_mode_budget(), mem_budget(), &row, res[0] ? res : NULL,
+    hal_mem_budget_t most;
+    int rc = mgmt_mode_apply_nvr_play(ui_mode_budget(), mem_budget(&most), &row, res[0] ? res : NULL,
                                       disp[0] ? disp : NULL, play, "", msg, sizeof msg) == MGMT_OK
                  ? 0
                  : -1;
@@ -368,13 +396,13 @@ static int apply_nvr(const char *id, const char *res, const char *disp, int play
     chmode_row_t row;
     msg[0] = 0;
     if (chmode_row_parse(id, &row) < 0) {
-        snprintf(msg, cap, "no such mode");
+        snprintf(msg, cap, _("no such mode"));
         return -1;
     }
     pthread_mutex_lock(&g_ap.lock);
     if (g_ap.busy) {
         pthread_mutex_unlock(&g_ap.lock);
-        snprintf(msg, cap, "a mode is being applied already");
+        snprintf(msg, cap, _("a mode is being applied already"));
         return -1;
     }
     g_ap.row = row;
@@ -391,7 +419,7 @@ static int apply_nvr(const char *id, const char *res, const char *disp, int play
     pthread_attr_destroy(&at);
     if (rc != 0) {
         g_ap.busy = 0;
-        snprintf(msg, cap, "cannot start it (no thread)");
+        snprintf(msg, cap, _("cannot start it (no thread)"));
     }
     pthread_mutex_unlock(&g_ap.lock);
     return rc ? -1 : 0;

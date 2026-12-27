@@ -106,11 +106,11 @@ static lv_color_t class_color(int c)
 }
 
 static const char *const CLASS_NAMES[UI_SCAN_CLASSES] = { "< 5 ms", "< 20 ms", "< 50 ms", "< 150 ms",
-                                                          "< 500 ms", "500+ ms", "Error" };
+                                                          "< 500 ms", "500+ ms", N_("Error") };
 
 static const char *mode_name(int mode)
 {
-    return mode == UI_SCAN_VERIFY ? "Verify" : mode == UI_SCAN_WRITE ? "Write" : "Read";
+    return mode == UI_SCAN_VERIFY ? _("Verify") : mode == UI_SCAN_WRITE ? _("Write") : _("Read");
 }
 
 static int scan_active(const ui_scan_t *sc)
@@ -129,11 +129,11 @@ int ui_maint_scan_line(char *out, size_t cap, char *disk, size_t dcap)
     int on = scan_active(sc);
     if (on) {
         unsigned long long ranges = (unsigned long long)sc->n_bad + sc->bad_more;
-        snprintf(out, cap, LV_SYMBOL_REFRESH "  Surface scan (%s) of %s %s: %.1f%%, %llu bad range%s%s. Disk "
-                 "Maintenance shows it.", mode_name(sc->mode), sc->disk,
-                 sc->state == UI_SCAN_PAUSED ? "paused" : "under way",
-                 sc->blocks_total ? (double)sc->blocks_done * 100.0 / (double)sc->blocks_total : 0.0, ranges,
-                 ranges == 1 ? "" : "s", sc->rec_paused ? "; recording onto it paused for the scan" : "");
+        snprintf(out, cap, ui_tn(ranges, LV_SYMBOL_REFRESH "  Surface scan (%s) of %s %s: %.1f%%, %llu bad range%s. Disk "
+                 "Maintenance shows it.", LV_SYMBOL_REFRESH "  Surface scan (%s) of %s %s: %.1f%%, %llu bad ranges%s. Disk "
+                 "Maintenance shows it."), mode_name(sc->mode), sc->disk,
+                 sc->state == UI_SCAN_PAUSED ? _("paused") : _("under way"),
+                 sc->blocks_total ? (double)sc->blocks_done * 100.0 / (double)sc->blocks_total : 0.0, ranges, sc->rec_paused ? _("; recording onto it paused for the scan") : "");
         if (disk && dcap) snprintf(disk, dcap, "%s", sc->disk);
     }
     free(sc);
@@ -234,7 +234,7 @@ static void smart_done(void *user, int ok, const char *msg)
     (void)msg;
     m->reading = 0;
     m->smart_ok = MG()->smart_get(m->cur, m->smart) == 0;
-    if (!ok) ui_toast(UI_TOAST_BAD, "SMART of %s: %s", m->cur, msg && *msg ? msg : "not read");
+    if (!ok) ui_toast(UI_TOAST_BAD, _("SMART of %s: %s"), m->cur, msg && *msg ? ui_tm(msg) : _("not read"));
     if (m->tab == TAB_SMART) build(m);
 }
 
@@ -245,12 +245,12 @@ static void smart_read(maint_t *m, int quiet)
     int id = MG()->smart_read(m->cur, err, sizeof err);
     if (id <= 0) {
         if (!quiet)
-            ui_toast(UI_TOAST_BAD, "SMART: %s", id == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err);
+            ui_toast(UI_TOAST_BAD, "SMART: %s", id == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
         return;
     }
     m->reading = 1;
     lv_obj_remove_flag(m->job, LV_OBJ_FLAG_HIDDEN);
-    if (!quiet) lv_label_set_text_fmt(m->job, LV_SYMBOL_REFRESH "  Reading SMART of %s...", m->cur);
+    if (!quiet) lv_label_set_text_fmt(m->job, _(LV_SYMBOL_REFRESH "  Reading SMART of %s..."), m->cur);
     ui_set_follow_job(m->s, id, m->job, smart_done, m);
 }
 
@@ -263,11 +263,11 @@ static void test_cb(lv_event_t *e)
     char err[200] = "";
     int rc = MG()->selftest ? MG()->selftest(m->cur, type, err, sizeof err) : UI_MGMT_EFAIL;
     if (rc < 0) {
-        ui_toast(UI_TOAST_BAD, "%s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err);
+        ui_toast(UI_TOAST_BAD, "%s", rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
         return;
     }
-    ui_toast(UI_TOAST_OK, type ? "%s self-test of %s started: the disk keeps working meanwhile"
-                               : "Self-test of %s aborted", type == 1 ? "Short" : type == 2 ? "Extended" : m->cur,
+    ui_toast(UI_TOAST_OK, type ? _("%s self-test of %s started: the disk keeps working meanwhile")
+                               : _("Self-test of %s aborted"), type == 1 ? _("Short") : type == 2 ? _("Extended") : m->cur,
              m->cur);
     smart_read(m, 1);
 }
@@ -285,30 +285,30 @@ static void smart_build(maint_t *m)
 {
     const ui_smart_t *x = m->smart;
     if (!m->smart_ok) {
-        ui_set_note(m->body, m->reading ? "Reading..." : "No SMART read yet.", UI_C(TEXT2));
+        ui_set_note(m->body, m->reading ? _("Reading...") : _("No SMART read yet."), UI_C(TEXT2));
         lv_obj_t *row = ui_set_hbox(m->body);
-        lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, "Read SMART");
+        lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, _("Read SMART"));
         lv_obj_add_event_cb(b, again_cb, LV_EVENT_CLICKED, m);
         return;
     }
-    static const char *const WORD[] = { "Good", "Warning", "Failing", "Unknown" };
+    static const char *const WORD[] = { N_("Good"), N_("Warning"), N_("Failing"), N_("Unknown") };
     static const char *const SYM[] = { LV_SYMBOL_OK, LV_SYMBOL_WARNING, LV_SYMBOL_CLOSE, LV_SYMBOL_DRIVE };
     int v = x->verdict >= 0 && x->verdict <= 3 ? x->verdict : 3;
     lv_obj_t *vp = ui_set_section(m->body, NULL);
     lv_obj_set_style_border_color(vp, verdict_color(v), 0);
     lv_obj_set_style_border_width(vp, 2, 0);
     lv_obj_t *vl = ui_label(vp, "", VG_FONT_XL_LV, verdict_color(v));
-    lv_label_set_text_fmt(vl, "%s  %s", SYM[v], WORD[v]);
-    ui_set_note(vp, x->reason, UI_C(TEXT));
+    lv_label_set_text_fmt(vl, "%s  %s", SYM[v], _(WORD[v]));
+    ui_set_note(vp, ui_tm(x->reason), UI_C(TEXT));
 
-    char t[96], u[64];
+    char t[160], u[64];
     lv_obj_t *row;
     if (!x->available) {
-        ui_set_note(m->body, "A USB stick or a memory card has no SMART; a USB enclosure passes it only when its "
-                             "bridge translates ATA commands (SAT). The surface scan works on any disk.",
+        ui_set_note(m->body, _("A USB stick or a memory card has no SMART; a USB enclosure passes it only when its "
+                             "bridge translates ATA commands (SAT). The surface scan works on any disk."),
                     UI_C(TEXT2));
         row = ui_set_hbox(m->body);
-        lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, "Read again");
+        lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, _("Read again"));
         lv_obj_add_event_cb(b, again_cb, LV_EVENT_CLICKED, m);
         return;
     }
@@ -321,65 +321,65 @@ static void smart_build(maint_t *m)
     lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_style_pad_row(grid, VG_SPACE_XS, 0);
     lv_obj_set_style_pad_column(grid, VG_SPACE_SM, 0);
-    kv(grid, "Model", x->model, UI_C(TEXT));
-    kv(grid, "Serial", x->serial[0] ? x->serial : "-", UI_C(TEXT));
-    kv(grid, "Firmware", x->firmware[0] ? x->firmware : "-", UI_C(TEXT));
+    kv(grid, _("Model"), x->model, UI_C(TEXT));
+    kv(grid, _("Serial"), x->serial[0] ? x->serial : "-", UI_C(TEXT));
+    kv(grid, _("Firmware"), x->firmware[0] ? x->firmware : "-", UI_C(TEXT));
     ui_set_size_text(x->bytes, u, sizeof u);
-    kv(grid, "Capacity", u, UI_C(TEXT));
-    if (x->rpm == 1) snprintf(t, sizeof t, "Solid state (SSD)");
-    else if (x->rpm > 1) snprintf(t, sizeof t, "Hard disk, %d rpm", x->rpm);
-    else snprintf(t, sizeof t, "Hard disk (speed not given)");
-    kv(grid, "Type", t, UI_C(TEXT));
-    static const char *const GEN[] = { "", "1.5 Gb/s", "3.0 Gb/s", "6.0 Gb/s" };
+    kv(grid, _("Capacity"), u, UI_C(TEXT));
+    if (x->rpm == 1) snprintf(t, sizeof t, _("Solid state (SSD)"));
+    else if (x->rpm > 1) snprintf(t, sizeof t, _("Hard disk, %d rpm"), x->rpm);
+    else snprintf(t, sizeof t, _("Hard disk (speed not given)"));
+    kv(grid, _("Type"), t, UI_C(TEXT));
+    static const char *const GEN[] = { "", N_("1.5 Gb/s"), N_("3.0 Gb/s"), N_("6.0 Gb/s") };
     int usb = !strcmp(x->transport, "USB");
     if (x->sata_max && x->sata_cur)
-        snprintf(t, sizeof t, "%sSATA %s (the drive: up to %s)", usb ? "USB; behind the bridge " : "",
-                 GEN[x->sata_cur], GEN[x->sata_max]);
-    else if (x->sata_max) snprintf(t, sizeof t, "%sSATA, up to %s", usb ? "USB; " : "", GEN[x->sata_max]);
+        snprintf(t, sizeof t, _("%sSATA %s (the drive: up to %s)"), usb ? _("USB; behind the bridge ") : "",
+                 _(GEN[x->sata_cur]), _(GEN[x->sata_max]));
+    else if (x->sata_max) snprintf(t, sizeof t, _("%sSATA, up to %s"), usb ? "USB; " : "", _(GEN[x->sata_max]));
     else snprintf(t, sizeof t, "%s", x->transport[0] ? x->transport : "-");
-    kv(grid, "Interface", t, UI_C(TEXT));
+    kv(grid, _("Interface"), t, UI_C(TEXT));
     int hot = x->temp > (x->rpm == 1 ? 70 : 55);
-    if (x->temp >= 0) snprintf(t, sizeof t, "%d C%s", x->temp, hot ? ": too hot" : "");
+    if (x->temp >= 0) snprintf(t, sizeof t, "%d C%s", x->temp, hot ? _(": too hot") : "");
     else snprintf(t, sizeof t, "-");
-    kv(grid, "Temperature", t, hot ? UI_C(WARN) : UI_C(TEXT));
-    if (x->hours >= 8760) snprintf(t, sizeof t, "%ld h (%.1f years)", x->hours, (double)x->hours / 8760.0);
-    else if (x->hours >= 0) snprintf(t, sizeof t, "%ld h (%ld days)", x->hours, x->hours / 24);
+    kv(grid, _("Temperature"), t, hot ? UI_C(WARN) : UI_C(TEXT));
+    if (x->hours >= 8760) snprintf(t, sizeof t, _("%ld h (%.1f years)"), x->hours, (double)x->hours / 8760.0);
+    else if (x->hours >= 0) snprintf(t, sizeof t, _("%ld h (%ld days)"), x->hours, x->hours / 24);
     else snprintf(t, sizeof t, "-");
-    kv(grid, "Powered on", t, UI_C(TEXT));
-    kv(grid, "SMART status", !x->smart_enabled ? "SMART is off" : x->health == 1 ? "Passed"
-                                  : x->health == 0 ? "FAILING" : "Not reported",
+    kv(grid, _("Powered on"), t, UI_C(TEXT));
+    kv(grid, _("SMART status"), !x->smart_enabled ? _("SMART is off") : x->health == 1 ? _("Passed")
+                                  : x->health == 0 ? _("FAILING") : _("Not reported"),
        x->health == 0 ? UI_C(BAD) : UI_C(TEXT));
-    if (x->test_running) snprintf(t, sizeof t, "Running, %d%% left", x->test_remaining);
-    else if (x->n_tests) snprintf(t, sizeof t, "Last: %s (%s)", x->tests[0].status, x->tests[0].type);
-    else snprintf(t, sizeof t, "%s", x->test_supported ? "None in the log" : "Not supported");
-    kv(grid, "Self-test", t, x->n_tests && x->tests[0].failed && !x->test_running ? UI_C(BAD) : UI_C(TEXT));
+    if (x->test_running) snprintf(t, sizeof t, _("Running, %d%% left"), x->test_remaining);
+    else if (x->n_tests) snprintf(t, sizeof t, _("Last: %s (%s)"), x->tests[0].status, x->tests[0].type);
+    else snprintf(t, sizeof t, "%s", x->test_supported ? _("None in the log") : _("Not supported"));
+    kv(grid, _("Self-test"), t, x->n_tests && x->tests[0].failed && !x->test_running ? UI_C(BAD) : UI_C(TEXT));
 
     row = ui_set_hbox(idp);
     lv_obj_set_style_pad_top(row, VG_SPACE_SM, 0);         /* the buttons off the last line of the card */
     int ok = managed() && x->test_supported;
-    snprintf(t, sizeof t, "Short test (%d min)", x->short_min ? x->short_min : 2);
+    snprintf(t, sizeof t, _("Short test (%d min)"), x->short_min ? x->short_min : 2);
     test_btn(m, row, LV_SYMBOL_PLAY, t, 1, ok && !x->test_running);
-    snprintf(t, sizeof t, "Extended test (%d min)", x->ext_min);
+    snprintf(t, sizeof t, _("Extended test (%d min)"), x->ext_min);
     test_btn(m, row, LV_SYMBOL_PLAY, t, 2, ok && !x->test_running);
-    if (x->test_running) test_btn(m, row, LV_SYMBOL_STOP, "Abort the test", 0, ok);
-    lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, "Read again");
+    if (x->test_running) test_btn(m, row, LV_SYMBOL_STOP, _("Abort the test"), 0, ok);
+    lv_obj_t *b = ui_set_button(m->s, row, LV_SYMBOL_REFRESH, _("Read again"));
     lv_obj_add_event_cb(b, again_cb, LV_EVENT_CLICKED, m);
     ui_set_time_text(x->read_at, u, sizeof u);
-    snprintf(t, sizeof t, "Read %s", u);
+    snprintf(t, sizeof t, _("Read %s"), u);
     ui_label(row, t, VG_FONT_SM_LV, UI_C(TEXT2));
 
     if (x->n_attrs) {
-        ui_label(m->body, "Attributes", VG_FONT_LG_LV, UI_C(TEXT));
+        ui_label(m->body, _("Attributes"), VG_FONT_LG_LV, UI_C(TEXT));
         lv_obj_t *p = ui_set_section(m->body, NULL);
         lv_obj_set_style_pad_hor(p, VG_SPACE_SM, 0);
         lv_obj_t *tb = table(m, p);
         lv_obj_t *h = trow(tb, 1);
-        cell(h, "ID", 34, UI_C(TEXT2));
-        cell(h, "Attribute", 196, UI_C(TEXT2));
-        cell(h, "Value", 48, UI_C(TEXT2));
-        cell(h, "Worst", 48, UI_C(TEXT2));
-        cell(h, "Thresh", 52, UI_C(TEXT2));
-        cell(h, "Raw", 170, UI_C(TEXT2));
+        cell(h, _("ID"), 34, UI_C(TEXT2));
+        cell(h, _("Attribute"), 196, UI_C(TEXT2));
+        cell(h, _("Value"), 48, UI_C(TEXT2));
+        cell(h, _("Worst"), 48, UI_C(TEXT2));
+        cell(h, _("Thresh"), 52, UI_C(TEXT2));
+        cell(h, _("Raw"), 170, UI_C(TEXT2));
         cell(h, "", 0, UI_C(TEXT2));
         for (int i = 0; i < x->n_attrs; ++i) {
             const ui_smart_attr_t *a = &x->attrs[i];
@@ -400,24 +400,24 @@ static void smart_build(maint_t *m)
             snprintf(t, sizeof t, "%d", a->thresh);
             cell(r, t, 52, UI_C(TEXT2));
             cell(r, a->raw, 170, a->critical && a->level != UI_SMART_GOOD ? c : UI_C(TEXT));
-            cell(r, a->note, 0, c);
+            cell(r, ui_tm(a->note), 0, c);
         }
-        ui_set_note(m->body, "Value and worst are the drive's own scores (higher is better); at or below the "
+        ui_set_note(m->body, _("Value and worst are the drive's own scores (higher is better); at or below the "
                              "threshold the drive counts as failing. Amber rows: a count that only grows on a "
                              "sick disk is not zero. Interface CRC errors are usually the cable or the "
-                             "connection.", UI_C(TEXT2));
+                             "connection."), UI_C(TEXT2));
     }
     if (x->n_tests) {
-        ui_label(m->body, "Self-test log", VG_FONT_LG_LV, UI_C(TEXT));
+        ui_label(m->body, _("Self-test log"), VG_FONT_LG_LV, UI_C(TEXT));
         lv_obj_t *p = ui_set_section(m->body, NULL);
         lv_obj_set_style_pad_hor(p, VG_SPACE_SM, 0);
         lv_obj_t *tb = column(p);
         lv_obj_set_style_pad_row(tb, 0, 0);
         lv_obj_t *h = trow(tb, 1);
-        cell(h, "Type", 160, UI_C(TEXT2));
-        cell(h, "Result", 280, UI_C(TEXT2));
-        cell(h, "At hour", 90, UI_C(TEXT2));
-        cell(h, "First error at LBA", 0, UI_C(TEXT2));
+        cell(h, _("Type"), 160, UI_C(TEXT2));
+        cell(h, _("Result"), 280, UI_C(TEXT2));
+        cell(h, _("At hour"), 90, UI_C(TEXT2));
+        cell(h, _("First error at LBA"), 0, UI_C(TEXT2));
         for (int i = 0; i < x->n_tests; ++i) {
             const ui_smart_test_t *e = &x->tests[i];
             lv_obj_t *r = trow(tb, 0);
@@ -511,17 +511,17 @@ static void map_draw_cb(lv_event_t *e)
 static void scan_text(maint_t *m)
 {
     const ui_scan_t *sc = m->scan;
-    char a[32], b[32], c[24], d[24], t[256];
+    char a[32], b[32], c[24], d[24], t[320];
     if (sc->state == UI_SCAN_IDLE) {
-        lv_label_set_text(m->title, "No scan yet");
+        lv_label_set_text(m->title, _("No scan yet"));
         lv_label_set_text(m->stats, "");
         lv_label_set_text(m->msg, "");
         lv_obj_set_width(m->fill, 0);
     } else {
         double pct = sc->blocks_total ? (double)sc->blocks_done * 100.0 / (double)sc->blocks_total : 0;
-        static const char *const ST[] = { "", "under way", "paused", "done", "stopped", "failed" };
-        snprintf(t, sizeof t, "%s of %s%s%s%s: %s, %.1f%%", mode_name(sc->mode), sc->disk, sc->model[0] ? " (" : "",
-                 sc->model, sc->model[0] ? ")" : "", ST[sc->state >= 0 && sc->state <= 5 ? sc->state : 0], pct);
+        static const char *const ST[] = { "", N_("under way"), "paused", "done", "stopped", "failed" };
+        snprintf(t, sizeof t, _("%s of %s%s%s%s: %s, %.1f%%"), mode_name(sc->mode), sc->disk, sc->model[0] ? " (" : "",
+                 sc->model, sc->model[0] ? ")" : "", _(ST[sc->state >= 0 && sc->state <= 5 ? sc->state : 0]), pct);
         lv_label_set_text(m->title, t);
         lv_obj_set_style_text_color(m->title, sc->state == UI_SCAN_FAILED ? UI_C(BAD) : UI_C(TEXT), 0);
         lv_obj_set_width(m->fill, LV_PCT((int)(pct + 0.5)));
@@ -529,19 +529,19 @@ static void scan_text(maint_t *m)
         grouped(sc->end, b, sizeof b);
         hms(sc->elapsed, c, sizeof c);
         hms(scan_active(sc) ? sc->eta : 0, d, sizeof d);
-        snprintf(t, sizeof t, "LBA %s of %s   %.1f MB/s   %u sectors a block%s   elapsed %s   left %s", a, b,
+        snprintf(t, sizeof t, _("LBA %s of %s   %.1f MB/s   %u sectors a block%s   elapsed %s   left %s"), a, b,
                  sc->mbps, sc->block,
-                 sc->passes > 1 ? (sc->pass > 1 ? "   pass 2 of 2 (read back and compare)" : "   pass 1 of 2 (write)")
-                 : sc->mode == UI_SCAN_WRITE ? "   the map: write times" : "",
+                 sc->passes > 1 ? (sc->pass > 1 ? _("   pass 2 of 2 (read back and compare)") : _("   pass 1 of 2 (write)"))
+                 : sc->mode == UI_SCAN_WRITE ? _("   the map: write times") : "",
                  c, d);
         lv_label_set_text(m->stats, t);
-        lv_label_set_text(m->msg, sc->msg);
+        lv_label_set_text(m->msg, ui_tm(sc->msg));
         lv_obj_set_style_text_color(m->msg, sc->read_instead || sc->state == UI_SCAN_FAILED ? UI_C(WARN)
                                                                                            : UI_C(TEXT2), 0);
     }
     if (sc->rec_paused && scan_active(sc)) {
-        lv_label_set_text_fmt(m->rec_line, LV_SYMBOL_PAUSE "  Recording onto %s is paused for the scan: it resumes "
-                              "by itself when the scan ends, is stopped or fails.", sc->disk);
+        lv_label_set_text_fmt(m->rec_line, _(LV_SYMBOL_PAUSE "  Recording onto %s is paused for the scan: it resumes "
+                              "by itself when the scan ends, is stopped or fails."), sc->disk);
         lv_obj_remove_flag(m->rec_line, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(m->rec_line, LV_OBJ_FLAG_HIDDEN);
@@ -556,12 +556,12 @@ static void scan_text(maint_t *m)
     if (m->built_bad != sc->n_bad + (int)sc->bad_more) {
         m->built_bad = sc->n_bad + (int)sc->bad_more;
         if (!sc->n_bad) {
-            lv_label_set_text(m->bad, sc->state == UI_SCAN_IDLE ? "" : scan_active(sc) ? "Bad blocks: none so far."
-                                                                                     : "Bad blocks: none.");
+            lv_label_set_text(m->bad, sc->state == UI_SCAN_IDLE ? "" : scan_active(sc) ? _("Bad blocks: none so far.")
+                                                                                     : _("Bad blocks: none."));
             lv_obj_set_style_text_color(m->bad, UI_C(TEXT2), 0);
         } else {
             char list[UI_SCAN_BAD * 64 + 64];
-            int o = snprintf(list, sizeof list, "Bad blocks (LBA ranges):");
+            int o = snprintf(list, sizeof list, _("Bad blocks (LBA ranges):"));
             for (int i = 0; i < sc->n_bad && o < (int)sizeof list - 64; ++i) {
                 grouped(sc->bad_lba[i], a, sizeof a);
                 grouped(sc->bad_lba[i] + sc->bad_count[i] - 1, b, sizeof b);
@@ -569,14 +569,14 @@ static void scan_text(maint_t *m)
                               sc->bad_count[i]);
             }
             if (sc->bad_more)
-                snprintf(list + o, sizeof list - (size_t)o, "\nand %llu more ranges", sc->bad_more);
+                snprintf(list + o, sizeof list - (size_t)o, _("\nand %llu more ranges"), sc->bad_more);
             lv_label_set_text(m->bad, list);
             lv_obj_set_style_text_color(m->bad, UI_C(BAD), 0);
         }
     }
     if (m->pause)
-        lv_label_set_text(ui_btn_label(m->pause), sc->state == UI_SCAN_PAUSED ? LV_SYMBOL_PLAY "  Resume"
-                                                                              : LV_SYMBOL_PAUSE "  Pause");
+        lv_label_set_text(ui_btn_label(m->pause), sc->state == UI_SCAN_PAUSED ? _(LV_SYMBOL_PLAY "  Resume")
+                                                                              : _(LV_SYMBOL_PAUSE "  Pause"));
     lv_obj_invalidate(m->map);
 }
 
@@ -598,12 +598,10 @@ static void cams_effect(const ui_scan_impact_t *im, char *out, size_t cap)
     cams_list(im->stop_cams, a, sizeof a);
     cams_list(im->move_cams, b, sizeof b);
     out[0] = 0;
-    if (b[0]) snprintf(out, cap, " %s carr%s on onto %s group's other disks.", b,
-                       strchr(b, ',') ? "y" : "ies", strchr(b, ',') ? "their" : "its");
+    if (b[0]) snprintf(out, cap, _(" Recording goes on, onto the group's other disks: %s."), b);
     if (a[0]) {
         size_t l = strlen(out);
-        snprintf(out + l, cap - l, " %s STOP%s RECORDING meanwhile: %s group has no other disk.", a,
-                 strchr(a, ',') ? "" : "S", strchr(a, ',') ? "their" : "its");
+        snprintf(out + l, cap - l, _(" NOT RECORDED meanwhile (no other disk in the group): %s."), a);
     }
 }
 
@@ -621,35 +619,35 @@ static void read_impact(maint_t *m)
 static void mode_help(maint_t *m)
 {
     static const char *const H[] = {
-        "Read: every block is read (no cache) and timed.",
-        "Verify: the drive reads each block itself (READ VERIFY), nothing crosses the cable, so the times are "
-        "the surface's alone. A USB bridge may not pass it: the scan then reads, and says so.",
-        "Write, as Victoria's: a pattern is written over every block and each write timed (the map shows the "
+        N_("Read: every block is read (no cache) and timed."),
+        N_("Verify: the drive reads each block itself (READ VERIFY), nothing crosses the cable, so the times are "
+        "the surface's alone. A USB bridge may not pass it: the scan then reads, and says so."),
+        N_("Write, as Victoria's: a pattern is written over every block and each write timed (the map shows the "
         "writes); with Read back and compare, a second pass reads every block back. EVERYTHING ON THE DISK IS "
-        "ERASED.",
+        "ERASED."),
     };
     int mode = (int)lv_dropdown_get_selected(m->mode_dd);
     read_impact(m);
     const ui_scan_impact_t *im = &m->impact;
-    char t[700];
-    snprintf(t, sizeof t, "%s", H[mode < 3 ? mode : 0]);
+    char t[800];
+    snprintf(t, sizeof t, "%s", _(H[mode < 3 ? mode : 0]));
     size_t l = strlen(t);
     if (m->built_active) {
         /* Under way: the controls are off, what Start would do is moot. */
     } else if (mode == UI_SCAN_WRITE && (im->system || im->array[0])) {
-        snprintf(t + l, sizeof t - l, im->system ? "\n%s holds the system: it is never written."
-                                                 : "\n%s is in the RAID array %s: take it out of the array first.",
+        snprintf(t + l, sizeof t - l, im->system ? _("\n%s holds the system: it is never written.")
+                                                 : _("\n%s is in the RAID array %s: take it out of the array first."),
                  m->cur, im->array);
     } else if (mode == UI_SCAN_WRITE && (im->recorded || im->mounted)) {
-        snprintf(t + l, sizeof t - l, "\n%s is %s: recording onto it stops and it is unmounted first.", m->cur,
-                 im->recorded ? "recorded onto" : "mounted");
+        snprintf(t + l, sizeof t - l, _("\n%s is %s: recording onto it stops and it is unmounted first."), m->cur,
+                 im->recorded ? _("recorded onto") : _("mounted"));
     } else if (im->recorded) {
-        snprintf(t + l, sizeof t - l, "\n%s is recorded onto: Start asks whether recording onto it pauses for the "
+        snprintf(t + l, sizeof t - l, _("\n%s is recorded onto: Start asks whether recording onto it pauses for the "
                  "scan (the times are then the surface's alone) or goes on beside it (the scan yields, its times "
-                 "include recording's).", m->cur);
+                 "include recording's)."), m->cur);
     } else if (im->mounted) {
-        snprintf(t + l, sizeof t - l, "\n%s is mounted: the scan reads at the idle I/O priority, so what uses the "
-                 "disk goes first.", m->cur);
+        snprintf(t + l, sizeof t - l, _("\n%s is mounted: the scan reads at the idle I/O priority, so what uses the "
+                 "disk goes first."), m->cur);
     }
     lv_label_set_text(m->mode_help, t);
     lv_obj_set_style_text_color(m->mode_help, mode == UI_SCAN_WRITE || im->recorded ? UI_C(WARN) : UI_C(TEXT2), 0);
@@ -666,7 +664,7 @@ static unsigned long long ta_ull(lv_obj_t *ta) { return strtoull(lv_textarea_get
 static void scan_job_done(void *user, int ok, const char *msg)
 {
     maint_t *m = user;
-    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "Started" : "Not started");
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? ui_tm(msg) : ok ? _("Started") : _("Not started"));
     lv_label_set_text(m->job, "");
     lv_obj_add_flag(m->job, LV_OBJ_FLAG_HIDDEN);
     build(m);
@@ -682,21 +680,21 @@ static void start_scan(maint_t *m, int mode, const char *confirm, unsigned flags
     int rc = MG()->scan_start(m->cur, mode, ta_ull(m->start_ta), ta_ull(m->end_ta), block, confirm, flags, err,
                               sizeof err);
     if (rc < 0) {
-        ui_toast(UI_TOAST_BAD, "Not started: %s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system"
-                                                                         : err);
+        ui_toast(UI_TOAST_BAD, _("Not started: %s"), rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system")
+                                                                         : ui_tm(err));
         return;
     }
     if (rc > 0) {
         /* Recording off the disk (and, for Write, the disk unmounted)
          * first: a job of seconds. */
         lv_obj_remove_flag(m->job, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text_fmt(m->job, LV_SYMBOL_REFRESH "  Stopping recording onto %s%s...", m->cur,
-                              mode == UI_SCAN_WRITE && m->impact.mounted ? " and unmounting it" : "");
+        lv_label_set_text_fmt(m->job, _(LV_SYMBOL_REFRESH "  Stopping recording onto %s%s..."), m->cur,
+                              mode == UI_SCAN_WRITE && m->impact.mounted ? _(" and unmounting it") : "");
         lv_obj_add_flag(m->confirm, LV_OBJ_FLAG_HIDDEN);
         ui_set_follow_job(m->s, rc, m->job, scan_job_done, m);
         return;
     }
-    ui_toast(UI_TOAST_OK, "%s scan of %s started", mode_name(mode), m->cur);
+    ui_toast(UI_TOAST_OK, _("%s scan of %s started"), mode_name(mode), m->cur);
     build(m);
 }
 
@@ -726,11 +724,11 @@ static void confirm_show(maint_t *m)
     char eff[720] = "", rec[1000] = "";
     cams_effect(im, eff, sizeof eff);
     if (im->recorded)
-        snprintf(rec, sizeof rec, "\nRecording onto it stops now.%s", eff);
-    snprintf(t, sizeof t, "%s: %s, %s%s, %s.\nEverything on it is lost: its partitions, files and recordings.%s%s"
+        snprintf(rec, sizeof rec, _("\nRecording onto it stops now.%s"), eff);
+    snprintf(t, sizeof t, _("%s: %s, %s%s, %s.\nEverything on it is lost: its partitions, files and recordings.%s%s"
              "\nAfterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be "
-             "undone.", m->cur, model[0] ? model : "model unknown", serial ? "serial " : "serial unknown",
-             serial ? serial : "", size, rec, im->mounted ? "\nIt is unmounted first." : "");
+             "undone."), m->cur, model[0] ? model : _("model unknown"), serial ? _("serial ") : _("serial unknown"),
+             serial ? serial : "", size, rec, im->mounted ? _("\nIt is unmounted first.") : "");
     lv_label_set_text(m->confirm_text, t);
     lv_obj_remove_flag(m->confirm, LV_OBJ_FLAG_HIDDEN);
     lv_obj_scroll_to_view_recursive(m->confirm, LV_ANIM_OFF);
@@ -753,8 +751,8 @@ static void ask_pause(maint_t *m, int mode)
     m->ask_mode = mode;
     char eff[720], t[1200];
     cams_effect(&m->impact, eff, sizeof eff);
-    snprintf(t, sizeof t, "%s is recorded onto. Pause recording onto it during the %s?", m->cur,
-             mode == UI_SCAN_VERIFY ? "verify" : "read");
+    snprintf(t, sizeof t, _("%s is recorded onto. Pause recording onto it during the %s?"), m->cur,
+             mode == UI_SCAN_VERIFY ? _("verify") : _("read"));
     lv_obj_t *panel = ui_popup_open(NULL, 620);
     lv_obj_set_style_pad_all(panel, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(panel, VG_SPACE_MD, 0);
@@ -762,9 +760,9 @@ static void ask_pause(maint_t *m, int mode)
     lv_obj_t *l = ui_label(panel, t, VG_FONT_LG_LV, UI_C(TEXT));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(l, LV_PCT(100));
-    snprintf(t, sizeof t, "Pause: the scan's times are the surface's alone.%s Recording resumes by itself when the "
+    snprintf(t, sizeof t, _("Pause: the scan's times are the surface's alone.%s Recording resumes by itself when the "
              "scan ends, is stopped or fails.\nKeep recording: the scan yields to it, and its times include "
-             "recording's.", eff);
+             "recording's."), eff);
     l = ui_label(panel, t, VG_FONT_MD_LV, UI_C(TEXT2));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(l, LV_PCT(100));
@@ -777,10 +775,10 @@ static void ask_pause(maint_t *m, int mode)
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, VG_SPACE_MD, 0);
     lv_obj_set_style_pad_top(row, VG_SPACE_SM, 0);
-    static const char *const B[3] = { "Cancel", "Keep recording", "Pause recording" };
+    static const char *const B[3] = { N_("Cancel"), N_("Keep recording"), N_("Pause recording") };
     lv_obj_t *first = NULL;
     for (int i = 0; i < 3; ++i) {
-        lv_obj_t *b = ui_btn(row, NULL, B[i]);
+        lv_obj_t *b = ui_btn(row, NULL, _(B[i]));
         if (i == 2) ui_btn_accent(b);
         lv_obj_set_user_data(b, (void *)(intptr_t)i);
         lv_obj_add_event_cb(b, ask_cb, LV_EVENT_CLICKED, m);
@@ -798,10 +796,10 @@ static void go_cb(lv_event_t *e)
     read_impact(m);
     if (mode == UI_SCAN_WRITE) {
         if (m->impact.system || m->impact.array[0] || m->impact.md_member) {
-            ui_toast(UI_TOAST_BAD, m->impact.system     ? "%s holds the system: it is never written"
-                                   : m->impact.array[0] ? "%s is in a RAID array: take it out of the array first"
-                                                        : "%s is a member of a RAID array that is not running: format it "
-                                                          "first if that array is no longer wanted",
+            ui_toast(UI_TOAST_BAD, m->impact.system     ? _("%s holds the system: it is never written")
+                                   : m->impact.array[0] ? _("%s is in a RAID array: take it out of the array first")
+                                                        : _("%s is a member of a RAID array that is not running: format it "
+                                                          "first if that array is no longer wanted"),
                      m->cur);
             return;
         }
@@ -838,7 +836,7 @@ static void stop_cb(lv_event_t *e)
 {
     (void)e;
     MG()->scan_stop();
-    ui_toast(UI_TOAST_OK, "The scan stops after the block under way");
+    ui_toast(UI_TOAST_OK, _("The scan stops after the block under way"));
 }
 
 static void scan_build(maint_t *m)
@@ -854,35 +852,35 @@ static void scan_build(maint_t *m)
     lv_obj_t *p = ui_set_section(m->body, NULL);
     lv_obj_set_style_pad_row(p, VG_SPACE_SM, 0);        /* its rows are hboxes, without a row's padding */
     lv_obj_t *row = ui_set_hbox(p);
-    ui_label(row, "Mode", VG_FONT_MD_LV, UI_C(TEXT));
-    m->mode_dd = ui_set_dropdown(m->s, row, "Read\nVerify (no data transfer)\nWrite (erases the disk)",
+    ui_label(row, _("Mode"), VG_FONT_MD_LV, UI_C(TEXT));
+    m->mode_dd = ui_set_dropdown(m->s, row, _("Read\nVerify (no data transfer)\nWrite (erases the disk)"),
                                  active && here ? sc->mode : 0, 290);
     lv_obj_add_event_cb(m->mode_dd, mode_cb, LV_EVENT_VALUE_CHANGED, m);
-    ui_label(row, "  Block", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(row, _("  Block"), VG_FONT_MD_LV, UI_C(TEXT));
     /* The block size of the last scan of this disk; the mode is Read
      * again once one ended, so Write is never a click away. */
     int bsel = BLOCK_DEFAULT;
     for (int i = 0; i < (int)(sizeof BLOCKS / sizeof BLOCKS[0]); ++i)
         if (here && sc->state != UI_SCAN_IDLE && BLOCKS[i] == sc->block) bsel = i;
-    m->block_dd = ui_set_dropdown(m->s, row, "64 sectors\n128 sectors\n256 sectors\n512 sectors\n1024 sectors\n"
-                                             "2048 sectors", bsel, 190);
+    m->block_dd = ui_set_dropdown(m->s, row, _("64 sectors\n128 sectors\n256 sectors\n512 sectors\n1024 sectors\n"
+                                             "2048 sectors"), bsel, 190);
     row = ui_set_hbox(p);
-    ui_label(row, "Start LBA", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(row, _("Start LBA"), VG_FONT_MD_LV, UI_C(TEXT));
     char v[32];
     snprintf(v, sizeof v, "%llu", active && here ? sc->start : 0ull);
     m->start_ta = ui_set_text(m->s, row, v, 15, 170);
     lv_textarea_set_accepted_chars(m->start_ta, "0123456789");
-    ui_label(row, "  End LBA", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(row, _("  End LBA"), VG_FONT_MD_LV, UI_C(TEXT));
     if (active && here) snprintf(v, sizeof v, "%llu", sc->end);
     else v[0] = 0;
     m->end_ta = ui_set_text(m->s, row, v, 15, 170);
-    lv_textarea_set_placeholder_text(m->end_ta, "the end");
+    lv_textarea_set_placeholder_text(m->end_ta, _("the end"));
     lv_textarea_set_accepted_chars(m->end_ta, "0123456789");
     ui_label(row, " ", VG_FONT_MD_LV, UI_C(TEXT));
     if (active) {
-        m->pause = ui_set_button(m->s, row, LV_SYMBOL_PAUSE, "Pause");
+        m->pause = ui_set_button(m->s, row, LV_SYMBOL_PAUSE, _("Pause"));
         lv_obj_add_event_cb(m->pause, pause_cb, LV_EVENT_CLICKED, m);
-        m->stop = ui_set_button(m->s, row, LV_SYMBOL_STOP, "Stop");
+        m->stop = ui_set_button(m->s, row, LV_SYMBOL_STOP, _("Stop"));
         lv_obj_add_event_cb(m->stop, stop_cb, LV_EVENT_CLICKED, m);
         lv_obj_add_state(m->mode_dd, LV_STATE_DISABLED);
         lv_obj_add_state(m->block_dd, LV_STATE_DISABLED);
@@ -890,7 +888,7 @@ static void scan_build(maint_t *m)
         lv_obj_add_state(m->end_ta, LV_STATE_DISABLED);
         m->go = m->pause;
     } else {
-        m->go = ui_set_button(m->s, row, LV_SYMBOL_PLAY, "Start");
+        m->go = ui_set_button(m->s, row, LV_SYMBOL_PLAY, _("Start"));
         ui_btn_accent(m->go);
         lv_obj_add_event_cb(m->go, go_cb, LV_EVENT_CLICKED, m);
         if (!managed() || !m->cur[0]) lv_obj_add_state(m->go, LV_STATE_DISABLED);
@@ -899,7 +897,7 @@ static void scan_build(maint_t *m)
      * write but does not keep it is found only by reading it back. */
     m->compare_row = ui_set_hbox(p);
     m->compare_cb = lv_checkbox_create(m->compare_row);
-    lv_checkbox_set_text(m->compare_cb, "Read back and compare (a second pass, twice the time)");
+    lv_checkbox_set_text(m->compare_cb, _("Read back and compare (a second pass, twice the time)"));
     if (m->compare) lv_obj_add_state(m->compare_cb, LV_STATE_CHECKED);
     if (active) lv_obj_add_state(m->compare_cb, LV_STATE_DISABLED);
     ui_focus_style(m->compare_cb);
@@ -907,7 +905,7 @@ static void scan_build(maint_t *m)
     lv_obj_add_event_cb(m->compare_cb, compare_cb, LV_EVENT_VALUE_CHANGED, m);
     m->mode_help = ui_set_note(p, "", UI_C(TEXT2));
     if (active && !here)
-        ui_set_note(p, "A scan of another disk is under way (below): one scan at a time.", UI_C(WARN));
+        ui_set_note(p, _("A scan of another disk is under way (below): one scan at a time."), UI_C(WARN));
     mode_help(m);
 
     /* The write question, in the pane: a warning naming the disk and a red
@@ -915,7 +913,7 @@ static void scan_build(maint_t *m)
     m->confirm = ui_set_section(m->body, NULL);
     lv_obj_set_style_border_color(m->confirm, UI_C(BAD), 0);
     lv_obj_set_style_border_width(m->confirm, 2, 0);
-    lv_obj_t *ct = ui_label(m->confirm, LV_SYMBOL_WARNING "  Erase this disk and test it?", VG_FONT_LG_LV,
+    lv_obj_t *ct = ui_label(m->confirm, _(LV_SYMBOL_WARNING "  Erase this disk and test it?"), VG_FONT_LG_LV,
                             UI_C(BAD));
     (void)ct;
     m->confirm_text = ui_set_note(m->confirm, "", UI_C(TEXT));
@@ -923,7 +921,7 @@ static void scan_build(maint_t *m)
     lv_obj_set_style_pad_top(btns, VG_SPACE_SM, 0);
     m->confirm_cancel = ui_set_button(m->s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(m->confirm_cancel, confirm_cancel_cb, LV_EVENT_CLICKED, m);
-    m->confirm_go = ui_set_button(m->s, btns, LV_SYMBOL_TRASH, "Erase and test");
+    m->confirm_go = ui_set_button(m->s, btns, LV_SYMBOL_TRASH, _("Erase and test"));
     lv_obj_set_style_bg_color(m->confirm_go, UI_C(BAD), 0);
     lv_obj_set_style_bg_opa(m->confirm_go, LV_OPA_COVER, 0);
     lv_obj_add_event_cb(m->confirm_go, confirm_go_cb, LV_EVENT_CLICKED, m);
@@ -947,7 +945,7 @@ static void scan_build(maint_t *m)
     m->rec_line = ui_set_note(st, "", UI_C(WARN));
     m->msg = ui_set_note(st, "", UI_C(TEXT2));
     lv_obj_t *nb = ui_set_hbox(st);
-    m->next = ui_set_button(m->s, nb, LV_SYMBOL_RIGHT, "Format it in Disk Manager");
+    m->next = ui_set_button(m->s, nb, LV_SYMBOL_RIGHT, _("Format it in Disk Manager"));
     lv_obj_add_event_cb(m->next, next_cb, LV_EVENT_CLICKED, m);
     m->next = nb;
     m->map = lv_obj_create(st);
@@ -971,7 +969,7 @@ static void scan_build(maint_t *m)
         lv_obj_set_size(sw, UI_PX(14), UI_PX(14));
         lv_obj_set_style_bg_color(sw, class_color(i), 0);
         lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-        ui_label(it, CLASS_NAMES[i], VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_label(it, _(CLASS_NAMES[i]), VG_FONT_SM_LV, UI_C(TEXT2));
         m->count[i] = ui_label(it, "0", VG_FONT_SM_LV, i >= 4 ? class_color(i) : UI_C(TEXT));
         lv_obj_set_width(m->count[i], UI_PX(92));
     }
@@ -1004,7 +1002,7 @@ static void build(maint_t *m)
         else lv_obj_remove_state(m->tab_btn[i], LV_STATE_CHECKED);
     }
     if (!m->n) {
-        ui_set_note(m->body, "No disk: plug in a USB disk, or connect a SATA one.", UI_C(TEXT2));
+        ui_set_note(m->body, _("No disk: plug in a USB disk, or connect a SATA one."), UI_C(TEXT2));
         return;
     }
     if (m->tab == TAB_SMART) smart_build(m);
@@ -1059,7 +1057,7 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!MG() || !MG()->disks || !MG()->scan_get || !MG()->smart_get) {
-        ui_set_note(pane, "This build has no disk maintenance.", UI_C(WARN));
+        ui_set_note(pane, _("This build has no disk maintenance."), UI_C(WARN));
         return NULL;
     }
     maint_t *m = calloc(1, sizeof *m);
@@ -1079,10 +1077,10 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
         if (!all[i].is_part && all[i].size) m->d[m->n++] = all[i];
 
     if (!managed())
-        ui_set_note(pane, LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
-                                            "its disks are not read or tested.", UI_C(WARN));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
+                                            "its disks are not read or tested."), UI_C(WARN));
     lv_obj_t *top = ui_set_hbox(pane);
-    ui_label(top, "Disk", VG_FONT_MD_LV, UI_C(TEXT));
+    ui_label(top, _("Disk"), VG_FONT_MD_LV, UI_C(TEXT));
     char opts[DISKS * 96] = "";
     int sel = 0, want = -1;
     MG()->scan_get(m->scan);
@@ -1100,9 +1098,9 @@ void *ui_maint_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_add_event_cb(m->disk_dd, disk_cb, LV_EVENT_VALUE_CHANGED, m);
     if (!m->n) lv_obj_add_state(m->disk_dd, LV_STATE_DISABLED);
     ui_label(top, "   ", VG_FONT_MD_LV, UI_C(TEXT));
-    static const char *const TABS[2] = { "SMART", "Surface scan" };
+    static const char *const TABS[2] = { "SMART", N_("Surface scan") };
     for (int i = 0; i < 2; ++i) {
-        m->tab_btn[i] = ui_set_button(s, top, NULL, TABS[i]);
+        m->tab_btn[i] = ui_set_button(s, top, NULL, _(TABS[i]));
         lv_obj_set_user_data(m->tab_btn[i], (void *)(intptr_t)i);
         lv_obj_add_event_cb(m->tab_btn[i], tab_cb, LV_EVENT_CLICKED, m);
     }

@@ -30,7 +30,8 @@ its Tabler icons (`src/ui/icons/`). They work at a phone's width.
 | `network.js` | Network's pages. |
 | `system.js` | System's, Operation's and Account's pages. |
 | `kvm.js`, `kvm.html` | The zero channel: the Console page, and `/console` on its own. |
-| `login.html` | The login form (sent as it is: vigild puts its message in). |
+| `login.html`, `login.js` | The login form (sent as it is: vigild puts its message in), and its few texts in the other languages. |
+| `logo.svg` | OpenIPC's mark: the login form's, the bar's (before NVR or DVR and the host name) and, through `scripts/gen-icons.py`, the screen's main menu's. |
 
 Size: about 32 KB gzip-compressed in all (app.js 6, live.js 5, settings.js
 13, kvm.js 4, the styles 4). With the server code (`web.c`, `web_live.c`)
@@ -84,7 +85,7 @@ input; the Channels page lists one by its detected format ("1080P (AHD)") or "No
 | `GET /` | The web interface; without a session `302` to `/login`. |
 | `GET /login`, `POST /login` | The login form; `303` to `/` with the cookie, or the form again with `401`, `403` (posted from another site), `429` (locked out). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user", "permissions": [...], "console": true}`, or `401`. |
+| `GET /session` | `{"user", "permissions": [...], "console": true, "formats": {"date", "time"}}`, or `401`. |
 | `GET /app.js`, `/app.css`, ... | The pages' files: `Content-Encoding: gzip` (`406` for a client that takes no gzip), `ETag`, `Cache-Control: no-cache` (a `304` when unchanged). |
 | `GET /console` | The zero channel alone in a page (`remote`). |
 | `/api/v1/...` | The API as the session's user. |
@@ -144,10 +145,10 @@ routes of pages the screen does not have open where their settings went
 
 | Screen | Sub-pages |
 |---|---|
-| `camera` (Channels) | `channels` (`channels.js`), the screen's Channels page: Search (the protocols asked, Search and Stop, Add: the devices checked, each on the next empty channel; Change IP... for one device checked, Mass change of addresses for several, Preview then Apply; Auto add all; Set password, `POST /api/v1/discovery/password`; Select all, Show All, Not added, Added; Add with user and password; Search settings, the `discovery` section; the devices found (the screen's columns: address, port, MAC, Vendor, Model, Hostname, protocols, Status with "CH03" for a device on a channel), a column a click sorts by, a device that did not answer the last search dimmed, each with Preview, its picture with that login, `/api/v1/discovery/preview`, and Add to..., the empty channels), Channels (the cameras' bandwidth against the chip's rating, amber from 80 %, red over it; Clear, Delete the channels checked, asked first; Title, every channel's name and, read from each live camera, its own title, written to it on Save; Reorder, every channel's camera trading places with another's, dragged onto it or clicked and then the other, an analog input staying, `POST /api/v1/channels/order`; each channel: a check box, the address, edit, delete or + (the Manual add window: protocol with its port and hint, address, port, user, password, kept as the stored one while `***` whatever else changed (a new address too), device channel, transport, the paths, channel, name, Enable and Events from (an edit's, `cameras[].events`, Auto by default); Test, `POST /api/v1/devices/test`; Save, `assign` or `edit`; More settings..., the whole camera form under the table), protocol, state, name, Diag, the link probed, `/api/v1/channels/<n>/diag`, Camera, its own settings, Order, Enable); never a camera's user or password. `#/camset/<n>/<image | encoding | osd | detection>`: a camera's own settings as the screen's Camera settings ("CAM<n> camera settings"), each part built from what it offers (one "Turned 180 degrees" switch for a camera that turns its picture, `mirror_and_flip_together`), Read again, Save asked first, the screen's words for what the write came to (`/api/v1/channels/<n>/camera`); Detection, the camera's own detection (the kinds it detects each on or off with its sensitivity, and on its picture the motion cells (All, None, Invert), lines (New line, Delete, the direction that counts) and fields (New field, Finish, Delete), dragged; Read again; Save asked, written to the camera and read back, `/api/v1/channels/<n>/detection`; an analog input has none); the old `#/settings/ai/detection` lands on CAM1's |
-| `network` | `ethernet` (Status; Settings, DHCP's lease shown greyed while it is on; a change applied, then Keep or Undo asked with the API's countdown, `pending.seconds`, on whatever page is open, undone after 60 s; IP aliases and VNIC, saved on their own), `wifi` (the adapter, its driver and firmware profile, the warnings; Status; the network to join with Scan, `GET /api/v1/network/wifi/scan`, the networks found to pick; its IP aliases), `lte` after Wi-Fi (each USB modem, its driver and firmware profile, Use this profile, the interface), `ports` (the screen's order, Web server, HTTP API, ONVIF, RTSP, NETIP, each with its Listening on or Not listening line every second, `GET /api/v1/network/ports`; disabled without the permission its section needs; two on one port refused; saved one by one so that a port another frees can be taken; this page's own last, the page reloaded there), `ddns`, `upnp`, `smtp`, `telegram` (no curl said; Update now, Send test mail, Send test message refused while the form has unsaved changes), `hooks` (Webhooks: a row a hook with its URL and last request, Edit in a form under the list, Test, Remove asked first, Add webhook), `alarm` (Alarm center), `qos` (as the screen's: QoS type, Off showing no classes, Standard its numbers greyed, Custom editable, each with its DSCP name; only Custom's saved), `lldp` (the form, the interfaces announced on and the neighbours heard, every 2 s), `p2p` (the Camex networks with their clients' state and restarts, client ID and mesh peers; Add, Edit, Remove; the window without `options`) |
-| `storage` | `basic` (`record`: the screen's fields, When the disk is full, Block size, its drop-down and the minutes or MiB its choice takes in one row, Event images; the rest is the file's and the API's), `schedule` (as the screen's: every channel and All after them, the Record and Snapshot tabs, each day a row per kind of event, Continuous, Motion, Alarm, AI, POS, with a dot of its colour, drawn and erased with a click or a drag; Copy the day picked (the day last painted) to all days, Always and Clear on the kind picked or all events; the pre/post seconds on Record, the picture interval on Snapshot), `recmode` (Record Mode: a table, a column per channel and All, radio buttons Auto, Manual, Stop for the main and the sub stream and On, Off for snapshots: `cameras[].record_main`, `record_sub`, `snapshots`, an empty slot made for a channel without a camera), `disks` (Disk Manager, as the screen's: a row a disk, one partition over the whole disk being the disk, then the mounted shares and the targets recorded onto that are not connected; Disk with what it is, Capacity (a link to the target's size limit, `record_targets[].size_gb`), Used, Mode (Record, Read only, Not used: `record_targets`, `record.path` taken in first as the screen does), Group, State, Health (the disk's SMART as last read, `GET /api/v1/disks`'s `health`, a link to it in Disk Maintenance); Format (asked in the page with the filesystem, a warning and a red button, never a name typed), Mount, Unmount where the screen offers them, as jobs; a line of video's span under a row recorded onto; another recorder's disk (`/record/status`'s `foreign`) as the screen's: state *playback only*, the line naming its host with Take over, asked in the screen's words (`VG.ask`, a red button, Cancel focused), `POST /api/v1/record/takeover?target=`; a running scan's line; the screen's note; under the list the estimated depth, `GET /api/v1/record/depth`), `raid` after it (as the screen's: the arrays with their state, rebuild progress and members, Replace disk and Delete asked first; New array, its level and the free disks ticked, what they give said before Create), `groups` (Disk Groups, `groups.js`, as the screen's: the groups named, added, deleted with a warning and a red button; each disk's and share's group and size limit; a table of every channel the platform has with its Main stream, Sub-stream, Snapshots and Copy groups), `quota` (Disk Quota, as the screen's: the quotas with their channels and limits, Edit opening one (its channel buttons, a channel lit leaving its other quota; the main and sub-streams' size and days), Done, Cancel, Remove asked first; Save writes the page), `maintenance` (Disk Maintenance, as the screen's, a disk then SMART (the verdict and why, model, type, interface, temperature, SMART status, the short and extended self-tests with their minutes, Abort, the attributes with their notes, the self-test log; read again while a test runs) and Surface scan (Mode Read, Verify, Write, Block, Start and End LBA, Read back and compare, Start, Pause or Resume, Stop; Write asked with the disk named, Erase and test; a disk recorded onto asked Pause recording or Keep recording; the sector map, the counts per latency class, the bad blocks; `/api/v1/storage/scan`); it opens on a running scan, or on the disk of `#/settings/storage/maintenance/<disk>`), `nas` (Network Storage: the shares with their state; Add, Edit with Test, Remove; what this system cannot mount; each type's fields only (mount options for NFS), Anonymous greying the user and password; an FTP share's Upload video and Upload snapshots as the screen's) |
-| `system` | `general` (as the screen's sections: Device, Language and formats, Date and time, Time zone, NTP with Sync now, Log in), `api` (HTTP API), `zero` (Zero channel: the web's pictures, its port being on Ports, and the video stream, with the stream's state) |
+| `camera` (Channels) | `channels` (`channels.js`), the screen's Channels page: Search (the protocols asked, Search and Stop, Add: the devices checked, each on the next empty channel; Change IP... for one device checked, Mass change of addresses for several, Preview then Apply; Auto add all, each in a window; Set password, `POST /api/v1/discovery/password`; Select all, Show All, Not added, Added; Add with user and password; Search settings, the `discovery` section; the devices found (the screen's columns: address, port, MAC, Vendor, Model, Hostname, protocols, Status with "CH03" for a device on a channel), a column a click sorts by, a device that did not answer the last search dimmed, each with Preview, its picture with that login, `/api/v1/discovery/preview`, and Add to..., the empty channels), Channels (the cameras' bandwidth against the chip's rating, amber from 80 %, red over it; Clear, Delete the channels checked, asked first; Title, every channel's name and, read from each live camera, its own title, written to it on Save; Reorder, every channel's camera trading places with another's, dragged onto it or clicked and then the other, an analog input staying, `POST /api/v1/channels/order`; each channel: a check box, the address, edit, delete or + (the Manual add window, a field per line, no hints: protocol, address, port, user, password, kept as the stored one while `***` whatever else changed (a new address too), device channel, transport, the paths, channel (adding only), name, Time sync (`cameras[].time_sync`; not for an RTMP server's or HLS stream) and, editing, Enable; Test, `POST /api/v1/devices/test`; Save, `assign` or `edit`; More settings..., the whole camera form, Events from among it, under the table), protocol, state, name, Diag, the link probed, `/api/v1/channels/<n>/diag`, Camera, its own settings, Order, Enable); never a camera's user or password. IPC Settings, a window over the page, as the screen's (`VG.camset`; `#/camset/<n>/<encode | light | image | osd | masks | roi | detection | maintenance | info>` opens it over Channels): the camera chosen in its header, the same sub-pages, each built from what the camera offers (one "Turned 180 degrees" switch for a camera that turns its picture, `mirror_and_flip_together`), read once for all of them (what was last read is shown at once), Read again, All channels on Encode and Light (every camera a row, a choice in the first row to all of them, `allChannels`), Save, only what was changed sent, the screen's words for what the write came to (`/api/v1/channels/<n>/camera`), the camera's log, updates, reboot and versions (`.../camera/log`, `/update`, `/reboot`, `/defaults`, `/info`), Privacy masks and ROI, rectangles dragged on its picture; Detection, the camera's own detection (the kinds it detects each on or off with its sensitivity, and on its picture the motion cells (All, None, Invert), lines (New line, Delete, the direction that counts) and fields (New field, Finish, Delete), dragged; Read again; Save asked, written to the camera and read back, `/api/v1/channels/<n>/detection`; an analog input has none); the old `#/settings/ai/detection` lands on CAM1's |
+| `network` | `ethernet` (every interface in one tree, `GET /api/v1/network/interfaces` and `/network/aliases`, looked at every 5 s: the wired ports, each with its aliases and its VLANs, Wi-Fi's and LTE's, whose form is a button to their pages; under it the chosen row's settings, DHCP's lease shown greyed while it is on and left in the fields when it goes off, the speeds the port has, MTU, MAC, VNIC; Add VLAN, Add alias (Add and Cancel under their fields, Enter adds), Remove asked first; Save on a port asks how: Apply, undone unless the recorder is opened at its new address, Apply without checking, or Cancel; then a window has a link to the new address, whose token keeps the change, and after Apply the seconds left until it is undone, `pending.seconds`; while the old address still answers it says how it ended), `wifi` (the adapter, its driver and firmware profile, the warnings; Status; the network to join with Scan, `GET /api/v1/network/wifi/scan`, the networks found to pick), `lte` after Wi-Fi (each USB modem, its driver and firmware profile, Use this profile, the interface), `ports` (the screen's order, Web server, HTTP API, ONVIF, RTSP, NETIP, a line under one that does not listen or whose move failed, looked at every second, `GET /api/v1/network/ports`; disabled without the permission its section needs; two on one port refused; saved one by one so that a port another frees can be taken; this page's own last, the page reloaded there), `ddns`, `upnp`, `smtp`, `telegram` (no curl said; Update now, Send test mail, Send test message refused while the form has unsaved changes), `hooks` (Webhooks: a row a hook with its URL and last request, Edit in a form under the list, Test, Remove asked first, Add webhook), `alarm` (Alarm center), `qos` (as the screen's: QoS type, Off showing no classes, Standard its numbers greyed, Custom editable, each with its DSCP name; only Custom's saved), `lldp` (the form, the interfaces announced on and the neighbours heard, every 2 s), `p2p` (the Camex networks with their clients' state and restarts, client ID and mesh peers; Add, Edit, Remove; the window without `options`) |
+| `storage` | `basic` (`record`: the screen's fields, When the disk is full, Block size, its drop-down and the minutes or MB its choice takes in one row, Event images; the rest is the file's and the API's), `schedule` (as the screen's: every channel and All after them, the Record and Snapshot tabs, each day a row per kind of event, Continuous, Motion, Alarm, AI, POS, with a dot of its colour, drawn and erased with a click or a drag; Copy the day picked (the day last painted) to all days, Always and Clear on the kind picked or all events; the pre/post seconds on Record, the picture interval on Snapshot), `recmode` (Record Mode: a table, a column per channel and All, radio buttons Auto, Manual, Stop for the main and the sub stream and On, Off for snapshots: `cameras[].record_main`, `record_sub`, `snapshots`, an empty slot made for a channel without a camera), `disks` (Disk Manager, as the screen's: a row a disk, one partition over the whole disk being the disk, then the mounted shares and the targets recorded onto that are not connected; Disk with what it is, Capacity (a link to the target's size limit, `record_targets[].size_gb`), Used, Mode (Record, Read only, Not used: `record_targets`, `record.path` taken in first as the screen does), Group, State, Health (the disk's SMART as last read, `GET /api/v1/disks`'s `health`, a link to it in Disk Maintenance); Format (asked in the page with the filesystem, a warning and a red button, never a name typed), Mount, Unmount where the screen offers them, as jobs; a line of video's span under a row recorded onto; another recorder's disk (`/record/status`'s `foreign`) as the screen's: state *playback only*, the line naming its host with Take over, asked in the screen's words (`VG.ask`, a red button, Cancel focused), `POST /api/v1/record/takeover?target=`; a running scan's line; the screen's note; under the list the estimated depth, `GET /api/v1/record/depth`), `raid` after it (as the screen's: the arrays with their state, rebuild progress and members, Replace disk and Delete asked first; New array, its level and the free disks ticked, what they give said before Create), `groups` (Disk Groups, `groups.js`, as the screen's: the groups named, added, deleted with a warning and a red button; each disk's and share's group and size limit; a table of every channel the platform has with its Main stream, Sub-stream, Snapshots and Copy groups), `quota` (Disk Quota, as the screen's: the quotas with their channels and limits, Edit opening one (its channel buttons, a channel lit leaving its other quota; the main and sub-streams' size and days), Done, Cancel, Remove asked first; Save writes the page), `maintenance` (Disk Maintenance, as the screen's, a disk then SMART (the verdict and why, model, type, interface, temperature, SMART status, the short and extended self-tests with their minutes, Abort, the attributes with their notes, the self-test log; read again while a test runs) and Surface scan (Mode Read, Verify, Write, Block, Start and End LBA, Read back and compare, Start, Pause or Resume, Stop; Write asked with the disk named, Erase and test; a disk recorded onto asked Pause recording or Keep recording; the sector map, the counts per latency class, the bad blocks; `/api/v1/storage/scan`); it opens on a running scan, or on the disk of `#/settings/storage/maintenance/<disk>`), `nas` (Network Storage: the shares with their state; Add, Edit with Test, Remove; what this system cannot mount; each type's fields only (mount options for NFS), Anonymous greying the user and password; an FTP share's Upload video and Upload snapshots as the screen's) |
+| `system` | `general` (as the screen's sections: Device, Language and formats, Date and time with the time zone, NTP with Sync now, Log in), `api` (HTTP API), `zero` (Zero channel: the web's pictures, its port being on Ports, and the video stream, with the stream's state) |
 | `account` | `users` (Add user and System account password above the list, each opening its form), `groups` (a permission per column) |
 | `operation` | `status` (the screen's tiles, CPU, Memory, Cameras, Decoders, Network, Disks, Network shares, Recording, Alarms, System, with their graphs, every 2 s from `GET /api/v1/system/stats`), `bitrate` (every channel's main and sub resolution, state and bitrate, the total; Channel info, the screen's second table), `firmware` (Upgrade, as the screen's: the firmware that runs, Online with Check online and a version, From a USB stick or disk, a file from this computer, After the upgrade; it stops at ready and asks, then the steps while the flash is written, the page waiting for the recorder to answer again), `maintenance` (the scheduled reboot's and the watchdog's settings), `mode` (the recorder's channel mode as on the screen's Operation > Mode: an NVR's channel counts or a DVR's table, a row chosen says what it does through a `dry_run`, then a red Apply; an NVR that trades its decoders for analytics: no Now section (the drop-downs and the row chosen are what is in force; a trade saved waiting for the reboot says so in one line), Decoding with Max Resolution, Local display and Playback (a number) with Sub-stream playback read only beside it, each change asking `GET /api/v1/system/mode?max_res=&display=&playback=` again, the rows' analytics (no Analysed column: the row chosen's reasons say how many cameras are analysed), the warning and Apply; [api.md](api.md#mode)), `export`, `import` (with a check first), `reset` (Factory reset; these three need `system` and `users`), `logs/<system \| alarms \| operations>` (below). |
 | `alarm` | Events (`alarm.js`), as the screen's: `live` (Live alarms: Acknowledge all and the summary, Now with each alarm's OK, Recent; `GET /api/v1/alarms`, `POST /api/v1/alarms/ack`; the screen's Notifications are its own viewer's and stay there), `camera` (Camera events: Camera, a drop-down of every channel, the IP cameras and the analog inputs under their headings where there are both, those without a camera dimmed, and Copy to...; a row per event the camera sends (Plate and Listed plate among them), over them what the camera says it reports (`GET /api/v1/alarms/caps`) with Ask again, with its switch (arms its actions) and, while on, its Schedule and Actions fields, an event it cannot have greyed with the reason; Motion, Line crossing and Intrusion with Area ›, the camera's Detection in its camera form (`#/camset/<n>/detection`); Schedule opens its editor in place of the rows: Always, Night 22-06, Day 06-22, Custom with Armed, Off and Copy the day to all days over the week; Actions opens today's: Until acknowledged, Cooldown; What it does, Show full screen, Message, Buzzer, Record, Also record cameras, Snapshot, Mail, Telegram, Alarm center, Alarm output, Camera's alarm output, FTP upload, Tour cameras, Webhook, PTZ camera and preset with its presets listed; both Cancel and OK; Copy to... a window with an All check box over a box per channel; Save writes `alarm_rules`, each rule sent with only what is not a default), `recorder` (Recorder events: the same rows for Person, Vehicle, Animal, Face, Plate read, Loitering (with a Stay field whose editor sets Staying at least (s), Who and the Area drawn on the camera's snapshot or the whole picture: `cameras[].loiter_s`, `loiter_kinds`, `loiter_area`), the switch turning the recorder's detection of that kind on, Face and Plate read greyed without their model, in Vehicle's and Animal's Actions their Classes, `cameras[].rec_ignore`; under the rows the camera's Looks and Sensitivity, `cameras[].rec_detect` and `rec_sensitivity`, and what it gets now, then the engine's bar and, where the platform counts it, the analytics' video memory by part, `GET /api/v1/ai/recorder` every second; switching a kind on or off sets Looks as the screen does; Plate models under them as on the screen (`models.js`: Models directory and Apply, `models.path`; Installed with Use and Remove; Check GitHub and Download with the bar and Cancel, a set from master marked `master*`; Face models, the face detector and recognizer with where each is offered, Download and Remove; `/api/v1/ai/models`); on a board without an engine a note only), `system` (System alarms: the recorder's own, the same rows, no camera), `actions` (Test the buzzer, `POST /api/v1/alarms/buzzer_test`; `alarm_actions`; Snapshots, the `snapshot` section). Live alarms and the rules' pages need `live` (the rules are read with it, written with `system`: without it the Schedule and Actions editors open read only, Copy to... refuses), Actions `system`, a source needs `cameras` too, the snapshots `storage` |
@@ -164,6 +165,14 @@ Not every special page of the on-screen UI has its full web version yet:
 the surface scan is shown, not started (start it on the screen or in the
 Console), and the Ethernet page asks to keep a change with two buttons
 instead of the screen's countdown dialog.
+
+### The language
+
+`/i18n.js` has the texts of the browser's language (the cookie `vigil_lang`,
+set by the drop-down in the header bar and the one on the sign-in page,
+else `ui.language`), in the order of the English ones in `/i18n_keys.js`, and
+`T()`; both are loaded before every other script. A page's texts go through
+`T('...')` (docs/i18n.md).
 
 ### Adding a page (other features)
 
@@ -233,14 +242,52 @@ is not repeated.
 
 ## Playback
 
-`#/playback/<camera>/<time>` opens on that camera and day and plays from
-that Unix time (AI's Play, Live's Quick playback and its menu). As the
-screen's controls: Previous and Next (the recording, or the event of the
-filter, before or after), the sound's volume, a clip (its start, its end,
-Save: backed up to a disk or share of the recorder, or downloaded), a
-snapshot of the picture shown (a JPEG file), the filter (All, Continuous,
-Event, a kind), the timeline's span (24h, 6h, 1h, 10m, following the
-playhead), a time typed to go to, and the digital zoom (below).
+The screen's Playback ([ui.md](ui.md)), its layout, controls, order and
+keys. The picture fills the window's room; at its right the month (Monday
+first, the days with video, `/record/days`, in the accent colour, the day
+shown outlined) and at the bottom every channel's button, those without a
+camera greyed; under them the controls and the timeline, always four rows.
+On a phone the month and the channels come under the timeline. Opened it
+plays from 5 minutes ago, muted; `#/playback/<camera>/<time>` opens on that
+camera and plays from that Unix time (AI's Play, Live's menu).
+Opened from a result of AI's searches it has a header, Back and where that
+was (AI > Face search > Playback): Back, or the browser's, opens the search
+as it was left, its results, choices and place on the page
+(`VG.playFrom`, `VG.kept` in `app.js`).
+
+The controls: Play or pause, Stop (paused at the clip's start, else the
+day's first video), Backwards, Previous and Next (the recording or the
+event of the kinds shown, before or after), Slower and Faster, the speed
+(and "keyframes" when those alone play), the sound and its volume, the
+scissors (a start and an end: a click on a field takes the clock, or a time
+is typed; Save backs the clip up to a disk or share of the recorder, or
+downloads it), the stream (Auto, with what it plays now, Main, Sub), Files
+(the day's segments, `/record/segments`, `record.block`:
+[recording.md](recording.md#segments): a click plays one, its arrow
+downloads it as an MP4 file), the kinds the timeline shows (a box each:
+Recording, Alarm, Motion, Vehicle, Human, Animal), Snapshot (a JPEG file of
+the picture shown), the timeline's span (24h, 6h, 1h, 10m), and the clock.
+
+**The timeline.** A click plays from there (between spans, from the next
+one). The wheel over it changes its span, about the time under the pointer.
+Zoomed in, a drag moves it along; at 24h a drag takes the playhead, its
+time beside it, and plays from where it is let go. A zoomed timeline
+follows the playhead; one moved away from it stays where it was put until
+something is played, or 10 s after the pointer left it. The playhead is
+where the last command put it while the video loads: a tile's clock counts
+only once its start is set (before, the player stands at the recorder's
+midnight). Over an event the camera sent pictures with, they show between
+the month and the channels, with its time and what it is (`/ai/events`,
+`/ai/images`). A short event goes before a longer one it is in. Events with
+nothing recorded are on the timeline too (`outside` of `/record/spans`);
+Previous and Next pass over them: there is nothing to play.
+
+**Keys**, the screen's: Space play or pause; Left and Right 10 s (with
+Shift a minute); Up, Down and `z` the span; `+` and `-` the speed; `r`
+backwards; `x` stop; `[` and `]` previous and next; `,` and `.` a picture
+back or on; `i` and `o` the clip's start and end; `s` snapshot; `a` the
+sound; Home and End the day's start and last video; Page Up and Page Down
+the day before and after.
 
 As the screen's, as many cameras at once as the Mode's budget plays
 (`GET /api/v1/record/status`'s `playback`: `main`, `sub`): a camera's
@@ -253,7 +300,7 @@ time and the main stream where only that has, the recorder's choice at
 each time, docs/recording.md "Auto": a seek, a start and playing on from
 one into the other alike, its track both streams' spans; or Main, up to
 `main` of them, Sub; the
-files, a download and a clip are of the stream it plays then), Snapshot, the sound, Save, the pictures and the files are
+files and a clip are of the stream it plays then), Snapshot, the sound, Save and Files are
 its. The chosen tile's clock is the others' while its video moves (at the
 end of its video, or stalled, another tile's is): a tile that drifts more
 than 2 s (or a second of the speed) from it is set to it again. A camera
@@ -263,14 +310,7 @@ to it (when every tile waits, the earliest starts). Pause is the page's:
 a tile started again (another camera added or taken out, another stream)
 stays paused.
 
-Laid out as the screen's Playback: the picture, at its right the month
-(Monday first, the days with video, `/record/days`, in the accent colour,
-the day shown outlined) and the channels' buttons; under them the
-controls (play or pause, stop, slower, faster, the stream, the next 10
-minutes as a file, the time played) and the day's timeline, its spans
-(`/record/spans`) in the recording's colour with the events above them in
-their track colours; a click plays from there (between spans, from the
-next one). The player is Media Source Extensions over the recording
+The player is Media Source Extensions over the recording
 store's own fMP4: `/record/init` (its `X-Vigil-Codecs` checked with
 `isTypeSupported`; an H.265 recording in a browser without H.265 plays
 in software, below, and what cannot be played is said: the stream
@@ -278,11 +318,19 @@ chosen is the one played, never the other), then `/record/fragments` eight at a 
 from the keyframe before the time asked and on with `cont=1` from
 `X-Vigil-Next`, kept 20 s ahead of the playhead; decode times are seconds
 since `X-Vigil-Base` (local midnight), so the clock under the picture is
-`base + currentTime`. A format change starts a new init there. Speeds
-1, 2, 4, 8, 16x (the browser's `playbackRate`), and "Download 10 min"
-(`/record/export.mp4`).
+`base + currentTime`. A format change starts a new init there.
+A start fetches a few fragments (three at 1x), and gives up what the one before it was
+still fetching: the picture comes sooner over a slow link.
 
-**Fast.** Speeds 1x to 64x of the stream chosen (the speed never changes
+**Backwards.** The keyframes alone (`keys=1`), from 1x to 128x: the page
+asks for a few seconds of playing of them before the ones it has (in the
+span before, when that is where they are, `/record/spans`), cuts the answer
+into its fragments and appends them in the opposite order with their times
+turned round, so the browser (or the software decoder) plays forwards what
+was recorded backwards; the clock counts down. A format change ends a
+piece: what is before it starts again with its own init segment.
+
+**Fast.** Speeds 1/4x to 128x of the stream chosen (the speed never changes
 the stream), as smooth as the decoder and the link allow: every picture
 while they keep up, and keyframes only (`/record/fragments?keys=1`, each
 fragment's keyframe held for the fragment's length, a fraction of the
@@ -313,19 +361,6 @@ reaches them; the speed, pause and the clock under the picture are that
 clock's. The pictures from the keyframe to the time asked go over at
 once, so the first picture shown is the one asked for.
 
-Under the bar, the pictures the camera sent with its AI detections that
-day (`/ai/images`, [api.md](api.md#event-images)): each detection's
-target (the plate, the person) else its frame, with its time; the title
-says the kind, the plate and the confidence, and a click plays from 5 s
-before it.
-
-Under them, the day's segments (`/record/segments`, `record.block`:
-[recording.md](recording.md#segments)), as a recorder lists its files: a
-row each with its start, end, length, size and kind (Continuous or
-Event, with the event types in it); a click on a row plays it from its
-start, its Download link is that segment as an MP4 file
-(`/record/export.mp4` over its start and end).
-
 The camera's sound comes with the picture when it was recorded and the
 browser plays it: AAC and Opus are in the init and the fragments, and in
 `X-Vigil-Codecs` (`avc1.4D401E,mp4a.40.2`), so the one SourceBuffer takes
@@ -353,8 +388,9 @@ Playback); an empty one, Add camera (Channels' Manual add for it,
 `#/settings/camera/channels/add/<n>`); an analog one, its signal kind
 beside its name (`/signal`).
 
-The live view is a grid of 1, 4, 9 or 16 tiles (the bar under them has
-the layouts, each button drawn as its grid, the pages, and how this
+The live view is a grid of 1, 4, 9 or 16 tiles, or one of the user's own
+views (Display > Views, `views.js`; [ui.md](ui.md), "Views"; the bar under
+them has the layouts and views, each button drawn as its grid, the pages, and how this
 browser decodes H.265: "H.265 HW" its own decoder, "H.265 SW" the
 software one, "H.265 off" none; the long story in its tooltip); each tile
 shows its
@@ -363,7 +399,9 @@ its main stream; Full screen is per tile. Over the picture, as on the
 screen: the name at the bottom left, the REC mark and the camera's events
 as icons at the bottom right (from the status and the `event` messages of
 `/api/v1/ws`, the camera-events hub's), held while the camera says they
-go on, and an orange frame meanwhile; the tile's buttons at its top
+go on, and an orange frame meanwhile; weak signal bars among them while
+the camera's link is slow (the status' `slow_link`) or this browser keeps
+falling behind (`keys_only`, below), which its tooltip says; the tile's buttons at its top
 right while the pointer is on it. An analog input's tile follows the
 screen's rule ([ui.md](ui.md), the live view's states): never
 "Connecting…", "No video" without a camera's signal and nothing with one
@@ -432,7 +470,7 @@ front, into the browser's queue. At most 1.5 MiB waits per browser, and
 nothing older than 1.5 s: past that a tile drops pictures up to its next
 keyframe, a keyframe drops what its tile still had waiting, and the tile
 goes on with keyframes only while its browser stays behind (`keys_only`
-in the stats, said on the tile). The socket's own send buffer is bounded
+in the stats; three times within a minute, the tile's slow-link icon). The socket's own send buffer is bounded
 too (192 KiB), so the backlog is in the queue, where it can be dropped,
 not seconds of video in the kernel. The page does the same with its own
 buffer (a tab in the background). A browser that reads nothing for 10 s

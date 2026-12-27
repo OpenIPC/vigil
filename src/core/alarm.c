@@ -16,6 +16,7 @@
 #include "logs.h"
 #include "plate.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* The sources' names: alarm_src.c (config_schema.c needs them without
  * the engine). */
@@ -310,8 +311,7 @@ static void who_text(int ch, char *out, size_t cap)
     }
     channel_status_t st;
     channels_status(ch, &st);
-    if (st.name[0]) snprintf(out, cap, "CAM%d %s", ch + 1, st.name);
-    else snprintf(out, cap, "CAM%d", ch + 1);
+    config_chan_ref(ch, st.name, out, cap);
 }
 
 static char *center_json(const akey_t *k, const char *state, time_t t)
@@ -393,7 +393,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     struct tm tm;
     localtime_r(&t, &tm);
     k->e.armed = rule && rule->enabled && alarm_week_armed(rule->day, &tm);
-    char who[48];
+    char who[64];
     who_text(ch, who, sizeof who);
     if (!k->e.armed) {
         hist_add(k, ALARM_REC_START, t, NULL);
@@ -948,14 +948,7 @@ static void *worker(void *arg)
     time_t polled = 0;
     pthread_mutex_lock(&g_qlock);
     while (!g_thread_stop) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 500 * 1000 * 1000;
-        if (ts.tv_nsec >= 1000000000) {
-            ts.tv_nsec -= 1000000000;
-            ++ts.tv_sec;
-        }
-        if (!g_qn) pthread_cond_timedwait(&g_qwake, &g_qlock, &ts);
+        if (!g_qn) vg_cond_wait_ms(&g_qwake, &g_qlock, 500);
         pthread_mutex_unlock(&g_qlock);
         time_t now = time(NULL);
         if (now != polled) {

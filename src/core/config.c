@@ -18,6 +18,7 @@
 #include "ai_push.h"
 #include "cJSON.h"
 #include "config.h"
+#include "config_mode.h"
 #include "rtmp_proto.h"
 #include "rec_store.h"
 #include "recdet.h"
@@ -1422,6 +1423,29 @@ static cfg_snap_t *snap_locked(void)
     return g_snap;
 }
 
+static int g_ref_analog = -1;           /* under g_lock */
+
+void config_chan_ref_mode(int analog)
+{
+    pthread_mutex_lock(&g_lock);
+    g_ref_analog = analog;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void config_chan_ref(int ch, const char *name, char *out, size_t cap)
+{
+    int analog = 0, no = ch + 1;
+    pthread_mutex_lock(&g_lock);
+    const cfg_snap_t *s = snap_locked();
+    if (s && ch >= 0 && ch < CHANNEL_MAX) {
+        chmode_row_t row = { .analog = g_ref_analog >= 0 ? g_ref_analog : s->c.mode.analog };
+        analog = config_chan_analog(&s->c, &row, ch);
+        no = config_chan_no(&s->c, &row, ch);
+    }
+    pthread_mutex_unlock(&g_lock);
+    snprintf(out, cap, "%c%02d%s%s", analog ? 'A' : 'D', no, name && name[0] ? "-" : "", name ? name : "");
+}
+
 /* The settings in force held for a writer's comparisons (no copy). */
 static cfg_snap_t *snap_hold(void)
 {
@@ -2007,6 +2031,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_views(np, errs);
     if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);
@@ -2094,6 +2119,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     if (rc == 0) rc = config_check_targets(np, errs);
     if (rc == 0) rc = config_check_cameras(np, errs);
     if (rc == 0) rc = config_check_quotas(np, errs);
+    if (rc == 0) rc = config_check_views(np, errs);
     if (rc == 0) rc = config_check_hooks(np, errs);
     if (rc == 0) rc = config_check_aliases(np, op, errs);
     if (rc == 0) rc = config_check_nas(np, errs);

@@ -36,10 +36,12 @@
  * first keyframe in [at, at + within) (the one holding `at` when none
  * starts there): 0 with *out, its time (*key_us) and the picture's size;
  * 1: nothing recorded there; -1 with `err`: it could not be read or
- * decoded. */
+ * decoded. *shrink: how many times smaller each way the picture is than the
+ * recorded one, for want of memory: 0, chosen and set; else to be that, or
+ * it is -1: samples of pictures of two sizes do not compare. */
 typedef int (*lost_sampler_fn)(int cam1, int stream, uint64_t at_us, uint64_t within_us, const lost_box_t *box,
-                               lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, char *err,
-                               size_t cap);
+                               lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, unsigned *shrink,
+                               char *err, size_t cap);
 void lost_job_set_sampler(lost_sampler_fn fn);
 
 typedef struct {

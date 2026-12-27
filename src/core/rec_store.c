@@ -29,6 +29,7 @@
 #include "rec_ids.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define RETRY_SECS  10                  /* a target not there yet is looked at again */
 #define CHECK_SECS  5                   /* a mounted target: is its disk still there? */
@@ -1323,14 +1324,7 @@ static void *writer_main(void *arg)
         pthread_mutex_lock(&g.qmu);
         if (!t->head && !g.stop && t->gen == applied && !(g.hold_on && t->hold_seen != g.hold_seq) &&
             t->susp_seen == g.susp_seq && !(t->cmd && !t->cmd_done)) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 200 * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec++;
-                ts.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&t->qcond, &g.qmu, &ts);
+            vg_cond_wait_ms(&t->qcond, &g.qmu, 200);
         }
         qitem_t *list = t->head;
         t->head = t->tail = NULL;
@@ -1683,19 +1677,12 @@ int rec_store_hold(const char *dir, int timeout_ms)
         pthread_cond_signal(&t->qcond);
     }
     set_any_accept();
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += timeout_ms / 1000;
-    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000L;
-    }
+    unsigned long long until = vg_mono_ms() + (unsigned)timeout_ms;
     int still;
     for (;;) {
         still = 0;
         for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].hold_seen != seq;
-        if (!still || pthread_cond_timedwait(&g.done, &g.qmu, &ts) == ETIMEDOUT) break;
+        if (!still || vg_cond_wait_until(&g.done, &g.qmu, until) == ETIMEDOUT) break;
     }
     still = 0;
     for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].hold_seen != seq;
@@ -1718,19 +1705,12 @@ int rec_store_suspend(const char *const *dirs, int n, int timeout_ms)
         pthread_cond_signal(&t->qcond);
     }
     set_any_accept();
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += timeout_ms / 1000;
-    ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000L;
-    }
+    unsigned long long until = vg_mono_ms() + (unsigned)timeout_ms;
     int still;
     for (;;) {
         still = 0;
         for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].susp_seen != seq;
-        if (!still || pthread_cond_timedwait(&g.done, &g.qmu, &ts) == ETIMEDOUT) break;
+        if (!still || vg_cond_wait_until(&g.done, &g.qmu, until) == ETIMEDOUT) break;
     }
     still = 0;
     for (int k = 0; k < REC_TARGETS; ++k) still |= g.t[k].running && g.t[k].susp_seen != seq;

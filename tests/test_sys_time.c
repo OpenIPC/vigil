@@ -121,6 +121,10 @@ void test_sys_time(void)
     fake_clear_log();
     CHECK(clock_set(1800000000, err, sizeof err) == 0 && fake_time == 1800000000 && !fake_ran("hwclock -w") &&
           fake_ran("fake-hwclock save"), "set without RTC: %s", fake_log);
+    /* a chip whose driver makes /dev/rtc alone (no RTC class) */
+    fake_file("/dev/rtc", "");
+    fake_clear_log();
+    CHECK(clock_set(1800000000, err, sizeof err) == 0 && fake_ran("hwclock -w -u"), "with /dev/rtc: %s", fake_log);
     fake_file("/dev/rtc0", "");
     fake_clear_log();
     CHECK(clock_set(1800000000, err, sizeof err) == 0 && fake_ran("hwclock -w -u"), "with an RTC: %s", fake_log);

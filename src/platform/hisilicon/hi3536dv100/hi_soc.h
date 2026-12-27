@@ -32,4 +32,8 @@
 #define HI_VENC_JPEG_ATTR stAttrJpege
 #define HI_ZERO_CODECS   ((1u << VG_CODEC_H264) | (1u << VG_CODEC_H265))
 
+/* Degrees C from the sensor's measurement (hal_soc_temp): ipctool's line
+ * for this chip. */
+#define HI_TEMP_C(v)     ((v) * 180 / 256 - 40)
+
 #endif /* HI_SOC_H */

@@ -52,9 +52,11 @@
 #include "hal_decoder.h"
 #include "hal_display.h"
 #include "health.h"
+#include "link_late.h"
 #include "key_req.h"
 #include "log.h"
 #include "onvif_events.h"
+#include "onvif_time.h"
 #include "plate_majestic.h"
 #include "rec_place.h"
 #include "rec_sched.h"
@@ -64,6 +66,7 @@
 #include "source.h"
 #include "stream_tap.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define NO_DATA_SECS       5        /* reconnect after this long without video */
 #define LIVE_SECS          3        /* "live" while video arrived this recently */
@@ -121,7 +124,7 @@ typedef struct {
     ch_state_t      status;
     char            state[48];
     int             live;
-    unsigned        fps, width, height;
+    unsigned        fps, width, height, refs;
     vg_codec_t      codec;
     uint64_t        bytes;          /* video received since the last rate (its thread's) */
     /* The camera's sound (the main session's): its thread's own, but for
@@ -132,6 +135,8 @@ typedef struct {
     unsigned        kbps;           /* ... over 2 s, under c->lock */
     double          kbps_avg;       /* ... over about 5 minutes (KBPS_AVG_N samples), under c->lock */
     unsigned        n_avg;
+    link_late_t     late;           /* its thread's */
+    int             slow_link;      /* ... under c->lock */
 } sess_t;
 
 struct channel {
@@ -141,6 +146,7 @@ struct channel {
      * changes it. */
     cam_addr_t      cam, sub;       /* sub: valid when has_sub */
     int             has_sub;
+    atomic_int      sub_absent;     /* it turned out to have none (source_t.absent) */
     char            rec_dir[192];
     int             rec_wanted;     /* recording asked for (rec_dir, "" with record targets, or none) */
     int             seg_secs, keep, allow_rootfs, stop_when_full;
@@ -203,6 +209,16 @@ struct channel {
      * enlarged, never nothing. Set with main_info, read by view_for. */
     atomic_int      main_big;
     atomic_int      main_capped;    /* ... over the Mode's largest picture (channels_set_dec_cap) */
+    /* The platform had no decoder for the main stream (memory), and the
+     * camera has a sub-stream: that one is shown meanwhile. Tried again
+     * when the tile changes, or when a decoder was given back since
+     * (main_ref_frees) and main_ref_at is past: each try takes the
+     * sub-stream's picture down. Set and read by the session threads, let
+     * go by the layout's too (main_tries: how many in a row). */
+    atomic_int      main_refused, main_tries;
+    unsigned        main_ref_frees;     /* under dec_lock */
+    unsigned long long main_ref_at;     /* health_now_ms */
+    atomic_ullong   main_ref_since;     /* ... of the first of them */
     /* The camera's shape from the main stream (aspect_of_stream: w << 32
      * | h, 0 unknown), at its keyframes (on_au, decoded here or not), for
      * channels_status without a lock. */
@@ -361,6 +377,8 @@ static void store_state(const channel_t *c, int stream, const char *why, int *wr
     snprintf(state, 24, "%s", w);
 }
 
+#define MAIN_REFUSED_MS 3000            /* a main stream without a decoder: said after so long */
+
 void channels_status(int idx, channel_status_t *st)
 {
     memset(st, 0, sizeof *st);
@@ -382,7 +400,7 @@ void channels_status(int idx, channel_status_t *st)
          * main state's to say (and the recording's). */
         int holder = atomic_load(&c->dec_holder), view = atomic_load(&c->view);
         const sess_t *sub = &c->s[S_SUB];
-        int sub_up = sub->thread_up && !sub->done;
+        int sub_up = sub->thread_up && !sub->done && !atomic_load(&c->sub_absent);
         int shown = holder != VIEW_NONE ? holder : view == S_SUB && sub_up ? S_SUB : S_MAIN;
         const sess_t *v = &c->s[shown];
         st->status = sess_status(v);
@@ -398,6 +416,9 @@ void channels_status(int idx, channel_status_t *st)
         st->decoding = holder != VIEW_NONE;
         st->no_decoder = !st->decoding && view != VIEW_NONE && atomic_load(&c->dec_told);
         st->main_capped = atomic_load(&c->main_capped);
+        /* not the moment the hidden tiles take to give their decoders back */
+        st->main_refused = atomic_load(&c->main_refused) &&
+                           health_now_ms() - atomic_load(&c->main_ref_since) >= MAIN_REFUSED_MS;
         st->codec = v->codec ? v->codec : c->s[S_MAIN].codec;
         st->width = v->width;
         st->height = v->height;
@@ -406,6 +427,7 @@ void channels_status(int idx, channel_status_t *st)
         st->sub_kbps = sub_up ? sub->kbps : 0;
         st->main_kbps_avg = c->s[S_MAIN].live ? (unsigned)(c->s[S_MAIN].kbps_avg + 0.5) : 0;
         st->sub_kbps_avg = sub_up && sub->live ? (unsigned)(sub->kbps_avg + 0.5) : 0;
+        st->slow_link = c->s[S_MAIN].slow_link || (sub_up && sub->slow_link);
         if (c->s[S_MAIN].audio_on) st->audio = c->s[S_MAIN].audio;
         uint64_t ca = atomic_load(&c->cam_aspect);
         st->aspect_w = (unsigned)(ca >> 32);
@@ -417,6 +439,7 @@ void channels_status(int idx, channel_status_t *st)
             st->streams[i].width = si->width;
             st->streams[i].height = si->height;
             st->streams[i].fps = si->fps;
+            st->streams[i].refs = si->refs;
         }
         snprintf(st->view, sizeof st->view, "%s", view_name(holder != VIEW_NONE ? holder : view));
         st->recording = c->rec_on && c->seg.f != NULL;
@@ -536,13 +559,58 @@ static void decoder_close(channel_t *c)
     atomic_fetch_add(&g_dec_frees, 1);
 }
 
+static void view_set(channel_t *c, int i);
+
+static int sub_live(channel_t *c)
+{
+    pthread_mutex_lock(c->lock);
+    int live = c->has_sub && c->s[S_SUB].live && !atomic_load(&c->sub_absent);
+    pthread_mutex_unlock(c->lock);
+    return live;
+}
+
+static void view_again(channel_t *c)
+{
+    pthread_mutex_lock(&g_tile_lock);
+    view_set(c, c->idx);
+    pthread_mutex_unlock(&g_tile_lock);
+}
+
+/* The first try again soon: where one camera takes the screen from many,
+ * the hidden ones give their decoders back at their next pictures. Then
+ * four times as long each time, up to 64 s. */
+#define MAIN_AGAIN_MS 250
+#define MAIN_AGAIN_STEPS 4
+
+/* The main stream has no decoder to be had: the sub-stream in its place
+ * (main_refused), if it is live. Counted from `frees`, as decoder_failed. */
+static int sub_instead(channel_t *c, sess_t *s, vg_codec_t codec, unsigned frees)
+{
+    if (s->id != S_MAIN || !sub_live(c)) return 0;
+    int n = atomic_fetch_add(&c->main_tries, 1);
+    if (!n) atomic_store(&c->main_ref_since, health_now_ms());
+    if (!n) vg_log("CAM%d: no decoder for its main stream (%s %ux%u, %u refs): the sub-stream shown", c->idx + 1,
+                   vg_codec_name(codec), s->norm.info.width, s->norm.info.height, s->norm.info.refs);
+    c->main_ref_frees = frees;
+    c->main_ref_at = health_now_ms() + ((unsigned long long)MAIN_AGAIN_MS << 2 * (n < MAIN_AGAIN_STEPS ? n : MAIN_AGAIN_STEPS));
+    c->dec_failed_at = 0;                   /* the sub-stream has not been tried */
+    atomic_store(&c->main_refused, 1);
+    view_again(c);
+    return 1;
+}
+
 /* No decoder for session s's stream: none could be opened, or the one
  * opened refused the stream (hal_dec_send -2). Close what is left, say
  * so, and try again after DEC_RETRY_SECS or once another decoder is freed
  * (counted from `frees`). */
 static void decoder_failed(channel_t *c, sess_t *s, vg_codec_t codec, unsigned frees)
 {
+    unsigned before = atomic_load(&g_dec_frees);
     decoder_close(c);                       /* whatever the platform left */
+    /* the sub-stream shown in its place failed too: its own decoder given
+     * back is no news for the main one */
+    if (s->id == S_SUB && c->main_ref_frees == before) c->main_ref_frees = frees;
+    if (sub_instead(c, s, codec, frees)) return;
     /* Said once until it works: with more cameras than decoders it
      * fails again at every retry. */
     if (!atomic_load(&c->dec_told)) {
@@ -551,7 +619,7 @@ static void decoder_failed(channel_t *c, sess_t *s, vg_codec_t codec, unsigned f
         events_push(c->idx + 1, "no decoder");
         atomic_store(&c->dec_told, 1);
     }
-    c->dec_failed_at = time(NULL);
+    c->dec_failed_at = vg_mono_s();
     c->dec_failed_frees = frees;
 }
 
@@ -568,18 +636,24 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
      * the (often anamorphic) picture at its own shape first and make the
      * decoder again for the right one a second later. */
     if (s->id == S_SUB && !c->main_known && atomic_load(&g_aspect) != VG_ASPECT_STRETCH) {
-        time_t now = time(NULL);
+        time_t now = vg_mono_s();
         if (!s->info_at) s->info_at = now;
         if (now - s->info_at < MAIN_SPS_WAIT_SECS) return 0;
     }
-    if (c->dec_failed_at && time(NULL) - c->dec_failed_at < DEC_RETRY_SECS &&
-        atomic_load(&g_dec_frees) == c->dec_failed_frees)
+    if (c->dec_failed_at && vg_mono_s() - c->dec_failed_at < DEC_RETRY_SECS &&
+        atomic_load(&g_dec_frees) == c->dec_failed_frees) {
+        /* it failed before the sub-stream was there to stand in */
+        sub_instead(c, s, codec, c->dec_failed_frees);
         return 0;
+    }
 
     const vg_stream_info_t *si = &s->norm.info;
     const char *tag = s->id == S_SUB ? " sub" : "";
     /* Before the attempt: a decoder freed while it runs counts as news. */
     unsigned frees = atomic_load(&g_dec_frees);
+    /* a decoder this one replaces is closed when it fails (decoder_failed):
+     * no news */
+    if (atomic_load(&c->dec_holder) != VIEW_NONE) ++frees;
     tile_restore(c);
     /* The shape first: the platform sizes the decoder's output for it. */
     aspect_tell(c, si, s->id);
@@ -598,6 +672,7 @@ static int decoder_ensure(channel_t *c, sess_t *s, vg_codec_t codec)
     c->dec_gen = s->norm.info_gen;
     c->dec_failed_at = 0;
     atomic_store(&c->dec_told, 0);
+    if (s->id == S_MAIN) atomic_store(&c->main_tries, 0);
     return 1;
 }
 
@@ -638,7 +713,7 @@ static int dec_replay_all(channel_t *c, sess_t *s)
             return -1;
         }
     }
-    vg_log("CAM%d%s: decoding from the GOP so far: %u pictures, %zu KiB in %ld ms", c->idx + 1,
+    vg_log("CAM%d%s: decoding from the GOP so far: %u pictures, %zu KB in %ld ms", c->idx + 1,
            s->id == S_SUB ? " sub" : "", s->gop.n, s->gop.len >> 10, ms_since(&t0));
     return 0;
 }
@@ -659,7 +734,6 @@ static int dec_replay(channel_t *c, sess_t *s)
  * channel with no picture at all whose wanted stream has no GOP to start
  * from shows its sub-stream's meanwhile (back on screen with a full-size
  * tile, the main stream's GOP was not kept). */
-static void view_set(channel_t *c, int i);
 
 /* The Mode's largest picture (channels_set_dec_cap): pixels, 0 none. */
 static uint64_t g_cap_px;
@@ -692,9 +766,15 @@ static void dec_feed(sess_t *s, const vg_au_t *au)
                 vg_log("CAM%d: its main stream (%ux%u) is over the decoder's %ux%u: %s", c->idx + 1,
                        s->norm.info.width, s->norm.info.height, hc->dec_max_w, hc->dec_max_h,
                        c->has_sub ? "the sub-stream shown at every size" : "no picture");
-            pthread_mutex_lock(&g_tile_lock);
-            view_set(c, c->idx);
-            pthread_mutex_unlock(&g_tile_lock);
+            view_again(c);
+        }
+        pthread_mutex_unlock(c->dec_lock);
+    }
+    if (s->id == S_MAIN && atomic_load(&c->main_refused)) {
+        pthread_mutex_lock(c->dec_lock);
+        if ((atomic_load(&g_dec_frees) != c->main_ref_frees && health_now_ms() >= c->main_ref_at) || !sub_live(c)) {
+            atomic_store(&c->main_refused, 0);
+            view_again(c);
         }
         pthread_mutex_unlock(c->dec_lock);
     }
@@ -794,10 +874,10 @@ static int gop_keep(sess_t *s, au_blk_share_t *sh, int dec)
     if (s->gop_told || (!need && tap != TAP_KEEP_MUST)) return 0;
     s->gop_told = 1;
     if (rc == GOP_OVER_CAP)
-        vg_log("CAM%d%s: its GOP is over %zu KiB, not kept: a switch to it waits for a keyframe",
+        vg_log("CAM%d%s: its GOP is over %zu KB, not kept: a switch to it waits for a keyframe",
                c->idx + 1, s->id == S_SUB ? " sub" : "", s->gop.limit >> 10);
     else
-        vg_log("CAM%d%s: the %zu KiB for every channel's GOP are taken: a switch to it waits for a keyframe",
+        vg_log("CAM%d%s: the %zu KB for every channel's GOP are taken: a switch to it waits for a keyframe",
                c->idx + 1, s->id == S_SUB ? " sub" : "", gop_cache_budget() >> 10);
     return 0;
 }
@@ -857,7 +937,7 @@ static void rec_setup(channel_t *c, vg_codec_t codec)
 /* Recording is off: try again at a keyframe every REC_RETRY_SECS. */
 static void rec_retry(channel_t *c, vg_codec_t codec)
 {
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now - c->rec_retry_at < REC_RETRY_SECS) return;
     c->rec_retry_at = now;
     rec_setup(c, codec);
@@ -871,7 +951,7 @@ static void rec_retry(channel_t *c, vg_codec_t codec)
  * waits for the disk as at the start, rather than trying the files again. */
 static void rec_check(channel_t *c)
 {
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now == c->rec_checked_at) return;
     c->rec_checked_at = now;
     char why[PATH_MAX_WHY];
@@ -1078,6 +1158,7 @@ static void on_au(void *user, const vg_au_t *au)
         pthread_mutex_lock(c->lock);
         s->width = s->norm.info.width;
         s->height = s->norm.info.height;
+        s->refs = s->norm.info.refs;
         pthread_mutex_unlock(c->lock);
         /* The camera's shape for the status (the web's Live): also where
          * nothing is decoded here (dec_feed keeps the screen's own). */
@@ -1160,7 +1241,7 @@ static void on_audio(void *user, const vg_audio_t *a)
         }
         return;
     }
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (!s->audio_on || now != s->last_audio || !audio_info_same(&s->audio, a->info)) {
         pthread_mutex_lock(c->lock);
         s->audio = *a->info;
@@ -1190,6 +1271,11 @@ static void audio_gone(sess_t *s)
 }
 
 /* Raw AU from the source: (re)start normalization on a codec change. */
+/* Whether how its pictures come tells of the camera's link: not a local
+ * input, nor what comes in pieces by its nature (HLS) or through a server. */
+static int is_server(const channel_t *c);
+static int link_told(const channel_t *c) { return !c->self_displayed && !is_server(c); }
+
 static void on_raw_au(void *user, const vg_au_t *au)
 {
     sess_t *s = user;
@@ -1197,9 +1283,11 @@ static void on_raw_au(void *user, const vg_au_t *au)
     if (au->codec == VG_CODEC_NONE) return;
     /* Only video counts as "the camera is alive": RTCP, audio or info
      * packets must not hold off the no-data reconnect. */
-    s->last_video = time(NULL);
+    s->last_video = vg_mono_s();
     ++s->frames_total;
     s->bytes += au->len;
+    unsigned long long came = health_now_ms();
+    if (link_told(c)) link_late_push(&s->late, au->pts_us, (int64_t)came);
     if (au->codec != s->norm.codec) {
         au_norm_free(&s->norm);
         au_norm_init(&s->norm, au->codec);
@@ -1217,6 +1305,8 @@ static void on_raw_au(void *user, const vg_au_t *au)
      * own key flag is not to be trusted: RTP's is never set; au_norm's
      * is.) */
     if (s->norm.need_key) key_req_want(&s->src->key);
+    /* Held up here (the disk, the decoder), not on the way. */
+    if (health_now_ms() - came > LATE_MS / 4) link_late_restart(&s->late);
 }
 
 /* Between two polls: a keyframe asked of the camera, if one is wanted
@@ -1272,7 +1362,13 @@ static void *sess_thread(void *arg)
         /* ... and the camera's shape of before goes with it (also for a
          * change said while waiting to reconnect) */
         if (atomic_exchange(&s->kick, 0) && main) atomic_store(&c->cam_aspect, 0);
-        if (s->src->ops->open(s->src) < 0) {
+        int opened = s->src->ops->open(s->src) == 0;
+        if (!main && atomic_exchange(&c->sub_absent, s->src->absent) != s->src->absent) {
+            pthread_mutex_lock(&g_tile_lock);
+            view_set(c, c->idx);
+            pthread_mutex_unlock(&g_tile_lock);
+        }
+        if (!opened) {
             set_state(s, 0, fail_state(s->src->fail), "%.40s", s->src->err);
             if (!told_fail) {
                 vg_log("CAM%d%s %s: %s", ch, tag, s->src->host, s->src->err);
@@ -1309,12 +1405,13 @@ static void *sess_thread(void *arg)
 
         vg_log("CAM%d%s %s: online", ch, tag, s->src->host);
         if (main) events_push(ch, "online");
+        if (main) onvif_time_online(c->idx);
         /* Live at its first frame, not at the login: a camera that takes
          * the claim and then sends nothing is not live meanwhile. */
         set_state(s, 0, CH_CONNECTING, "waiting for video");
 
         unsigned long long rate_t0 = health_now_ms();
-        s->last_video = time(NULL);
+        s->last_video = vg_mono_s();
         s->frames_total = 0;
         s->bytes = 0;
         int nosig = 0;                  /* the source said no signal (a local input) */
@@ -1323,7 +1420,7 @@ static void *sess_thread(void *arg)
             health_beat(hb);
             int rc = s->src->ops->poll(s->src, on_raw_au, s);
             if (rc >= 0) key_tick(s);
-            time_t now = time(NULL);
+            time_t now = vg_mono_s();
             if (main && c->self_displayed) sig_note(c, s->src);
             if (s->src->title[0] && !s->title_taken) take_title(s);
             if (atomic_exchange(&s->kick, 0)) {
@@ -1371,6 +1468,7 @@ static void *sess_thread(void *arg)
                 s->n_avg += s->n_avg < KBPS_AVG_N;
                 s->kbps_avg += (s->kbps - s->kbps_avg) / s->n_avg;
                 s->bytes = 0;
+                s->slow_link = link_late_slow(&s->late, (int64_t)ms);
                 pthread_mutex_unlock(c->lock);
                 rate_t0 = ms;
             }
@@ -1420,7 +1518,9 @@ static void *sess_thread(void *arg)
         s->fps = 0;
         s->kbps = 0;
         s->live = 0;
+        s->slow_link = 0;
         pthread_mutex_unlock(c->lock);
+        link_late_restart(&s->late);
         /* The next connection starts at a keyframe: nothing to keep. */
         atomic_store(&s->gop_ok, 0);
         gop_cache_free(&s->gop);
@@ -1480,6 +1580,8 @@ static int sess_start(channel_t *c, int id, const cam_addr_t *a)
     s->kbps_avg = 0;
     s->n_avg = 0;
     s->bytes = 0;
+    s->slow_link = 0;
+    memset(&s->late, 0, sizeof s->late);
     s->codec = VG_CODEC_NONE;
     pthread_mutex_unlock(c->lock);
     stream_tap_present(c->idx, id == S_SUB, 1);
@@ -1528,18 +1630,39 @@ void channels_set_dec_cap(unsigned w, unsigned h)
     g_cap_px = (uint64_t)w * h;
 }
 
+/* The largest tile, the first of equal ones. Only a view of the user's own
+ * (views[]) has more than one over a quarter of the screen, and the Mode
+ * lays the decoders' memory out for one main stream beside the sub-streams
+ * (hal_mode.h): the largest shows it. */
+static int largest_tile(void)
+{
+    int best = -1;
+    unsigned long long most = 0;
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        const vg_rect_t *t = &g_tiles[i];
+        unsigned long long a = t->w > 0 && t->h > 0 ? (unsigned long long)t->w * (unsigned)t->h : 0;
+        if (a > most) {
+            most = a;
+            best = i;
+        }
+    }
+    return best;
+}
+
 /* The session whose picture tile i wants: the sub-stream in a tile of a
- * quarter of the screen or less, if the camera has one; the main stream
- * in a larger one; none off screen where decoders are scarce. */
+ * quarter of the screen or less, or one that is not the largest, if the
+ * camera has one; the main stream in a larger one; none off screen where
+ * decoders are scarce. */
 static int view_for(const channel_t *c, int i)
 {
     if (!g_can_decode || c->self_displayed) return VIEW_NONE;
     if (!g_have_tiles) return S_MAIN;
     const vg_rect_t *t = &g_tiles[i];
     if (t->w <= 0 || t->h <= 0) return g_shown_only ? VIEW_NONE : S_MAIN;
-    if (c->has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
+    int has_sub = c->has_sub && !atomic_load(&c->sub_absent);
+    if (has_sub && g_screen_area && (unsigned long long)t->w * (unsigned)t->h * 4 <= g_screen_area)
         return S_SUB;
-    if (c->has_sub && atomic_load(&c->main_big)) return S_SUB;
+    if (has_sub && (atomic_load(&c->main_big) || atomic_load(&c->main_refused) || largest_tile() != i)) return S_SUB;
     return S_MAIN;
 }
 
@@ -1606,6 +1729,7 @@ static void slot_teardown(channel_t *c)
     for (int i = 0; i < S_N; ++i) sess_reap(c, i);
     onvif_ev_join(c->onvif);
     c->onvif = NULL;
+    onvif_time_gone(c->idx);
     plate_mj_stop(c->majestic);
     c->majestic = NULL;
     /* The camera is gone: nothing it said goes on. */
@@ -1634,8 +1758,11 @@ static void slot_teardown(channel_t *c)
 static int is_netip(const channel_t *c) { return cam_is(&c->cam, "netip"); }
 static int is_dahua(const channel_t *c) { return cam_is(&c->cam, "dahua"); }
 static int is_hik(const channel_t *c) { return cam_is(&c->cam, "hikvision"); }
-/* An RTMP server is not the camera: its ONVIF is asked only when set. */
-static int is_rtmp(const channel_t *c) { return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps"); }
+/* An RTMP or a web server is not the camera: its ONVIF is asked only when set. */
+static int is_server(const channel_t *c)
+{
+    return cam_is(&c->cam, "rtmp") || cam_is(&c->cam, "rtmps") || cam_is(&c->cam, "hls") || cam_is(&c->cam, "hlss");
+}
 
 /* Where channel c's camera events come from, from the thread that calls
  * channels_apply: its NETIP connection's alarms (auto or netip, a NETIP
@@ -1643,12 +1770,15 @@ static int is_rtmp(const channel_t *c) { return cam_is(&c->cam, "rtmp") || cam_i
  * alert stream (auto, a Hikvision camera: the source's own thread), or ONVIF
  * events (onvif; auto, a camera that is neither), or none. A change
  * applies at once, the streams untouched; so does the camera's clock
- * (`time_sync`), which the main session's source sets. */
+ * (`time_sync`), which the main session's source sets, or for a camera
+ * without a protocol of its own for it, onvif_time.h. */
 static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int time_sync)
 {
     char onvif_url[sizeof c->onvif_url];
     cam_addr_onvif_url(&c->cam, onvif_url, sizeof onvif_url);
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
+    int by_onvif = !c->self_displayed && c->cam.host[0] && cam_by_onvif(&c->cam);
+    onvif_time_set(c->idx, time_sync && by_onvif ? &c->cam : NULL, onvif_url);
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;
@@ -1667,9 +1797,8 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     snprintf(c->onvif_url, sizeof c->onvif_url, "%s", onvif_url);
     int netip = (is_netip(c) && (mode == CH_EVENTS_AUTO || mode == CH_EVENTS_NETIP)) ||
                 ((is_dahua(c) || is_hik(c)) && mode == CH_EVENTS_AUTO);
-    int onvif = !c->self_displayed && c->cam.host[0] &&
-                (mode == CH_EVENTS_ONVIF || (mode == CH_EVENTS_AUTO && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
-                                             (!is_rtmp(c) || c->cam.onvif_path[0] || c->cam.onvif_port)));
+    int onvif = by_onvif ? mode == CH_EVENTS_AUTO || mode == CH_EVENTS_ONVIF
+                         : !c->self_displayed && c->cam.host[0] && mode == CH_EVENTS_ONVIF;
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->events = netip;
     if (c->onvif && (changed || !onvif)) {
         onvif_ev_join(c->onvif);
@@ -1711,6 +1840,9 @@ static int slot_start(int i, const channels_config_t *cfg)
 
     c->cam = *a;
     c->has_sub = sub_of_run(cfg, i, c->self_displayed, &c->sub);
+    atomic_store(&c->main_refused, 0);
+    atomic_store(&c->main_tries, 0);
+    atomic_store(&c->sub_absent, 0);
     snprintf(c->rec_dir, sizeof c->rec_dir, "%s", str_or_empty(cfg->rec_dir));
     c->rec_wanted = cfg->rec_dir != NULL;
     c->seg_secs = cfg->seg_secs;
@@ -1730,7 +1862,7 @@ static int slot_start(int i, const channels_config_t *cfg)
         c->rec_on = 1;
     } else if (cfg->rec_dir) {
         rec_setup(c, VG_CODEC_NONE);
-        if (!c->rec_on) c->rec_retry_at = time(NULL);
+        if (!c->rec_on) c->rec_retry_at = vg_mono_s();
     }
     pthread_mutex_lock(&g_tile_lock);
     c->blanked = 0;
@@ -1887,6 +2019,12 @@ void channels_set_tiles(const vg_rect_t *tiles)
 {
     if (!hal_caps()->display) return;
     pthread_mutex_lock(&g_tile_lock);
+    for (int i = 0; i < CHANNEL_MAX; ++i) {
+        if (!memcmp(&g_tiles[i], &tiles[i], sizeof tiles[i])) continue;
+        /* another tile: its main stream tried again at once */
+        atomic_store(&g_ch[i].main_refused, 0);
+        atomic_store(&g_ch[i].main_tries, 0);
+    }
     memcpy(g_tiles, tiles, sizeof g_tiles);
     g_have_tiles = 1;
     for (int i = 0; i < CHANNEL_MAX; ++i) {
@@ -1982,6 +2120,7 @@ void channels_stop(void)
         if (g_ch[i].active) slot_stop(&g_ch[i]);
     for (int i = 0; i < CHANNEL_MAX; ++i)
         if (g_ch[i].active) slot_teardown(&g_ch[i]);
+    onvif_time_stop();
     pthread_mutex_lock(&g_n_lock);
     g_n = 0;
     pthread_mutex_unlock(&g_n_lock);

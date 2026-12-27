@@ -1258,6 +1258,8 @@ void play_status(play_t *p, play_status_t *st)
     int dir = p->mode == M_KEY_REV ? -1 : 1;
     for (int i = 0; i < p->n; ++i) {
         const track_t *t = &p->t[i];
+        /* as the feeder has it: nothing read yet of what is due */
+        st->held |= p->running && !t->head && !t->eos && (t->next_us == NONE || upto(dir, t->next_us, p->pos));
         /* At a fast speed every picture is that much video further on. */
         uint64_t fast = p->speed > PLAY_Q ? (uint64_t)p->speed / PLAY_Q : 1;
         uint64_t hold = p->mode == M_NORMAL ? (1500000 + 2 * t->last_dur) * fast : 3 * key_step(p->speed) + 1000000;

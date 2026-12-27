@@ -184,8 +184,8 @@ void hal_dec_close(int ch)
  * are the system's memory, given back. Not run on a board yet. */
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     if (codec != VG_CODEC_H264 && codec != VG_CODEC_H265) {
         snprintf(why, cap, "not H.264 or H.265");
@@ -255,7 +255,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         } else {
             mpp_buffer_sync_begin(b);
             sp420_t sp = { p, p + (size_t)hs * vs, w & ~1u, h & ~1u, hs, hs, 0 };
-            out = sp420_copy(&sp, NULL, pic);
+            out = sp420_shrink(&sp, shrink, pic);
             mpp_buffer_sync_end(b);
             if (out < 0) snprintf(why, cap, "out of memory");
         }
@@ -454,6 +454,7 @@ int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pc
 void hal_audio_in_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }

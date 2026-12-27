@@ -114,6 +114,50 @@ void test_sys_mgmt(void)
     const char *second = strstr(fake_log, "ifup eth0");
     CHECK(second && strstr(second + 1, "ifup eth0"), "restarted twice: %s", fake_log);
 
+    /* Reached at the new address: by who is logged in, or with the link's
+     * token; at another address, or with another token, it still waits. */
+    fake_ifaddr("eth0", "10.0.2.77", "255.255.255.0");
+    char tok[33] = "";
+    for (int by = 0; by < 2; ++by) {
+        id = mgmt_net_apply(&dh, 1, field, sizeof field, err, sizeof err);
+        mgmt_net_token(tok, sizeof tok);
+        CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && strlen(tok) == 32, "DHCP applied, its token");
+        CHECK(!mgmt_net_reached("10.0.2.15", NULL) && !mgmt_net_reached("127.0.0.1", tok) &&
+                  !mgmt_net_reached("10.0.2.77", "0123456789abcdef0123456789abcdef") && mgmt_net_pending(NULL, 0, NULL),
+              "elsewhere, or another's token: it waits");
+        CHECK(mgmt_net_reached(by ? "10.0.2.77" : "::ffff:10.0.2.77", by ? tok : NULL) && !mgmt_net_pending(NULL, 0, NULL),
+              "reached: kept (%d)", by);
+        CHECK(!mgmt_net_reached("10.0.2.77", tok), "nothing waits any more");
+    }
+    /* Not waited for: kept whatever happens. */
+    id = mgmt_net_apply(&st, 0, field, sizeof field, err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && !mgmt_net_pending(NULL, 0, NULL), "forced: nothing waits");
+
+    /* A VLAN: refused without the kernel's, in eth0's subnet; made, removed. */
+    net_cfg_t vl = { .ifname = "eth0.20", .address = "10.0.2.9", .netmask = "255.255.255.0" };
+    CHECK(mgmt_net_apply(&vl, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && strstr(err, "no VLANs"), "no VLANs: %s", err);
+    fake_mkdir("/proc/net/vlan");
+    CHECK(mgmt_net_apply(&vl, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && !strcmp(field, "address"),
+          "eth0's subnet: %s", err);
+    snprintf(vl.address, sizeof vl.address, "10.0.20.9");
+    fake_clear_log();
+    id = mgmt_net_apply(&vl, 1, field, sizeof field, err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && fake_ran("ifup eth0.20") && !mgmt_net_pending(NULL, 0, NULL),
+          "VLAN 20, nothing waits: %s", j.msg);
+    id = mgmt_net_apply(&st, 0, field, sizeof field, err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE, "eth0 changed: %s", j.msg);
+    /* In that order; other workers' commands may come between. */
+    const char *up = strstr(fake_log, "ifup eth0\n"), *dn = up ? strstr(up, "ifdown -f eth0.20\n") : NULL;
+    CHECK(dn && strstr(dn, "ifup eth0.20\n"), "eth0 restarted, then its VLAN: %s", fake_log);
+    CHECK(mgmt_net_remove("eth0.21", err, sizeof err) == MGMT_EINVAL && mgmt_net_remove("eth0", err, sizeof err) == MGMT_EINVAL,
+          "no VLAN 21, eth0 stays");
+    net_cfg_t e3 = { .ifname = "eth3", .dhcp = 1 };
+    CHECK(mgmt_net_apply(&e3, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && !strcmp(field, "interface"), "no port eth3: %s", err);
+    id = mgmt_net_remove("eth0.20", err, sizeof err);
+    CHECK(id > 0 && wait_job(id, 5, &j) == JOB_DONE && !fake_exists("/etc/network/interfaces.d/eth0.20"), "removed");
+    net_cfg_t gb = { .ifname = "eth0", .dhcp = 1, .speed = 1000 };
+    CHECK(mgmt_net_apply(&gb, 0, field, sizeof field, err, sizeof err) == MGMT_EINVAL && !strcmp(field, "speed"), "no gigabit: %s", err);
+
     /* ifup fails: the old file is back at once, the job says so. */
     fake_answer("ifup", 1, "ip: RTNETLINK answers: File exists");
     id = mgmt_net_apply(&dh, 1, field, sizeof field, err, sizeof err);
@@ -139,6 +183,14 @@ void test_sys_mgmt(void)
     mgmt_ntp_status_t ns;
     mgmt_ntp_status(&ns);
     CHECK(ns.last_ok && ns.last_try == ns.last_ok, "last sync recorded");
+    /* Many within a second: how one ended is still known ten jobs later. */
+    int ids[40], lost = 0;
+    for (int i = 0; i < 40; ++i) {
+        ids[i] = mgmt_ntp_sync();
+        for (int k = 0; k < 5000 && (mgmt_job(ids[i], &j) < 0 || j.state < JOB_DONE); ++k) usleep(1000);
+        lost += mgmt_job(ids[i >= 10 ? i - 10 : 0], &j) < 0;
+    }
+    CHECK(!lost, "%d jobs forgotten before older ones", lost);
     CHECK(mgmt_ntp_set(0, srv, 1, 5, err, sizeof err) == MGMT_EINVAL, "interval 5 min refused: %s", err);
     /* Off is applied by the once-a-second tick through the slow queue,
      * behind whatever job is still running there: a loaded CI machine

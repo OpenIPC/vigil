@@ -4,6 +4,11 @@
 #include <stdio.h>
 
 #include "frontend.h"
+#include "ui_i18n.h"
+
+/* The menus' languages are not in this build: the status texts it shares
+ * with them stay English. */
+const char *ui_t(const char *en) { return en; }
 
 int frontend_zero_feed(unsigned w, unsigned h, unsigned fps, int (*watched)(void), char *why, size_t cap)
 {

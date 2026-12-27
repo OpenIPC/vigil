@@ -22,6 +22,8 @@
  *             which are usually the cable or the connection, not the
  *             disk; too hot (194/190); an SSD worn out;
  *   Good      none of that.
+ * The error rates (1, 7, 13, 195) count for none of it, whatever their
+ * threshold: they are scores, not counts, and swing on good disks.
  */
 #ifndef SYS_SMART_H
 #define SYS_SMART_H

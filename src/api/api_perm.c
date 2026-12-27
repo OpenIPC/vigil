@@ -59,6 +59,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* The event rules are seen with the live view, as the screen's Events
      * pages show them (their editors read only); written with system. */
     if (!strcmp(uri, "/api/v1/config/alarm_rules") && get) return PERM_LIVE;
+    /* The Split menu's views: chosen by whoever watches, made with system. */
+    if (!strcmp(uri, "/api/v1/config/views") && get) return PERM_LIVE;
     if (!strncmp(uri, "/api/v1/config/", 15)) {
         for (size_t i = 0; i < sizeof SECTIONS / sizeof SECTIONS[0]; ++i)
             if (!strcmp(uri + 15, SECTIONS[i].key)) return SECTIONS[i].perm;
@@ -111,9 +113,10 @@ unsigned api_perm_needed(const char *method, const char *uri)
      * the camera); the detections found again are like the recordings. */
     used = 0;
     if (sscanf(uri, "/api/v1/channels/%d/detection%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
-    /* A camera's own image, encoding and OSD: its settings, as above. */
+    /* A camera's own settings, its log, its reboot (.../camera/reboot): as above. */
     used = 0;
-    if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && !uri[used]) return PERM_CAMERAS;
+    if (sscanf(uri, "/api/v1/channels/%d/camera%n", &ch, &used) == 1 && used && (!uri[used] || uri[used] == '/'))
+        return PERM_CAMERAS;
     /* the recorder's own detection: Events > Recorder events' figures, the Alarm pages' (live) */
     if (!strcmp(uri, "/api/v1/ai/recorder")) return PERM_LIVE;
     /* the models: seen with Recorder events (live); fetched, downloaded

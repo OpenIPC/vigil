@@ -383,10 +383,12 @@ static void test_edges(void)
 static uint64_t g_taken_us;             /* the thing taken then (0: never) */
 static uint64_t g_gap_from, g_gap_to;   /* nothing recorded */
 static int      g_decodes, g_fail_all;
+static unsigned g_room = 1;             /* how many times smaller the memory asks for */
+static int      g_chosen, g_other_size; /* pictures whose size was left open; not of the reference's */
 static pthread_mutex_t g_fake_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int fake_sampler(int cam1, int stream, uint64_t at, uint64_t within, const lost_box_t *box, lost_sample_t *out,
-                        uint64_t *key_us, unsigned *w, unsigned *h, char *err, size_t cap)
+                        uint64_t *key_us, unsigned *w, unsigned *h, unsigned *shrink, char *err, size_t cap)
 {
     (void)cam1;
     if (g_fail_all) {
@@ -399,6 +401,8 @@ static int fake_sampler(int cam1, int stream, uint64_t at, uint64_t within, cons
     if (k >= g_gap_from && k < g_gap_to) return 1;
     pthread_mutex_lock(&g_fake_mu);
     ++g_decodes;
+    if (!*shrink) *shrink = g_room, ++g_chosen;
+    else g_other_size += *shrink != g_room;
     scene_t s = day();
     s.noise = (unsigned)(k / GOP_US) + 5;
     double t = (double)k / DAY_US;
@@ -463,8 +467,13 @@ static void test_job(void)
      * the keyframe */
     lost_req_t wide = r;
     wide.step_us = 1800ull * 1000000ull;
+    g_room = 2;                         /* and short of memory for whole pictures at its start */
+    g_chosen = g_other_size = 0;
     CHECK(lost_job_start(&wide, err, sizeof err) == 0, "steps of half an hour");
     wait_job(&st);
+    CHECK(g_chosen == 1 && g_other_size == 0, "every picture as small as the first: %d chosen, %d of another size",
+          g_chosen, g_other_size);
+    g_room = 1;
     CHECK(st.state == LOST_DONE && st.n_cand == 1 && st.cand[0].after_us - st.cand[0].before_us <= 2 * GOP_US &&
               st.cand[0].after_us == (600ull * 60 + 38) * 1000000ull,
           "placed to the keyframe all the same (%d: %.0f..%.0f s)", st.n_cand, st.cand[0].before_us / 1e6,

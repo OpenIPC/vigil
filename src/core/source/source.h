@@ -10,6 +10,8 @@
  *   hikvision its RTSP by `channel` and `stream`, ISAPI (source_hik.c)
  *   rtmp      a stream played from an RTMP server, `path` /app/stream;
  *   rtmps     the same in TLS (source_rtmp.c)
+ *   hls       HTTP Live Streaming, `path` the playlist (.m3u8);
+ *   hlss      the same over https:// (source_hls.c)
  *   capture   local video input `channel` (source_capture.c, through
  *             hal_capture.h)
  *
@@ -86,6 +88,8 @@ struct source {
     char        host[128];          /* for status lines */
     char        err[160];           /* last error */
     src_fail_t  fail;               /* ... and what kind it is */
+    int         absent;             /* ... open: there is no such stream (a sub-stream the
+                                     * address turned out not to have): the other is shown */
     vg_codec_t  codec;
     /* Out-of-band parameter sets (e.g. from the SDP), valid after open. */
     const uint8_t *ps[SOURCE_PS_MAX];
@@ -131,8 +135,9 @@ struct source {
     int         metadata;
     vg_audio_info_t audio_info;
     /* Set by the channel, at any time: set the camera's clock to the
-     * recorder's (cameras[].time_sync), where the protocol can (Dahua):
-     * at each connection and twice a day while connected. */
+     * recorder's (cameras[].time_sync), over the connection a NETIP, Dahua
+     * or Hikvision camera has (clock_sync.h says when; the others' over
+     * ONVIF, onvif_time.h). */
     volatile int time_sync;
     /* Set by a local input's poll (capture): the platform says no camera's
      * signal is on the input (its decoder chip's video loss), though its
@@ -174,7 +179,7 @@ void netip_media_feed(source_t *s, const uint8_t *body, size_t len, au_emit_fn e
  * (GB2312 from old firmwares) as '?', cut on a character. */
 void source_clean_name(const char *in, char *out, size_t cap);
 
-/* "rtsp, netip, dahua, hikvision, rtmp, rtmps, capture" — for usage text. */
+/* "rtsp, netip, dahua, hikvision, rtmp, rtmps, hls, hlss, capture" — for usage text. */
 const char *source_schemes(void);
 
 #endif /* SOURCE_H */

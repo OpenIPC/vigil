@@ -19,6 +19,7 @@
 #include "sys.h"
 #include "wdog.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_wake = PTHREAD_COND_INITIALIZER;
@@ -196,10 +197,7 @@ static void *wdog_main(void *arg)
                 stalled = n > 0;
             }
         }
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += 1;
-        pthread_cond_timedwait(&g_wake, &g_lock, &ts);
+        vg_cond_wait_ms(&g_wake, &g_lock, 1000);
     }
     pthread_mutex_unlock(&g_lock);
     return NULL;

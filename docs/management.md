@@ -12,10 +12,10 @@ The same actions are in the HTTP API ([api.md](api.md#management)).
 
 | Page | Item | State | How |
 |---|---|---|---|
-| Network | Ethernet | works | DHCP or static address, netmask, gateway, two DNS servers, MTU; link, speed, MAC and the addresses in use. A change is undone unless confirmed within 60 s. |
+| Network | Ethernet | works | Every wired port with its aliases and VLANs, and Wi-Fi's and LTE's interface, in one tree with address, mode and link; of the one chosen DHCP or static address, netmask, gateway, two DNS servers, MTU, the link's speed (Auto, or one of those the port has), MAC. On the screen a change is made at once; the web asks whether to have it undone unless the recorder is opened at the new address within 120 s ([below](#an-interfaces-stanza)). Tagged VLANs, up to 8, each with DHCP or an address of its own ([below](#vlans)). |
 | | Wi-Fi | works | A USB adapter is recognised by its USB id even before its driver is loaded, with the firmware profile that loads it; joining sets `wlandev`, `wlanssid` and `wlanpass`, loads the driver the firmware's way and brings wlan0 up. Scan with `iw`. Without an adapter the page says so. |
 | | LTE | detection | USB modems by their USB id (and the profile of `/etc/wireless/modem` that names them, or by their driver), "Use this profile" sets `wlandev` for the next boot; a modem's network interface and its state once the firmware has brought it up. |
-| | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each with what it listens on now (or why not); the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
+| | Ports | works | The web server's (`web.listen`, 80), the API's (`api.listen`, 8080), ONVIF's (`onvif_server.port`, 8899) and NETIP's (`netip_server.port`, 34567) ports, moved at once when saved, each saying why when it does not listen; the RTSP port (554) kept for a server vigild does not have yet, said so on the page. No two on one port; a port that is taken is refused with the reason. |
 | | DDNS | works | dyndns2 (Dyn and compatibles), No-IP, freedns.afraid.org, or a custom URL, every N minutes, through curl. freedns.afraid.org: the account's user name and password (its API's list gives the host's update key; an IPv4 record), or no user and the host's update key (the part after the `?` of its Direct URL) as the password; "Updated" and "has not changed" are success. The key is never logged or shown. |
 | | UPnP | stored | The settings are kept; vigild has no UPnP client yet. |
 | | SMTP | works | A test mail; trouble (disk full, recording failed, a camera offline) mailed, at most one mail per 10 minutes, through curl. A camera event's snapshots mailed as attachments when `snapshot.mail` is on ([Snapshots](#snapshots)); no page sets that yet. |
@@ -60,7 +60,7 @@ the system is written where the firmware keeps it:
 | Wi-Fi network | U-Boot environment | `fw_setenv wlanssid` / `wlanpass`; the wlan0 stanza turns them into a wpa_supplicant configuration (`wlan_conf`) |
 | Wi-Fi adapter, modem | U-Boot environment | `fw_setenv wlandev <profile>`: `S40network` runs `/etc/wireless/usb` or `/etc/wireless/modem` with it at boot, which loads the driver |
 | The memory split of a Mode | U-Boot environment | `fw_setenv osmem <N>M` (read with `totalmem`): Linux boots with `mem=${osmem}` and `load_hisilicon` gives the rest of `totalmem` to the MMZ; set by Operation > Mode where the platform splits its memory so, then a reboot (`mgmt_mode.c`, [api.md](api.md#mode)) |
-| The split set at start | U-Boot environment | `fw_setenv osmem <N>M` and the marker `fw_setenv vigil_split <linux>M/<total>M` (`totalmem` too where there is none): before the platform starts, where the split in force (the kernel's `mem=`) is not the mode in force's within the budget's rounding, or, on a platform not split per mode (the Novatek DVRs, Xiongmai, the HiSilicon NVRs), Linux has less than vigild runs in (a fresh board's `osmem=32M`), set and rebooted for at once (`mode.auto_split`, default on; Novatek's osmem kept in hex; [architecture.md](architecture.md#mode-and-capabilities)) |
+| The split set at start | U-Boot environment | `fw_setenv osmem <N>M` and the marker `fw_setenv vigil_split <linux>M/<total>M` (`totalmem` too where there is none): before the platform starts, where the split in force (the kernel's `mem=`) is not the mode in force's within the budget's rounding, or, on a platform not split per mode (the Novatek DVRs, Xiongmai), Linux has less than vigild runs in (a fresh board's `osmem=32M`), set and rebooted for at once (`mode.auto_split`, default on; Novatek's osmem kept in hex; [architecture.md](architecture.md#mode-and-capabilities)) |
 | Time zone | `/etc/TZ`, `/etc/timezone` | a POSIX TZ string (`CET-1CEST,M3.5.0,M10.5.0/3`) and the zone's name; `/etc/profile`, `rcS` and `S95vigil` export `TZ` from `/etc/TZ` |
 | NTP servers | `/etc/ntp.conf` | `server HOST iburst`, read by the firmware's ntpd (`S49ntpd`) |
 | Clock | the kernel, the RTC | `settimeofday`; `hwclock -w -u` when `/dev/rtc0` is there; `fake-hwclock save` |
@@ -96,16 +96,64 @@ iface eth0 inet static
     hwaddress ether $(get_mac eth0)
 ```
 
-**Undo.** A change can cut off whoever made it. Made through the API, it is
-undone after 60 s unless `POST /api/v1/network/ethernet/confirm` comes
-first; on the screen, a question with a countdown asks to keep it. Undoing
-puts the last confirmed file back and restarts the interface. If `ifup`
-fails outright, the old file is back at once.
+**Undo.** On the screen a change is made at once and nothing is asked.
+Over the network it can cut off whoever made it, so the web asks before a
+port's change: *Apply* has it undone after 120 s unless the recorder is
+reached at its new address, *Apply without checking* keeps it whatever
+happens (the API's `confirm`, true unless given).
+Reached means a web page or an API call by someone logged in, or the link
+the web's Ethernet page gives (`http://<new address>/?net=<token>`, a
+token of that change only: it keeps the change and gives no access),
+coming in on the interface's address as it is now, not on an alias, on
+Wi-Fi or on loopback. `POST /api/v1/network/ethernet/confirm` keeps it too.
+Undoing puts the last kept file back and restarts the interface. Without
+the undo the change stays whatever happens. If `ifup` fails outright, the
+old file is back at once.
+
+**Speed.** `link-speed N` (Mbit/s) in the stanza: vigild offers the other
+end only that speed (auto-negotiation stays on, so the duplex still
+agrees), through the driver's ethtool interface; without the line, all the
+port has. Only the speeds the port has are listed: many recorder boards
+have a 10/100 PHY and no gigabit. ifup does not know the word and passes
+over it, so at boot the link comes up as the driver likes and vigild sets
+the speed as it starts. A change of the speed alone leaves the address up.
+
+### VLANs
+
+A tagged VLAN of a wired port (802.1Q) is an interface of its own,
+`eth0.<number>`, with its stanza in `/etc/network/interfaces.d/eth0.10`:
+
+```
+iface eth0.10 inet static
+    hw-mac-address 00:12:31:a5:7c:02
+    metric 110
+    address 10.0.10.2
+    netmask 255.255.255.0
+```
+
+The firmware's `if-pre-up.d/vlan` makes the interface from its name; it
+fails for one without a MAC address, so the port's own is written there.
+The firmware's `S40network` brings eth0 up only, so vigild brings the
+VLANs up as it starts, and again whenever their port was restarted. A
+gateway is usually left empty; one given has a higher metric than eth0's,
+which stays the way out. A VLAN's change is never undone by itself: its
+port still answers. A VLAN in the subnet of another interface is refused.
+Removing one takes its aliases along. The kernel needs
+`CONFIG_VLAN_8021Q` (built in or as the `8021q` module); without it the
+pages say so and VLANs cannot be added.
+
+### A second port
+
+Boards with two wired ports have `eth1` in the list too (one a modem's
+driver made is LTE's). Its stanza has a `metric`, 5100 for eth1, so that
+its gateway comes after eth0's; the line also says that vigild set the
+port, and those vigild brings up as it starts. A port whose stanza is
+still the firmware's is shown and left alone.
 
 ### IP aliases and VNIC
 
-More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, the
-Ethernet and Wi-Fi pages, `/api/v1/network/aliases`) are vigild's own, not
+More IPv4 addresses for an interface (`ip_aliases` in vigil.yaml, rows under
+their interface on the Ethernet page, `/api/v1/network/aliases`) are vigild's own, not
 the stanza's: the interface's address stays what the stanza says, static
 or DHCP, and vigild adds the aliases beside it with busybox `ip`:
 
@@ -127,15 +175,16 @@ listed twice, is refused when it is saved.
 **VNIC** (`network.vnic`, off by default). The classic recorder's
 "virtual NIC": cameras ship at a fixed private address (XM's
 192.168.1.10) that the recorder's own subnet does not reach. With VNIC on,
-an enabled camera at an address in 10/8, 172.16/12 or 192.168/16 that none
-of the recorder's addresses covers (VNIC's own aside) gets an alias in its
+an enabled camera at an address in 10/8, 172.16/12, 192.168/16 or 100.64/10
+that none of the recorder's addresses covers (VNIC's own aside) and no route
+but the default one reaches (a VPN's, a router's) gets an alias in its
 /24 on `eth0`, however it was added (the Channels page, the API, a search's
 auto-add). The address is the first from .250 down that is not a
 camera's and that no device answers for: each is asked with
 `arping -D` (duplicate address detection, sent from 0.0.0.0, so it needs
 no address in that subnet), eight at most. Without `arping` none is taken.
 It is written to `ip_aliases` with `auto: true` (the pages show it as
-"auto") and removed when no enabled camera is left in its subnet, when an
+"VNIC") and removed when no enabled camera is left in its subnet, when an
 address of the recorder's own comes to cover that subnet, or when VNIC is
 turned off. VNIC waits 30 s after vigild starts, so that a DHCP lease that
 covers the camera comes first; a subnet where every address asked answers
@@ -487,10 +536,15 @@ The verdict:
 
 | | When |
 |---|---|
-| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold, or the last self-test failed |
+| Failing | the drive says so (RETURN STATUS), an attribute is at or below its threshold (not an error rate, below), or the last self-test failed |
 | Warning | a raw count that only grows on a sick disk is not zero: reallocated sectors (5), reallocation events (196), pending sectors (197), offline uncorrectable (198), reported uncorrectable (187), command timeouts (188), spin retries (10), end-to-end errors (184); interface CRC errors (199), which are usually the cable or the connection, not the disk; an attribute that was at its threshold once (worst); hotter than 55 °C (an SSD: 70 °C); an SSD with 10 % of its life left or less |
 | Good | none of that |
 | Unknown | no SMART, or SMART off |
+
+The error rates (raw read 1, seek 7, soft read 13, ECC recovered 195) count
+for none of it: they are scores of the drive's own making that swing with
+use, and on a good Seagate may stand at the threshold. They are shown; a
+drive that takes one for a failure says so itself.
 
 Raw values are decoded where their meaning is common: temperatures with
 the minimum and maximum some drives keep, power-on hours (the low 32

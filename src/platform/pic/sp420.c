@@ -70,3 +70,56 @@ int sp420_copy(const sp420_t *src, const vg_rect_t *r, hal_pic_t *out)
     *out = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
     return 0;
 }
+
+/* `n` groups of `by` samples, `step` bytes apart in the row, each group
+ * added to its sum. */
+static void sum_row(uint16_t *sum, const unsigned char *row, unsigned n, unsigned by, unsigned step)
+{
+    for (unsigned x = 0; x < n; ++x) {
+        unsigned s = 0;
+        for (unsigned k = 0; k < by; ++k) s += row[(x * by + k) * step];
+        sum[x] = (uint16_t)(sum[x] + s);
+    }
+}
+
+int sp420_shrink(const sp420_t *src, unsigned by, hal_pic_t *out)
+{
+    if (by == 1) return sp420_copy(src, NULL, out);
+    if (by != 2 && by != 4) return -1;
+    const unsigned w = src->w / by & ~1u, h = src->h / by & ~1u, sw = w * by, sq = by * by;
+    if (w < 2 || h < 2) return -1;
+    unsigned char *y = malloc((size_t)w * h * 3 / 2);
+    /* a row's sums (16 x 255 at most), then a source row */
+    uint16_t *sum = malloc(sizeof *sum * w + sw);
+    if (!y || !sum) {
+        free(y);
+        free(sum);
+        return -1;
+    }
+    unsigned char *row = (unsigned char *)(sum + w), *u = y + (size_t)w * h, *v = u + (size_t)(w / 2) * (h / 2);
+    for (unsigned r = 0; r < h; ++r) {
+        memset(sum, 0, sizeof *sum * w);
+        for (unsigned k = 0; k < by; ++k) {
+            memcpy(row, src->y + (size_t)(r * by + k) * src->ys, sw);
+            sum_row(sum, row, w, by, 1);
+        }
+        for (unsigned x = 0; x < w; ++x) y[(size_t)r * w + x] = (unsigned char)((sum[x] + sq / 2) / sq);
+    }
+    uint16_t *su = sum, *sv = sum + w / 2;
+    const int vi = src->vu ? 0 : 1, ui = src->vu ? 1 : 0;
+    for (unsigned r = 0; r < h / 2; ++r) {
+        memset(sum, 0, sizeof *sum * w);
+        for (unsigned k = 0; k < by; ++k) {
+            memcpy(row, src->c + (size_t)(r * by + k) * src->cs, sw);
+            sum_row(su, row + ui, w / 2, by, 2);
+            sum_row(sv, row + vi, w / 2, by, 2);
+        }
+        for (unsigned x = 0; x < w / 2; ++x) {
+            u[(size_t)r * (w / 2) + x] = (unsigned char)((su[x] + sq / 2) / sq);
+            v[(size_t)r * (w / 2) + x] = (unsigned char)((sv[x] + sq / 2) / sq);
+        }
+    }
+    free(sum);
+    *out = (hal_pic_t){ y, u, v, w, h, w, w / 2 };
+    return 0;
+}

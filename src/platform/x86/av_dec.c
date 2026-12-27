@@ -102,8 +102,8 @@ static enum AVPixelFormat still_format(AVCodecContext *cc, const enum AVPixelFor
 
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     (void)timeout_ms;                   /* libavcodec decodes it in the call */
     if (!g_cfg.device) {
@@ -156,7 +156,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
     if (sw->format == AV_PIX_FMT_NV12) {
         sp420_t sp = { sw->data[0], sw->data[1], (unsigned)sw->width & ~1u, (unsigned)sw->height & ~1u,
                        (unsigned)sw->linesize[0], (unsigned)sw->linesize[1], 0 };
-        out = sp420_copy(&sp, NULL, pic);
+        out = sp420_shrink(&sp, shrink, pic);
         if (out < 0) snprintf(why, cap, "out of memory");
     } else {
         snprintf(why, cap, "the GPU gave %s, not NV12", av_get_pix_fmt_name((enum AVPixelFormat)sw->format));

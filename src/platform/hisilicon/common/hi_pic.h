@@ -28,8 +28,9 @@ vg_rect_t hi_pic_screen_rect(const vg_rect_t *video, const vg_rect_t *inner, uns
  * read as little and as linearly as can be. */
 void hi_pic_draw(const hal_pic_t *dst, const vg_rect_t *r, const hi_sp420_t *src, unsigned char *row);
 
-/* `src` at its own size into a new planar picture: y, u and v in one
- * malloc'd block at out->y (hal_display_still's). 0, or -1 (no memory). */
-int hi_pic_copy(const hi_sp420_t *src, hal_pic_t *out);
+/* `src` at its own size (`shrink` 1), or 2 or 4 times smaller each way
+ * (sp420_shrink), into a new planar picture: y, u and v in one malloc'd
+ * block at out->y (hal_display_still's). 0, or -1 (no memory). */
+int hi_pic_copy(const hi_sp420_t *src, unsigned shrink, hal_pic_t *out);
 
 #endif /* HI_PIC_H */

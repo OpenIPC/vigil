@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "view_tiles.h"
 #include "alarm.h"
 #include "autoreboot.h"
 #include "config.h"
@@ -280,6 +281,25 @@ static int check_name(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+/* A view's name, as it is in the Split menu. */
+static int check_view_name(const char *v, char *msg, size_t cap)
+{
+    size_t n = strlen(v);
+    int bad = !n || v[0] == ' ' || v[n - 1] == ' ';
+    for (size_t i = 0; i < n && !bad; ++i) bad = (unsigned char)v[i] < 0x20 || v[i] == 0x7f;
+    if (bad) {
+        snprintf(msg, cap, "a name, without spaces around it");
+        return -1;
+    }
+    return 0;
+}
+
+static int check_view_tiles(const char *v, char *msg, size_t cap)
+{
+    view_tile_t t[VIEW_TILES_MAX];
+    return view_tiles_parse(v, t, msg, cap) < 0 ? -1 : 0;
+}
+
 /* A share's name, its mount point's: a-z, 0-9, "-", "_"; 1..16. */
 static int check_nas_name(const char *v, char *msg, size_t cap)
 {
@@ -504,7 +524,7 @@ static const char *const sched_kinds[] = { "record", "snapshot", NULL };
 static const char *const sched_events[] = { "", "continuous", "motion", "alarm", "ai", "pos", NULL };
 static const char *const coax_protocols[] = { "auto", "pelco", "acp16", "acp8", "tvi", "cvi", NULL };
 static const char *const analog_signals[] = { "auto", "ahd", "cvi", "tvi", "cvbs", NULL };
-static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "capture", NULL };
+static const char *const cam_protocols[] = { "", "rtsp", "netip", "dahua", "hikvision", "rtmp", "rtmps", "hls", "hlss", "capture", NULL };
 static const char *const cam_streams[] = { "main", "sub", NULL };
 static const char *const cam_transports[] = { "auto", "dvrip", "dhip", NULL };
 static const char *const zero_codecs[] = { "h264", "h265", NULL };
@@ -524,7 +544,7 @@ static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "freedns", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
-static const char *const languages[] = { "en", NULL };
+static const char *const languages[] = { "en", "es", "pt", "ru", "zh", NULL };
 static const char *const date_formats[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY", NULL };
 static const char *const time_formats[] = { "24h", "12h", NULL };
 
@@ -581,13 +601,14 @@ static const schema_field_t camera_fields[] = {
       .label = "Protocol",
       .help = "How the camera is reached: rtsp, netip (Xiongmai), dahua (Dahua's own protocol), hikvision "
               "(its RTSP streams by channel, ISAPI for the rest), rtmp and rtmps (a stream played from an RTMP server: "
-              "a camera that pushes to one, a media server's), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
+              "a camera that pushes to one, a media server's), hls and hlss (HTTP Live Streaming over http and https, "
+              "experimental), capture (a local video input of a DVR board). Empty: no camera in this channel (the list is in channel "
               "order)." },
     { .key = "host", STR(config_camera_t, addr.host), .def_str = "", .live = 1, .check = check_cam_host,
       .label = "Host", .help = "The camera's address or host name (not for capture)." },
     { .key = "port", INT(config_camera_t, addr.port), .def_int = 0, .min = 0, .max = 65535, .live = 1,
       .label = "Port", .help = "0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP "
-                               "554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443)." },
+                               "554, its HTTP port for ISAPI is snapshot_port; RTMP 1935, RTMPS 443, HLS 80, HLSS 443)." },
     { .key = "user", STR(config_camera_t, addr.user), .def_str = "", .live = 1, .label = "User",
       .help = "Logs in to the camera for everything vigil asks of it: its streams, snapshots, PTZ, talk, "
               "settings, ONVIF. Empty: admin for NETIP, Dahua and Hikvision, none for RTSP. Any characters." },
@@ -613,7 +634,8 @@ static const schema_field_t camera_fields[] = {
       .label = "RTSP path",
       .help = "RTSP: the main stream's path and query on the camera, /stream1, "
               "/cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the application and the stream on the "
-              "server, /live/cam1 (a query after it, ?token=..., goes with the stream)." },
+              "server, /live/cam1 (a query after it, ?token=..., goes with the stream). HLS: the playlist's, "
+              "/stream/index.m3u8; its small size is the sub-stream." },
     { .key = "sub_path", STR(config_camera_t, addr.sub_path), .def_str = "", .live = 1, .check = check_cam_path,
       .label = "RTSP sub-stream path",
       .help = "RTSP and RTMP: the sub-stream's path and query, used in multi-window views (the main stream full "
@@ -641,7 +663,7 @@ static const schema_field_t camera_fields[] = {
       .help = "The recorder looking at this camera itself, on a board with a neural-network engine "
               "(Events > Recorder events): how often. low: once a second; normal: 4 times; high: 8 times; "
               "off. Each look waits for something to move (the camera's alarms, or the picture). motion, "
-              "from older files, is read as normal. What for is Recorder events' switches (alarm_rules "
+              "from older files, is read as normal. What it looks for is set by Recorder events' switches (alarm_rules "
               "rec_human, rec_vehicle, rec_animal, rec_face, rec_plate enabled for it), kept in step: a kind "
               "switched on makes off normal, the last one off makes it off. "
               "The engine is shared by every camera: when they ask for more than it has, each gets its "
@@ -739,10 +761,10 @@ static const schema_field_t camera_fields[] = {
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
               "refuses is asked again an hour later." },
     { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
-      .label = "Set its clock",
+      .label = "Time sync",
       .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
-              "a day, for the time it draws on the picture and keeps in its own recordings; where its "
-              "protocol can (a dahua camera). off: its clock is left alone." },
+              "a day, for the time it draws on the picture and keeps in its own recordings. off: its clock is "
+              "left alone." },
     { .key = "rec_id", INT(config_camera_t, rec_id), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
       .internal = 1,
       .label = "Recording number",
@@ -812,6 +834,10 @@ static const schema_field_t mode_fields[] = {
       .label = "Playback",
       .help = "Cameras Playback plays at once from their main streams (Operation > Mode). Applied by a "
               "reboot." },
+    { .key = "cams_mb", INT(config_mode_t, cams_mb), .def_int = 0, .min = 0, .max = 4096, .internal = 1,
+      .label = "The cameras' extra video memory",
+      .help = "Video memory, MB, the cameras needed beyond the mode's own when it was applied. "
+              "Set by applying a mode, not by hand." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -873,22 +899,22 @@ static const schema_field_t record_fields[] = {
       .label = "Block size",
       .help = "How a continuous recording is cut into segments, the items playback, search and backup "
               "list (each backed up as a file of its own): time, every block_min minutes; size, every "
-              "block_mb MiB. A segment also ends where recording stops or its kind changes (continuous, "
+              "block_mb MB. A segment also ends where recording stops or its kind changes (continuous, "
               "event). Only a mark in the index: the pool's chunks are filled whole either way." },
     { .key = "block_min", INT(config_record_t, block_min), .def_int = 60, .min = 1, .max = 120, .live = 1,
       .label = "Block length (min)",
       .help = "With block time: a segment ends at the first keyframe this long after it began." },
     { .key = "block_mb", INT(config_record_t, block_mb), .def_int = 1024, .min = 16, .max = 8192, .live = 1,
-      .label = "Block size (MiB)",
+      .label = "Block size (MB)",
       .help = "With block size: a segment ends at the first keyframe once it holds this much." },
     /* docs/recording.md: the pool, its chunks and its index. */
     { .key = "chunk_mb", INT(config_record_t, chunk_mb), .def_int = 256, .min = 4, .max = 1024, .live = 1,
-      .label = "Chunk size (MiB)",
-      .help = "The pool's files, all this size, each one camera's stream for a while (256 MiB: about "
+      .label = "Chunk size (MB)",
+      .help = "The pool's files, all this size, each one camera's stream for a while (256 MB: about "
               "8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own." },
     { .key = "pool_mb", INT(config_record_t, pool_mb), .def_int = 0, .min = 0, .max = 100000000, .live = 1,
-      .label = "Pool size (MiB)",
-      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GiB, "
+      .label = "Pool size (MB)",
+      .help = "The most the pool takes on the disk. 0: all of it but a reserve (2%, at least 1 GB, "
               "less on small media). A pool grows to a larger value, never shrinks." },
     { .key = "fragment_s", INT(config_record_t, fragment_s), .def_int = 4, .min = 1, .max = 10, .live = 1,
       .label = "Longest fragment (s)",
@@ -914,7 +940,7 @@ static const schema_field_t record_fields[] = {
       .label = "Pre-record (s)",
       .help = "Event half hours (schedule): a recording starts this long before the event (from the last "
               "seconds kept in memory, whole GOPs: up to one GOP more). With many busy cameras "
-              "the memory set aside for it (16 MiB) shortens it for the busiest. 0: from the event." },
+              "the memory set aside for it (16 MB) shortens it for the busiest. 0: from the event." },
     { .key = "post_s", INT(config_record_t, post_s), .def_int = 10, .min = 0, .max = 3600, .live = 1,
       .label = "Post-record (s)",
       .help = "Event half hours (schedule): a recording goes on this long after the camera's last event "
@@ -1114,9 +1140,9 @@ static const schema_field_t smtp_fields[] = {
       .live = 1, .check = check_word, .label = "Password",
       .help = "Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md)." },
     { .key = "from", STR(config_smtp_t, from), .def_str = "", .live = 1, .check = check_mail,
-      .label = "From", .help = "The sender's address." },
+      .label = "Sender", .help = "The sender's address." },
     { .key = "to", STR(config_smtp_t, to), .def_str = "", .live = 1, .check = check_mails,
-      .label = "To", .help = "Addresses, separated by commas." },
+      .label = "Recipients", .help = "Addresses, separated by commas." },
 };
 
 /* A bot's token: digits, a colon, letters, digits, _ and -. */
@@ -1492,7 +1518,7 @@ static const schema_field_t reboot_fields[] = {
       .help = "weekly: the day of the week." },
     { .key = "time", STR(config_reboot_t, time), .def_str = "03:00", .live = 1, .check = check_hhmm,
       .label = "Time",
-      .help = "HH:MM, local time (System, General: the time zone). On the night the clocks go forward, a "
+      .help = "Local time (System, General: the time zone). On the night the clocks go forward, a "
               "time they skip is the first minute after the jump; on the night they go back, the first of "
               "the two." },
 };
@@ -1509,7 +1535,8 @@ static const schema_field_t watchdog_fields[] = {
 
 static const schema_field_t ui_fields[] = {
     { .key = "language", ENUM(config_ui_t, language, languages), .def_str = "en", .live = 1,
-      .label = "Language", .help = "Of the on-screen UI." },
+      .label = "Language", .help = "Of the menus on the screen, and of the web interface where a browser has not "
+                                   "chosen its own." },
     { .key = "date_format", ENUM(config_ui_t, date_format, date_formats), .def_str = "YYYY-MM-DD",
       .live = 1, .label = "Date format", .help = "" },
     { .key = "time_format", ENUM(config_ui_t, time_format, time_formats), .def_str = "24h", .live = 1,
@@ -1630,6 +1657,20 @@ static const schema_field_t live_fields[] = {
       .label = "Page",
       .help = "Which cameras the layout shows: 1 the first ones (CAM1.. for 2x2: CAM1-CAM4), 2 the next, "
               "...; past the last page, the last." },
+    { .key = "view", STR(config_live_t, view), .def_str = "", .live = 1, .label = "View",
+      .help = "A view of your own (views[].name) shown instead of the layout; empty, or one that is not "
+              "there: the layout." },
+};
+
+static const schema_field_t view_fields[] = {
+    { .key = "name", STR(config_view_t, name), .required = 1, .live = 1, .check = check_view_name, .label = "Name",
+      .help = "What the Split menu calls it; unique." },
+    { .key = "tiles", STR(config_view_t, tiles), .required = 1, .live = 1, .check = check_view_tiles,
+      .label = "Windows",
+      .help = "Each window as x,y,w,h on a grid of 24 x 24 over the screen, spaces between them; x,y,w,h,N keeps "
+              "CAMn in it on every page, the others take the remaining cameras in order. \"0,0,24,12,1 0,12,12,12 "
+              "12,12,12,12\": a panoramic CAM1 across the top, two cameras under it. 36 at most, none over "
+              "another; what none covers stays black." },
 };
 
 static const schema_field_t api_fields[] = {
@@ -1655,7 +1696,7 @@ static const schema_field_t api_fields[] = {
 };
 
 static const schema_field_t web_fields[] = {
-    { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_web_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "The web interface at http://<this recorder>/ (docs/web.md): the live view and the "
               "settings, each user with what the group's permissions allow, and the zero channel, "
               "this screen with its mouse and keyboard in a browser (docs/api.md, Zero channel), for "
@@ -1704,7 +1745,8 @@ static const schema_field_t zero_fields[] = {
     { .key = "size", STR(config_zero_t, size), .def_str = "auto", .check = check_zero_size, .live = 1,
       .label = "Size",
       .help = "The stream's picture: auto, the screen's shape at the largest size the platform encodes "
-              "it (720x400 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's." },
+              "it, at most 1280x720 on a recorder with 256 MB of memory or less; or WxH, at most the "
+              "platform's." },
     { .key = "fps", INT(config_zero_t, fps), .def_int = 10, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second" },
     { .key = "kbps", INT(config_zero_t, kbps), .def_int = 1024, .min = 64, .max = 8192, .live = 1,
@@ -1714,7 +1756,7 @@ static const schema_field_t zero_fields[] = {
 };
 
 static const schema_field_t rtsp_server_fields[] = {
-    { .key = "enabled", BOOL(config_rtsp_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_rtsp_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "The cameras' streams to other clients (a VMS, VLC, another recorder) at "
               "rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras send them, and their "
               "recordings at /ch1/main?start=<time> (docs/rtsp.md)." },
@@ -1728,7 +1770,7 @@ static const schema_field_t rtsp_server_fields[] = {
     { .key = "max_clients", INT(config_rtsp_server_t, max_clients), .def_int = 8, .min = 1, .max = 32,
       .live = 1, .label = "Clients at once, at most",
       .help = "Clients being sent a stream at the same time. Clients of one stream share its "
-              "buffer (2 to 4 MiB for a main stream, less for a sub-stream)." },
+              "buffer (2 to 4 MB for a main stream, less for a sub-stream)." },
 };
 
 /* ---- P2P: Camex networks (docs/p2p.md) ----------------------------------------------- */
@@ -1939,7 +1981,7 @@ static const schema_field_t rtmp_push_fields[] = {
 };
 
 static const schema_field_t netip_server_fields[] = {
-    { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
               "they find it by its search, play live and recorded video, talk, move PTZ cameras, take "
               "snapshots, get the alarms and read the log; and, as the logged-in vigil user's "
@@ -2005,10 +2047,7 @@ static int check_alias_if(const char *v, char *msg, size_t cap)
 
 static const schema_field_t network_fields[] = {
     { .key = "vnic", BOOL(config_network_t, vnic), .def_int = 0, .live = 1, .label = "VNIC",
-      .help = "A camera added at a private address (10/8, 172.16/12, 192.168/16) that none of the "
-              "recorder's addresses reaches gets an address in its /24 on eth0: an automatic alias, the "
-              "highest free one from .250 down (asked by ARP first). It goes again when no camera is left "
-              "in that subnet. XM cameras come at 192.168.1.10." },
+      .help = "Automatically adds an alias for cameras in a different subnet." },
 };
 
 static const schema_field_t ip_alias_fields[] = {
@@ -2043,7 +2082,7 @@ static const schema_field_t discovery_fields[] = {
 };
 
 static const schema_field_t onvif_server_fields[] = {
-    { .key = "enabled", BOOL(config_onvif_server_t, enabled), .def_int = 1, .live = 1, .label = "On",
+    { .key = "enabled", BOOL(config_onvif_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "Be an ONVIF device for video management software and other recorders: a profile "
               "for each camera's main and sub-stream with its RTSP address, and WS-Discovery "
               "so they find this recorder (docs/onvif.md). They log in as vigil's users; the "
@@ -2354,6 +2393,26 @@ int config_check_hooks(const vigil_config_t *c, schema_errors_t *errs)
     return rc;
 }
 
+int config_check_views(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_views; ++i) {
+        char path[48];
+        snprintf(path, sizeof path, "views[%d].name", i);
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->views[k].name, c->views[i].name)) {
+                schema_error(errs, path, "another view has this name");
+                rc = -1;
+            }
+        for (int k = 0; live_layouts[k]; ++k)
+            if (!strcmp(live_layouts[k], c->views[i].name)) {
+                schema_error(errs, path, "another view has this name");
+                rc = -1;
+            }
+    }
+    return rc;
+}
+
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs)
 {
     int rc = 0;
@@ -2497,6 +2556,10 @@ static const schema_section_t sections[] = {
               "pictures) when its continuous row is on, or an event row is on and that event goes on. "
               "A channel without a Record week records all the time; without a Snapshot week it takes "
               "no pictures by the schedule." },
+    { .key = "views", .is_array = 1, .off = offsetof(vigil_config_t, views),
+      .count_off = offsetof(vigil_config_t, n_views), .item_size = sizeof(config_view_t),
+      .max_items = CONFIG_VIEWS, .fields = view_fields, .n_fields = N(view_fields), .label = "Views",
+      .help = "Split views of your own, in the live view's Split menu after the ready ones (Display > Views)." },
     ARRAY("quota", quota, config_quota_t, quota_fields, "Disk quota",
           "Limits on what channels keep, each shared by its channels; a channel in none is limited only by "
           "the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, "

@@ -16,6 +16,7 @@
 
 #include "log.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define SYNC_EVERY   (8u << 20)         /* fdatasync and drop from the page cache this often */
 #define PIECE        (256u << 10)       /* the sink writes at most this at once: cancel and pace in between */
@@ -973,11 +974,9 @@ void bak_stop(void)
     pthread_cond_broadcast(&g_wake);
     /* A write to a USB stick that went away can block for long: wait 2 s,
      * then leave the thread to end with the process. */
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += 2;
+    unsigned long long until = vg_mono_ms() + 2000;
     while (!g_exited)
-        if (pthread_cond_timedwait(&g_gone, &g_lock, &until) == ETIMEDOUT) break;
+        if (vg_cond_wait_until(&g_gone, &g_lock, until) == ETIMEDOUT) break;
     int exited = g_exited;
     g_up = 0;
     if (exited)

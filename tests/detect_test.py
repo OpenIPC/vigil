@@ -112,7 +112,7 @@ def main():
                    json.dumps(os.path.join(tmp, "users.yaml"))))
     dlog = os.path.join(tmp, "detect.log")
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1),
-                               "--password", "cam", "--detect-log", dlog],
+                               "--password", "cam", "--detect-log", dlog, "--siren"],
                               stdout=open(os.path.join(tmp, "cam1.log"), "w"), stderr=subprocess.STDOUT),
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2),
                                "--password", "cam", "--detect", "none"],
@@ -137,7 +137,7 @@ def main():
     vd = subprocess.Popen([vigild, "-f", cfg, "-o", "none", "-t", "180"], stdout=open(vlog, "w"),
                           stderr=subprocess.STDOUT)
     try:
-        end, st = time.time() + 10, 0
+        end, st = time.time() + 30, 0
         while time.time() < end:
             try:
                 st, _ = api(api_port, "GET", "/api/v1/status")
@@ -147,7 +147,7 @@ def main():
                 break
             time.sleep(0.2)
         if not check(st == 200, "vigild answers"):
-            return
+            sys.exit(1)                 # a plain return would count as passed
 
         # ---- NETIP (XM) ----
         st, d = api(api_port, "GET", "/api/v1/channels/1/detection")
@@ -200,6 +200,22 @@ def main():
         check(len(jlines(dlog)) == n_sets, "nothing sent to the camera for them")
         st, d = api(api_port, "GET", "/api/v1/channels/1/detection?cached=1")
         check(st == 200 and d.get("state") == "ready", "cached: what was read last, the camera not asked")
+
+        # What it does itself on motion, what it draws.
+        al, ed = d["settings"].get("alarm"), d["editable"]
+        check(al == {"siren": False, "sound": 520, "repeat": 0, "light": True} and ed["alarm"]["siren"] is True and
+              [x["id"] for x in ed["alarm"]["sounds"]] == [520, 529] and ed["alarm"]["repeat"] == 3600 and ed["alarm"]["light"] is True and
+              ed.get("traces") is True and d["settings"].get("traces") is False, "its siren, sounds, light, traces: %s %s" % (al, ed))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/detection",
+                    {"settings": {"alarm": {"siren": True, "sound": 529, "repeat": 30, "light": False}, "traces": True}})
+        sets = jlines(dlog)[n_sets:]
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] == ["Detect.MotionDetect", "Detect.HumanDetection"],
+              "written, read back (%s %s)" % (st, d.get("mismatch") if d else ""))
+        eh = sets[0]["value"][0]["EventHandler"] if sets else {}
+        check(eh.get("VoiceEnable") is True and eh.get("VoiceType") == 529 and eh.get("VoiceTipInterval") == 30 and
+              eh.get("TipEnable") is False and eh.get("RecordLatch") == 30 and sets[0]["value"][0]["Level"] == 5,
+              "the EventHandler's own four, the rest as it was")
+        check(api(api_port, "PUT", "/api/v1/channels/1/detection", {"settings": {"alarm": {"sound": 7}}})[0] == 400, "a sound it lacks: 400")
 
         st, d = api(api_port, "GET", "/api/v1/channels/2/detection")
         check(st == 200 and d["state"] == "none" and "Detect" in d.get("error", ""),

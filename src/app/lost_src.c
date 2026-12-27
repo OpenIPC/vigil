@@ -15,7 +15,8 @@
 #include "snapshot.h"
 
 int lost_src_sample(int cam1, int stream, uint64_t at_us, uint64_t within_us, const lost_box_t *box,
-                    lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, char *err, size_t cap)
+                    lost_sample_t *out, uint64_t *key_us, unsigned *pic_w, unsigned *pic_h, unsigned *shrink,
+                    char *err, size_t cap)
 {
     rec_store_status_t *st = malloc(sizeof *st);
     int ready = 0;
@@ -37,7 +38,7 @@ int lost_src_sample(int cam1, int stream, uint64_t at_us, uint64_t within_us, co
     if (rec_q_keyframe(pool, cam1, stream, at_us, within_us, &au, &alen, &codec, &si, key_us) < 0) return 1;
     vg_au_t k = { codec, au, alen, *key_us, 1, 0 };
     hal_pic_t pic;
-    int rc = snapshot_key_pic(codec, &si, &k, &pic, err, cap);
+    int rc = snapshot_key_pic(codec, &si, &k, shrink, &pic, err, cap);
     free(au);
     if (rc < 0) return -1;
     rc = lost_pic_sample(pic.y, pic.ys, pic.u, pic.v, pic.cs, pic.w, pic.h, box, out);

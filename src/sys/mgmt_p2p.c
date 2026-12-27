@@ -19,6 +19,7 @@
 #include "mgmt_p2p.h"
 #include "sys.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define TICK_MS     250
 #define STOP_MS     5000            /* SIGTERM, then SIGKILL: camex takes its routes down first */
@@ -590,14 +591,7 @@ static void *thread_main(void *arg)
         publish(managed, now);
         pthread_mutex_lock(&L);
         if (g_stop) break;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += TICK_MS * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000L;
-        }
-        pthread_cond_timedwait(&g_wake, &L, &ts);
+        vg_cond_wait_ms(&g_wake, &L, TICK_MS);
     }
     pthread_mutex_unlock(&L);
 

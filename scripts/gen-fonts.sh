@@ -14,7 +14,12 @@
 #                       the 3755 common characters of GB2312 level 1, CJK
 #                       punctuation and full-width forms; every vg_font_<px>
 #                       falls back to it (one size: more cost the flash
-#                       too much)
+#                       too much), for names
+#   vg_font_cjk_12.c    the same at the menus' other sizes, only with the
+#   vg_font_cjk_14.c    characters of their Chinese (i18n/strings.tsv): the
+#   vg_font_cjk_20.c    sizes near each fall back to it, then to 16 px. Run
+#                       this script again when a translation brings a new
+#                       character (scripts/i18n.py check says so)
 #
 # Needs lv_font_conv 1.5.3 (npm) and Noto Sans SC Regular (SIL OFL 1.1):
 #   https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
@@ -44,13 +49,18 @@ latin=0x20-0x7E,0xA0-0x17F,0x400-0x45F,0x490-0x491,0x2013-0x2014,0x2018-0x201E,0
 # GB2312 level 1: rows 0xB0-0xD7, the last ending at 0xF9
 gb1=$(python3 -c "print(''.join(bytes([a, b]).decode('gb2312') for a in range(0xB0, 0xD8) for b in range(0xA1, 0xFF) if not (a == 0xD7 and b > 0xF9)))")
 
-for px in 16; do
-    conv --bpp 2 --size $px --no-compress --no-prefilter --font "$cjk_font" --symbols "$gb1" -r 0x3000-0x303F,0xFF01-0xFF5E \
-        --format lvgl --lv-include lvgl.h --lv-font-name vg_font_cjk_$px -o "$out/vg_font_cjk_$px.c"
+# The menus' own, some of them not in level 1.
+menu=$(python3 "$root/scripts/i18n.py" chars zh)
+
+conv --bpp 2 --size 16 --no-compress --no-prefilter --font "$cjk_font" --symbols "$gb1$menu" -r 0x3000-0x303F,0xFF01-0xFF5E \
+    --format lvgl --lv-include lvgl.h --lv-font-name vg_font_cjk_16 -o "$out/vg_font_cjk_16.c"
+for px in 12 14 20; do
+    conv --bpp 2 --size $px --no-compress --no-prefilter --font "$cjk_font" --symbols "$menu" \
+        --format lvgl --lv-include lvgl.h --lv-font-name vg_font_cjk_$px --lv-fallback vg_font_cjk_16 -o "$out/vg_font_cjk_$px.c"
 done
 
 for px in 10 12 14 16 18 20 22 24; do
-    cjk=16
+    case $px in 10|12) cjk=12 ;; 14) cjk=14 ;; 16) cjk=16 ;; *) cjk=20 ;; esac
     conv --bpp 4 --size $px --no-compress --no-prefilter --font "$lvf/Montserrat-Medium.ttf" -r "$latin" \
         --font "$lvf/FontAwesome5-Solid+Brands+Regular.woff" -r "$syms" \
         --format lvgl --lv-include lvgl.h --lv-font-name vg_font_$px --lv-fallback vg_font_cjk_$cjk \

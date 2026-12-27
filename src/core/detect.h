@@ -21,7 +21,7 @@
  *
  * Backends (detect_netip.c, detect_onvif.c), chosen per camera as its
  * events are (cameras[].events: netip, onvif; auto: NETIP for netip,
- * ONVIF for the others):
+ * ONVIF for the others, Dahua's own for dahua, ISAPI for hikvision):
  *   NETIP  Xiongmai's configuration (ConfigGet 1042 / ConfigSet 1040):
  *          Detect.MotionDetect, Detect.HumanDetection (with its PedRule
  *          lines and areas), Detect.FaceDetection,
@@ -31,6 +31,11 @@
  *          CellLayout), GetRules (CellMotionDetector's ActiveCells,
  *          LineDetector's Segments, FieldDetector's Field);
  *          ModifyAnalyticsModules, ModifyRules, CreateRules, DeleteRules.
+ *
+ *   Dahua  its MotionDetect table (configManager): the switch, the
+ *          sensitivity, the area.
+ *   ISAPI  Hikvision's MotionDetection, LineDetection and FieldDetection
+ *          documents (detect_hik.c).
  *
  * Writing changes the camera: it is done only when asked (the API's PUT,
  * the AI page's Save after its question), never by vigild on its own.
@@ -48,6 +53,7 @@
 #include <stdint.h>
 
 #include "channel.h"
+#include "hik_xml.h"
 
 #define DET_CH_MAX      CHANNEL_MAX
 #define DET_COORD       10000
@@ -57,8 +63,9 @@
 #define DET_PTS_MAX     8
 #define DET_KINDS       6               /* CH_EV_MOTION .. CH_EV_INTRUSION: bits 0..5 */
 
-typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF } det_backend_t;
-const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif" */
+typedef enum { DET_BACKEND_NONE = 0, DET_BACKEND_NETIP, DET_BACKEND_ONVIF, DET_BACKEND_DAHUA,
+               DET_BACKEND_ISAPI } det_backend_t;
+const char *det_backend_name(det_backend_t b);     /* "", "netip", "onvif", "dahua", "isapi" */
 
 enum { DET_DIR_BOTH = 0, DET_DIR_AB, DET_DIR_BA };
 const char *det_dir_name(int dir);                 /* "both", "a_to_b", "b_to_a" */
@@ -78,6 +85,23 @@ typedef struct {
     det_pt_t p[DET_PTS_MAX];
 } det_field_t;
 
+/* What the camera does itself on motion, and whether it draws what it
+ * follows on its picture. */
+#define DET_SOUNDS     16
+#define DET_REPEAT_MAX 3600
+typedef struct {
+    int id;                             /* the camera's */
+    char name[48];
+} det_sound_t;
+
+typedef struct {
+    int siren;                          /* 1: it sounds a warning */
+    int sound;                          /* which: det_sound_t.id */
+    int repeat;                         /* seconds until it sounds again, 0 once */
+    int light;                          /* 1: it lights its lamp */
+    int traces;                         /* 1: it draws the way of what it follows */
+} det_alarm_t;
+
 /* What can be read and set on this camera. */
 typedef struct {
     unsigned supported;                 /* CH_EV_* kinds it detects */
@@ -89,6 +113,9 @@ typedef struct {
     int      line_dir;                  /* a line's direction can be set */
     int      field_pts;                 /* the most points a field can have */
     int      max_shapes;                /* lines and fields together at most; 0: no such limit */
+    int      siren, repeat, light, traces;  /* det_alarm_t's that can be set here */
+    int         n_sounds;               /* 0: the sound is not chosen here */
+    det_sound_t sounds[DET_SOUNDS];
 } det_caps_t;
 
 /* How it is set. */
@@ -100,6 +127,7 @@ typedef struct {
     det_line_t  lines[DET_LINES_MAX];
     int         n_fields;
     det_field_t fields[DET_FIELDS_MAX];
+    det_alarm_t alarm;
 } det_set_t;
 
 typedef enum {
@@ -167,6 +195,10 @@ int  det_request_read(int ch);
 int  det_request_write(int ch, const det_set_t *want);
 void det_poll(int ch, det_info_t *out);
 
+/* What was read of channel `ch`'s camera counts no more (it was put back
+ * to its defaults): read again when next asked for. */
+void det_forget(int ch);
+
 /* Stop the worker (waiting for a call in flight to give up). */
 void det_shutdown(void);
 
@@ -215,7 +247,7 @@ typedef struct {
                  size_t cap);
 } det_ops_t;
 
-extern const det_ops_t det_netip_ops, det_onvif_ops;
+extern const det_ops_t det_netip_ops, det_onvif_ops, det_dahua_ops, det_hik_ops;
 
 /* Tests: every camera through `ops` (NULL: the real backends again). */
 void det_set_ops_for_tests(const det_ops_t *ops);
@@ -230,8 +262,36 @@ void det_netip_parse(const struct cJSON *motion, const struct cJSON *human, cons
                      const struct cJSON *car, const struct cJSON *alarm_fn, det_caps_t *caps, det_set_t *s);
 /* `s` into those objects, in place (only what `caps` covers; the rest of
  * each object as the camera gave it). */
+/* The camera's own siren and light (motion's EventHandler, as
+ * SystemFunction's OtherFunction says it has them; the sounds' names from
+ * Ability.VoiceTipType, NULL: not asked) and the traces (HumanDetection). */
+void det_netip_parse_alarm(const struct cJSON *motion, const struct cJSON *human, const struct cJSON *other_fn,
+                           const struct cJSON *voices, det_caps_t *caps, det_set_t *s);
+void det_netip_apply_alarm(struct cJSON *motion, struct cJSON *human, const det_caps_t *caps, const det_alarm_t *cur,
+                           const det_alarm_t *want);
 void det_netip_apply(struct cJSON *motion, struct cJSON *human, struct cJSON *face, struct cJSON *car,
                      const det_caps_t *caps, const det_set_t *s);
+
+/* ---- Dahua's wire (pure, for tests) --------------------------------------------------------- */
+
+/* One channel's object of MotionDetect: its switch and sensitivity over
+ * what ONVIF gave. 0, -1 not one. */
+int det_dahua_parse(const struct cJSON *motion, det_caps_t *caps, det_set_t *s);
+/* Into it: 1 changed. */
+int det_dahua_apply(struct cJSON *motion, const det_set_t *want);
+
+/* ---- Hikvision's wire (pure, for tests) ------------------------------------------------------ */
+
+/* The documents, empty what the camera has not; motion's sensitivity range
+ * is in its capabilities. */
+enum { DET_HK_MOTION, DET_HK_LINE, DET_HK_FIELD, DET_HK_N };
+typedef struct {
+    hx_doc_t d[DET_HK_N], motion_caps;
+} det_hik_t;
+void det_hik_free(det_hik_t *h);
+void det_hik_parse(const det_hik_t *h, det_caps_t *caps, det_set_t *s);
+/* `want` into them: which changed, bits. */
+unsigned det_hik_apply(det_hik_t *h, const det_set_t *want);
 
 /* ---- ONVIF's wire (pure, for tests) --------------------------------------------------------- */
 

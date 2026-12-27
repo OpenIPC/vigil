@@ -14,6 +14,8 @@
  *   ONVIF    the stream the device gives (protocol rtsp), its device
  *            service on the same host (onvif_path /onvif/device_service)
  *   RTSP     protocol rtsp, the paths as typed
+ *   HLS      protocol hls (http) or hlss (https), the address typed in
+ *            its host, port and path
  *
  * Read back here from what the model shows (the password as "***", which
  * the window keeps as "the stored one"), they are those fields again:
@@ -65,6 +67,16 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
         snprintf(m->main_path, sizeof m->main_path, "%s", f->path[0] ? f->path : "/");
         snprintf(m->sub_path, sizeof m->sub_path, "%s", f->sub_path);
         return 0;
+    }
+    if (!strcmp(f->protocol, "hls") || !strcmp(f->protocol, "hlss")) {
+        int tls = f->protocol[3] == 's', port = f->port > 0 ? f->port : tls ? 443 : 80;
+        char at[8] = "";
+        if (port != (tls ? 443 : 80)) snprintf(at, sizeof at, ":%d", port);
+        m->kind = UI_MANUAL_HLS;
+        m->port = port;
+        int n = snprintf(m->main_path, sizeof m->main_path, "%s://%s%s%s%s", tls ? "https" : "http", f->host, at,
+                         f->path[0] == '/' ? "" : "/", f->path);
+        return n > 0 && (size_t)n < sizeof m->main_path ? 0 : -1;
     }
     if (strcmp(f->protocol, "rtsp")) return -1;                 /* capture, ... */
     m->port = f->port > 0 ? f->port : 554;

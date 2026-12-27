@@ -263,7 +263,14 @@ int vc8kd_h265_regs(uint32_t *r, const vc8kd_h265_in_t *in, uint8_t *tab, uint32
         vc8kd_pp384(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top - s->conf_bottom,
                     s->conf_left, s->conf_top, in->out.w, in->out.h, in->out.y, in->out.c, in->out.stride);
     } else if (in->out.y) {
-        vc8kd_pp(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top - s->conf_bottom,
+        /* The XM8536D's post-processor takes the chroma after as many
+         * luma rows as its input height: a window shorter than the coded
+         * picture reads the rows below it as chroma (a 640x360 picture
+         * coded as 640x368: luma rows 360..367 became the first 8 chroma
+         * rows, a green bar at the top of the tile). The bottom of the
+         * conformance window is therefore not cropped here: those rows
+         * are scaled into the output with the rest. */
+        vc8kd_pp(r, s->width - s->conf_left - s->conf_right, s->height - s->conf_top,
                  s->conf_left, s->conf_top, in->out.w, in->out.h);
         SET(r, VF_PP_OUT_LU_BASE_U_LSB, in->out.y);
         SET(r, VF_PP_OUT_CH_BASE_U_LSB, in->out.c);

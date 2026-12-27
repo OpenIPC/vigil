@@ -66,11 +66,16 @@
  * digital zoom are fit and none on an analog input's tile.
  */
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "hi_type.h"
 #include "hi_common.h"
@@ -120,13 +125,13 @@
 
 #ifndef HI_CAPTURE
 /* The Mode (hal_mode.h): an NVR of up to MAX_CH channels, as many as the
- * board's RAM can hold. The memory split stays the firmware's
- * (load_hisilicon's totalmem/osmem): the decoders' pools are sized from
- * each stream's SPS (VBSource=1), what cameras send is not known ahead,
- * and an estimate written to osmem could leave less media memory than
- * the cameras need (two 5 MP streams alone took 87 MiB). The estimate per
- * pixel decoded (the grid's sub-streams and one main stream, chmode) only
- * decides which rows the RAM can hold. No decoder rate is counted: no
+ * board's RAM can hold. The RAM is split by the NVR's table
+ * (hal_mem_budget below: the channels and the largest picture chosen),
+ * Linux getting what the decoders do not need: a fixed share was wrong
+ * both ways, too much for 16 channels at 8MP on 256 MB (138 MB of media
+ * memory, 128 left), too little of a 512 MB board's. The decoders' pools
+ * are sized from each stream's SPS (VBSource=1), so the figures are
+ * estimates, their base with room to spare. No decoder rate is counted: no
  * rating for the chip was found, and the grid decodes sub-streams. */
 /* What has run on a board (hi_soc.h's HI_MODE_VERIFIED); a SoC's RAM when
  * the environment has no totalmem and its fixed media memory (HI_MODE_*). */
@@ -138,22 +143,25 @@ static const char *const k_verified[] = { NULL };
 #ifndef HI_MODE_MEM_MB
 #define HI_MODE_MEM_MB 256
 #endif
+/* /proc/media-mem of a Hi3536DV100 at 1080p (2026-12-26): 31.7 MB beside
+ * the decoders: hifb 8228 KiB, the common pool 14400, VO 5400, the
+ * decoder's own 1264, JPEG 2264, the rest TDE, VGS and SYS. */
 #ifndef HI_MODE_BASE_MB
-#define HI_MODE_BASE_MB 40
+#define HI_MODE_BASE_MB 32
 #endif
 static const hal_mode_budget_t g_mode_budget = {
     .ip_max = MAX_CH,
     .channels_max = MAX_CH,
     .mem_mb = HI_MODE_MEM_MB,
-    .mmz_base_mb = HI_MODE_BASE_MB, /* VO at 1080p, the UI layer, the common pool, the zero channel's encoders */
-    .mmz_ip_bpp = 7,                /* a decoder's pictures, references and stream buffer, as on Hi3521A */
-    .mmz_step_mb = 8,
-    .os_min_mb = 64,                /* Linux and vigild with the UI */
-    /* A fresh board's osmem=32M is set to this at start: vigild with two
-     * cameras ran out of memory at 32M and ran at 96M (hi3521a,
-     * hi3520dv200); 128M leaves the recordings' buffers room. Not run on
-     * a hi3536dv100 board this way yet. */
-    .os_mb = 128,
+    .mmz_base_mb = HI_MODE_BASE_MB, /* VO at 1080p, the UI layer, the common pool, the Console's encoders */
+    .mmz_ip_bpp = 9,                /* a decoder's pictures and buffers with two references (mem_read) */
+    .mmz_step_mb = 8,               /* a split less than this away is left as it is */
+    .split = HAL_SPLIT_NVR,
+    /* vigild with two cameras ran out of memory at osmem=32M and ran at
+     * 96M (hi3521a, hi3520dv200); a user's 16-channel hi3536dv100 runs at
+     * 90M. The least is an estimate. */
+    .os_min_mb = 80,
+    .os_mb = 96,
     .verified = k_verified,
 };
 #else
@@ -169,6 +177,10 @@ static hal_caps_t g_caps = {
     .name = HI_SOC, .mode = &g_mode_budget, .display = 1, .decoder = 1,
     .dec_max_w = HI_DEC_MAX_W, .dec_max_h = HI_DEC_MAX_H,
     .max_channels = MAX_CH,
+    /* A main stream's decoder takes 60 to 120 MB at 8 and 12 MP: hidden
+     * cameras decoding theirs behind a full-screen one is what a 256 MB
+     * board has no memory for. */
+    .dec_shown_only = 1,
     .dec_still = VDEC_MAX_CHN_NUM > MAX_CH,         /* a VDEC channel past the tiles' for one keyframe */
     .video_grab = 1,                                /* each VO channel's picture (HI_MPI_VO_GetChnFrame) */
     .zoom = 1,                                      /* the VPSS crop and the VO rectangle */
@@ -334,7 +346,7 @@ int hal_init(unsigned w, unsigned h, const vg_mode_t *out)
         vb.astCommPool[1 + i].u32BlkCnt = pools[i].count;
         kib += (unsigned long long)pools[i].size * pools[i].count;
     }
-    fprintf(stderr, HI_SOC ": mode %d analog%s%s + %d IP: %d common pools, %llu KiB\n", g_run.analog,
+    fprintf(stderr, HI_SOC ": mode %d analog%s%s + %d IP: %d common pools, %llu KB\n", g_run.analog,
             np ? " at " : "", np ? hi_cap_class(g_run.afmt) : "", g_run.ip, np + 1, kib >> 10);
 #endif
     if (hi_display_sys_start(&vb) < 0) return -1;
@@ -738,7 +750,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
 
     HI_MPI_VDEC_SetChnVBCnt(ch, n_blk);
     if ((rc = HI_MPI_VDEC_CreateChn(ch, &a)) != HI_SUCCESS) {
-        fprintf(stderr, HI_SOC ": VDEC_CreateChn(%d) %ux%u: 0x%x (needs ~%u MiB of MMZ)\n",
+        fprintf(stderr, HI_SOC ": VDEC_CreateChn(%d) %ux%u: 0x%x (needs ~%u MB of MMZ)\n",
                 ch, si->width, si->height, rc, (blk * n_blk + a.u32BufSize) >> 20);
         goto fail;
     }
@@ -768,7 +780,7 @@ int hal_dec_open(int ch, vg_codec_t codec, const vg_stream_info_t *si)
         goto fail;
     }
     vo_unlock();
-    fprintf(stderr, HI_SOC ": decoder %d: %ux%u, %u pictures, ~%u MiB\n",
+    fprintf(stderr, HI_SOC ": decoder %d: %ux%u, %u pictures, ~%u MB\n",
             ch, si->width, si->height, n_blk, (blk * n_blk + a.u32BufSize) >> 20);
     return 0;
 fail:
@@ -1200,8 +1212,8 @@ static void chn_unmap(chn_map_t *m)
 #define STILL_CHN (VDEC_MAX_CHN_NUM - 1)
 static pthread_mutex_t g_still_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
 #if VDEC_MAX_CHN_NUM > MAX_CH
     if (codec != VG_CODEC_H264 && (codec != VG_CODEC_H265 || !HI_DEC_H265)) {
@@ -1241,7 +1253,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
     memset(&f, 0, sizeof f);
     HI_MPI_VDEC_SetChnVBCnt(STILL_CHN, n_blk);
     if ((rc = HI_MPI_VDEC_CreateChn(STILL_CHN, &a)) != HI_SUCCESS) {
-        snprintf(why, cap, "no decoder for %ux%u now (0x%x: needs ~%u MiB of MMZ)", si->width, si->height, rc,
+        snprintf(why, cap, "no decoder for %ux%u now (0x%x: needs ~%u MB of MMZ)", si->width, si->height, rc,
                  (blk * n_blk + a.u32BufSize) >> 20);
         goto done;
     }
@@ -1287,7 +1299,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "the picture could not be mapped");
         goto done;
     }
-    out = hi_pic_copy(&m.p, pic);
+    out = hi_pic_copy(&m.p, shrink, pic);
     chn_unmap(&m);
     if (out < 0) snprintf(why, cap, "out of memory");
 done:
@@ -1373,7 +1385,7 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
         if (chn_borrow(ch, &f, 0) == 0) {
             int rc = -1;
             if (chn_map(&f, &m) == 0) {
-                rc = hi_pic_copy(&m.p, pic);
+                rc = hi_pic_copy(&m.p, 1, pic);
                 chn_unmap(&m);
             }
             HI_MPI_VO_ReleaseChnFrame(HI_DISPLAY_VO_LAYER, ch, &f);
@@ -1728,6 +1740,36 @@ void hal_audio_in_close(void)
 }
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+
+/* The die's sensor: these kernels have no thermal driver, so its registers
+ * are read as OpenIPC's ipctool reads them. PERI_PMC68 bit 30 starts it
+ * (measuring over and over), PERI_PMC70 bits 9:0 are the last measurement;
+ * HI_TEMP_C (hi_soc.h), the chip's own line through it. */
+int hal_soc_temp(void)
+{
+#ifdef HI_TEMP_C
+    enum { PMC = 0x120e0000, PMC68 = 0x110 / 4, PMC70 = 0x118 / 4, ON = 0x40000000 };
+    static volatile uint32_t *r;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        void *m = fd < 0 ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, PMC);
+        if (m == MAP_FAILED) fprintf(stderr, HI_SOC ": the temperature sensor's registers: %s\n", strerror(errno));
+        else r = m;
+        if (fd >= 0) close(fd);
+    }
+    if (!r) return HAL_TEMP_NONE;
+    if (r[PMC68] != ON) {                           /* the first measurement: with the next sample */
+        r[PMC68] = ON;
+        return HAL_TEMP_NONE;
+    }
+    int v = r[PMC70] & 0x3ff, t = HI_TEMP_C(v);
+    return v && t > -40 && t < 150 ? t : HAL_TEMP_NONE;
+#else
+    return HAL_TEMP_NONE;
+#endif
+}
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
@@ -1745,29 +1787,49 @@ void hal_display_set_ui_depth(int bits) { (void)bits; }
  * SoCs. The video memory is the MMZ as mmz.ko says it (/proc/media-mem).
  * Estimated, from the Mode's own budget (hal_mode_budget_t): every
  * layout's part is mmz_base_mb (VO at 1080p, the UI layer, the common
- * pool, the zero channel's encoders), and a decoder's private pool with
- * its references and stream buffer mmz_ip_bpp bytes a pixel (7, as two
- * 5 MP cameras took on a Hi3521A: 87 MiB). Every channel has its decoder
- * whether shown or not (VDEC to VPSS); a full-screen tile decodes that
- * channel's main stream on it, so one main stream beside the grid. */
+ * pool, the Console's encoders). A decoder, as the same Hi3536DV100
+ * listed three of them (H.265 with one reference, so three pictures:
+ * 2304x1296 22728 KiB, 2560x1440 27656 each): a picture 1.6 bytes a pixel
+ * with its motion vectors, the stream buffer 1.25 and _Scd 1.5 of one,
+ * 608 KiB more; within 0.5 % of both. Only the tiles on screen are
+ * decoded; a full-screen tile decodes that channel's main stream. */
+#define DEC_REFS      2                 /* a sub-stream's references, as costed */
+#define DEC_MAIN_REFS 4                 /* the main stream's on the screen */
 static hal_mem_budget_t g_mem;
-static pthread_once_t   g_mem_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t  g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void mem_once(void)
+/* Not once and for all where there was nothing to read: the split at
+ * start asks before hal_init. Under g_mem_lock. */
+static void mem_read(void)
 {
     const hal_mode_budget_t *b = hal_caps()->mode;
     long kb = hi_mmz_total_kb("/proc/media-mem");
     if (kb <= 0) return;
-    g_mem.video_kb = (unsigned)kb;
     g_mem.base_kb = b->mmz_base_mb * 1024;
-    g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = 1, .pic_num = b->mmz_ip_bpp ? b->mmz_ip_bpp : 7, .pic_den = 1 };
+    /* hal_dec_open's private pool: the references and PIC_BLKS_EXTRA
+     * pictures, and the buffers. A main stream is planned with four. */
+    g_mem.dec = (hal_dec_cost_t){ .align = 16, .pics = DEC_REFS + PIC_BLKS_EXTRA, .pic_num = 8, .pic_den = 5,
+                                  .bs_num = 11, .bs_den = 4, .work_kb = 608 };
+    g_mem.dec_refs = DEC_REFS;
+    g_mem.main_pics = DEC_MAIN_REFS + PIC_BLKS_EXTRA;
+    g_mem.zero_bpp = 8;
+    g_mem.shown_only = 1;
+    g_mem.side_subs = 7;                /* the split of eight: one large tile */
     g_mem.main_decoders = 1;
+    /* 12 MP is there to choose; what every channel count runs at on 256 MB
+     * is 8 MP. */
+    g_mem.def_w = 3840;
+    g_mem.def_h = 2160;
     g_mem.max_w = HI_DEC_MAX_W;
     g_mem.max_h = HI_DEC_MAX_H;
+    g_mem.video_kb = (unsigned)kb;
 }
 
 const hal_mem_budget_t *hal_mem_budget(void)
 {
-    pthread_once(&g_mem_once, mem_once);
-    return g_mem.video_kb ? &g_mem : NULL;
+    pthread_mutex_lock(&g_mem_lock);
+    if (!g_mem.video_kb) mem_read();
+    int known = g_mem.video_kb != 0;
+    pthread_mutex_unlock(&g_mem_lock);
+    return known ? &g_mem : NULL;
 }

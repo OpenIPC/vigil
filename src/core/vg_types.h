@@ -28,6 +28,8 @@ typedef struct {
 typedef struct {
     unsigned width, height;     /* displayed size, cropping applied */
     unsigned refs;              /* reference frames the decoder must keep */
+    unsigned reorder;           /* pictures that may come before one shown earlier (B-frames); 0: none, or
+                                 * the stream does not say */
     /* The sample (pixel) aspect ratio from the SPS's VUI, sar_w:sar_h;
      * 0:0 when the stream does not say (square pixels, or unknown). */
     unsigned sar_w, sar_h;

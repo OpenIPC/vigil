@@ -56,6 +56,7 @@
 #include "hal.h"
 #include "kvm.h"
 #include "log.h"
+#include "mgmt.h"
 #include "secret.h"
 #include "logs.h"
 #include "net.h"
@@ -65,6 +66,7 @@
 #include "web_int.h"
 #include "zero_stream.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
  * views, the API's status WebSockets (6, shared with the API's port),
@@ -464,6 +466,32 @@ static int redirect(struct mg_connection *conn, int status, const char *to, cons
                      cookie ? "Set-Cookie" : NULL, cookie);
 }
 
+static const web_asset_t *asset(const char *name);
+
+/* The language the pages are in: the browser's choice (the cookie
+ * vigil_lang), else the recorder's (ui.language). The name of its table:
+ * i18n_<language>.js (docs/i18n.md). */
+static const web_asset_t *lang_asset(const struct mg_connection *conn)
+{
+    char l[8] = "", name[32];
+    const char *hdr = mg_get_header(conn, "Cookie");
+    if (hdr && mg_get_cookie(hdr, "vigil_lang", l, sizeof l) == 2) {
+        snprintf(name, sizeof name, "i18n_%s.js", l);
+        const web_asset_t *a = asset(name);
+        if (a) return a;
+    }
+    vigil_config_t *c = malloc(sizeof *c);
+    snprintf(l, sizeof l, "en");
+    if (c) {
+        config_get(c);
+        snprintf(l, sizeof l, "%s", c->ui.language);
+        free(c);
+    }
+    snprintf(name, sizeof name, "i18n_%s.js", l);
+    const web_asset_t *a = asset(name);
+    return a ? a : asset("i18n_en.js");
+}
+
 /* The login page with `msg` (plain text, escaped here) in its place. */
 static int login_page(struct mg_connection *conn, int status, const char *msg, const char *h, const char *v)
 {
@@ -481,12 +509,16 @@ static int login_page(struct mg_connection *conn, int status, const char *msg, c
         n += (size_t)snprintf(esc + n, sizeof esc - n, "</p>");
     }
     size_t len = web_login_html_len, pre = at ? (size_t)(at - page) : len;
+    const web_asset_t *la = lang_asset(conn);
     char *out = malloc(len + n + 1);
     if (!out) return send_body(conn, 500, "text/plain", "out of memory", 13, NULL, NULL, NULL, NULL);
     memcpy(out, page, pre);
     memcpy(out + pre, esc, n);
     size_t tail = at ? len - pre - strlen(mark) : 0;
     if (at) memcpy(out + pre + n, at + strlen(mark), tail);
+    /* The language: two letters, "en" in the page (its script does the rest). */
+    char *l = memmem(out, pre, "<html lang=\"en\"", 15);
+    if (l && la) memcpy(l + 12, la->name + 5, 2);           /* "i18n_xx.js" */
     int rc = send_body(conn, status, "text/html; charset=utf-8", out, pre + n + tail, h, v, NULL, NULL);
     free(out);
     return rc;
@@ -652,6 +684,15 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     char user[USERS_NAME_MAX], tok[65];
     unsigned perms = 0;
     int in = web_session(conn, user, sizeof user, &perms, tok);
+    /* Reached at the address just set: by who is logged in, or by the link
+     * the Ethernet page gave (its token; the login is another address's). */
+    if (in) {
+        mgmt_net_reached(ri->server_addr, NULL);
+    } else if (!strcmp(uri, "/") && ri->query_string) {
+        char nt[40];
+        if (mg_get_var(ri->query_string, strlen(ri->query_string), "net", nt, sizeof nt) == 32)
+            mgmt_net_reached(ri->server_addr, nt);
+    }
 
     /* majestic's still, for scripts and other recorders as much as pages:
      * the session's login, else the request's own (Basic or Digest, as
@@ -699,21 +740,29 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
     if (!strcmp(uri, "/session")) {
         /* For the pages: still logged in, as whom, allowed what? */
         if (!in) return send_body(conn, 401, "application/json", "{\"user\":null}", 13, NULL, NULL, NULL, NULL);
-        char j[384];
+        char j[448];
         int n = snprintf(j, sizeof j, "{\"user\":\"%s\",\"permissions\":[", user);
-        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 40; ++i)
+        for (int i = 0, first = 1; i < PERM_N && n < (int)sizeof j - 104; ++i)
             if (perms & (1u << i)) {
                 n += snprintf(j + n, sizeof j - (size_t)n, "%s\"%s\"", first ? "" : ",", users_perm_names[i]);
                 first = 0;
             }
-        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s}", kvm_available() ? "true" : "false");
+        /* the dates' and times' formats, before the first status says them */
+        char fmt[64] = "";
+        vigil_config_t *c = malloc(sizeof *c);
+        if (c) {
+            config_get(c);
+            snprintf(fmt, sizeof fmt, ",\"formats\":{\"date\":\"%s\",\"time\":\"%s\"}", c->ui.date_format, c->ui.time_format);
+            free(c);
+        }
+        n += snprintf(j + n, sizeof j - (size_t)n, "],\"console\":%s%s}", kvm_available() ? "true" : "false", fmt);
         return send_body(conn, 200, "application/json", j, (size_t)n, NULL, NULL, NULL, NULL);
     }
     if (!strcmp(uri, "/ws") || !strcmp(uri, "/live"))
         return send_body(conn, 400, "text/plain", "WebSocket upgrade required\n", 27, NULL, NULL, NULL, NULL);
     /* The pages' scripts and styles: nothing in them is secret, and the
      * login form needs none of them. The two pages are the routes above. */
-    const web_asset_t *a = uri[0] == '/' ? asset(uri + 1) : NULL;
+    const web_asset_t *a = !strcmp(uri, "/i18n.js") ? lang_asset(conn) : uri[0] == '/' ? asset(uri + 1) : NULL;
     if (a && strcmp(a->name, "index.html") != 0 && strcmp(a->name, "kvm.html") != 0) {
         if (!get) return send_body(conn, 405, "text/plain", "", 0, "Allow", "GET, HEAD", NULL, NULL);
         return send_asset(conn, a);
@@ -871,14 +920,7 @@ static void *viewer(void *arg)
         int stop = w->stop;
         int wait = !stop && ((w->sent - w->acked >= INFLIGHT && now - w->sent_at < ACK_WAIT_MS) || w->paused);
         if (wait) {
-            struct timespec t;
-            clock_gettime(CLOCK_REALTIME, &t);
-            t.tv_nsec += 100 * 1000000L;
-            if (t.tv_nsec >= 1000000000L) {
-                ++t.tv_sec;
-                t.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&g_ws_cond, &g_ws_lock, &t);
+            vg_cond_wait_ms(&g_ws_cond, &g_ws_lock, 100);
         }
         stop = w->stop;
         pthread_mutex_unlock(&g_ws_lock);

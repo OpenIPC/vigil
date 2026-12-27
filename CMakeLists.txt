@@ -115,13 +115,25 @@ endif()
 # ---- arch: what the core asks of the OS beyond POSIX (src/arch) --------------
 # Declarations in src/arch/*.h, one implementation per OS, so the core keeps
 # no #ifdef: thread names (vg_thread.h), the recorder's vectored writes
-# (vg_io.h).
+# (vg_io.h), waits by the steady clock (vg_wait.h, one per C library).
+include(CheckSymbolExists)
+set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+set(CMAKE_REQUIRED_LIBRARIES Threads::Threads)
+check_symbol_exists(pthread_cond_clockwait pthread.h VIGIL_HAVE_COND_CLOCKWAIT)
+unset(CMAKE_REQUIRED_DEFINITIONS)
+unset(CMAKE_REQUIRED_LIBRARIES)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_library(vigil_arch STATIC src/arch/thread_linux.c src/arch/io_linux.c)
 else()
   add_library(vigil_arch STATIC src/arch/thread_none.c src/arch/io_none.c)
 endif()
+if(VIGIL_HAVE_COND_CLOCKWAIT)
+  target_sources(vigil_arch PRIVATE src/arch/wait_clock.c)
+else()
+  target_sources(vigil_arch PRIVATE src/arch/wait_timed.c)
+endif()
 target_include_directories(vigil_arch PUBLIC src/arch)
+target_link_libraries(vigil_arch PUBLIC Threads::Threads)
 if(WIN32)
   target_link_libraries(vigil_arch PUBLIC vigil_compat)
 endif()
@@ -144,6 +156,7 @@ add_library(vigil_core STATIC
   src/core/alarm_src.c
   src/core/alarm_feed.c
   src/core/aspect.c
+  src/core/view_tiles.c
   src/core/autoreboot.c
   src/core/cam_events.c
   src/core/au_blk.c
@@ -154,8 +167,14 @@ add_library(vigil_core STATIC
   src/core/audio_out.c
   src/core/bak_jobs.c
   src/core/bak_rec.c
+  src/core/cam_maint.c
+  src/core/cam_maint_dahua.c
+  src/core/cam_maint_netip.c
   src/core/camset.c
+  src/core/camset_enc.c
+  src/core/link_late.c
   src/core/camset_netip.c
+  src/core/camset_dahua.c
   src/core/camset_onvif.c
   src/core/cam_addr.c
   src/core/channel.c
@@ -164,6 +183,7 @@ add_library(vigil_core STATIC
   src/core/detect.c
   src/core/cam_io.c
   src/core/detect_netip.c
+  src/core/detect_dahua.c
   src/core/detect_onvif.c
   src/core/disc_ops.c
   src/core/disc_proto.c
@@ -188,11 +208,16 @@ add_library(vigil_core STATIC
   src/core/dahua_ctl.c
   src/core/dahua_proto.c
   src/core/hik_isapi.c
+  src/core/hik_xml.c
+  src/core/camset_hik.c
+  src/core/detect_hik.c
+  src/core/cam_maint_hik.c
   src/core/hik_proto.c
   src/core/key_req.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/analog.c
+  src/core/pic_room.c
   src/core/picture.c
   src/core/plate.c
   src/core/yolo.c
@@ -205,6 +230,7 @@ add_library(vigil_core STATIC
   src/core/plate_majestic.c
   src/core/plate_onvif.c
   src/core/onvif_events.c
+  src/core/onvif_time.c
   src/core/ptz.c
   src/core/ptz_netip.c
   src/core/ptz_dahua.c
@@ -229,6 +255,7 @@ add_library(vigil_core STATIC
   src/core/rec_sched.c
   src/core/resample.c
   src/core/aac_enc.c
+  src/core/hls.c
   src/core/rtmp_client.c
   src/core/rtmp_proto.c
   src/core/rtmp_push.c
@@ -258,6 +285,7 @@ add_library(vigil_core STATIC
   src/core/source/source_netip.c
   src/core/source/source_dahua.c
   src/core/source/source_hik.c
+  src/core/source/source_hls.c
   src/core/source/source_rtmp.c
   src/core/source/source_rtsp.c)
 target_include_directories(vigil_core PUBLIC src/core src/core/source src/hal)
@@ -470,16 +498,29 @@ endif()
 set(VIGILD_SOURCES src/app/main.c src/app/disp_api.c src/app/frontend_common.c src/app/buzzer.c src/app/snapshot.c src/app/rec_thumb.c src/app/lost_pic.c src/app/lost_src.c src/app/tile_motion.c src/app/telegram.c src/app/hooks.c src/app/jpeg_enc.c src/app/hw_jpeg.c
     src/app/talk_local.c src/app/ui_status_bridge.c src/app/status_json.c src/app/ui_mgmt.c
     src/app/cam_preview.c src/app/link_ping.c src/app/cam_tools.c)
+# The languages (docs/i18n.md): i18n/strings.tsv's rows for the screen, a C
+# array made with awk.
+find_program(VIGIL_AWK NAMES awk gawk mawk)
+if(NOT VIGIL_AWK)
+  message(FATAL_ERROR "awk is needed on the build host (i18n/strings.tsv)")
+endif()
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/ui_strings.c
+                   COMMAND ${CMAKE_COMMAND} -DAWK=${VIGIL_AWK} -DTSV=${CMAKE_SOURCE_DIR}/i18n/strings.tsv
+                           -DOUT=${CMAKE_BINARY_DIR}/ui_strings.c -P ${CMAKE_SOURCE_DIR}/cmake/i18n.cmake
+                   DEPENDS ${CMAKE_SOURCE_DIR}/i18n/strings.tsv ${CMAKE_SOURCE_DIR}/cmake/i18n.cmake VERBATIM)
 # The UI (src/ui: LVGL and hal_ui.h only) as a library: vigild links it on
 # platforms with a display, the host build for its screenshot tests.
 set(VIGIL_UI_SOURCES src/ui/ui_app.c src/ui/ui_notes.c src/ui/ui_backup.c src/ui/ui_cam_url.c src/ui/ui_channels.c src/ui/icons.c src/ui/ui_cursor.c src/ui/ui_form.c src/ui/ui_i18n.c src/ui/ui_settings.c src/ui/ui_set_network.c src/ui/ui_set_p2p.c src/ui/ui_set_rtmp.c src/ui/ui_set_storage.c src/ui/ui_set_maint.c src/ui/ui_set_mode.c src/ui/ui_set_raid.c src/ui/ui_set_fwup.c src/ui/ui_set_models.c
     src/ui/ui_set_system.c src/ui/ui_set_account.c src/ui/ui_set_display.c src/ui/ui_set_backup.c
-    src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c src/ui/ui_detect.c)
+    src/ui/ui_fmt.c src/ui/ui_layout.c src/ui/ui_live.c src/ui/ui_zoom.c src/ui/ui_logs.c src/ui/ui_menu.c src/ui/ui_osk.c src/ui/ui_play.c src/ui/ui_scale.c src/ui/ui_calendar.c src/ui/ui_ptz.c src/ui/ui_session.c src/ui/ui_status.c src/ui/ui_system.c src/ui/ui_theme.c src/ui/ui_week.c src/ui/ui_set_views.c src/ui/ui_alarm.c src/ui/ui_ai.c src/ui/ui_camset.c src/ui/ui_camset_all.c src/ui/ui_detect.c src/ui/ui_areas.c
+    ${CMAKE_BINARY_DIR}/ui_strings.c)
 if(VIGIL_HAS_UI OR (BUILD_TESTING AND (NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)))
   include(cmake/lvgl.cmake)
   add_library(vigil_ui STATIC ${VIGIL_UI_SOURCES})
   target_include_directories(vigil_ui PUBLIC src/ui src/hal)
   target_link_libraries(vigil_ui PUBLIC lvgl)
+  # Chinese is offered where its characters are built in
+  set_source_files_properties(src/ui/ui_i18n.c PROPERTIES COMPILE_DEFINITIONS "VG_FONT_CJK=$<BOOL:${VIGIL_UI_CJK}>")
 endif()
 set(VIGIL_KVM_SOURCES src/app/kvm.c src/app/kvm_enc.c src/app/kvm_input.c)
 # The code vigild runs per byte of video or per pixel is built for speed

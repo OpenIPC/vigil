@@ -361,7 +361,7 @@ static int jpeg_setup(unsigned w, unsigned h)
      * free, else the Console encodes in software. */
     uint64_t need = (uint64_t)w * h * 3 / 2 + ((w * h + 63) & ~63u);
     if (!hi_mmz_room("/proc/media-mem", need, JPEG_MMZ_MARGIN_KB)) {
-        fprintf(stderr, HI_SOC ": zero channel: a %ux%u JPEG channel (%llu KiB) would leave the MMZ less than %u KiB\n",
+        fprintf(stderr, HI_SOC ": zero channel: a %ux%u JPEG channel (%llu KB) would leave the MMZ less than %u KB\n",
                 w, h, (unsigned long long)(need + 1023) / 1024, JPEG_MMZ_MARGIN_KB);
         return -1;
     }

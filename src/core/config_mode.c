@@ -8,6 +8,7 @@
 
 #include "analog.h"
 #include "cJSON.h"
+#include "view_tiles.h"
 
 static int capture_cams(const vigil_config_t *c)
 {
@@ -129,6 +130,14 @@ static void remap_refs(vigil_config_t *c, const int *map)
         remap_list(c->nas[i].video_cams, sizeof c->nas[i].video_cams, map);
         remap_list(c->nas[i].snap_cams, sizeof c->nas[i].snap_cams, map);
     }
+    for (int i = 0; i < c->n_views; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char msg[80];
+        int n = view_tiles_parse(c->views[i].tiles, t, msg, sizeof msg);
+        for (int k = 0; k < n; ++k)
+            if (t[k].cam) t[k].cam = (unsigned char)(map[t[k].cam - 1] + 1);     /* gone: the next in order */
+        if (n > 0) view_tiles_text(t, n, c->views[i].tiles, sizeof c->views[i].tiles);
+    }
     int nr = 0;
     for (int i = 0; i < c->n_alarm_rules; ++i) {
         config_alarm_rule_t *r = &c->alarm_rule[i];
@@ -231,6 +240,13 @@ int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch)
     const cam_addr_t *a = &c->cameras[ch].addr;
     if (ch < c->n_cameras && a->protocol[0]) return cam_is(a, "capture");
     return ch < row->analog;
+}
+
+int config_chan_no(const vigil_config_t *c, const chmode_row_t *row, int ch)
+{
+    int analog = config_chan_analog(c, row, ch), no = 1;
+    for (int i = 0; i < ch && i < CHANNEL_MAX; ++i) no += config_chan_analog(c, row, i) == analog;
+    return no;
 }
 
 int config_chan_input(const vigil_config_t *c, const chmode_row_t *row, int ch)

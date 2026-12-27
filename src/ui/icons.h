@@ -31,6 +31,7 @@ extern const lv_image_dsc_t ui_icon_ev_alarm_in;    /* 20 px, bell-bolt.svg */
 extern const lv_image_dsc_t ui_icon_ev_other;    /* 20 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_ev_animal;    /* 20 px, paw.svg */
 extern const lv_image_dsc_t ui_icon_ev_loiter;    /* 20 px, hourglass.svg */
+extern const lv_image_dsc_t ui_icon_slow_link;    /* 20 px, antenna-bars-2.svg */
 extern const lv_image_dsc_t ui_icon_add;    /* 20 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_audio;    /* 20 px, volume.svg */
 extern const lv_image_dsc_t ui_icon_talk;    /* 20 px, microphone.svg */
@@ -49,7 +50,7 @@ extern const lv_image_dsc_t ui_icon_row_edit;    /* 18 px, pencil.svg */
 extern const lv_image_dsc_t ui_icon_row_delete;    /* 18 px, trash.svg */
 extern const lv_image_dsc_t ui_icon_row_add;    /* 18 px, plus.svg */
 extern const lv_image_dsc_t ui_icon_row_diag;    /* 18 px, activity-heartbeat.svg */
-extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, eye.svg */
+extern const lv_image_dsc_t ui_icon_row_preview;    /* 18 px, player-play.svg */
 extern const lv_image_dsc_t ui_icon_btn_key;    /* 16 px, key.svg */
 extern const lv_image_dsc_t ui_icon_btn_wand;    /* 16 px, wand.svg */
 extern const lv_image_dsc_t ui_icon_row_camset;    /* 18 px, adjustments-horizontal.svg */
@@ -58,6 +59,7 @@ extern const lv_image_dsc_t ui_icon_row_down;    /* 18 px, arrow-down.svg */
 extern const lv_image_dsc_t ui_icon_nav_ethernet;    /* 22 px, network.svg */
 extern const lv_image_dsc_t ui_icon_nav_image;    /* 22 px, aperture.svg */
 extern const lv_image_dsc_t ui_icon_nav_encoding;    /* 22 px, gauge.svg */
+extern const lv_image_dsc_t ui_icon_nav_light;    /* 22 px, bulb.svg */
 extern const lv_image_dsc_t ui_icon_nav_wifi;    /* 22 px, wifi.svg */
 extern const lv_image_dsc_t ui_icon_nav_lte;    /* 22 px, antenna-bars-5.svg */
 extern const lv_image_dsc_t ui_icon_nav_ddns;    /* 22 px, world-www.svg */
@@ -85,6 +87,8 @@ extern const lv_image_dsc_t ui_icon_nav_users;    /* 22 px, users.svg */
 extern const lv_image_dsc_t ui_icon_nav_groups;    /* 22 px, users-group.svg */
 extern const lv_image_dsc_t ui_icon_nav_output;    /* 22 px, device-desktop.svg */
 extern const lv_image_dsc_t ui_icon_nav_osd;    /* 22 px, clock.svg */
+extern const lv_image_dsc_t ui_icon_nav_masks;    /* 22 px, eye-off.svg */
+extern const lv_image_dsc_t ui_icon_nav_roi;    /* 22 px, focus-2.svg */
 extern const lv_image_dsc_t ui_icon_nav_cam_events;    /* 22 px, device-cctv.svg */
 extern const lv_image_dsc_t ui_icon_nav_sys_alarms;    /* 22 px, alert-triangle.svg */
 extern const lv_image_dsc_t ui_icon_nav_actions;    /* 22 px, bell-bolt.svg */
@@ -129,6 +133,7 @@ extern const lv_image_dsc_t ui_icon_pb_faster;    /* 20 px, player-track-next.sv
 extern const lv_image_dsc_t ui_icon_pb_scissors;    /* 20 px, scissors.svg */
 extern const lv_image_dsc_t ui_icon_pb_save;    /* 20 px, device-floppy.svg */
 extern const lv_image_dsc_t ui_icon_pb_filter;    /* 20 px, filter.svg */
+extern const lv_image_dsc_t ui_icon_logo;    /* 87x24 px, logo.svg */
 
 /* `icon` (one of the above) rendered for the UI's size `pct` (90 %, 80 %, 70 %:
  * ui_scale.h), the size above at 100 %; any other image as it is. */

@@ -662,6 +662,31 @@ static int http_hostport(const char *url, char *host, size_t hcap, int *port)
     return *port > 0 && *port < 65536 ? 0 : -1;
 }
 
+/* 2 http://, 1 https://, 0 neither. */
+static int http_kind(const char *u) { return !strncasecmp(u, "http://", 7) ? 2 : !strncasecmp(u, "https://", 8) ? 1 : 0; }
+
+int disc_onvif_service(const char *xml, size_t len, const char *cap_el, const char *ns, char *out, size_t cap)
+{
+    size_t c0, c1, after, from = 0;
+    char u[256], n[96];
+    int best = 0, k;
+    if (cap) out[0] = 0;
+    if (cap_el && disc_xml_elem(xml, len, cap_el, 0, NULL, &c0, &c1, NULL) == 0 &&
+        disc_xml_text(xml + c0, c1 - c0, "XAddr", u, sizeof u, NULL) == 0 && (k = http_kind(u)) > best && strlen(u) < cap) {
+        best = k;
+        copy(out, cap, u);
+    }
+    while (best < 2 && ns && disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
+        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", n, sizeof n, NULL) == 0 && !strcmp(n, ns) &&
+            disc_xml_text(xml + c0, c1 - c0, "XAddr", u, sizeof u, NULL) == 0 && (k = http_kind(u)) > best && strlen(u) < cap) {
+            best = k;
+            copy(out, cap, u);
+        }
+        from = after;
+    }
+    return best ? 0 : -1;
+}
+
 int disc_onvif_parse(const char *xml, size_t len, disc_device_t *d)
 {
     memset(d, 0, sizeof *d);

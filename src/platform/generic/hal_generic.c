@@ -30,7 +30,8 @@
  * split MB of RAM through osmem as OpenIPC's HiSilicon images do (made-up
  * figures: 24 MB and 7 bytes an IP pixel, 15 an analog one, in steps of
  * 8 MB, Linux at least 40 MB), for the split set at start on a fake system
- * (tests/autosplit_test.py). */
+ * (tests/autosplit_test.py); "MB:nvr" splits by the NVR's table instead
+ * (HAL_SPLIT_NVR, with VIGIL_NVR_BUDGET), Linux at least 80 MB. */
 static hal_mode_budget_t g_nvr = { .ip_max = 64 };
 static hal_mode_budget_t g_dvr = {
     .analog_fmts = HAL_FMT_BIT(HAL_FMT_960H) | HAL_FMT_BIT(HAL_FMT_720P) | HAL_FMT_BIT(HAL_FMT_1080N) |
@@ -58,8 +59,10 @@ static void caps_init(void)
 {
     const char *sp = getenv("VIGIL_GENERIC_SPLIT");
     int mb = sp ? atoi(sp) : 0;
+    int by_table = sp && strstr(sp, ":nvr") != NULL;
     if (mb >= 64 && mb <= 65536) {
         split_init(&g_nvr, mb);
+        if (by_table) g_nvr.split = HAL_SPLIT_NVR, g_nvr.os_min_mb = 80, g_nvr.os_mb = 96;
         split_init(&g_dvr, mb);
     }
     const char *ds = getenv("VIGIL_GENERIC_STILL");
@@ -162,9 +165,10 @@ void hal_dec_stats(hal_dec_stats_t *out) { *out = (hal_dec_stats_t){ 0, 0, -1, -
 
 /* A picture decoded on the side (hal_decoder.h). This platform decodes
  * nothing; for the tests, VIGIL_GENERIC_STILL=1 makes one at the stream's
- * size: a grey ramp left to right, video range, as a decoder's. */
-int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, int timeout_ms, hal_pic_t *pic,
-                  char *why, size_t cap)
+ * size (or `shrink` times smaller): a grey ramp left to right, video
+ * range, as a decoder's. */
+int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned shrink, int timeout_ms,
+                  hal_pic_t *pic, char *why, size_t cap)
 {
     (void)codec, (void)timeout_ms;
     const char *e = getenv("VIGIL_GENERIC_STILL");
@@ -172,7 +176,7 @@ int hal_dec_still(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *k
         snprintf(why, cap, "this platform decodes nothing");
         return -1;
     }
-    unsigned w = si->width & ~1u, h = si->height & ~1u;
+    unsigned w = si->width / shrink & ~1u, h = si->height / shrink & ~1u;
     unsigned char *y = malloc((size_t)w * h * 3 / 2);
     if (!y) {
         snprintf(why, cap, "out of memory");
@@ -481,7 +485,8 @@ void hal_mode_set(const hal_run_mode_t *m) { (void)m; }
  * it: the Mode's NVR table, the API and the web page without a board.
  * VIGIL_NVR_BUDGET=<MB>:sigmastar[:<decoders>] an SSR621Q's instead
  * (hal_sigmastar.c's measured figures: no analytics engine, only the
- * tiles on screen decoded, mi_vdec's channels). */
+ * tiles on screen decoded, mi_vdec's channels), <MB>:hisilicon a
+ * Hi3536DV100's (hal_hi_mpp.c's, for VIGIL_GENERIC_SPLIT=<MB>:nvr). */
 const hal_mem_budget_t *hal_mem_budget(void)
 {
     static const hal_mem_point_t det[] = { { 704, 576, 2948 }, { 1920, 1080, 10624 } };
@@ -504,6 +509,12 @@ const hal_mem_budget_t *hal_mem_budget(void)
                  .once_den = 25, .once_less_kb = 512 },
         .main_decoders = 2, .shown_only = 1, .max_w = 4096, .max_h = 4096, .measured = 1,
     };
+    static hal_mem_budget_t hi = {
+        .base_kb = 32 * 1024, .zero_bpp = 8,
+        .dec = { .align = 16, .pics = 4, .pic_num = 8, .pic_den = 5, .bs_num = 11, .bs_den = 4, .work_kb = 608 },
+        .main_pics = 6, .dec_refs = 2, .main_decoders = 1, .shown_only = 1, .side_subs = 7, .max_w = 4096, .max_h = 4096,
+        .def_w = 3840, .def_h = 2160,
+    };
     const char *e = getenv("VIGIL_NVR_BUDGET");
     char *end = NULL;
     unsigned mb = e ? (unsigned)strtoul(e, &end, 10) : 0;
@@ -512,6 +523,10 @@ const hal_mem_budget_t *hal_mem_budget(void)
         ss.video_kb = mb * 1024;
         ss.max_decoders = end[10] == ':' ? atoi(end + 11) : 32;
         return &ss;
+    }
+    if (end && !strcmp(end, ":hisilicon")) {
+        hi.video_kb = mb * 1024;
+        return &hi;
     }
     b.video_kb = mb * 1024;
     return &b;
@@ -550,6 +565,7 @@ int  hal_audio_in_read(int16_t *pcm, unsigned frames, int timeout_ms) { (void)pc
 void hal_audio_in_close(void) {}
 /* No buzzer known on these boards (alarm_actions.buzzer_gpio names one). */
 int hal_buzzer(int on) { (void)on; return -1; }
+int hal_soc_temp(void) { return HAL_TEMP_NONE; }
 /* No alarm outputs vigil knows on these boards: alarm_actions.out_gpios. */
 int hal_alarm_outs(void) { return 0; }
 int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }

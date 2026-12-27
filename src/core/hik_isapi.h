@@ -15,6 +15,7 @@
 #include <stddef.h>
 
 #include "cam_addr.h"
+#include "hik_xml.h"
 #include "snap_cam.h"
 
 typedef struct {
@@ -47,6 +48,15 @@ void hik_conn_wipe(hik_conn_t *c);
  * `err` (*status the HTTP status, 0 none). */
 hik_rc_t hik_request(hik_conn_t *c, const char *method, const char *path, const char *body, int timeout_ms,
                      snap_jpeg_t *out, int *status, char *err, size_t cap);
+
+/* A document of the device into `d` (emptied first). As hik_request; an
+ * answer that is no XML is HIK_EFAIL. */
+hik_rc_t hik_get_xml(hik_conn_t *c, const char *path, int timeout_ms, hx_doc_t *d, int *status, char *err, size_t cap);
+/* `xml` (may be NULL) put there. HIK_OK it was taken; *restart (may be
+ * NULL) 1: in force only once the device restarts. */
+hik_rc_t hik_put_xml(hik_conn_t *c, const char *path, const char *xml, int timeout_ms, int *restart, char *err, size_t cap);
+/* It says it is a recorder: what is its own is all its cameras'. */
+int hik_is_recorder(hik_conn_t *c);
 
 /* The alert stream (GET /ISAPI/Event/notification/alertStream): calls
  * `on_alert` with each EventNotificationAlert as it comes, until *stop,

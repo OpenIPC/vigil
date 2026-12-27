@@ -60,10 +60,10 @@ typedef struct {
 
 static const char *level_text(const char *level)
 {
-    if (!strcmp(level, "raid1")) return "RAID 1 (mirror)";
-    if (!strcmp(level, "raid0")) return "RAID 0 (stripe)";
-    if (!strcmp(level, "raid10")) return "RAID 10 (mirrored pairs)";
-    if (!strcmp(level, "raid5")) return "RAID 5 (parity)";
+    if (!strcmp(level, "raid1")) return _("RAID 1 (mirror)");
+    if (!strcmp(level, "raid0")) return _("RAID 0 (stripe)");
+    if (!strcmp(level, "raid10")) return _("RAID 10 (mirrored pairs)");
+    if (!strcmp(level, "raid5")) return _("RAID 5 (parity)");
     return level;
 }
 
@@ -85,16 +85,16 @@ static lv_color_t state_color(int st)
 
 static void state_text(const ui_raid_t *a, char *out, size_t cap)
 {
-    static const char *const n[] = { "failed", "not running", "degraded", "rebuilding", "resyncing", "checking",
+    static const char *const n[] = { "failed", N_("not running"), "degraded", "rebuilding", "resyncing", "checking",
                                      "clean" };
-    const char *s = a->state >= 0 && a->state <= UI_RAID_CLEAN ? n[a->state] : "?";
+    const char *s = a->state >= 0 && a->state <= UI_RAID_CLEAN ? _(n[a->state]) : "?";
     if (a->progress < 0) {
         snprintf(out, cap, "%s", s);
         return;
     }
-    if (a->eta >= 3600) snprintf(out, cap, "%s %d.%d %%, %ld h %ld min left", s, a->progress / 10, a->progress % 10,
+    if (a->eta >= 3600) snprintf(out, cap, _("%s %d.%d %%, %ld h %ld min left"), s, a->progress / 10, a->progress % 10,
                                  a->eta / 3600, a->eta / 60 % 60);
-    else if (a->eta >= 0) snprintf(out, cap, "%s %d.%d %%, %ld min left", s, a->progress / 10, a->progress % 10,
+    else if (a->eta >= 0) snprintf(out, cap, _("%s %d.%d %%, %ld min left"), s, a->progress / 10, a->progress % 10,
                                    (a->eta + 59) / 60);
     else snprintf(out, cap, "%s %d.%d %%", s, a->progress / 10, a->progress % 10);
 }
@@ -139,14 +139,14 @@ static void refresh(raid_page_t *p, int force);
 static void job_done(void *user, int ok, const char *msg)
 {
     raid_page_t *p = user;
-    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? msg : ok ? "Done" : "Failed");
+    ui_toast(ok ? UI_TOAST_OK : UI_TOAST_BAD, "%s", msg && *msg ? ui_tm(msg) : ok ? _("Done") : _("Failed"));
     refresh(p, 1);
 }
 
 static void follow(raid_page_t *p, int rc, const char *err, const char *what)
 {
     if (rc <= 0) {
-        ui_toast(UI_TOAST_BAD, "%s", rc == UI_MGMT_EUNMANAGED ? "vigild does not manage this system" : err);
+        ui_toast(UI_TOAST_BAD, "%s", rc == UI_MGMT_EUNMANAGED ? _("vigild does not manage this system") : ui_tm(err));
         return;
     }
     lv_label_set_text_fmt(p->job, LV_SYMBOL_REFRESH "  %s...", what);
@@ -163,9 +163,9 @@ static void delete_yes(void *user)
     (void)user;
     raid_page_t *p = g_del.p;
     if (!p) return;
-    char err[200] = "", what[48];
+    char err[200] = "", what[64];
     int rc = MG()->raid_delete(g_del.md, err, sizeof err);
-    snprintf(what, sizeof what, "Deleting %s", g_del.md);
+    snprintf(what, sizeof what, _("Deleting %s"), g_del.md);
     follow(p, rc, err, what);
 }
 
@@ -188,11 +188,11 @@ static void act_cb(lv_event_t *e)
         size_t l = strlen(disks);
         snprintf(disks + l, sizeof disks - l, "%s%s", l ? ", " : "", a->m[k].disk);
     }
-    snprintf(q, sizeof q, "Delete %s? Everything on it is lost, its recordings too; %s become free disks.", a->name,
-             disks[0] ? disks : "its disks");
+    snprintf(q, sizeof q, _("Delete %s? Everything on it is lost, its recordings too; %s become free disks."), a->name,
+             disks[0] ? disks : _("its disks"));
     g_del.p = p;
     snprintf(g_del.md, sizeof g_del.md, "%s", a->name);
-    ui_confirm(q, "Delete", delete_yes, NULL);
+    ui_confirm(q, _("Delete"), delete_yes, NULL);
 }
 
 static void table_build(raid_page_t *p)
@@ -204,13 +204,13 @@ static void table_build(raid_page_t *p)
     lv_obj_clean(p->table);
     lv_obj_t *h = trow(p->table);
     lv_obj_set_height(h, UI_PX(30));
-    col(h, "Array", RC_NAME, UI_C(TEXT2));
-    col(h, "Level", RC_LEVEL, UI_C(TEXT2));
-    col(h, "Size", RC_SIZE, UI_C(TEXT2));
-    col(h, "State", RC_STATE, UI_C(TEXT2));
-    col(h, "Disks", RC_DISKS, UI_C(TEXT2));
+    col(h, _("Array"), RC_NAME, UI_C(TEXT2));
+    col(h, _("Level"), RC_LEVEL, UI_C(TEXT2));
+    col(h, _("Size"), RC_SIZE, UI_C(TEXT2));
+    col(h, _("State"), RC_STATE, UI_C(TEXT2));
+    col(h, _("Disks"), RC_DISKS, UI_C(TEXT2));
     if (!p->n) {
-        ui_set_empty(p->table, "No array yet: tick two disks or more below to make one.");
+        ui_set_empty(p->table, _("No array yet: tick two disks or more below to make one."));
         return;
     }
     int ok = managed();
@@ -235,7 +235,7 @@ static void table_build(raid_page_t *p)
         }
         if (missing > failed) {
             size_t l = strlen(disks);
-            snprintf(disks + l, sizeof disks - l, "%s%d missing", l ? ", " : "", missing - failed);
+            snprintf(disks + l, sizeof disks - l, _("%s%d missing"), l ? ", " : "", missing - failed);
         }
         int failing = failed || missing;
         col(r, a->name, RC_NAME, UI_C(TEXT));
@@ -247,8 +247,8 @@ static void table_build(raid_page_t *p)
          * that is lost or stopped. */
         int can_rep = strcmp(a->level, "raid0") && a->state != UI_RAID_FAILED && a->state != UI_RAID_INACTIVE;
         struct { int on, act; const char *text; } b[] = {
-            { can_rep, RA_REPLACE, "Replace disk" },
-            { 1, RA_DELETE, "Delete" },
+            { can_rep, RA_REPLACE, _("Replace disk") },
+            { 1, RA_DELETE, _("Delete") },
         };
         for (size_t k = 0; k < sizeof b / sizeof b[0]; ++k) {
             if (!b[k].on) continue;
@@ -279,10 +279,10 @@ static void rep_go_cb(lv_event_t *e)
     raid_page_t *p = lv_event_get_user_data(e);
     int mi = (int)lv_dropdown_get_selected(p->rep_member), di = (int)lv_dropdown_get_selected(p->rep_disk);
     if (di < 0 || di >= p->nfree || mi < 0 || mi >= p->n_rep_members) return;
-    char err[200] = "", what[80], md[16];
+    char err[200] = "", what[96], md[16];
     snprintf(md, sizeof md, "%s", p->rep_md);
     int rc = MG()->raid_replace(md, p->rep_members[mi], p->free[di].name, err, sizeof err);
-    snprintf(what, sizeof what, "%s: %s going in", md, p->free[di].name);
+    snprintf(what, sizeof what, _("%s: %s going in"), md, p->free[di].name);
     if (rc > 0) rep_hide(p);
     follow(p, rc, err, what);
 }
@@ -291,18 +291,18 @@ static void disk_text(const ui_disk_t *d, char *out, size_t cap)
 {
     char size[24];
     ui_set_size_text(d->size, size, sizeof size);
-    snprintf(out, cap, "%s  %s  %.40s%s", d->name, size, d->model[0] ? d->model : "disk", d->usb ? " (USB)" : "");
+    snprintf(out, cap, "%s  %s  %.40s%s", d->name, size, d->model[0] ? d->model : _("disk"), d->usb ? " (USB)" : "");
 }
 
 static void rep_show(raid_page_t *p, int i)
 {
     const ui_raid_t *a = &p->a[i];
     if (!p->nfree) {
-        ui_toast(UI_TOAST_WARN, "No free disk to put in: connect one (its contents are erased)");
+        ui_toast(UI_TOAST_WARN, _("No free disk to put in: connect one (its contents are erased)"));
         return;
     }
     snprintf(p->rep_md, sizeof p->rep_md, "%s", a->name);
-    lv_label_set_text_fmt(p->rep_title, LV_SYMBOL_REFRESH "  Replace a disk of %s", a->name);
+    lv_label_set_text_fmt(p->rep_title, _(LV_SYMBOL_REFRESH "  Replace a disk of %s"), a->name);
     /* The failed and missing first (""), then each good member: one
      * whose SMART says failing may go before it fails. */
     char opts[UI_RAID_MEMBERS * 48] = "";
@@ -310,7 +310,7 @@ static void rep_show(raid_page_t *p, int i)
     int failing = 0;
     for (int k = 0; k < a->n; ++k) failing |= a->m[k].state == UI_RAID_M_FAILED || a->m[k].state == UI_RAID_M_MISSING;
     if (failing) {
-        snprintf(opts, sizeof opts, "the failed and missing ones");
+        snprintf(opts, sizeof opts, _("the failed and missing ones"));
         p->rep_members[p->n_rep_members++][0] = 0;
     }
     for (int k = 0; k < a->n && p->n_rep_members < UI_RAID_MEMBERS; ++k) {
@@ -372,22 +372,21 @@ static void new_info(raid_page_t *p)
     int n = ticked(p, NULL, &small), min = min_disks(lv), ok = 0;
     char t[200], room[24];
     if (n < min) {
-        snprintf(t, sizeof t, "%s takes %d disks or more: %d ticked.", level_text(lv), min, n);
+        snprintf(t, sizeof t, _("%s takes %d disks or more: %d ticked."), level_text(lv), min, n);
     } else if (!strcmp(lv, "raid10") && n % 2) {
-        snprintf(t, sizeof t, "RAID 10 takes an even number of disks (mirrored pairs): %d ticked.", n);
+        snprintf(t, sizeof t, _("RAID 10 takes an even number of disks (mirrored pairs): %d ticked."), n);
     } else {
         unsigned long long cap = !strcmp(lv, "raid1") ? small : !strcmp(lv, "raid5") ? small * (unsigned)(n - 1)
                                  : !strcmp(lv, "raid10") ? small * (unsigned)n / 2 : small * (unsigned)n;
         ui_set_size_text(cap, room, sizeof room);
         if (!strcmp(lv, "raid0"))
-            snprintf(t, sizeof t, "%d disks: %s, and no copy: one disk failing loses all its video.", n, room);
+            snprintf(t, sizeof t, _("%d disks: %s, and no copy: one disk failing loses all its video."), n, room);
         else if (!strcmp(lv, "raid1"))
-            snprintf(t, sizeof t, "%d disks: %s; recording goes on while %d of them fail%s.", n, room, n - 1,
-                     n - 1 > 1 ? "" : "s");
+            snprintf(t, sizeof t, ui_tn(n - 1, "%d disks: %s; recording goes on while %d of them fails.", "%d disks: %s; recording goes on while %d of them fail."), n, room, n - 1);
         else if (!strcmp(lv, "raid10"))
-            snprintf(t, sizeof t, "%d disks: %s; recording goes on while one disk of each pair fails.", n, room);
+            snprintf(t, sizeof t, _("%d disks: %s; recording goes on while one disk of each pair fails."), n, room);
         else
-            snprintf(t, sizeof t, "%d disks: %s; recording goes on while one of them fails.", n, room);
+            snprintf(t, sizeof t, _("%d disks: %s; recording goes on while one of them fails."), n, room);
         ok = 1;
     }
     lv_label_set_text(p->info, t);
@@ -414,7 +413,7 @@ static void create_yes(void *user)
     for (int i = 0; i < g_new.n; ++i) d[i] = g_new.names[i];
     char err[200] = "", what[64];
     int rc = MG()->raid_create(g_new.level, d, g_new.n, err, sizeof err);
-    snprintf(what, sizeof what, "Making a %s", level_text(g_new.level));
+    snprintf(what, sizeof what, _("Making a %s"), level_text(g_new.level));
     if (rc > 0)
         for (int k = 0; k < p->ncb; ++k) lv_obj_remove_state(p->cb[k], LV_STATE_CHECKED);
     follow(p, rc, err, what);
@@ -434,12 +433,12 @@ static void create_cb(lv_event_t *e)
     for (int i = 0; i < n; ++i) {
         snprintf(g_new.names[i], sizeof g_new.names[i], "%s", names[i]);
         size_t l = strlen(list);
-        snprintf(list + l, sizeof list - l, "%s%s", i ? (i + 1 == n ? " and " : ", ") : "", names[i]);
+        snprintf(list + l, sizeof list - l, "%s%s", i ? (i + 1 == n ? _(" and ") : ", ") : "", names[i]);
     }
-    char q[320];
-    snprintf(q, sizeof q, "Make a %s of %s? Everything on %s is erased. The array is formatted and mounted; "
-                          "record onto it in Disk Manager.", level_text(g_new.level), list, n > 2 ? "them" : "both");
-    ui_confirm(q, "Create", create_yes, NULL);
+    char q[384];
+    snprintf(q, sizeof q, _("Make a %s of %s? Everything on these disks is erased. The array is formatted and mounted; "
+                          "record onto it in Disk Manager."), level_text(g_new.level), list);
+    ui_confirm(q, _("Create"), create_yes, NULL);
 }
 
 /* The free disks' checkboxes, kept ticked across refreshes. */
@@ -452,7 +451,7 @@ static void disks_build(raid_page_t *p)
     lv_obj_clean(p->disks_box);
     p->ncb = 0;
     if (!p->nfree) {
-        ui_label(p->disks_box, "No free disk: an array takes whole disks that are in no other array.",
+        ui_label(p->disks_box, _("No free disk: an array takes whole disks that are in no other array."),
                  VG_FONT_SM_LV, UI_C(TEXT2));
         return;
     }
@@ -508,7 +507,7 @@ void *ui_raid_open(ui_set_t *s, lv_obj_t *pane)
 {
     ui_set_hide_actions(s);
     if (!MG() || !MG()->raids || !MG()->disks) {
-        ui_set_note(pane, "This build has no RAID page.", UI_C(WARN));
+        ui_set_note(pane, _("This build has no RAID page."), UI_C(WARN));
         return NULL;
     }
     raid_page_t *p = calloc(1, sizeof *p);
@@ -517,10 +516,10 @@ void *ui_raid_open(ui_set_t *s, lv_obj_t *pane)
     p->supported = MG()->raid_supported && MG()->raid_supported(p->why, sizeof p->why) == 0;
     p->nlv = p->supported && MG()->raid_levels ? MG()->raid_levels(p->lv, LEVELS) : 0;
     if (!managed())
-        ui_set_note(pane, LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
-                          "arrays are shown, not changed.", UI_C(WARN));
+        ui_set_note(pane, _(LV_SYMBOL_WARNING "  vigild does not manage this system (it is not OpenIPC firmware): "
+                          "arrays are shown, not changed."), UI_C(WARN));
     else if (!p->supported)
-        ui_set_note(pane, p->why, UI_C(WARN));
+        ui_set_note(pane, ui_tm(p->why), UI_C(WARN));
 
     lv_obj_t *panel = ui_set_section(pane, NULL);
     lv_obj_set_style_pad_hor(panel, VG_SPACE_SM, 0);
@@ -536,32 +535,32 @@ void *ui_raid_open(ui_set_t *s, lv_obj_t *pane)
     p->rep = ui_set_section(pane, NULL);
     lv_obj_set_style_border_color(p->rep, UI_C(ACCENT), 0);
     p->rep_title = ui_label(p->rep, "", VG_FONT_LG_LV, UI_C(TEXT));
-    ui_set_note(p->rep, "md rebuilds the array onto the new disk while recording goes on; everything on the new "
-                        "disk is erased. A good member chosen here is taken out first.", UI_C(TEXT2));
-    p->rep_member = ui_set_dropdown(s, ui_set_row(p->rep, "In place of", NULL), "-", 0, 360);
-    p->rep_disk = ui_set_dropdown(s, ui_set_row(p->rep, "New disk", NULL), "-", 0, 360);
+    ui_set_note(p->rep, _("md rebuilds the array onto the new disk while recording goes on; everything on the new "
+                        "disk is erased. A good member chosen here is taken out first."), UI_C(TEXT2));
+    p->rep_member = ui_set_dropdown(s, ui_set_row(p->rep, _("In place of"), NULL), "-", 0, 360);
+    p->rep_disk = ui_set_dropdown(s, ui_set_row(p->rep, _("New disk"), NULL), "-", 0, 360);
     lv_obj_t *btns = ui_set_hbox(p->rep);
     lv_obj_t *cancel = ui_set_button(s, btns, LV_SYMBOL_CLOSE, TR(S_CANCEL));
     lv_obj_add_event_cb(cancel, rep_cancel_cb, LV_EVENT_CLICKED, p);
-    p->rep_go = ui_set_button(s, btns, LV_SYMBOL_REFRESH, "Replace and rebuild");
+    p->rep_go = ui_set_button(s, btns, LV_SYMBOL_REFRESH, _("Replace and rebuild"));
     ui_btn_accent(p->rep_go);
     lv_obj_add_event_cb(p->rep_go, rep_go_cb, LV_EVENT_CLICKED, p);
     rep_hide(p);
 
     if (p->nlv) {
-        p->new_sec = ui_set_section(pane, "New array");
+        p->new_sec = ui_set_section(pane, _("New array"));
         char opts[LEVELS * 32] = "";
         for (int i = 0; i < p->nlv; ++i) {
             size_t l = strlen(opts);
             snprintf(opts + l, sizeof opts - l, "%s%s", i ? "\n" : "", level_text(p->lv[i]));
         }
-        p->level_dd = ui_set_dropdown(s, ui_set_row(p->new_sec, "Level",
-                                                    "RAID 1 keeps a copy on each disk; RAID 10 stripes over "
+        p->level_dd = ui_set_dropdown(s, ui_set_row(p->new_sec, _("Level"),
+                                                    _("RAID 1 keeps a copy on each disk; RAID 10 stripes over "
                                                     "mirrored pairs; RAID 5 keeps parity, one disk's room; RAID 0 "
-                                                    "keeps none."),
+                                                    "keeps none.")),
                                       opts, 0, 320);
         lv_obj_add_event_cb(p->level_dd, new_change_cb, LV_EVENT_VALUE_CHANGED, p);
-        lv_obj_t *box = ui_set_row(p->new_sec, "Disks", "Whole disks; the smallest sets the size of each part.");
+        lv_obj_t *box = ui_set_row(p->new_sec, _("Disks"), _("Whole disks; the smallest sets the size of each part."));
         p->disks_box = lv_obj_create(box);
         ui_plain(p->disks_box);
         ui_ring_room(p->disks_box);
@@ -572,13 +571,13 @@ void *ui_raid_open(ui_set_t *s, lv_obj_t *pane)
         p->info = ui_set_note(p->new_sec, "", UI_C(TEXT2));
         lv_obj_t *bar = ui_set_hbox(p->new_sec);
         lv_obj_set_style_pad_top(bar, VG_SPACE_SM, 0);     /* off the line saying what the disks give */
-        p->create = ui_set_button(s, bar, LV_SYMBOL_PLUS, "Create array");
+        p->create = ui_set_button(s, bar, LV_SYMBOL_PLUS, _("Create array"));
         ui_btn_accent(p->create);
         lv_obj_add_event_cb(p->create, create_cb, LV_EVENT_CLICKED, p);
     }
-    ui_set_note(pane, "An array is one disk to the rest: record onto it in Disk Manager. For a second copy of "
+    ui_set_note(pane, _("An array is one disk to the rest: record onto it in Disk Manager. For a second copy of "
                       "chosen cameras on another disk or a network share, use a redundant group in Disk Groups "
-                      "instead; the two combine.", UI_C(TEXT2));
+                      "instead; the two combine."), UI_C(TEXT2));
     refresh(p, 1);
     p->timer = lv_timer_create(tick, REFRESH_MS, p);
     return p;

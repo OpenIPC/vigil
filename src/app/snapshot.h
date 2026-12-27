@@ -70,22 +70,26 @@ int snapshot_save(int ch, snapshot_src_t src, const char *kind, char *name, size
                   int *status, char *err, size_t cap);
 
 /* Keyframe `key` (as snapshot_key_crop's) decoded on the side, whole: 0
- * with *pic (4:2:0, video range), or -1 with `err`. One picture of a
- * camera's full size is in memory at a time: every other one, a snapshot's
- * too, waits until this is given back with snapshot_key_pic_done, on the
- * same thread, soon. Any thread; blocks while it waits and decodes. */
-int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
-                     size_t cap);
+ * with *pic (4:2:0, video range; 2 or 4 times smaller each way where the
+ * memory left has no room for all of it, pic_room.h), or -1 with `err`.
+ * *shrink: how many times smaller, for pictures that are compared: 0, set to
+ * what it was; else this one is as many times smaller, or -1.
+ * One picture of a camera's full size is in memory at a time: every other
+ * one, a snapshot's too, waits until this is given back with
+ * snapshot_key_pic_done, on the same thread, soon. Any thread; blocks while it waits and decodes. */
+int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned *shrink,
+                     hal_pic_t *pic, char *err, size_t cap);
 void snapshot_key_pic_done(hal_pic_t *pic);
 /* Keyframe `key` (Annex-B, its parameter sets in front: a recording's,
  * rec_q_keyframe) decoded on the side (hal_dec_still, one at a time with
  * the main stream's snapshots), the part (cx, cy, cw, ch: fractions of
- * the picture) scaled down to w x h at most (never up) and encoded.
- * 0 with *jpeg (malloc'd), or -1 with `err`. Any thread; blocks while it
- * decodes (a few tens of ms, up to 2 s). */
+ * the picture) scaled down to *w x *h at most (never up) and encoded.
+ * 0 with *jpeg (malloc'd), its size in *w and *h and in *shrunk (may be
+ * NULL) whether the picture was made smaller for want of memory, or -1 with
+ * `err`. Any thread; blocks while it decodes (a few tens of ms, up to 2 s). */
 int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
-                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
-                      size_t cap);
+                      float ch, unsigned *w, unsigned *h, int quality, unsigned char **jpeg, size_t *len, int *shrunk,
+                      char *err, size_t cap);
 
 /* The worker (event pictures, the screen's requests) and the event
  * subscription. 0, or -1. */

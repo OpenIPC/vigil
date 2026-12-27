@@ -46,6 +46,37 @@ void ui_focus_style(lv_obj_t *o)
     lv_obj_add_style(o, &ui_st_focus, LV_STATE_FOCUS_KEY);
 }
 
+static void secret_draw(lv_obj_t *ta, lv_obj_t *eye)
+{
+    lv_label_set_text(eye, lv_textarea_get_password_mode(ta) ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE);
+    if (!strcmp(lv_textarea_get_text(ta), "***")) lv_obj_add_flag(eye, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(eye, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void secret_typed_cb(lv_event_t *e) { secret_draw(lv_event_get_target(e), lv_event_get_user_data(e)); }
+
+static void secret_eye_cb(lv_event_t *e)
+{
+    lv_obj_t *eye = lv_event_get_target(e), *ta = lv_obj_get_parent(eye);
+    lv_textarea_set_password_mode(ta, !lv_textarea_get_password_mode(ta));
+    secret_draw(ta, eye);
+}
+
+lv_obj_t *ui_secret(lv_obj_t *ta)
+{
+    lv_textarea_set_password_mode(ta, 1);
+    lv_obj_set_style_pad_right(ta, UI_PX(38), 0);
+    lv_obj_t *eye = ui_label(ta, LV_SYMBOL_EYE_OPEN, VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_add_flag(eye, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(eye, UI_PX(8));
+    lv_obj_align(eye, LV_ALIGN_RIGHT_MID, UI_PX(28), 0);      /* into the room kept beside the text */
+    ui_focus_style(eye);
+    lv_obj_add_event_cb(eye, secret_eye_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(ta, secret_typed_cb, LV_EVENT_VALUE_CHANGED, eye);
+    secret_draw(ta, eye);
+    return eye;
+}
+
 /* lv_style_init the first time; after that (a new UI size) the style is
  * emptied and set again, its objects told by ui_theme_init. */
 static void st_init(lv_style_t *st)
@@ -244,8 +275,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, const lv_image_dsc_t *img, uint32_t rgb)
 /* ---- text over the video ------------------------------------------------------------- */
 
 /* Enough for the four sizes at two UI sizes (before and after a change),
- * each plain and with equal digits (a clock), at both cuts. */
-#define HARD_FONTS 32
+ * each plain and with equal digits (a clock), and the four Chinese fonts
+ * behind them, at both cuts. */
+#define HARD_FONTS 40
 static struct {
     const lv_font_t *base;
     lv_font_t        font;
@@ -301,7 +333,8 @@ static const lv_font_t *hard_font(const lv_font_t *base, uint8_t cut)
     g_hard[i].font = *base;
     g_hard[i].font.get_glyph_dsc = hard_glyph_dsc;
     g_hard[i].font.get_glyph_bitmap = hard_bitmap;
-    g_hard[i].font.fallback = NULL;
+    /* The Chinese fonts behind it, cut the same: a base without one has none. */
+    g_hard[i].font.fallback = base->fallback ? hard_font(base->fallback, cut) : NULL;
     return &g_hard[i].font;
 }
 

@@ -17,6 +17,7 @@
 #include "rec_place.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define TICK_MS       500
 #define SYNC_SECS     1
@@ -402,14 +403,7 @@ static void *logs_thread(void *arg)
         pthread_mutex_unlock(&g_lock);
         logs_tick(mono(), 0);
         pthread_mutex_lock(&g_lock);
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += TICK_MS * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000L;
-        }
-        if (!g_stop) pthread_cond_timedwait(&g_wake, &g_lock, &ts);
+        if (!g_stop) vg_cond_wait_ms(&g_wake, &g_lock, TICK_MS);
     }
     pthread_mutex_unlock(&g_lock);
     return NULL;

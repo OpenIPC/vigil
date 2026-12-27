@@ -137,7 +137,7 @@ int nvt_net_load(const char *path, uint32_t tail, const char *who, nvt_net_t *n)
     }
     if ((uint64_t)n->pa + n->size > 0x100000000ull) {
         /* the relocations and the engines' list addresses are 32-bit */
-        fprintf(stderr, "novatek: %s: its memory is above 4 GiB\n", path);
+        fprintf(stderr, "novatek: %s: its memory is above 4 GB\n", path);
         nvt_mem_free(n->pa, va);
         goto out;
     }

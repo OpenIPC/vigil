@@ -444,6 +444,17 @@ static int h_days(struct mg_connection *conn)
     return send_json(conn, 200, d);
 }
 
+/* An event as the spans have it: its time, kind and duration. */
+static cJSON *span_event(const rec_event_t *e)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "time", secs(e->time_us));
+    const char *t = rec_event_name(e->type);
+    cJSON_AddStringToObject(o, "type", t ? t : "other");
+    cJSON_AddNumberToObject(o, "duration", e->dur_ms / 1000.0);
+    return o;
+}
+
 static cJSON *event_json(rec_pool_t *p, const rec_event_t *e)
 {
     cJSON *o = cJSON_CreateObject();
@@ -479,6 +490,7 @@ static int h_spans(struct mg_connection *conn)
     int n = rec_q_spans(p, cam, stream, from, to, &sp);
     rec_event_t *ev = NULL;
     int ne = rec_q_events(p, cam, 0, from, to, 0, 100000, &ev), k = 0;
+    unsigned char *in = ne > 0 ? calloc((size_t)ne, 1) : NULL;     /* in a span; without the memory `outside` stays empty */
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "camera", cam);
     cJSON_AddStringToObject(d, "stream", stream_name(stream));
@@ -492,15 +504,16 @@ static int h_spans(struct mg_connection *conn)
         cJSON *e = cJSON_AddArrayToObject(s, "events");
         while (k < ne && ev[k].time_us < sp[i].from_us) ++k;
         for (int j = k; j < ne && ev[j].time_us < sp[i].to_us; ++j) {
-            cJSON *o = cJSON_CreateObject();
-            cJSON_AddNumberToObject(o, "time", secs(ev[j].time_us));
-            const char *t = rec_event_name(ev[j].type);
-            cJSON_AddStringToObject(o, "type", t ? t : "other");
-            cJSON_AddNumberToObject(o, "duration", ev[j].dur_ms / 1000.0);
-            cJSON_AddItemToArray(e, o);
+            cJSON_AddItemToArray(e, span_event(&ev[j]));
+            if (in) in[j] = 1;
         }
         cJSON_AddItemToArray(a, s);
     }
+    /* The events while nothing was recorded: Playback's timeline shows them too. */
+    a = cJSON_AddArrayToObject(d, "outside");
+    for (int i = 0; in && i < ne; ++i)
+        if (!in[i]) cJSON_AddItemToArray(a, span_event(&ev[i]));
+    free(in);
     free(sp);
     free(ev);
     return send_json(conn, 200, d);

@@ -43,6 +43,7 @@ int nvr_res_fits(nvr_res_t r, unsigned w, unsigned h)
 }
 
 static const char *const k_disp_key[] = { "live", "menus", "none" };
+/* i18n: the web's lists */
 static const char *const k_disp_name[] = { "Live view", "Menus only", "None" };
 
 const char *nvr_disp_key(int d) { return d >= 0 && d <= HAL_DISP_NONE ? k_disp_key[d] : ""; }
@@ -56,6 +57,7 @@ int nvr_disp_parse(const char *key)
 }
 
 static const char *const k_kind_key[NVR_KINDS] = { "detection", "plates", "faces", "loitering", "face_search" };
+/* i18n: the columns of the Mode page */
 static const char *const k_kind_name[NVR_KINDS] = { "Detection", "Plates", "Faces", "Loitering",
                                                     "Face search" };
 
@@ -115,6 +117,14 @@ unsigned nvr_dec_once_kb(const hal_dec_cost_t *c, unsigned w, unsigned h)
     unsigned a = c->align ? c->align : 16;
     uint64_t kb = (al(w, a) * al(h, a) * c->once_num / c->once_den + 1023) >> 10;
     return kb > c->once_less_kb ? (unsigned)(kb - c->once_less_kb) : 0;
+}
+
+/* A main stream's decoder (hal_mem_budget_t's main_pics). */
+static unsigned main_cost_kb(const hal_mem_budget_t *b, unsigned w, unsigned h)
+{
+    hal_dec_cost_t d = b->dec;
+    if (b->main_pics) d.pics = b->main_pics;
+    return nvr_dec_cost_kb(&d, w, h);
 }
 
 static unsigned mb(unsigned kb) { return (kb + 1023) / 1024; }
@@ -178,16 +188,18 @@ static int rates_check(const hal_mem_budget_t *b, int channels, const rates_t *r
     }
     if (!warn) return 0;
     size_t k = 0;
-#define WARN_ADD(...) (k += (size_t)snprintf(warn + k, k < ncap ? ncap - k : 0, __VA_ARGS__))
+#define WARN_PUT(...) (k += (size_t)snprintf(warn + k, k < ncap ? ncap - k : 0, __VA_ARGS__))
+#define WARN_ADD(...) (k ? WARN_PUT("; ") : 0, WARN_PUT(__VA_ARGS__))
     if (b->dec_busy_pct && (b->dec_pic_us || b->dec_mpx_us) && r->busy_pct * 100 > b->dec_busy_pct * wp)
         WARN_ADD("the decoder engine %u %% busy (of %u)", r->busy_pct, b->dec_busy_pct);
     if (b->pipe_jobs_s && r->jobs_s * 100 > b->pipe_jobs_s * wp)
-        WARN_ADD("%s%u pictures and scaler jobs a second (of about %u)", k ? ", " : "", r->jobs_s, b->pipe_jobs_s);
+        WARN_ADD("%u pictures and scaler jobs a second (of about %u)", r->jobs_s, b->pipe_jobs_s);
     if (b->scl_mpx_s && r->scl_mpx * 100 > b->scl_mpx_s * wp)
-        WARN_ADD("%sthe scaler at %u Mpx/s (of about %u)", k ? ", " : "", r->scl_mpx, b->scl_mpx_s);
+        WARN_ADD("the scaler at %u Mpx/s (of about %u)", r->scl_mpx, b->scl_mpx_s);
     if (b->dec_slots > 0 && r->slots * 100 > (unsigned)b->dec_slots * wp)
-        WARN_ADD("%s%u of the driver's %d decoders", k ? ", " : "", r->slots, b->dec_slots);
+        WARN_ADD("%u of the driver's %d decoders", r->slots, b->dec_slots);
 #undef WARN_ADD
+#undef WARN_PUT
     if (k >= ncap && ncap) warn[ncap - 1] = 0;
     return 0;
 }
@@ -317,7 +329,7 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
     o->display_kb = (disp != HAL_DISP_NONE ? b->gui_kb + b->zero_kb : 0) + (disp == HAL_DISP_LIVE ? b->plane_kb : 0);
     if (disp == HAL_DISP_LIVE && b->max_decoders >= 0) {
         /* every tile at once (a split of them all) shows its sub-stream */
-        unsigned one = nvr_dec_cost_kb(&b->dec, mw, mh), once = nvr_dec_once_kb(&b->dec, mw, mh);
+        unsigned one = main_cost_kb(b, mw, mh), once = nvr_dec_once_kb(&b->dec, mw, mh);
         int mains = b->main_decoders > 0 ? b->main_decoders : 0;
         o->grid_kb = (unsigned)channels * nvr_dec_cost_kb(&b->dec, HAL_SUB_W, HAL_SUB_H);
         o->main_kb = (unsigned)mains * one;
@@ -328,6 +340,13 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
         o->side_kb += o->side_kb / 8 * b->dec_spare_8ths;
         o->main_kb += once;
         if (mains) o->side_kb += once;
+        if (b->shown_only && b->side_subs > 0 && mains) {
+            int beside = channels - 1 < b->side_subs ? channels - 1 : b->side_subs;
+            unsigned most = o->grid_kb > o->main_kb ? o->grid_kb : o->main_kb;
+            unsigned both = o->side_kb + (unsigned)(beside > 0 ? beside : 0) * (o->grid_kb / (unsigned)(channels > 0 ? channels : 1));
+            o->wish_kb = both > most ? both - most : 0;
+            o->side_kb = 0;
+        }
         /* a playback of play_n main streams at once */
         if (play_n > 0) {
             o->play_n = play_n;
@@ -385,8 +404,12 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
         if (b->dec_slots > 0 && o->play_n + beside > b->dec_slots) {
             o->fits = 0;
             o->left_kb = 0;
-            snprintf(o->why, sizeof o->why, "playback of %d%s needs %d decoders, the driver takes %d", o->play_n,
-                     beside ? " beside the grid" : "", o->play_n + beside, b->dec_slots);
+            if (beside)
+                snprintf(o->why, sizeof o->why, "playback of %d beside the grid needs %d decoders, the driver takes %d",
+                         o->play_n, o->play_n + beside, b->dec_slots);
+            else
+                snprintf(o->why, sizeof o->why, "playback of %d needs %d decoders, the driver takes %d", o->play_n,
+                         o->play_n, b->dec_slots);
             for (int k = 0; k < NVR_KINDS; ++k)
                 snprintf(o->kind[k].why, sizeof o->kind[k].why, "the channels do not fit");
             return;
@@ -461,9 +484,12 @@ void nvr_row_play(const hal_mem_budget_t *b, const nvr_models_t *m, int channels
         for (int k = 0; k < NVR_KINDS; ++k)
             if (o->kind[k].fits) {
                 o->kind[k].fits = 0;
-                snprintf(o->kind[k].why, sizeof o->kind[k].why, "no decoder left beside the live view (%s)",
-                         b->dec_slots > 0 && (unsigned)grid_ch >= (unsigned)b->dec_slots ? "the driver's sessions"
-                                                                                           : "the engine's time");
+                if (b->dec_slots > 0 && (unsigned)grid_ch >= (unsigned)b->dec_slots)
+                    snprintf(o->kind[k].why, sizeof o->kind[k].why,
+                             "no decoder left beside the live view (the driver's sessions)");
+                else
+                    snprintf(o->kind[k].why, sizeof o->kind[k].why,
+                             "no decoder left beside the live view (the engine's time)");
             }
         return;
     }
@@ -619,6 +645,88 @@ unsigned nvr_dec_kb(const nvr_row_t *r)
     unsigned mains = r->play_kb > r->main_kb ? r->play_kb : r->main_kb;
     unsigned dec = r->shown_only ? (grid > mains ? grid : mains) : r->grid_kb + mains;
     return r->base_kb + r->display_kb + dec;
+}
+
+nvr_res_t nvr_res_default(const hal_mem_budget_t *b)
+{
+    nvr_res_t cls[NVR_RES_N];
+    int n = nvr_classes(b, cls, NVR_RES_N);
+    if (!n) return NVR_RES_NONE;
+    if (!b->def_w || !b->def_h) return cls[n - 1];
+    uint64_t most = (uint64_t)b->def_w * b->def_h;
+    while (n > 1 && (uint64_t)nvr_res_w(cls[n - 1]) * nvr_res_h(cls[n - 1]) > most) --n;
+    return cls[n - 1];
+}
+
+unsigned nvr_zero_kb(const hal_mem_budget_t *b, unsigned w, unsigned h)
+{
+    return b ? (unsigned)(((uint64_t)w * h * b->zero_bpp + 1023) >> 10) : 0;
+}
+
+/* A decoder of the stream's own size and reference frames. */
+static uint64_t stream_kb(const hal_mem_budget_t *b, const nvr_stream_t *s)
+{
+    hal_dec_cost_t d = b->dec;
+    d.pics = (d.pics > b->dec_refs ? d.pics - b->dec_refs : 0) + s->refs;
+    return nvr_dec_cost_kb(&d, s->w, s->h);
+}
+
+unsigned nvr_cams_extra_kb(const hal_mem_budget_t *b, const nvr_cam_t *cams, int n, int channels, nvr_res_t res,
+                           int disp, int play_n)
+{
+    if (!b || !b->dec_refs || disp != HAL_DISP_LIVE || b->max_decoders < 0 || channels < 1) return 0;
+    nvr_row_t o;
+    nvr_row_play(b, NULL, channels, res, disp, play_n, &o);
+    unsigned mw = res ? nvr_res_w(res) : b->max_w, mh = res ? nvr_res_h(res) : b->max_h;
+    if (n > channels) n = channels;
+    /* a channel with no camera, or none seen yet, as the table costs it */
+    uint64_t sub = nvr_dec_cost_kb(&b->dec, HAL_SUB_W, HAL_SUB_H), grid = (uint64_t)(channels - n) * sub, main = 0, mains = 0;
+    for (int i = 0; i < n; ++i) {
+        const nvr_stream_t *m = &cams[i].main, *s = &cams[i].sub;
+        /* over the mode's size it is shown from its sub-stream */
+        uint64_t mk = m->w && (uint64_t)m->w * m->h <= (uint64_t)mw * mh ? stream_kb(b, m) : 0;
+        grid += s->w ? stream_kb(b, s) : cams[i].no_sub && mk ? mk : sub;
+        if (mk > main) main = mk;
+    }
+    /* the playback's cameras: any of them, the largest at worst */
+    mains = (uint64_t)(play_n > 0 ? play_n : 1) * main;
+    uint64_t need = grid + (o.side_kb ? main : 0), plan = (uint64_t)o.grid_kb + o.side_kb;
+    if (o.shown_only) {
+        uint64_t p = o.main_kb > o.play_kb ? o.main_kb : o.play_kb;
+        if (mains > need) need = mains;
+        if (p > plan) plan = p;
+    } else {
+        need = grid + mains;
+        plan = (uint64_t)o.grid_kb + (o.play_kb > o.main_kb ? o.play_kb : o.main_kb);
+    }
+    return need > plan ? (unsigned)(need - plan) : 0;
+}
+
+int nvr_split(const hal_mem_budget_t *b, unsigned total_mb, unsigned os_min, int channels, nvr_res_t res, int disp,
+              int play_n, unsigned extra_kb, unsigned *mmz_mb, unsigned *os_mb, unsigned *want_mb)
+{
+    *mmz_mb = *os_mb = 0;
+    if (want_mb) *want_mb = 0;
+    if (!b || !total_mb) return -1;
+    nvr_res_t cls[NVR_RES_N], def = nvr_res_default(b);
+    int n = 1;
+    if (res != NVR_RES_NONE) cls[0] = res;
+    else for (n = nvr_classes(b, cls, NVR_RES_N); n > 1 && cls[n - 1] != def;) --n;
+    for (int i = n - 1; i >= 0; --i) {
+        nvr_row_t r;
+        nvr_row_play(b, NULL, channels, cls[i], disp, play_n < channels ? play_n : channels, &r);
+        unsigned kb = nvr_dec_kb(&r), mmz = (kb + 1023) / 1024;
+        if (mmz + os_min > total_mb) continue;
+        unsigned want = (unsigned)(((uint64_t)kb + extra_kb + 1023) / 1024);
+        if (want_mb) *want_mb = want;
+        /* what is asked for beside the mode, as far as Linux can spare it */
+        want = (unsigned)(((uint64_t)kb + extra_kb + r.wish_kb + 1023) / 1024);
+        if (want + os_min > total_mb) want = total_mb - os_min;
+        *mmz_mb = want;
+        *os_mb = total_mb - want;
+        return 0;
+    }
+    return -1;
 }
 
 unsigned nvr_nvtm_arena_kb(const char *path)

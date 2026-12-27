@@ -315,6 +315,7 @@ void cs_onvif_venc(const char *cfg, size_t clen, const char *opts, size_t olen, 
 {
     if (!cfg || !clen) return;
     c->present = 1;
+    v->on = 1;
     venc_values(cfg, clen, v);
     const char *h;
     size_t hl;
@@ -362,6 +363,7 @@ void cs_onvif_venc2(const char *cfg, size_t clen, const char *opts, size_t olen,
 {
     if (!cfg || !clen) return;
     c->present = 1;
+    v->on = 1;
     venc_values(cfg, clen, v);
     char t[64];
     /* The configuration's own attributes: on its first element. */
@@ -514,6 +516,9 @@ typedef struct {
     char text[CS_NAME_MAX];
 } osd_t;
 
+#define CORNERS   (1u << CS_POS_UL | 1u << CS_POS_UR | 1u << CS_POS_LL | 1u << CS_POS_LR)
+#define TIME_LIKE "2026-12-26 12:00:00"
+
 static void osd_one(const char *x, size_t n, const char *tagp, size_t tagn, osd_t *o)
 {
     memset(o, 0, sizeof *o);
@@ -541,9 +546,64 @@ static void osd_one(const char *x, size_t n, const char *tagp, size_t tagn, osd_
     }
 }
 
-/* The name's and the time's OSDs (the first of each). */
-static void osd_find(const char *osds, size_t len, osd_t *name, osd_t *time)
+/* The corners it names in its options; none: it takes coordinates alone
+ * ("Custom", or no option listed at all). */
+static unsigned corners(const char *opts, size_t olen)
 {
+    unsigned m = 0;
+    char t[32];
+    size_t from = 0;
+    while (disc_xml_text(opts, olen, "PositionOption", t, sizeof t, &from) == 0) {
+        int p = pos_of(t);
+        if (p >= 0 && p != CS_POS_CUSTOM) m |= 1u << p;
+    }
+    return m;
+}
+
+/* A corner by coordinates, 0..CS_COORD: the text's own top left, with the
+ * margins and the width of a character that the cameras met have their
+ * name and time at (x -0.964 and 0.299 for 19 characters, y 0.914 and
+ * -0.834 of ONVIF's -1..1). */
+#define XY_LEFT  180
+#define XY_RIGHT 9820
+#define XY_TOP   430
+#define XY_LOW   9170
+#define XY_CHAR  175
+#define XY_NEAR  750
+/* Dahua's texts are in a box 0.32 of the picture wide, against its right
+ * edge whatever their length: one x for all, the time's. Further right the
+ * camera cuts the box at the picture's edge and keeps it that narrow. */
+#define XY_BOXED 6495
+static void corner_xy(int pos, const char *s, int boxed, int *x, int *y)
+{
+    int n = 0;
+    for (; *s; ++s) n += (*s & 0xC0) != 0x80;
+    int right = boxed ? XY_BOXED : XY_RIGHT - n * XY_CHAR;
+    *x = (pos == CS_POS_UR || pos == CS_POS_LR) && right > XY_LEFT ? right : XY_LEFT;
+    *y = pos == CS_POS_LL || pos == CS_POS_LR ? XY_LOW : XY_TOP;
+}
+
+/* The corner an OSD at coordinates is in, as corner_xy puts it there. */
+static void corner_name(osd_t *o)
+{
+    if (!o->kind || o->pos != CS_POS_CUSTOM) return;
+    for (int k = 0; k < 2 * CS_POS_CUSTOM; ++k) {
+        int x, y, p = k % CS_POS_CUSTOM;
+        corner_xy(p, o->kind == 2 ? TIME_LIKE : o->text, k >= CS_POS_CUSTOM && o->kind != 2, &x, &y);
+        if (abs(o->x - x) <= XY_NEAR && abs(o->y - y) <= XY_NEAR) {
+            o->pos = p;
+            return;
+        }
+    }
+}
+
+/* The name's and the time's OSDs (the first of each), and the plain
+ * texts past the name into `more`: how many. */
+static int osd_find(const char *osds, size_t len, const char *opts, size_t olen, osd_t *name, osd_t *time,
+                    osd_t more[CS_TEXTS_MAX])
+{
+    int by_xy = !corners(opts, olen);
+    int n = 0;
     memset(name, 0, sizeof *name);
     memset(time, 0, sizeof *time);
     const char *el = "OSDs";
@@ -552,17 +612,43 @@ static void osd_find(const char *osds, size_t len, osd_t *name, osd_t *time)
     while (osds && disc_xml_elem(osds, len, el, from, &tag, &c0, &c1, &after) == 0) {
         osd_t o;
         osd_one(osds + c0, c1 - c0, osds + tag, after - tag, &o);
+        if (by_xy) corner_name(&o);
         if (o.kind == 1 && !name->kind) *name = o;
+        else if (o.kind == 1 && more && n < CS_TEXTS_MAX) more[n++] = o;
         if (o.kind == 2 && !time->kind) *time = o;
         from = after;
+    }
+    return n;
+}
+
+void cs_onvif_texts(const char *osds, size_t len, const char *opts, size_t olen, cs_texts_caps_t *c, cs_texts_t *v)
+{
+    osd_t name, time, more[CS_TEXTS_MAX];
+    char t[32];
+    int n = osd_find(osds, len, opts, olen, &name, &time, more);
+    /* The name is the first text: without it a new one would be read as it. */
+    if (!opts || !olen || !name.kind) return;
+    int most = attr(opts, olen, "MaximumNumberOfOSDs", "PlainText", t, sizeof t) == 0 ? atoi(t) - 1
+             : attr(opts, olen, "MaximumNumberOfOSDs", "Total", t, sizeof t) == 0     ? atoi(t) - 2
+                                                                                      : 0;
+    if (most < n) most = n;
+    if (most <= 0) return;
+    c->max = most < CS_TEXTS_MAX ? most : CS_TEXTS_MAX;
+    c->len = CS_NAME_MAX - 1;
+    c->positions = corners(opts, olen);
+    if (!c->positions) c->positions = CORNERS;
+    for (int i = 0; i < n; ++i) {
+        snprintf(v->t[i].s, sizeof v->t[i].s, "%s", more[i].text);
+        v->t[i].pos = more[i].pos;
     }
 }
 
 void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, cs_osd_caps_t *c, cs_osd_t *v)
 {
     if (!opts || !olen) return;
-    osd_t name, time;
-    osd_find(osds, len, &name, &time);
+    osd_t name, time, more[CS_TEXTS_MAX];
+    int n = osd_find(osds, len, opts, olen, &name, &time, more), others = 0;
+    for (int i = 0; i < n; ++i) others |= more[i].text[0] != 0;
     char t[32];
     size_t from = 0;
     unsigned texts = 0;
@@ -573,14 +659,14 @@ void cs_onvif_osd(const char *osds, size_t len, const char *opts, size_t olen, c
             if (!strcmp(t, "Plain")) texts |= 1;
             if (!strcmp(t, "Date") || !strcmp(t, "Time") || !strcmp(t, "DateAndTime")) texts |= 2;
         }
-    from = 0;
-    while (disc_xml_text(opts, olen, "PositionOption", t, sizeof t, &from) == 0) {
-        int p = pos_of(t);
-        if (p >= 0 && p != CS_POS_CUSTOM) c->positions |= 1u << p;
+    if (texts) {
+        c->positions = corners(opts, olen);
+        if (!c->positions) c->positions = CORNERS;
     }
     if (texts & 1) {
         c->name_len = CS_NAME_MAX - 1;
-        c->name_switch = 1;
+        /* the name is the first text: hidden, the next would be read as it */
+        c->name_switch = !(name.kind && others);
     }
     if (texts & 2) c->time_switch = 1;
     v->title.on = name.kind != 0;
@@ -600,6 +686,8 @@ typedef struct {
     char host[128], user[CAM_USER_MAX], pass[CAM_PASS_MAX], onvif_url[160];
     const volatile int *quit;
     disc_onvif_t dev, media, media2, imaging;
+    int by_xy;                          /* its OSDs are placed by coordinates alone */
+    int boxed;                          /* ... and its texts in boxes (Dahua) */
     int has_media, has_media2, has_imaging;
     /* What GetProfiles said. */
     char prof[CS_STREAMS][64], venc[CS_STREAMS][64], vsc[64], source[64];
@@ -624,30 +712,9 @@ static int call(disc_onvif_t *svc, const char *body, const char *what, disc_http
     return 0;
 }
 
-static int service_addr(const char *xml, size_t len, const char *cap_el, const char *ns, char *out, size_t cap)
-{
-    size_t c0, c1, after, from = 0;
-    out[0] = 0;
-    if (cap_el && disc_xml_elem(xml, len, cap_el, 0, NULL, &c0, &c1, NULL) == 0 &&
-        disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-        return 0;
-    while (disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
-        char n[96];
-        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", n, sizeof n, NULL) == 0 && !strcmp(n, ns) &&
-            disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-            return 0;
-        from = after;
-    }
-    out[0] = 0;
-    return -1;
-}
-
 static int sub(conn_t *c, disc_onvif_t *svc, const char *xaddr)
 {
-    if (disc_onvif_init(svc, xaddr, c->onvif_url[0] ? NULL : c->host, c->user, c->pass) < 0) return -1;
-    svc->clock_offset = c->dev.clock_offset;
-    svc->stop = c->quit;
-    return 0;
+    return disc_onvif_sub(svc, &c->dev, xaddr, c->onvif_url[0] ? NULL : c->host);
 }
 
 /* The device service, then the Media, Media2 and Imaging ones. 0, 1 none, -1. */
@@ -675,15 +742,15 @@ static int find(conn_t *c, char *err, size_t cap)
         int rc = call(&c->dev, "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>",
                       "GetCapabilities", &r, e, sizeof e);
         if (rc == 0) {
-            service_addr(r.body, r.len, "Media", NS_MEDIA, media, sizeof media);
-            service_addr(r.body, r.len, "Imaging", NS_IMG, img, sizeof img);
+            disc_onvif_service(r.body, r.len, "Media", NS_MEDIA, media, sizeof media);
+            disc_onvif_service(r.body, r.len, "Imaging", NS_IMG, img, sizeof img);
             free(r.body);
         }
         if (rc != -1 && call(&c->dev, "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability>"
                                       "</tds:GetServices>", "GetServices", &r, e, sizeof e) == 0) {
-            if (!media[0]) service_addr(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
-            service_addr(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
-            if (!img[0]) service_addr(r.body, r.len, NULL, NS_IMG, img, sizeof img);
+            if (!media[0]) disc_onvif_service(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
+            disc_onvif_service(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
+            if (!img[0]) disc_onvif_service(r.body, r.len, NULL, NS_IMG, img, sizeof img);
             free(r.body);
             rc = 0;
         }
@@ -908,8 +975,8 @@ static int imaging_get(conn_t *c, disc_http_t *set, disc_http_t *opt, char *err,
     return 0;
 }
 
-/* Everything read: 0, 1 none, -1. */
-static int read_all(conn_t *c, cs_caps_t *caps, cs_set_t *s, char *err, size_t cap)
+/* `parts` read: 0, 1 none, -1. */
+static int read_parts(conn_t *c, unsigned parts, cs_caps_t *caps, cs_set_t *s, char *err, size_t cap)
 {
     int rc = find(c, err, cap);
     if (rc) return rc;
@@ -917,26 +984,27 @@ static int read_all(conn_t *c, cs_caps_t *caps, cs_set_t *s, char *err, size_t c
     char e[160];
     for (int i = 0; i < CS_STREAMS; ++i) {
         disc_http_t cfg, opt;
-        if (!c->venc[i][0] || venc_get(c, i, &cfg, &opt, e, sizeof e) != 0) continue;
+        if (!(parts & CS_PART_ENC) || !c->venc[i][0] || venc_get(c, i, &cfg, &opt, e, sizeof e) != 0) continue;
         venc_parse(c, &cfg, &opt, &caps->stream[i], &s->stream[i]);
         free(cfg.body);
         free(opt.body);
     }
     if (!caps->stream[0].present) caps->stream[1].present = 0;
     disc_http_t a, b;
-    if (imaging_get(c, &a, &b, e, sizeof e) == 0) {
+    if ((parts & CS_PART_IMAGE) && imaging_get(c, &a, &b, e, sizeof e) == 0) {
         cs_onvif_imaging(a.body, a.len, b.body, b.len, &caps->image, &s->image);
         free(a.body);
         free(b.body);
     }
     int can = 0;
-    if (vsc_get(c, &a, &can, e, sizeof e) == 0) {
+    if ((parts & CS_PART_IMAGE) && vsc_get(c, &a, &can, e, sizeof e) == 0) {
         caps->image.mirror = caps->image.flip = caps->image.rotate_only = 1;
         s->image.mirror = s->image.flip = rotated(&a);
         free(a.body);
     }
-    if (osd_get(c, &a, &b, e, sizeof e) == 0) {
-        cs_onvif_osd(a.body, a.len, b.body, b.len, &caps->osd, &s->osd);
+    if ((parts & (CS_PART_OSD | CS_PART_TEXTS)) && osd_get(c, &a, &b, e, sizeof e) == 0) {
+        if (parts & CS_PART_OSD) cs_onvif_osd(a.body, a.len, b.body, b.len, &caps->osd, &s->osd);
+        cs_onvif_texts(a.body, a.len, b.body, b.len, &caps->texts, &s->texts);
         free(a.body);
         free(b.body);
     }
@@ -948,13 +1016,9 @@ static int read_all(conn_t *c, cs_caps_t *caps, cs_set_t *s, char *err, size_t c
     return 0;
 }
 
-static int ofits(const cs_camera_t *cam)
-{
-    if (cam_is(&cam->addr, "capture")) return 0;
-    return cam_is(&cam->addr, "netip") ? 1 : 2;
-}
+static int ofits(const cs_camera_t *cam) { return cam_by_onvif(&cam->addr) ? 2 : 0; }
 
-static int oread(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err,
+static int oread(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,
                  size_t cap)
 {
     conn_t *c = calloc(1, sizeof *c);
@@ -962,7 +1026,7 @@ static int oread(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *ca
         snprintf(err, cap, "out of memory");
         return -1;
     }
-    int rc = conn_init(c, cam, quit, err, cap) < 0 ? -1 : read_all(c, caps, set, err, cap);
+    int rc = conn_init(c, cam, quit, err, cap) < 0 ? -1 : read_parts(c, parts, caps, set, err, cap);
     wipe(c, sizeof *c);
     free(c);
     return rc;
@@ -1070,16 +1134,28 @@ static int write_enc(conn_t *c, const cs_set_t *want, char *body, char refused[]
     return bad;
 }
 
+static int is_dahua(conn_t *c)
+{
+    disc_http_t r;
+    char e[128], m[64] = "";
+    if (call(&c->dev, "<tds:GetDeviceInformation/>", "GetDeviceInformation", &r, e, sizeof e) != 0) return 0;
+    disc_xml_text(r.body, r.len, "Manufacturer", m, sizeof m, NULL);
+    free(r.body);
+    return !strncasecmp(m, "dahua", 5);
+}
+
 /* An OSD element for SetOSD / CreateOSD: `token` "" for a new one. */
-static void osd_xml(buf_t *o, const char *pre, const char *token, const char *vsc, int time, int pos, const char *text_)
+static void osd_xml(buf_t *o, const char *pre, const char *token, const char *vsc, int time, int pos, const int xy[2],
+                    const char *text_)
 {
     char tok[96], v[96], txt[CS_NAME_MAX * 6];
     esc(token, tok, sizeof tok);
     esc(vsc, v, sizeof v);
     esc(text_, txt, sizeof txt);
     put(o, "<%s:OSD token=\"%s\"><tt:VideoSourceConfigurationToken>%s</tt:VideoSourceConfigurationToken>"
-           "<tt:Type>Text</tt:Type><tt:Position><tt:Type>%s</tt:Type></tt:Position><tt:TextString>",
-        pre, tok, v, pos_word(pos));
+           "<tt:Type>Text</tt:Type><tt:Position><tt:Type>%s</tt:Type>", pre, tok, v, pos_word(xy ? CS_POS_CUSTOM : pos));
+    if (xy) put(o, "<tt:Pos x=\"%.4f\" y=\"%.4f\"/>", xy[0] * 2.0 / CS_COORD - 1, 1 - xy[1] * 2.0 / CS_COORD);
+    put(o, "</tt:Position><tt:TextString>");
     if (time) put(o, "<tt:Type>DateAndTime</tt:Type><tt:DateFormat>yyyy-MM-dd</tt:DateFormat>"
                      "<tt:TimeFormat>HH:mm:ss</tt:TimeFormat>");
     else put(o, "<tt:Type>Plain</tt:Type><tt:PlainText>%s</tt:PlainText>", txt);
@@ -1093,6 +1169,11 @@ static int write_osd_item(conn_t *c, const osd_t *have, int time, const cs_osd_i
     disc_onvif_t *svc = osd_svc(c, &pre, &ns);
     buf_t o = { body, BODY_MAX, 0 };
     const char *what;
+    /* Where: a corner by its name; by coordinates on a camera that has no
+     * names for them, and for one kept where the camera has it. */
+    int pos = w->pos == CS_POS_CUSTOM && !have->kind ? CS_POS_UL : w->pos, at[2] = { have->x, have->y };
+    const int *xy = pos == CS_POS_CUSTOM || c->by_xy ? at : NULL;
+    if (xy && pos != CS_POS_CUSTOM) corner_xy(pos, time ? TIME_LIKE : name, !time && c->boxed, &at[0], &at[1]);
     if (!w->on && have->kind) {
         char t[96];
         esc(have->token, t, sizeof t);
@@ -1100,12 +1181,12 @@ static int write_osd_item(conn_t *c, const osd_t *have, int time, const cs_osd_i
         what = "DeleteOSD";
     } else if (w->on && !have->kind) {
         put(&o, "<%s:CreateOSD%s>", pre, ns);
-        osd_xml(&o, pre, "", c->vsc, time, w->pos == CS_POS_CUSTOM ? CS_POS_UL : w->pos, name);
+        osd_xml(&o, pre, "", c->vsc, time, pos, xy, name);
         put(&o, "</%s:CreateOSD>", pre);
         what = "CreateOSD";
     } else if (w->on && (w->pos != have->pos || name_changed)) {
         put(&o, "<%s:SetOSD%s>", pre, ns);
-        osd_xml(&o, pre, have->token, c->vsc, time, w->pos == CS_POS_CUSTOM ? have->pos : w->pos, name);
+        osd_xml(&o, pre, have->token, c->vsc, time, pos, xy, name);
         put(&o, "</%s:SetOSD>", pre);
         what = "SetOSD";
     } else {
@@ -1119,7 +1200,46 @@ static int write_osd_item(conn_t *c, const osd_t *have, int time, const cs_osd_i
     return set_call(svc, body, what, refused, max, n) < 0;
 }
 
-static int write_osd(conn_t *c, const cs_set_t *want, char *body, char refused[][160], int max, int *n, int *sent)
+/* The texts past the name. */
+static int write_texts(conn_t *c, const osd_t *have, int n_have, const cs_texts_t *w, char *body, char refused[][160],
+                       int max, int *n, int *sent)
+{
+    static const osd_t none;
+    int bad = 0, of[CS_TEXTS_MAX];
+    unsigned used = 0;
+    /* Which of the camera's each line is: the one with its text, else the
+     * one at its place. A line taken out moves the others up: by their
+     * number the next one would be written over it, where it stood. */
+    for (int i = 0; i < CS_TEXTS_MAX; ++i) of[i] = -1;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int i = 0; i < CS_TEXTS_MAX; ++i) {
+            if (!w->t[i].s[0] || of[i] >= 0) continue;
+            int best = 0;
+            for (int k = 0; k < n_have; ++k) {
+                int same = !strcmp(have[k].text, w->t[i].s), at = have[k].pos == w->t[i].pos,
+                    score = 4 * same + 2 * at + (k == i) + 1;
+                if ((used & 1u << k) || (!pass && !same) || score <= best) continue;
+                best = score;
+                of[i] = k;
+            }
+            if (of[i] >= 0) used |= 1u << of[i];
+        }
+    /* those gone first: a camera takes only so many */
+    for (int k = 0; k < n_have; ++k) {
+        cs_osd_item_t off = { 0, have[k].pos, 0, 0 };
+        if (!(used & 1u << k)) bad += write_osd_item(c, &have[k], 0, &off, "", 0, body, refused, max, n, sent);
+    }
+    for (int i = 0; i < CS_TEXTS_MAX; ++i) {
+        const osd_t *h = of[i] >= 0 ? &have[of[i]] : &none;
+        cs_osd_item_t it = { 1, w->t[i].pos, 0, 0 };
+        if (it.pos == CS_POS_CUSTOM && h->kind) it.pos = h->pos;        /* where the camera has it */
+        if (w->t[i].s[0])
+            bad += write_osd_item(c, h, 0, &it, w->t[i].s, strcmp(h->text, w->t[i].s) != 0, body, refused, max, n, sent);
+    }
+    return bad;
+}
+
+static int write_osd(conn_t *c, unsigned parts, const cs_set_t *want, char *body, char refused[][160], int max, int *n, int *sent)
 {
     disc_http_t a, b;
     char e[160];
@@ -1128,13 +1248,26 @@ static int write_osd(conn_t *c, const cs_set_t *want, char *body, char refused[]
         ++*sent;
         return 1;
     }
-    osd_t name, time;
-    osd_find(a.body, a.len, &name, &time);
+    osd_t name, time, more[CS_TEXTS_MAX];
+    int n_more = osd_find(a.body, a.len, b.body, b.len, &name, &time, more), bad = 0;
+    c->by_xy = !corners(b.body, b.len);
+    c->boxed = c->by_xy && is_dahua(c);
     free(a.body);
     free(b.body);
-    int bad = write_osd_item(c, &name, 0, &want->osd.title, want->osd.name, strcmp(name.text, want->osd.name) != 0,
-                             body, refused, max, n, sent);
-    bad += write_osd_item(c, &time, 1, &want->osd.time, "", 0, body, refused, max, n, sent);
+    if (parts & CS_PART_OSD) {
+        cs_osd_item_t title = want->osd.title;
+        for (int i = 0; i < CS_TEXTS_MAX && !title.on && name.kind; ++i)
+            if ((parts & CS_PART_TEXTS) ? want->texts.t[i].s[0] : i < n_more && more[i].text[0]) {
+                title.on = 1;
+                cs_refuse(refused, max, n, "the name stays while there are other texts");
+                ++bad;
+                ++*sent;
+            }
+        bad += write_osd_item(c, &name, 0, &title, want->osd.name, strcmp(name.text, want->osd.name) != 0,
+                              body, refused, max, n, sent);
+        bad += write_osd_item(c, &time, 1, &want->osd.time, "", 0, body, refused, max, n, sent);
+    }
+    if (parts & CS_PART_TEXTS) bad += write_texts(c, more, n_more, &want->texts, body, refused, max, n, sent);
     return bad;
 }
 
@@ -1158,7 +1291,7 @@ static int owrite(const cs_camera_t *cam, const volatile int *quit, unsigned par
     } else {
         if (parts & CS_PART_IMAGE) bad += write_image(c, want, body, refused, max, n_refused, &sent);
         if (parts & CS_PART_ENC) bad += write_enc(c, want, body, refused, max, n_refused, &sent);
-        if (parts & CS_PART_OSD) bad += write_osd(c, want, body, refused, max, n_refused, &sent);
+        if (parts & (CS_PART_OSD | CS_PART_TEXTS)) bad += write_osd(c, parts, want, body, refused, max, n_refused, &sent);
     }
     wipe(c, sizeof *c);
     free(c);
@@ -1167,4 +1300,4 @@ static int owrite(const cs_camera_t *cam, const volatile int *quit, unsigned par
     return sent && bad >= sent ? -1 : bad;
 }
 
-const cs_ops_t cs_onvif_ops = { "onvif", ofits, oread, owrite };
+const cs_ops_t cs_onvif_ops = { "onvif", ofits, oread, owrite, CS_PART_IMAGE | CS_PART_ENC | CS_PART_OSD | CS_PART_TEXTS };

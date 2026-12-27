@@ -141,6 +141,8 @@ static void key_for(const fw_build_t *cur, const char *model, char *out, size_t 
     else snprintf(out, cap, "%s_%s", model, cur->option[0] ? cur->option : "lite");
 }
 
+#define FW_RETIRED 3    /* builds without a lite that make it retired */
+
 int fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, char *err, size_t cap)
 {
     memset(x, 0, sizeof *x);
@@ -177,16 +179,17 @@ int fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, cha
     key_for(cur, cur->soc, own, sizeof own);
     /* A lite build of a SoC that is no longer built lite (the glibc
      * boards, ultimate only since firmware #3231): its ultimate, as
-     * sysupgrade moves it. The manifest lists every build kept, so no lite
-     * entry at all is a retired lite, not one nightly that failed. */
+     * sysupgrade moves it. The manifest keeps the old lite builds for
+     * months: retired is none listed, or FW_RETIRED newer builds with an
+     * ultimate and no lite (one is a nightly whose lite failed). */
     size_t kl = strlen(key);
     if (kl > 5 && !strcmp(key + kl - 5, "_lite")) snprintf(ult, sizeof ult, "%.*s_ultimate", (int)(kl - 5), key);
-    int n_key = 0, n_own = 0, n_ult = 0;
-    char seen[64] = "";
+    int n_key = 0, n_own = 0, n_ult = 0, lites = 0, n_newer = 0;
+    char seen[64] = "", last[64] = "";
     for (int pass = 0; pass < 2; ++pass) {
         rewind(f);
-        const char *want = pass == 0 ? NULL : n_key ? key : n_own ? own : n_ult ? ult : key;
-        if (pass == 1) x->to_ultimate = !n_key && !n_own && n_ult;
+        if (pass == 1) x->to_ultimate = n_ult && ((!n_key && !n_own) || n_newer >= FW_RETIRED);
+        const char *want = pass == 0 ? NULL : x->to_ultimate ? ult : n_key ? key : n_own ? own : key;
         if (pass == 1) CP(x->key, want);
         while (fgets(line, sizeof line, f)) {
             char id[64], plat[48], flash[12], url[256];
@@ -195,9 +198,17 @@ int fw_manifest_read(const char *path, const fw_build_t *cur, fw_index_t *x, cha
             if (sscanf(line, "%63s %47s %11s %llu %255s", id, plat, flash, &size, url) != 5) continue;
             if (strcmp(flash, "nor") && strcmp(flash, "nor_split")) continue;
             if (pass == 0) {
+                const int lite = !strcmp(plat, key) || !strcmp(plat, own);
                 n_key += !strcmp(plat, key);
                 n_own += !strcmp(plat, own);
-                n_ult += ult[0] && !strcmp(plat, ult);
+                /* Rows come newest build first, a build's together: the
+                 * ultimates before the first lite's build are counted. */
+                if (lite && !strcmp(last, id) && !lites) --n_newer;
+                lites += lite;
+                if (!ult[0] || strcmp(plat, ult)) continue;
+                ++n_ult;
+                if (!lites && strcmp(last, id)) ++n_newer;
+                CP(last, id);
                 continue;
             }
             if (strcmp(plat, want)) continue;

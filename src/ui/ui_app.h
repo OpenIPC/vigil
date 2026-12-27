@@ -22,6 +22,7 @@
 
 #include "lvgl.h"
 #include "ui_keys.h"
+#include "ui_fmt.h"
 #include "ui_model.h"
 
 /* ---- for the app --------------------------------------------------------------- */
@@ -105,6 +106,7 @@ struct ui_page {
     lv_obj_t *save;                 /* Ctrl+S clicks it (NULL: none) */
     lv_obj_t *header;
     lv_obj_t *title;
+    lv_obj_t *tools;                /* ui_page_push_win's: header, after the title */
     lv_obj_t *actions;              /* header, right: add buttons here */
     lv_obj_t *body;                 /* below the header, scrolls */
     /* Back was asked for: return 1 when handled here (a keyboard closed, a
@@ -115,6 +117,10 @@ struct ui_page {
 };
 
 ui_page_t *ui_page_push(const char *title);
+/* A page in a window over the one shown (all but its edge of the screen;
+ * the page under it stays in sight, out of reach): a page in all else, so
+ * a question or another page opens over it. */
+ui_page_t *ui_page_push_win(const char *title);
 /* A page without the header: `body` is the whole screen, laid out by the
  * caller (the main menu). */
 ui_page_t *ui_page_push_plain(void);
@@ -125,6 +131,9 @@ void ui_page_ready(ui_page_t *p);
 /* Close the top page (it must be `p`) and show the one below. */
 void ui_page_close(ui_page_t *p);
 ui_page_t *ui_page_top(void);       /* NULL on the live view */
+/* `o` shows the video under the UI, whatever is drawn below it (a window
+ * over a page); what is drawn later is over the video. */
+void       ui_hole(lv_obj_t *o);
 
 /* A toast: the answer to what the user just did ("Saved", "CAM3 has no
  * talk"), small, at the bottom right, for VG_DURATION_TOAST; the next one
@@ -365,17 +374,17 @@ extern const char *const ui_size_keys[UI_N_SIZES];
 extern const char *const ui_bg_keys[UI_N_BGS];
 void ui_osd_get(ui_osd_t *o);
 
-/* `tm` in the UI's date and time format (ui.date_format, ui.time_format):
- * "2026-11-26  14:32:05", "26.11.2026  2:32 PM", ... */
-struct tm;
-void ui_format_datetime(const struct tm *tm, int seconds, char *buf, size_t cap);
-
 /* "CAM 3" or the camera's name: its title, where the title is the thing
  * shown (the tile's name, the Channels page). */
 void ui_chan_title(int ch, char *buf, size_t cap);
 /* "CAM3": how every other screen names a camera in words (menus, lists,
  * toasts, a row's camera), by its channel, whatever its title. */
 void ui_chan_ref(int ch, char *buf, size_t cap);
+/* "D01-Gate": where a channel's number and its camera's name are shown
+ * together. A01 for an analog input, each kind counted from 1; "D01"
+ * without a name (ui_chan_num: always). */
+void ui_chan_num(int ch, char *buf, size_t cap);
+void ui_chan_label(int ch, char *buf, size_t cap);
 
 /* Where a channel is picked (cameras to search, back up, play, put in a
  * group), it is its number alone, "3": a ui_btn square as high as a

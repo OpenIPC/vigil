@@ -217,10 +217,17 @@ static void test_fake(void)
               "\"client_id\":\"nvr-hall\",\"server_pubkey\":\"08/L44r+k5Xqrv8CCooDPTJXsbrnC/qynZNfjAYM8ws=\"}]"),
           "broken removed");
     CHECK(gone(broken) && !status_of("broken", &st), "removed: its camex ended, no state");
+    /* vigil takes the file away just after it reaps the client: gone() may see
+     * the process gone between the two. */
     int left = 0;
-    for (int i = 0; i < CONFIG_P2P_MAX; ++i) {
-        snprintf(pidf, sizeof pidf, "/tmp/vigil-p2p-%d.pid", i);
-        left += fake_exists(pidf);
+    for (int k = 0; k < 60; ++k) {
+        left = 0;
+        for (int i = 0; i < CONFIG_P2P_MAX; ++i) {
+            snprintf(pidf, sizeof pidf, "/tmp/vigil-p2p-%d.pid", i);
+            left += fake_exists(pidf);
+        }
+        if (!left) break;
+        usleep(50 * 1000);
     }
     CHECK(left == 0, "no pid files left: %d", left);
 

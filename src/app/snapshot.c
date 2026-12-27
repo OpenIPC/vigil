@@ -23,6 +23,7 @@
 #include "hw_jpeg.h"
 #include "jpeg_enc.h"
 #include "log.h"
+#include "dahua_proto.h"
 #include "hik_proto.h"
 #include "snap_cam.h"
 #include "nas_up.h"
@@ -35,7 +36,10 @@
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "rec_thumb.h"
+#include "pic_room.h"
+#include "sys_stat.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* A detection's picture for the images share (event 4): at most this
  * size; a keyframe looked for from the detection on, once recorded. */
@@ -173,16 +177,14 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
     } else if (cam_is(&cam->addr, "netip")) {
         snprintf(used, ucap, "camera/netip");
         rc = snap_netip(&cam->addr, CAMERA_MS, NULL, j, err, cap);
-        /* An XM camera whose NETIP has no snapshot may still have ONVIF's. */
-        if (rc == SNAP_EUNSUPPORTED) {
-            char e2[160];
-            snap_rc_t r2 = by_onvif(c, ch, user, pass, j, e2, sizeof e2);
-            if (r2 == SNAP_OK) snprintf(used, ucap, "camera/onvif");
-            if (r2 == SNAP_OK || r2 == SNAP_EAUTH) {
-                rc = r2;
-                snprintf(err, cap, "%s", e2);
-            }
-        }
+    } else if (cam_is(&cam->addr, "dahua")) {
+        /* Dahua's own HTTP picture: it may have no ONVIF. */
+        snprintf(used, ucap, "camera/dahua");
+        dh_snapshot_url(host, cam->addr.snapshot_port, cam->addr.channel, snap, sizeof snap);
+        rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
+    } else if (!cam_by_onvif(&cam->addr)) {
+        snprintf(err, cap, "no snapshot over this camera's protocol");
+        rc = SNAP_EUNSUPPORTED;
     } else {
         snprintf(used, ucap, "camera/onvif");
         rc = by_onvif(c, ch, user, pass, j, err, cap);
@@ -347,7 +349,7 @@ static int pic_encode(const vigil_config_t *c, int ch, hal_pic_t *pic, const sna
     }
     char of[32] = "";
     if (w != pw || h != ph) snprintf(of, sizeof of, " (of %ux%u)", pw, ph);
-    vg_log("CAM%d: snapshot %ux%u%s from %s, encoded %s in %lld ms (%ld KiB, quality %d)", ch + 1, w, h, of, what,
+    vg_log("CAM%d: snapshot %ux%u%s from %s, encoded %s in %lld ms (%ld KB, quality %d)", ch + 1, w, h, of, what,
            hw ? "by the platform" : "here", ms, n >> 10, q);
     *jpeg = out.p;
     *len = out.len;
@@ -512,6 +514,37 @@ static void key_cb(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg
  * recording's together. */
 static pthread_mutex_t g_main_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* `key` decoded on the side at its own size, or smaller where the memory
+ * left has no room for that (pic_room.h, `more` as its). *fixed (may be
+ * NULL): how many times smaller each way it is to be, no picture where there
+ * is no room for it; 0: as the memory allows, set to what that was.
+ * g_main_lock held; 0, or -1 with `why`. */
+static int side_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const long long more[3],
+                    unsigned *fixed, hal_pic_t *pic, char *why, size_t cap)
+{
+    unsigned w = si->width, h = si->height;
+    sys_mem_t mem;
+    long long avail = sys_mem_read(&mem) == 0 ? (long long)mem.avail : -1;
+    unsigned by = pic_room(w, h, more, avail), want = fixed ? *fixed : 0;
+    if (!by || (want && by > want)) {
+        snprintf(why, cap, "%lld MB of memory left: no room for a %ux%u picture", avail >> 20, w, h);
+        return -1;
+    }
+    if (want) by = want;
+    else if (fixed) *fixed = by;
+    int rc = hal_dec_still(codec, si, key, by, MAIN_DEC_MS, pic, why, cap);
+    /* its decoder given back: a tile that could not get one tries again
+     * now, not after its retry time */
+    channels_decoder_freed();
+    /* a search takes hundreds of pictures: said once a minute */
+    static long long said;
+    if (rc == 0 && by > 1 && (!said || mono_ms() - said > 60000)) {
+        said = mono_ms();
+        vg_log("snapshot: %lld MB of memory left: a %ux%u picture made at %ux%u", avail >> 20, w, h, pic->w, pic->h);
+    }
+    return rc;
+}
+
 static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, unsigned char **jpeg, size_t *len,
                    unsigned *ow, unsigned *oh, char *err, size_t cap)
 {
@@ -553,12 +586,15 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
              * picture's memory), not the keyframe's wait above */
             hal_pic_t pic;
             char why[160];
+            /* what pic_encode scales it into, where it does */
+            long long more[3] = { 0 };
+            for (unsigned i = 0; i < 3; ++i) {
+                unsigned w = k.si.width >> i, h = k.si.height >> i, sw = w, sh = h;
+                if (w && h) fit_size(w, h, sz, &sw, &sh);
+                if (sw != w || sh != h) more[i] = (long long)sw * sh * 3 / 2;
+            }
             pthread_mutex_lock(&g_main_lock);
-            int drc = hal_dec_still(k.codec, &k.si, &k.au, MAIN_DEC_MS, &pic, why, sizeof why);
-            /* its decoder given back: a tile that could not get one
-             * tries again now, not after its retry time */
-            channels_decoder_freed();
-            if (drc < 0)
+            if (side_pic(k.codec, &k.si, &k.au, more, NULL, &pic, why, sizeof why) < 0)
                 snprintf(err, cap, "the main stream's picture: %s", why);
             else
                 rc = pic_encode(c, ch, &pic, sz, "the main stream", jpeg, len, ow, oh, err, cap);
@@ -574,8 +610,8 @@ static int by_main(const vigil_config_t *c, int ch, const snapshot_size_t *sz, u
 
 /* ---- a recording's picture, a part of it (the Day summary's tiles) ---------------------- */
 
-int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, hal_pic_t *pic, char *err,
-                     size_t cap)
+static int key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, const long long more[3],
+                   unsigned *shrink, hal_pic_t *pic, char *err, size_t cap)
 {
     if (!hal_caps()->dec_still) {
         snprintf(err, cap, "this platform decodes no picture on the side");
@@ -584,14 +620,18 @@ int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t
     char why[160];
     /* the one decoder on the side, as the main stream's snapshots take it */
     pthread_mutex_lock(&g_main_lock);
-    int drc = hal_dec_still(codec, si, key, MAIN_DEC_MS, pic, why, sizeof why);
-    channels_decoder_freed();
-    if (drc < 0) {
+    if (side_pic(codec, si, key, more, shrink, pic, why, sizeof why) < 0) {
         pthread_mutex_unlock(&g_main_lock);
         snprintf(err, cap, "%s", why);
         return -1;
     }
     return 0;                           /* locked until snapshot_key_pic_done */
+}
+
+int snapshot_key_pic(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, unsigned *shrink,
+                     hal_pic_t *pic, char *err, size_t cap)
+{
+    return key_pic(codec, si, key, NULL, shrink, pic, err, cap);
 }
 
 void snapshot_key_pic_done(hal_pic_t *pic)
@@ -602,14 +642,23 @@ void snapshot_key_pic_done(hal_pic_t *pic)
 }
 
 int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_t *key, float cx, float cy, float cw,
-                      float ch, unsigned w, unsigned h, int quality, unsigned char **jpeg, size_t *len, char *err,
-                      size_t cap)
+                      float ch, unsigned *ow, unsigned *oh, int quality, unsigned char **jpeg, size_t *len, int *shrunk,
+                      char *err, size_t cap)
 {
+    unsigned w = *ow, h = *oh;
     *jpeg = NULL;
     *len = 0;
     pthread_once(&g_lut_once, lut_init);
     hal_pic_t pic;
-    if (snapshot_key_pic(codec, si, key, &pic, err, cap) < 0) return -1;
+    /* the part is a second picture while the whole one is still here */
+    long long more[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned pw = (unsigned)(cw * (si->width >> i)) + 2, ph = (unsigned)(ch * (si->height >> i)) + 2;
+        more[i] = (long long)(w < pw ? w : pw) * (h < ph ? h : ph) * 3 / 2;
+    }
+    unsigned by = 0;
+    if (key_pic(codec, si, key, more, &by, &pic, err, cap) < 0) return -1;
+    if (shrunk) *shrunk = by > 1;
     /* the part, on even pixels (4:2:0), at least the size made: never
      * scaled up past the picture */
     unsigned x0 = (unsigned)(cx * pic.w) & ~1u, y0 = (unsigned)(cy * pic.h) & ~1u;
@@ -648,6 +697,8 @@ int snapshot_key_crop(vg_codec_t codec, const vg_stream_info_t *si, const vg_au_
     }
     *jpeg = out.p;
     *len = out.len;
+    *ow = w;
+    *oh = h;
     return 0;
 }
 
@@ -679,7 +730,7 @@ static int by_input(const config_camera_t *cam, unsigned char **jpeg, size_t *le
         snprintf(err, cap, "no picture from local input %d", cam->addr.channel + 1);
         return -1;
     }
-    vg_log("input %d: snapshot from the platform's encoder in %lld ms (%zu KiB)", cam->addr.channel + 1,
+    vg_log("input %d: snapshot from the platform's encoder in %lld ms (%zu KB)", cam->addr.channel + 1,
            mono_ms() - t0, *len >> 10);
     return 0;
 }
@@ -849,7 +900,7 @@ static int save_cfg(const vigil_config_t *c, int ch, int dec, long long at_ms, s
         return -1;
     }
     int gone = snap_trim(dir, (uint64_t)c->snapshot.max_mb << 20);
-    vg_log("CAM%d: snapshot %s (%s, %zu KiB) in %s%s", ch + 1, nm, used, len >> 10, dir,
+    vg_log("CAM%d: snapshot %s (%s, %zu KB) in %s%s", ch + 1, nm, used, len >> 10, dir,
            gone ? ", the oldest removed for room" : "");
     events_push(ch + 1, "snapshot %s", kind);
     /* A copy to each FTP share that wants snapshots, read from the file
@@ -1103,8 +1154,9 @@ static void mail_event(const vigil_config_t *c, const job_t *j, int n)
     struct tm tm;
     localtime_r(&j->when, &tm);
     strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", &tm);
-    snprintf(subject, sizeof subject, "vigil: CAM%d%s%s%s: %s", j->ch + 1, cam->name[0] ? " (" : "", cam->name,
-             cam->name[0] ? ")" : "", j->kind);
+    char ref[64];
+    config_chan_ref(j->ch, cam->name, ref, sizeof ref);
+    snprintf(subject, sizeof subject, "vigil: %s: %s", ref, j->kind);
     snprintf(body, sizeof body, "Camera %d%s%s%s reported %s at %s.\n%d snapshot%s attached.\n", j->ch + 1,
              cam->name[0] ? " (" : "", cam->name, cam->name[0] ? ")" : "", j->kind, when, n, n == 1 ? "" : "s");
     int rc = mail_send_files(&c->smtp, subject, body, files, n, msg, sizeof msg);
@@ -1276,15 +1328,7 @@ static void *worker(void *arg)
             }
         }
         if (!due) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += (time_t)(wait / 1000);
-            ts.tv_nsec += (long)(wait % 1000) * 1000000;
-            if (ts.tv_nsec >= 1000000000) {
-                ++ts.tv_sec;
-                ts.tv_nsec -= 1000000000;
-            }
-            pthread_cond_timedwait(&W.wake, &W.lock, &ts);
+            vg_cond_wait_ms(&W.wake, &W.lock, (unsigned)wait);
             continue;
         }
         /* The job is the worker's while it runs (nothing else frees it). */

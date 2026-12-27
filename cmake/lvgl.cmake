@@ -6,9 +6,10 @@ if(NOT LVGL_SOURCES)
   message(FATAL_ERROR "third_party/lvgl is empty: git submodule update --init")
 endif()
 # The UI's fonts go in with LVGL, whose default font is one of them:
-# Latin and Cyrillic always, the Chinese fallback (16 px, about 260 KB in
-# the binary, 150 KB in an xz squashfs) unless VIGIL_UI_CJK is off.
-option(VIGIL_UI_CJK "Chinese characters on the screen (a 16 px fallback font, about 150 KB of flash)" ON)
+# Latin and Cyrillic always, the Chinese fallbacks (16 px for names, 12, 14
+# and 20 px with the menus' characters: about 440 KB in the binary, 260 KB in
+# an xz squashfs) unless VIGIL_UI_CJK is off.
+option(VIGIL_UI_CJK "Chinese characters on the screen (fallback fonts, about 260 KB of flash)" ON)
 file(GLOB VIGIL_FONT_SOURCES ${CMAKE_SOURCE_DIR}/src/ui/fonts/vg_font_[0-9]*.c)
 if(VIGIL_UI_CJK)
   file(GLOB VIGIL_CJK_SOURCES ${CMAKE_SOURCE_DIR}/src/ui/fonts/vg_font_cjk_*.c)

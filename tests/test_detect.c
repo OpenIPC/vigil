@@ -151,6 +151,51 @@ static void test_netip(void)
     CHECK(det_diff(&c2, &w, &back, diff, sizeof diff) == 0, "read back as written (%s)", diff);
     cJSON_Delete(eh);
 
+    /* Its siren, light and traces: what its abilities say, the fields' own types kept. */
+    {
+        cJSON *mo = cJSON_Parse("{\"EventHandler\": {\"TipEnable\": true, \"VoiceEnable\": false, \"VoiceType\": 520, "
+                                "\"VoiceTipInterval\": 5, \"MessageEnable\": true}}");
+        cJSON *hu = cJSON_Parse("{\"ShowTrack\": 0, \"PedRule\": [{}]}"), *he = cJSON_Parse("{\"ShowTrack\": 0, \"PedRule\": []}");
+        cJSON *of = cJSON_Parse("{\"SupportAlarmVoiceTips\": true, \"SupportAlarmVoiceTipInterval\": true, "
+                                "\"SupportAlarmLinkLight\": true}");
+        cJSON *vo = cJSON_Parse("{\"VoiceTip\": [{\"VoiceEnum\": 520, \"VoiceText\": \"Please leave \"}, {\"VoiceEnum\": 529, "
+                                "\"VoiceText\": \"Howl\"}, {\"VoiceText\": \"no number\"}, 7]}");
+        det_caps_t a;
+        det_set_t x;
+        memset(&a, 0, sizeof a);
+        memset(&x, 0, sizeof x);
+        det_netip_parse_alarm(mo, he, NULL, vo, &a, &x);
+        CHECK(!a.siren && !a.light && !a.n_sounds && !a.traces, "no ability: nothing, though the fields are there");
+        det_netip_parse_alarm(mo, hu, of, vo, &a, &x);
+        CHECK(a.siren && a.light && a.repeat && a.traces && a.n_sounds == 2 && !strcmp(a.sounds[0].name, "Please leave") &&
+                  !x.alarm.siren && x.alarm.light && x.alarm.repeat == 5 && x.alarm.sound == 520, "all four, two sounds");
+        det_set_t y = x;
+        y.alarm = (det_alarm_t){ 1, 529, 9999, 0, 1 };
+        char wy[160];
+        CHECK(det_check(&a, &x, &y, wy, sizeof wy) == 1 && y.alarm.repeat == DET_REPEAT_MAX, "the repeat in its range (%s)", wy);
+        det_netip_apply_alarm(mo, hu, &a, &x.alarm, &y.alarm);
+        const cJSON *eh2 = cJSON_GetObjectItem(mo, "EventHandler");
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItem(eh2, "VoiceEnable")) && cJSON_IsFalse(cJSON_GetObjectItem(eh2, "TipEnable")) &&
+                  cJSON_GetObjectItem(eh2, "VoiceType")->valueint == 529 && cJSON_IsTrue(cJSON_GetObjectItem(eh2, "MessageEnable")) &&
+                  cJSON_IsNumber(cJSON_GetObjectItem(hu, "ShowTrack")) && cJSON_GetObjectItem(hu, "ShowTrack")->valueint == 1,
+              "written, a number still a number");
+        CHECK(det_diff(&a, &y, &x, wy, sizeof wy) == 5, "each told when it reads back otherwise (%s)", wy);
+        y.alarm.sound = 1;
+        CHECK(det_check(&a, &x, &y, wy, sizeof wy) == -1, "a sound it lacks: refused (%s)", wy);
+        cJSON *js = det_set_json(&a, &x);
+        cJSON_ReplaceItemInObject(js, "traces", cJSON_CreateBool(1));
+        cJSON_ReplaceItemInObject(cJSON_GetObjectItem(js, "alarm"), "siren", cJSON_CreateBool(1));
+        CHECK(det_set_from_json(js, &a, &x, wy, sizeof wy) == 0 && x.alarm.siren && x.alarm.traces && x.alarm.sound == 520, "through JSON (%s)", wy);
+        cJSON_ReplaceItemInObject(js, "traces", cJSON_CreateNumber(1));
+        CHECK(det_set_from_json(js, &a, &x, wy, sizeof wy) == -1, "traces 1: refused (%s)", wy);
+        cJSON_Delete(js);
+        cJSON_Delete(mo);
+        cJSON_Delete(hu);
+        cJSON_Delete(he);
+        cJSON_Delete(of);
+        cJSON_Delete(vo);
+    }
+
     /* A camera that says it has no motion detection, and one with no PedRule. */
     cJSON *nofn = cJSON_Parse("{\"MotionDetect\": false}");
     det_netip_parse(m0, NULL, NULL, NULL, nofn, &c2, &back);
@@ -197,6 +242,84 @@ static const char k_rules[] =
     "<tt:Point x=\"-0.5\" y=\"0.5\"/><tt:Point x=\"0.5\" y=\"0.5\"/><tt:Point x=\"0\" y=\"-0.5\"/></tt:Polygon>"
     "</tt:ElementItem></tt:Parameters></tan:Rule>"
     "</tan:GetRulesResponse>";
+
+/* A camera as they come: every slot filled, the first alone on. */
+static void test_netip_slots(void)
+{
+#define PTS "\"Pts\": {\"StartX\": 100, \"StartY\": 100, \"StopX\": 8100, \"StopY\": 8100}"
+#define SLOT(en) "{\"Enable\": " en ", \"RuleType\": 1, \"RuleLine\": {\"AlarmDirect\": 2, " PTS "}, \"RuleRegion\": " \
+    "{\"AlarmDirect\": 2, \"PtsNum\": 4, \"Pts\": [{\"X\": 100, \"Y\": 100}, {\"X\": 8100, \"Y\": 100}, " \
+    "{\"X\": 8100, \"Y\": 8191}, {\"X\": 101, \"Y\": 8100}]}}"
+    cJSON *h = cJSON_Parse("{\"Enable\": 0, \"Sensitivity\": 1, \"ShowTrack\": 0, \"PedRule\": [" SLOT("true") "," SLOT("false")
+                           "," SLOT("false") "," SLOT("false") "]}");
+    cJSON *m = cJSON_Parse("{\"Enable\": 1, \"Level\": 3, \"Region\": [\"0x3fffff\", \"0xffffffff\"]}");
+    cJSON *h0 = cJSON_Duplicate(h, 1), *m0 = cJSON_Duplicate(m, 1);
+    CHECK(h && m, "the samples parse");
+    det_caps_t c;
+    det_set_t s, w;
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &s);
+    CHECK(s.n_fields == 1 && s.n_lines == 0 && (s.enabled & CH_EV_INTRUSION), "the one that is on (%d)", s.n_fields);
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    CHECK(cJSON_Compare(h, h0, 1) && cJSON_Compare(m, m0, 1), "nothing changed: nothing written, to the last unit");
+
+    w = s;
+    w.enabled &= ~(unsigned)CH_EV_INTRUSION;
+    det_netip_apply(m, h, NULL, NULL, &c, &w);
+    cJSON_ReplaceItemInObject(cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 0), "Enable", cJSON_CreateFalse());
+    CHECK(cJSON_Compare(h, h0, 1), "off: its switch alone");
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &s);
+    CHECK(s.n_fields == 1 && !(s.enabled & CH_EV_INTRUSION), "off, it is still there, the same four once");
+    s.enabled |= CH_EV_INTRUSION;
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    cJSON_ReplaceItemInObject(cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 0), "Enable", cJSON_CreateTrue());
+    CHECK(cJSON_Compare(h, h0, 1), "on again: that one alone");
+
+    s.fields[0].p[0].x = 2500;
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    for (int k = 1; k < 4; ++k)
+        CHECK(cJSON_Compare(cJSON_GetArrayItem(cJSON_GetObjectItem(h, "PedRule"), k),
+                            cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), k), 1), "slot %d, off and not listed: as it was", k);
+    /* A second: over one that is off, the others as they were; taken out
+     * again, the first stays where it is. */
+    cJSON *h2 = cJSON_Duplicate(h, 1);
+    det_set_t two = s;
+    two.fields[two.n_fields++] = (det_field_t){ 3, { { 100, 100 }, { 900, 100 }, { 500, 800 } } };
+    det_netip_apply(m, h2, NULL, NULL, &c, &two);
+    det_netip_parse(m, h2, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 2 && w.fields[0].p[0].x == 2500 && w.fields[1].n == 3 && !det_diff(&c, &two, &w, NULL, 0) &&
+              cJSON_Compare(cJSON_GetArrayItem(cJSON_GetObjectItem(h2, "PedRule"), 3),
+                            cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 3), 1), "a second area: one slot taken (%d)", w.n_fields);
+    /* Switched off, a camera lists its unused rules too: still as asked. */
+    two.enabled &= ~(unsigned)CH_EV_INTRUSION;
+    det_netip_apply(m, h2, NULL, NULL, &c, &two);
+    det_netip_parse(m, h2, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 3 && !det_diff(&c, &two, &w, NULL, 0), "switched off: verified, more listed (%d)", w.n_fields);
+    cJSON_Delete(h2);
+    const cJSON *r = cJSON_GetArrayItem(cJSON_GetObjectItem(h, "PedRule"), 0);
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "RuleLine"), "Pts"), "StopX")->valueint == 8100,
+          "an area moved: its slot's line stays");
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 1 && w.fields[0].p[0].x == 2500 && w.fields[0].p[3].x == s.fields[0].p[3].x, "and reads back");
+    for (int u = 0, bad = 0; u < 8192; ++u) {
+        char t[256];
+        snprintf(t, sizeof t, "{\"PedRule\": [{\"Enable\": true, \"RuleType\": 0, \"RuleLine\": {\"Pts\": {\"StartX\": %d, "
+                 "\"StartY\": 0, \"StopX\": 9, \"StopY\": 50}}}]}", u);
+        cJSON *x = cJSON_Parse(t);
+        det_netip_parse(NULL, x, NULL, NULL, NULL, &c, &s);
+        s.lines[0].b.y = 5000;
+        det_netip_apply(NULL, x, NULL, NULL, &c, &s);
+        r = cJSON_GetArrayItem(cJSON_GetObjectItem(x, "PedRule"), 0);
+        bad += cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "RuleLine"), "Pts"), "StartX")->valueint != u;
+        cJSON_Delete(x);
+        if (u == 8191) CHECK(!bad, "every coordinate written back as it was (%d not)", bad);
+    }
+    cJSON_Delete(h);
+    cJSON_Delete(h0);
+    cJSON_Delete(m);
+    cJSON_Delete(m0);
+#undef SLOT
+#undef PTS
+}
 
 static void test_onvif(void)
 {
@@ -488,6 +611,7 @@ int main(void)
     test_soap_faults();
     test_cells();
     test_netip();
+    test_netip_slots();
     test_onvif();
     test_check_json();
     test_channels();

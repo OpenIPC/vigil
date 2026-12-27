@@ -96,19 +96,61 @@ static int in_store(const acc_t *a, int cam, int type, time_t t)
     return 0;
 }
 
+/* An event of the alarm log, read once for the whole question. */
+typedef struct {
+    uint32_t t;
+    uint8_t  cam, type;
+} log_ev_t;
+
+typedef struct {
+    log_ev_t *ev;
+    int       n, cap;
+    const ai_query_t *q;
+} logs_t;
+
 static int log_rec(void *user, const logrec_t *r)
 {
-    acc_t *a = user;
+    logs_t *l = user;
     if (r->active == 0) return 0;                   /* an end */
     int type = rec_event_type(r->type);
-    if (!wanted(a->q, r->ch, type, r->time) || in_store(a, r->ch, type, r->time)) return 0;
-    ai_event_t e;
-    memset(&e, 0, sizeof e);
-    e.time = r->time;
-    e.cam = r->ch;
-    e.type = type;
-    e.from_log = 1;
-    return push(a, &e) < 0 ? -1 : 0;
+    if (!wanted(l->q, r->ch, type, r->time)) return 0;
+    if (l->n == l->cap) {
+        int nc = l->cap ? l->cap * 2 : 256;
+        log_ev_t *p = realloc(l->ev, (size_t)nc * sizeof *p);
+        if (!p) return -1;
+        l->ev = p;
+        l->cap = nc;
+    }
+    l->ev[l->n++] = (log_ev_t){ (uint32_t)r->time, (uint8_t)r->ch, (uint8_t)type };
+    return 0;
+}
+
+static int log_by_time(const void *x, const void *y)
+{
+    const log_ev_t *a = x, *b = y;
+    return a->t != b->t ? (a->t < b->t ? -1 : 1) : 0;
+}
+
+static void logs_read(logbook_t *lb, const ai_query_t *q, logs_t *l)
+{
+    memset(l, 0, sizeof *l);
+    l->q = q;
+    if (!lb) return;
+    char types[256] = "";
+    size_t o = 0;
+    for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
+        if (!q->types || (q->types & (1u << t))) {
+            int w = snprintf(types + o, sizeof types - o, "%s%s", o ? "," : "", rec_event_name(t));
+            if (w > 0) o += (size_t)w;
+        }
+    logfilter_t f;
+    memset(&f, 0, sizeof f);
+    f.from = q->from;
+    f.to = q->to - 1;
+    f.ch = -1;
+    f.type = types;
+    logbook_each(lb, &f, log_rec, l);
+    if (l->n > 1) qsort(l->ev, (size_t)l->n, sizeof *l->ev, log_by_time);
 }
 
 static int box_after(const rec_box_t *bx, int nb, uint32_t t)
@@ -164,16 +206,66 @@ int ai_events_boxes(ai_event_t *ev, int n, const rec_box_t *bx, int nb, const de
     return k;
 }
 
-/* Everything `q` asks for, oldest first, in a->ev. 0, or -1. */
-static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
+/* ---- a period read a piece at a time ----------------------------------------------------
+ *
+ * A month of a busy recorder's motion is more events than a small one has
+ * memory for (150 bytes each: tens of megabytes, and vigild was killed),
+ * for a page of 200. So the period is read in windows, from the end the
+ * answer starts at, each window's size following how much the last held. */
+
+#define WIN_EVENTS 8000                 /* more in a window: a smaller one */
+#define WIN_START  (6 * 3600)
+#define WIN_LEAST  60
+
+typedef struct {
+    time_t from, to;                    /* what is left */
+    int    oldest_first;
+    time_t w, lo, hi;                   /* the window: [lo, hi) */
+} win_t;
+
+static win_t win_of(const ai_query_t *q) { return (win_t){ q->from, q->to, q->oldest_first, WIN_START, 0, 0 }; }
+
+static int win_next(win_t *w)
+{
+    if (w->to <= w->from) return 0;
+    if (w->w > w->to - w->from) w->w = w->to - w->from;
+    w->lo = w->oldest_first ? w->from : w->to - w->w;
+    w->hi = w->lo + w->w;
+    return 1;
+}
+
+/* It held `n`: 1 too many, to be read again smaller; 0 done with. */
+static int win_split(win_t *w, int n)
+{
+    if (n <= WIN_EVENTS || w->w <= WIN_LEAST) return 0;
+    w->w = w->w / 2 > WIN_LEAST ? w->w / 2 : WIN_LEAST;
+    return 1;
+}
+static void win_done(win_t *w, int n)
+{
+    if (w->oldest_first) w->from = w->hi;
+    else w->to = w->lo;
+    if (n < WIN_EVENTS / 8) w->w *= 2;
+}
+
+/* One question at a time: the web asks for each camera chosen at once. */
+static pthread_mutex_t g_ask = PTHREAD_MUTEX_INITIALIZER;
+
+/* The window's events, oldest first, in a->ev; `detail`: with their boxes
+ * and plates. 0, or 1: too many in it (w made smaller). */
+static int gather(const ai_sources_t *src, const ai_query_t *q, win_t *w, const logs_t *logs, int detail, acc_t *a)
 {
     memset(a, 0, sizeof *a);
     a->q = q;
-    if (q->to <= q->from) return 0;
     if (src->pool) {
+        /* a little around it: the alarm log's of one just over the edge are known as its */
+        time_t lo = w->lo - 3 > q->from ? w->lo - 3 : q->from, hi = w->hi + 3 < q->to ? w->hi + 3 : q->to;
         rec_event_t *ev = NULL;
-        int n = rec_q_events(src->pool, 0, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, 0, AI_EV_MAX,
-                             &ev);
+        int n = rec_q_events(src->pool, 0, 0, (uint64_t)lo * 1000000, (uint64_t)hi * 1000000, 0, AI_EV_MAX, &ev);
+        if (win_split(w, n)) {
+            free(ev);
+            return 1;
+        }
         for (int i = 0; i < n; ++i) {
             time_t t = (time_t)(ev[i].time_us / 1000000);
             if (!wanted(q, ev[i].cam, ev[i].type, t)) continue;
@@ -185,7 +277,7 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
             e.type = ev[i].type;
             e.recorded = ev[i].chunk != REC_NONE;
             rec_plate_t pl;
-            if (e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0) {
+            if (detail && e.type == REC_EV_PLATE && rec_q_plate_of(src->pool, &ev[i], &pl) == 0) {
                 snprintf(e.plate, sizeof e.plate, "%s", pl.text);
                 e.plate_unconfirmed = pl.unconfirmed;
             }
@@ -197,31 +289,38 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, acc_t *a)
          * one camera's asked alone; not read for every camera's events
          * without an area (the log of a busy range is large) */
         int one = q->cams && !(q->cams & (q->cams - 1)) ? __builtin_ctzll(q->cams) + 1 : 0;
-        rec_box_t *bx = NULL;
-        int nb = a->n && (q->has_area || one) ? rec_q_boxes(src->pool, one, (uint64_t)(q->from > 1 ? q->from - 1 : 0) * 1000000,
-                                    (uint64_t)(q->to + AI_BOX_TAIL_S) * 1000000, AI_BOXES_MAX, &bx)
-                      : 0;
-        a->n = ai_events_boxes(a->ev, a->n, bx, nb > 0 ? nb : 0, q->has_area ? &q->area : NULL);
-        free(bx);
+        if (q->has_area || (detail && one)) {
+            rec_box_t *bx = NULL;
+            time_t b0 = lo > DET_THIN_S + 1 ? lo - DET_THIN_S - 1 : 0;
+            int nb = a->n ? rec_q_boxes(src->pool, one, (uint64_t)b0 * 1000000, (uint64_t)(hi + AI_BOX_TAIL_S) * 1000000,
+                                        AI_BOXES_MAX, &bx)
+                          : 0;
+            a->n = ai_events_boxes(a->ev, a->n, bx, nb > 0 ? nb : 0, q->has_area ? &q->area : NULL);
+            free(bx);
+        }
         a->store_n = a->n;
     }
     /* an area asks where: the alarm log's events say nothing of it */
-    if (src->alarms && !q->has_area) {
-        char types[256] = "";
-        size_t o = 0;
-        for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
-            if (!q->types || (q->types & (1u << t))) {
-                int w = snprintf(types + o, sizeof types - o, "%s%s", o ? "," : "", rec_event_name(t));
-                if (w > 0) o += (size_t)w;
-            }
-        logfilter_t f;
-        memset(&f, 0, sizeof f);
-        f.from = q->from;
-        f.to = q->to - 1;
-        f.ch = -1;
-        f.type = types;
-        logbook_each(src->alarms, &f, log_rec, a);
+    for (int i = 0; i < logs->n && !q->has_area; ++i) {
+        const log_ev_t *l = &logs->ev[i];
+        if ((time_t)l->t < w->lo) continue;
+        if ((time_t)l->t >= w->hi) break;
+        if (in_store(a, l->cam, l->type, l->t)) continue;
+        ai_event_t e;
+        memset(&e, 0, sizeof e);
+        e.time = l->t;
+        e.cam = l->cam;
+        e.type = l->type;
+        e.from_log = 1;
+        if (push(a, &e) < 0) break;
     }
+    int k = 0;
+    for (int i = 0; i < a->n; ++i) {
+        if (a->ev[i].time < w->lo || a->ev[i].time >= w->hi) continue;
+        if (k != i) a->ev[k] = a->ev[i];
+        ++k;
+    }
+    a->n = k;
     if (a->n > 1) qsort(a->ev, (size_t)a->n, sizeof *a->ev, by_time);
     return 0;
 }
@@ -338,14 +437,24 @@ void ai_events_images(const char *root, ai_event_t *ev, int n)
 
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max)
 {
-    acc_t a;
-    if (gather(src, q, &a) < 0) return -1;
-    int take = out && max > 0 ? (a.n < max ? a.n : max) : 0;
-    for (int i = 0; i < take; ++i) out[i] = a.ev[q->oldest_first ? i : a.n - 1 - i];
+    int total = 0, take = 0;
+    if (!out || max < 0) max = 0;
+    pthread_mutex_lock(&g_ask);
+    logs_t logs;
+    logs_read(q->has_area || q->to <= q->from ? NULL : src->alarms, q, &logs);
+    for (win_t w = win_of(q); win_next(&w);) {
+        acc_t a;
+        if (gather(src, q, &w, &logs, take < max, &a)) continue;
+        for (int i = 0; i < a.n && take < max; ++i) out[take++] = a.ev[q->oldest_first ? i : a.n - 1 - i];
+        total += a.n;
+        win_done(&w, a.n);
+        free(a.ev);
+    }
+    free(logs.ev);
     pictures(src->snap_dirs, out, take);
     ai_events_images(src->img_root, out, take);
-    free(a.ev);
-    return a.n;
+    pthread_mutex_unlock(&g_ask);
+    return total;
 }
 
 /* ---- licence plates ------------------------------------------------------------------------- */
@@ -353,35 +462,48 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
 int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *match, ai_plate_t *out, int max)
 {
     if (!src->pool || q->to <= q->from) return 0;
-    rec_plate_q_t *r = NULL;
-    int n = rec_q_plates(src->pool, 0, (uint64_t)q->from * 1000000, (uint64_t)q->to * 1000000, match,
-                         !q->oldest_first, AI_EV_MAX, &r);
-    if (n < 0) return -1;
-    int total = 0;
+    int total = 0, read = 0;
+    pthread_mutex_lock(&g_ask);
     ai_event_t *ev = out && max > 0 ? calloc((size_t)max, sizeof *ev) : NULL;
-    for (int i = 0; i < n; ++i) {
-        const rec_plate_t *p = &r[i].pl;
-        if (p->cam < 1 || p->cam > AI_CAMS || (q->cams && !(q->cams & (1ull << (p->cam - 1))))) continue;
-        if (ev && total < max) {
-            ai_plate_t *o = &out[total];
-            memset(o, 0, sizeof *o);
-            o->time = (time_t)(p->time_us / 1000000);
-            o->cam = p->cam;
-            o->conf = p->conf <= 100 ? p->conf : -1;
-            o->unconfirmed = p->unconfirmed;
-            o->recorded = r[i].chunk != REC_NONE;
-            snprintf(o->text, sizeof o->text, "%s", p->text);
-            snprintf(o->country, sizeof o->country, "%s", p->country);
-            snprintf(o->kind, sizeof o->kind, "%s", p->kind);
-            ev[total].time = o->time;
-            ev[total].cam = o->cam;
-            ev[total].type = REC_EV_PLATE;
-            snprintf(ev[total].plate, sizeof ev[total].plate, "%s", p->text);
-            ev[total].plate_unconfirmed = p->unconfirmed;
+    for (win_t w = win_of(q); win_next(&w);) {
+        rec_plate_q_t *r = NULL;
+        int n = rec_q_plates(src->pool, 0, (uint64_t)w.lo * 1000000, (uint64_t)w.hi * 1000000, match, !q->oldest_first,
+                             AI_EV_MAX, &r);
+        if (n < 0 && !read) {
+            free(ev);
+            pthread_mutex_unlock(&g_ask);
+            return -1;
         }
-        ++total;
+        read = 1;
+        if (win_split(&w, n)) {
+            free(r);
+            continue;
+        }
+        for (int i = 0; i < n; ++i) {
+            const rec_plate_t *p = &r[i].pl;
+            if (p->cam < 1 || p->cam > AI_CAMS || (q->cams && !(q->cams & (1ull << (p->cam - 1))))) continue;
+            if (ev && total < max) {
+                ai_plate_t *o = &out[total];
+                memset(o, 0, sizeof *o);
+                o->time = (time_t)(p->time_us / 1000000);
+                o->cam = p->cam;
+                o->conf = p->conf <= 100 ? p->conf : -1;
+                o->unconfirmed = p->unconfirmed;
+                o->recorded = r[i].chunk != REC_NONE;
+                snprintf(o->text, sizeof o->text, "%s", p->text);
+                snprintf(o->country, sizeof o->country, "%s", p->country);
+                snprintf(o->kind, sizeof o->kind, "%s", p->kind);
+                ev[total].time = o->time;
+                ev[total].cam = o->cam;
+                ev[total].type = REC_EV_PLATE;
+                snprintf(ev[total].plate, sizeof ev[total].plate, "%s", p->text);
+                ev[total].plate_unconfirmed = p->unconfirmed;
+            }
+            ++total;
+        }
+        free(r);
+        win_done(&w, n);
     }
-    free(r);
     if (ev) {
         int k = total < max ? total : max;
         pictures(src->snap_dirs, ev, k);
@@ -393,6 +515,7 @@ int ai_plates_search(const ai_sources_t *src, const ai_query_t *q, const char *m
         }
         free(ev);
     }
+    pthread_mutex_unlock(&g_ask);
     return total;
 }
 
@@ -704,10 +827,16 @@ int ai_stats_collect_p(const ai_sources_t *src, const ai_query_t *q, ai_stats_t 
     if (q2.to <= q2.from) return 0;
     if (q2.has_area) {
         /* an area asks where: the boxes' log, as a search reads it (no day kept) */
-        acc_t a;
-        if (gather(src, &q2, &a) < 0) return -1;
-        for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
-        free(a.ev);
+        const logs_t none = { 0 };
+        pthread_mutex_lock(&g_ask);
+        for (win_t w = win_of(&q2); win_next(&w);) {
+            acc_t a;
+            if (gather(src, &q2, &w, &none, 0, &a)) continue;
+            for (int i = 0; i < a.n; ++i) ai_stats_add(st, &a.ev[i]);
+            win_done(&w, a.n);
+            free(a.ev);
+        }
+        pthread_mutex_unlock(&g_ask);
         if (prog && prog->fn) prog->fn(prog->user, 1, 1);
         return 0;
     }

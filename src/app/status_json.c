@@ -69,6 +69,8 @@ int status_json(cJSON *d)
         cJSON_AddStringToObject(o, "name", s->ifs[i].name);
         cJSON_AddNumberToObject(o, "rx", (double)s->ifs[i].rx);         /* bytes/s */
         cJSON_AddNumberToObject(o, "tx", (double)s->ifs[i].tx);
+        hist(o, "rx_hist", &s->ifs[i].rx_h);                             /* kbit/s */
+        hist(o, "tx_hist", &s->ifs[i].tx_h);
         cJSON_AddItemToArray(ifs, o);
     }
     hist(n, "cameras_in_hist", &s->in_h);                                /* kbit/s */

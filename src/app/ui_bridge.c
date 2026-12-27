@@ -15,6 +15,7 @@
 #include <sys/statvfs.h>
 #include <sys/sysinfo.h>
 
+#include "view_tiles.h"
 #include "schema.h"
 #include "zero_stream.h"
 #include "audio_fmt.h"
@@ -46,6 +47,7 @@
 #include "talk_local.h"
 #include "ui_ai_bridge.h"
 #include "mgmt_models.h"
+#include "ui_i18n.h"
 #include "ui_models_bridge.h"
 #include "ui_cam_bridge.h"
 #include "ui_bridge.h"
@@ -145,12 +147,14 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
     st->main_capped = cs.main_capped;
+    st->main_refused = cs.main_refused;
+    st->slow_link = cs.slow_link;
     st->signal = cs.signal;
     snprintf(st->sig_label, sizeof st->sig_label, "%s", cs.signal_label);
     st->sig_seq = cs.signal_seq;
     st->audio[0] = 0;
     if (cs.audio.codec != VG_AUDIO_NONE)
-        snprintf(st->audio, sizeof st->audio, "%s %u kHz", audio_codec_name(cs.audio.codec),
+        snprintf(st->audio, sizeof st->audio, _("%s %u kHz"), audio_codec_name(cs.audio.codec),
                  (cs.audio.rate + 500) / 1000);
 }
 
@@ -292,7 +296,7 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
     cfg();                              /* the snapshot of the generation in force */
     memset(errs, 0, sizeof *errs);
     if (gen && g_cfg_gen != gen) {
-        one_error(errs, "the settings were changed elsewhere meanwhile");
+        one_error(errs, _("the settings were changed elsewhere meanwhile"));
         return UI_SAVE_STALE;
     }
     cJSON *doc;
@@ -332,7 +336,7 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
     char *text = doc ? cJSON_PrintUnformatted(doc) : NULL;
     cJSON_Delete(doc);
     if (!text) {
-        one_error(errs, "out of memory");
+        one_error(errs, _("out of memory"));
         return UI_SAVE_FAILED;
     }
     schema_errors_t se = { 0 };
@@ -353,6 +357,82 @@ static ui_save_rc_t save(int sec, int n_items, const char *const *values, const 
 }
 
 static unsigned generation(void) { return config_generation(); }
+
+_Static_assert(UI_VIEW_GRID == VIEW_GRID && UI_VIEW_TILES == VIEW_TILES_MAX && UI_VIEW_TILE_MIN == VIEW_TILE_MIN &&
+                   UI_VIEWS_MAX == CONFIG_VIEWS,
+               "ui_layout.h and view_tiles.h");
+
+static int views_get(ui_view_t *v, int max)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    if (!c) return 0;
+    config_get(c);
+    int n = 0;
+    for (int i = 0; i < c->n_views && n < max; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char msg[80];
+        memset(&v[n], 0, sizeof v[n]);
+        snprintf(v[n].name, sizeof v[n].name, "%s", c->views[i].name);
+        v[n].n = view_tiles_parse(c->views[i].tiles, t, msg, sizeof msg);
+        if (v[n].n < 0) v[n].n = 0;             /* checked as it was stored */
+        for (int k = 0; k < v[n].n; ++k) v[n].t[k] = (ui_view_tile_t){ t[k].x, t[k].y, t[k].w, t[k].h, t[k].cam };
+        ++n;
+    }
+    free(c);
+    return n;
+}
+
+static int views_save(const ui_view_t *v, int n, const int *origin, char *err, size_t cap)
+{
+    vigil_config_t *c = malloc(sizeof *c);
+    cJSON *doc = cJSON_CreateArray();
+    char renamed[sizeof c->live.view] = "";
+    snprintf(err, cap, "%s", "out of memory");
+    if (!c || !doc) {
+        free(c);
+        cJSON_Delete(doc);
+        return -1;
+    }
+    config_get(c);
+    for (int i = 0; i < n; ++i) {
+        view_tile_t t[VIEW_TILES_MAX];
+        char tiles[sizeof c->views[0].tiles];
+        for (int k = 0; k < v[i].n; ++k)
+            t[k] = (view_tile_t){ v[i].t[k].x, v[i].t[k].y, v[i].t[k].w, v[i].t[k].h, v[i].t[k].cam };
+        view_tiles_text(t, v[i].n, tiles, sizeof tiles);
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", v[i].name);
+        cJSON_AddStringToObject(o, "tiles", tiles);
+        cJSON_AddItemToArray(doc, o);
+        int was = origin[i];
+        if (was >= 0 && was < c->n_views && c->live.view[0] && !strcmp(c->views[was].name, c->live.view) &&
+            strcmp(v[i].name, c->live.view))
+            snprintf(renamed, sizeof renamed, "%s", v[i].name);
+    }
+    config_live_t live = c->live;
+    free(c);
+    char *text = cJSON_PrintUnformatted(doc);
+    cJSON_Delete(doc);
+    if (!text) return -1;
+    schema_errors_t e = { 0 };
+    config_rc_t rc = config_put_json("views", text, strlen(text), &e);
+    cJSON_free(text);
+    if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "cannot save");
+        return -1;
+    }
+    if (renamed[0]) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "layout", live.layout);      /* left out, they would be the defaults */
+        cJSON_AddNumberToObject(o, "page", live.page);
+        cJSON_AddStringToObject(o, "view", renamed);
+        text = cJSON_PrintUnformatted(o);
+        cJSON_Delete(o);
+        if (text) config_put_json("live", text, strlen(text), &e);
+        cJSON_free(text);
+    }
+    return 0;
+}
 
 /* The schema as the UI's tables; built once, kept for the process. */
 static int sections_build(void)
@@ -446,22 +526,22 @@ static int system_info(ui_info_t *info, int max)
     int n = 0;
 #define ADD(l, ...) do { if (n < max) { snprintf(info[n].label, sizeof info[n].label, "%s", l); \
         snprintf(info[n].value, sizeof info[n].value, __VA_ARGS__); ++n; } } while (0)
-    ADD("Version", "vigild %s", VIGIL_VERSION);
-    ADD("Platform", "%s", c->name);
+    ADD(_("Version"), _("vigild %s"), VIGIL_VERSION);
+    ADD(_("Platform"), "%s", c->name);
     if (c->decoder)
-        ADD("Decoder", "H.264 / H.265, up to %ux%u", c->dec_max_w, c->dec_max_h);
+        ADD(_("Decoder"), _("H.264 / H.265, up to %ux%u"), c->dec_max_w, c->dec_max_h);
     else
-        ADD("Decoder", "none");
-    ADD("Channels", "%d%s", c->max_channels ? c->max_channels : CHANNEL_MAX,
-        c->capture ? " (local inputs)" : "");
+        ADD(_("Decoder"), "%s", _("none"));
+    ADD(_("Channels"), "%d%s", c->max_channels ? c->max_channels : CHANNEL_MAX,
+        c->capture ? _(" (local inputs)") : "");
     struct sysinfo si;
     if (sysinfo(&si) == 0) {
         long up = si.uptime;
-        ADD("Uptime", "%ld d %02ld:%02ld:%02ld", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
+        ADD(_("Uptime"), "%ld d %02ld:%02ld:%02ld", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60);
     }
     long total = meminfo_kib("MemTotal"), avail = meminfo_kib("MemAvailable"), rss = self_rss_kib();
     if (total > 0 && avail >= 0)
-        ADD("Memory", "%ld MiB available of %ld MiB; vigild uses %ld MiB", avail >> 10, total >> 10,
+        ADD(_("Memory"), _("%ld MB available of %ld MB; vigild uses %ld MB"), avail >> 10, total >> 10,
             rss > 0 ? rss >> 10 : 0);
     const vigil_config_t *k = cfg();
     int cams = 0, live = 0;
@@ -471,21 +551,21 @@ static int system_info(ui_info_t *info, int max)
         cams += st.configured;
         live += st.configured && st.live;
     }
-    ADD("Cameras", "%d configured, %d live", cams, live);
+    ADD(_("Cameras"), _("%d configured, %d live"), cams, live);
     if (k->record.path[0]) {
         struct statvfs fs;
         if (statvfs(k->record.path, &fs) == 0)
-            ADD("Recording", "%.48s: %llu MiB free of %llu MiB", k->record.path,
+            ADD(_("Recording"), _("%.48s: %llu MB free of %llu MB"), k->record.path,
                 (unsigned long long)fs.f_bavail * fs.f_frsize >> 20,
                 (unsigned long long)fs.f_blocks * fs.f_frsize >> 20);
         else
-            ADD("Recording", "%.60s: not mounted", k->record.path);
+            ADD(_("Recording"), _("%.60s: not mounted"), k->record.path);
     } else {
-        ADD("Recording", "off");
+        ADD(_("Recording"), "off");
     }
-    ADD("Configuration", "%.48s, generation %u (applied %u)", config_path(), config_generation(),
+    ADD(_("Configuration"), _("%.48s, generation %u (applied %u)"), config_path(), config_generation(),
         config_applied());
-    ADD("HTTP API", "%s", k->api.listen[0] ? k->api.listen : "off");
+    ADD(_("HTTP API"), "%s", k->api.listen[0] ? k->api.listen : "off");
 #undef ADD
     return n;
 }
@@ -502,16 +582,17 @@ _Static_assert((int)UI_JOB_SCAN == (int)DISC_JOB_SCAN && (int)UI_JOB_AUTOADD == 
                    (int)UI_MANUAL_DAHUA == (int)DISC_MANUAL_DAHUA &&
                    (int)UI_MANUAL_DAHUA_TCP == (int)DISC_MANUAL_DAHUA_TCP &&
                    (int)UI_MANUAL_HIK == (int)DISC_MANUAL_HIK && (int)UI_MANUAL_RTMP == (int)DISC_MANUAL_RTMP &&
-                   (int)UI_MANUAL_RTMPS == (int)DISC_MANUAL_RTMPS,
+                   (int)UI_MANUAL_RTMPS == (int)DISC_MANUAL_RTMPS &&
+                   (int)UI_MANUAL_HLS == (int)DISC_MANUAL_HLS,
                "ui_job_kind_t follows disc_job_kind_t");
 
 static void job_err(char *err, size_t cap)
 {
-    if (errno == EBUSY) snprintf(err, cap, "Another search or change is running");
+    if (errno == EBUSY) snprintf(err, cap, _("Another search or change is running"));
     else if (errno == EAGAIN && disc_auth_wait() > 0)
-        snprintf(err, cap, "Too many refused passwords: try again in %d s", disc_auth_wait());
-    else if (errno == EINVAL) snprintf(err, cap, "Check the values");
-    else snprintf(err, cap, "Cannot start");
+        snprintf(err, cap, _("Too many refused passwords: try again in %d s"), disc_auth_wait());
+    else if (errno == EINVAL) snprintf(err, cap, _("Check the values"));
+    else snprintf(err, cap, _("Cannot start"));
 }
 
 static int disc_scan_ui(unsigned protos, char *err, size_t cap)
@@ -646,6 +727,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
     m->stored = u->stored;
     snprintf(m->transport, sizeof m->transport, "%s", u->transport);
+    m->time_sync = u->time_sync;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)
@@ -765,12 +847,12 @@ _Static_assert((int)UI_PTZ_READY == (int)PTZ_READY && (int)UI_PTZ_ERROR == (int)
 static int talk_start_ui(int ch, const char *user, char *why, size_t cap)
 {
     char owner[TALK_OWNER_LEN];
-    snprintf(owner, sizeof owner, "%s (screen)", user && user[0] ? user : "the recorder");
+    snprintf(owner, sizeof owner, _("%s (screen)"), user && user[0] ? user : _("the recorder"));
     char who[TALK_OWNER_LEN];
     int rc = talk_local_start(ch, owner, who, sizeof who);
     if (rc == TALK_OK) return 0;
-    if (rc == TALK_EBUSY) snprintf(why, cap, "%s is talking to this camera", who);
-    else if (rc == TALK_ENOTALK) snprintf(why, cap, "No talk: %s", who);
+    if (rc == TALK_EBUSY) snprintf(why, cap, _("%s is talking to this camera"), who);
+    else if (rc == TALK_ENOTALK) snprintf(why, cap, _("No talk: %s"), who);
     else snprintf(why, cap, "%s", who[0] ? who : talk_rc_text(rc));
     return -1;
 }
@@ -928,17 +1010,17 @@ static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
     cfg();
     err[0] = 0;
     if (gen && g_cfg_gen != gen) {
-        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        snprintf(err, cap, _("the settings were changed elsewhere meanwhile"));
         return -1;
     }
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     config_get(c);
     if (config_swap_channels(c, from, to) < 0) {
-        snprintf(err, cap, "an analog input stays where the Mode puts it");
+        snprintf(err, cap, _("an analog input stays where the Mode puts it"));
         free(c);
         return -1;
     }
@@ -946,7 +1028,7 @@ static int chan_swap_ui(int from, int to, unsigned gen, char *err, size_t cap)
     config_rc_t rc = config_replace(c, &e);
     free(c);
     if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
-        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : _("not saved"));
         return -1;
     }
     vg_log("channel %d moved to %d", from + 1, to + 1);
@@ -960,14 +1042,14 @@ static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, siz
     err[0] = 0;
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     /* Over the configuration the window was opened on (gen), checked as
      * it is saved: a save in between is not undone. */
     unsigned now = config_get(c);
     if (gen && now != gen) {
-        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        snprintf(err, cap, _("the settings were changed elsewhere meanwhile"));
         free(c);
         return -1;
     }
@@ -976,8 +1058,8 @@ static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, siz
     config_mode_row(c, chmode_budget(hal_caps(), CHANNEL_MAX, &tmp), 0, &row, NULL, 0);
     int r = config_reorder_channels(c, order, n, row.analog);
     if (r < 0) {
-        snprintf(err, cap, "%s", r == CONFIG_REORDER_EANALOG ? "an analog input stays where the Mode puts it"
-                               : r == CONFIG_REORDER_ENOMEM  ? "out of memory" : "not a new order of the channels");
+        snprintf(err, cap, "%s", r == CONFIG_REORDER_EANALOG ? _("an analog input stays where the Mode puts it")
+                               : r == CONFIG_REORDER_ENOMEM  ? _("out of memory") : _("not a new order of the channels"));
         free(c);
         return -1;
     }
@@ -985,11 +1067,11 @@ static int chan_reorder_ui(const int *order, int n, unsigned gen, char *err, siz
     config_rc_t rc = config_replace_at(c, now, &e);
     free(c);
     if (rc == CONFIG_ESTALE) {
-        snprintf(err, cap, "the settings were changed elsewhere meanwhile");
+        snprintf(err, cap, _("the settings were changed elsewhere meanwhile"));
         return -1;
     }
     if (rc != CONFIG_OK && rc != CONFIG_EUNSYNCED) {
-        snprintf(err, cap, "%s", e.n ? e.e[0].msg : "not saved");
+        snprintf(err, cap, "%s", e.n ? e.e[0].msg : _("not saved"));
         return -1;
     }
     vg_log("channels reordered");
@@ -1042,9 +1124,9 @@ static void rec_status_ui(ui_rec_det_t *out)
     /* the kinds the Mode in force has no room for: which mode has */
     nvr_boot_whys(hal_mem_budget(), out->why_mode, 5);
     if (out->why_mode[NVR_K_PLATE][0] && !(out->kinds & UI_DET_PLATE))
-        snprintf(out->why_plate, sizeof out->why_plate, "Plates %s", out->why_mode[NVR_K_PLATE]);
+        snprintf(out->why_plate, sizeof out->why_plate, _("Plates %s"), out->why_mode[NVR_K_PLATE]);
     if (out->why_mode[NVR_K_FACE][0] && !(out->kinds & UI_DET_FACE))
-        snprintf(out->why_face, sizeof out->why_face, "Faces %s", out->why_mode[NVR_K_FACE]);
+        snprintf(out->why_face, sizeof out->why_face, _("Faces %s"), out->why_mode[NVR_K_FACE]);
     for (int c = 0; c < UI_MAX_CHANNELS && c < CHANNEL_MAX; ++c) {
         out->ch[c].looking = st->ch[c].looking;
         out->ch[c].want_ps = st->ch[c].want_ps;
@@ -1089,31 +1171,31 @@ static int zero_status_ui(char *text, size_t cap)
         /* Where RTSP clients find it, as the RTSP server is set: /ch0
          * needs a login, so it is not offered with authentication off. */
         const config_rtsp_server_t *r = &cfg()->rtsp_server;
-        char at[64];
+        char at[96];
         if (!r->enabled)
-            snprintf(at, sizeof at, "the RTSP server is off");
+            snprintf(at, sizeof at, _("the RTSP server is off"));
         else if (!r->auth)
-            snprintf(at, sizeof at, "RTSP needs its login on (rtsp_server.auth)");
+            snprintf(at, sizeof at, _("RTSP needs its login on (rtsp_server.auth)"));
         else if (r->port == 554)
-            snprintf(at, sizeof at, "rtsp://<this recorder>/ch0");
+            snprintf(at, sizeof at, _("rtsp://<this recorder>/ch0"));
         else
-            snprintf(at, sizeof at, "rtsp://<this recorder>:%d/ch0", r->port);
-        snprintf(text, cap, "Running: %ux%u, %u fps, %u kbit/s, %s, %s", z.w, z.h, z.fps, z.kbps,
+            snprintf(at, sizeof at, _("rtsp://<this recorder>:%d/ch0"), r->port);
+        snprintf(text, cap, _("Running: %ux%u, %u fps, %u kbit/s, %s, %s"), z.w, z.h, z.fps, z.kbps,
                  vg_codec_name(z.codec), at);
         return 1;
     }
     case ZS_OFF:
-        snprintf(text, cap, "Off");
+        snprintf(text, cap, _("Off"));
         return 0;
     case ZS_UNSUPPORTED:
-        snprintf(text, cap, "Not available on this recorder: %s", z.why);
+        snprintf(text, cap, _("Not available on this recorder: %s"), z.why);
         return -1;
     case ZS_OVER_BUDGET:
-        snprintf(text, cap, "Not running: no room beside the cameras in the mode in force (Operation -> Mode): %s",
+        snprintf(text, cap, _("Not running: no room beside the cameras in the mode in force (Operation -> Mode): %s"),
                  z.why);
         return -1;
     default:
-        snprintf(text, cap, "Not running: %s", z.why[0] ? z.why : "the encoder did not start");
+        snprintf(text, cap, _("Not running: %s"), z.why[0] ? z.why : _("the encoder did not start"));
         return -1;
     }
 }
@@ -1125,12 +1207,12 @@ static int diag_start_ui(int ch, char *err, size_t cap)
 {
     const vigil_config_t *c = cfg();
     if (ch < 0 || ch >= c->n_cameras || !c->cameras[ch].addr.protocol[0]) {
-        snprintf(err, cap, "no camera on this channel");
+        snprintf(err, cap, _("no camera on this channel"));
         return -1;
     }
     const cam_addr_t *a = &c->cameras[ch].addr;
     if (!a->host[0] || cam_is(a, "capture")) {
-        snprintf(err, cap, "not a network camera");
+        snprintf(err, cap, _("not a network camera"));
         return -1;
     }
     return link_ping_start(a->host, cam_port(a), err, cap);
@@ -1141,7 +1223,7 @@ int ui_bridge_init(ui_model_t *m)
     if (!g_sections && sections_build() < 0) return -1;
     const hal_caps_t *c = hal_caps();
     memset(m, 0, sizeof *m);
-    m->role = c->capture ? "DVR" : "NVR";
+    m->role = c->capture ? _("DVR") : _("NVR");
     /* The mode's channels: analog inputs and IP cameras (Operation > Mode). */
     ui_mode_bridge_init(m);
     m->channels = ui_mode_channels();
@@ -1169,6 +1251,8 @@ int ui_bridge_init(ui_model_t *m)
     m->chan_status = chan_status;
     m->next_event = next_event;
     m->show_tiles = show_tiles;
+    m->views_get = views_get;
+    m->views_save = views_save;
     m->settling = settling;
     m->zoom = c->zoom && c->display && !c->fixed_tiles ? zoom : NULL;
     m->now = now;

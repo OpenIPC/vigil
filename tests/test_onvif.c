@@ -10,6 +10,7 @@
 
 #include "cam_events.h"
 #include "channel.h"
+#include "disc_ops.h"
 #include "disc_proto.h"
 #include "hal_capture.h"
 #include "onvif_events.h"
@@ -482,6 +483,36 @@ static void test_events_parse(void)
               !strcmp(svc, "http://10.0.0.7:8000/onvif/event_service"),
           "GetServices: the events service %s", svc);
     free(x);
+
+    /* A camera set to HTTPS (Dahua) gives https:// addresses even over HTTP. */
+#define SVC(ns, u) "<Service><Namespace>http://www.onvif.org/" ns "</Namespace><XAddr>" u "</XAddr></Service>"
+#define MED "http://www.onvif.org/ver10/media/wsdl"
+    const char *tls = "<S>" SVC("ver10/device/wsdl", "https://10.0.0.8/onvif/device_service")
+                      SVC("ver10/media/wsdl", "https://10.0.0.8/onvif/media_service") "</S>";
+    CHECK(disc_onvif_service(tls, strlen(tls), NULL, MED, svc, sizeof svc) == 0 &&
+              !strcmp(svc, "https://10.0.0.8/onvif/media_service"), "an https:// service is found: %s", svc);
+    const char *cap = "<Capabilities><Media><XAddr>https://10.0.0.8/onvif/m</XAddr></Media></Capabilities>"
+                      SVC("ver10/media/wsdl", "http://10.0.0.8/onvif/plain");
+    CHECK(disc_onvif_service(cap, strlen(cap), "Media", MED, svc, sizeof svc) == 0 &&
+              !strcmp(svc, "http://10.0.0.8/onvif/plain"), "http:// goes before https://: %s", svc);
+    const char *bad = SVC("ver10/media/wsdl", "ftp://10.0.0.8/m");
+    CHECK(disc_onvif_service(bad, strlen(bad), "Media", MED, svc, sizeof svc) < 0 && !svc[0], "neither: none");
+    CHECK(disc_onvif_service(tls, strlen(tls), NULL, MED, svc, 20) < 0 && !svc[0], "one that does not fit: none");
+
+    volatile int stop = 0;
+    disc_onvif_t dev, sub;
+    CHECK(disc_onvif_init(&dev, "http://10.0.0.8:8000/onvif/device_service", "10.0.0.8", "u", "p") == 0, "the device service");
+    dev.clock_offset = 7;
+    dev.stop = &stop;
+    CHECK(disc_onvif_sub(&sub, &dev, "https://10.0.0.8:443/onvif/media_service", "10.0.0.8") == 0 && sub.port == 8000 &&
+              !strcmp(sub.host, "10.0.0.8") && !strcmp(sub.path, "/onvif/media_service") && sub.clock_offset == 7 &&
+              sub.stop == &stop && !strcmp(sub.user, "u"),
+          "https:// is reached over HTTP where the device was: %s:%d%s", sub.host, sub.port, sub.path);
+    CHECK(disc_onvif_sub(&sub, &dev, "http://10.0.0.9:81/m", "10.0.0.8") == 0 && sub.port == 81 &&
+              !strcmp(sub.host, "10.0.0.8"), "http:// keeps its port, at the address given");
+    CHECK(disc_onvif_sub(&dev, &dev, "https://10.0.0.8/x", NULL) == 0 && dev.port == 8000 && dev.clock_offset == 7,
+          "into itself");
+    CHECK(disc_onvif_sub(&sub, &dev, "https:///x", NULL) < 0 && disc_onvif_sub(&sub, &dev, "rtsp://a/", NULL) < 0, "no address");
 }
 
 /* Recording Search's arguments: KeepAliveTime, the event filter's topics. */

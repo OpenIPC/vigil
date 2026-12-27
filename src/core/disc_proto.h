@@ -196,6 +196,12 @@ int disc_xml_attr(const char *xml, size_t len, const char *local, const char *at
 int disc_xml_elem(const char *xml, size_t len, const char *local, size_t start, size_t *tag, size_t *c0,
                   size_t *c1, size_t *after);
 
+/* A service's address: the XAddr under capability element `cap_el`
+ * (GetCapabilities; NULL: not looked for), else the Service's whose
+ * Namespace is `ns` (GetServices; NULL likewise). http:// or https://
+ * (disc_onvif_sub reaches either), http:// first. 0, or -1 with `out` "". */
+int disc_onvif_service(const char *xml, size_t len, const char *cap_el, const char *ns, char *out, size_t cap);
+
 /* ---- DHIP ---------------------------------------------------------------- */
 
 /* The DHDiscover.search datagram. Returns its length. */

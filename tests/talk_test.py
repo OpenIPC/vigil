@@ -159,9 +159,9 @@ def center(c, sel):
 
 # Headless Chrome now and then takes no mouse input at all in a page (one
 # run in 20 to 40, here and in CI): no event of any kind reaches the
-# document, a reload does not help, another site's page does. The page is
-# what is under test, so a press the page never saw is given to the
-# button as the pointer events a press makes, and said.
+# document. Chrome.mouse_ready() opens such a page again after the login;
+# should a press still be lost, the page is what is under test: it is
+# given to the button as the pointer events a press makes, and said.
 PRESS_JS = """(() => { const b = document.querySelector(%s); if (!b) return false;
   const r = b.getBoundingClientRect(), o = {bubbles: true, cancelable: true, composed: true, button: 0, buttons: %d,
     pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
@@ -222,7 +222,8 @@ def browser(web_port, tmp, api, wav, tlog, shots):
             c.wait("!!document.querySelector('#password')")
             c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='secret';"
                  "document.querySelector('form').submit()")
-            return c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'")
+            home = "location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"
+            return c.wait(home) and c.mouse_ready(home)
         check(login("http://127.0.0.1:%d" % web_port), "browser: logged in")
         check(c.js("window.isSecureContext") is True, "browser: http://127.0.0.1 is a secure context")
         # What the page said, kept: a toast is gone after 6 s.
@@ -381,8 +382,8 @@ def main():
                 return api.json("GET", "/api/v1/status")[0] == 200
             except OSError:
                 return False
-        if not check(wait_for(answers, 15), "vigild answers"):
-            return
+        if not check(wait_for(answers, 30), "vigild answers"):
+            sys.exit(1)                 # a plain return would count as passed
         def live(i):
             st, _, s = api.json("GET", "/api/v1/status")
             return st == 200 and s["channels"][i]["state"] == "live"

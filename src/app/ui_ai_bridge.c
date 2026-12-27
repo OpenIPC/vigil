@@ -40,6 +40,7 @@
 #include "rec_read.h"
 #include "rec_store.h"
 #include "ui_ai_bridge.h"
+#include "ui_i18n.h"
 #include "ui_play.h"
 #include "ui_bridge.h"
 #include "vg_thread.h"
@@ -85,13 +86,28 @@ static void to_ui(const det_info_t *i, ui_det_t *o)
         for (int p = 0; p < UI_DET_PTS; ++p)
             o->fields[k].p[p] = (ui_pt_t){ i->set.fields[k].p[p].x, i->set.fields[k].p[p].y };
     }
+    o->can_siren = c->siren;
+    o->can_repeat = c->repeat;
+    o->can_light = c->light;
+    o->can_traces = c->traces;
+    o->n_sounds = c->n_sounds;
+    for (int k = 0; k < UI_DET_SOUNDS; ++k) {
+        o->sounds[k].id = c->sounds[k].id;
+        snprintf(o->sounds[k].name, sizeof o->sounds[k].name, "%s", c->sounds[k].name);
+    }
+    const det_alarm_t *al = &i->set.alarm;
+    o->siren = al->siren;
+    o->sound = al->sound;
+    o->repeat = al->repeat;
+    o->light = al->light;
+    o->traces = al->traces;
     o->verified = i->verified;
     snprintf(o->mismatch, sizeof o->mismatch, "%s", i->mismatch);
     o->gen = i->gen;
 }
 
 _Static_assert(UI_DET_GRID == DET_GRID_MAX && UI_DET_LINES == DET_LINES_MAX && UI_DET_FIELDS == DET_FIELDS_MAX &&
-               UI_DET_PTS == DET_PTS_MAX && UI_DET_COORD == DET_COORD && UI_DET_KINDS == DET_KINDS,
+               UI_DET_PTS == DET_PTS_MAX && UI_DET_SOUNDS == DET_SOUNDS && UI_DET_REPEAT_MAX == DET_REPEAT_MAX && UI_DET_COORD == DET_COORD && UI_DET_KINDS == DET_KINDS,
                "ui_det_t follows detect.h");
 
 static int det_read_ui(int ch) { return det_request_read(ch); }
@@ -112,6 +128,7 @@ static int det_write_ui(int ch, const ui_det_t *w)
         s.fields[k].n = w->fields[k].n;
         for (int p = 0; p < DET_PTS_MAX; ++p) s.fields[k].p[p] = (det_pt_t){ w->fields[k].p[p].x, w->fields[k].p[p].y };
     }
+    s.alarm = (det_alarm_t){ w->siren, w->sound, w->repeat, w->light, w->traces };
     vg_log("detection: CAM%d: settings to be written, asked on the screen", ch + 1);
     return det_request_write(ch, &s);
 }
@@ -131,7 +148,21 @@ typedef struct {
     int       state;                    /* 0 queued, 2 being made, 1 ready, -1 none */
     uint32_t *px;
     int       w, h;
+    /* A recording's picture there was no decoder for: queued again until
+     * LATER_MAX times, not before `due` (ms, monotonic). */
+    int       tries;
+    long long due;
 } pic_t;
+
+#define LATER_MAX 5
+#define LATER_MS  2000
+
+static long long now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000ll + t.tv_nsec / 1000000;
+}
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_cv = PTHREAD_COND_INITIALIZER;
@@ -275,16 +306,25 @@ static void *worker(void *arg)
         /* Stopping: the pictures still queued would never be shown (a
          * camera's JPEG is a network round trip each), not taken. */
         if (g_quit) break;
-        int k = -1, ow = 0;
+        int k = -1, ow = 0, later = 0;
+        long long now = now_ms();
         for (int o = 0; o < OWNERS && k < 0; ++o)
             for (int i = 0; i < g_ns[o] && k < 0; ++i)
-                if (g_pics[o][i].state == 0) {
+                if (g_pics[o][i].state == 0 && g_pics[o][i].due > now) later = 1;
+                else if (g_pics[o][i].state == 0) {
                     k = i;
                     ow = o;
                     g_pics[o][i].state = 2;     /* this worker's */
                 }
         if (k < 0) {
-            pthread_cond_wait(&g_cv, &g_mu);
+            if (later) {
+                struct timespec until;
+                clock_gettime(CLOCK_MONOTONIC, &until);
+                until.tv_nsec += 500 * 1000000l;
+                if (until.tv_nsec >= 1000000000l) ++until.tv_sec, until.tv_nsec -= 1000000000l;
+                pthread_cond_timedwait(&g_cv, &g_mu, &until);
+            } else
+                pthread_cond_wait(&g_cv, &g_mu);
             continue;
         }
         pic_t job = g_pics[ow][k];
@@ -319,7 +359,8 @@ static void *worker(void *arg)
             for (int i = 0; i < 4; ++i) box[i] = has ? (uint8_t)v[i] : 0;
             unsigned char *j = NULL;
             char err[160];
-            if (thumb && thumb(ch, (time_t)t, has ? box : NULL, &j, &len, err, sizeof err) == 0)
+            if (thumb) ok = thumb(ch, (time_t)t, has ? box : NULL, &j, &len, err, sizeof err);
+            if (ok == 0)
                 ok = jpeg_dec_xrgb(j, len, job.max_w, job.max_h, &px, &w, &h);
             free(j);
         } else if (sscanf(job.key, "live:%d", &ch) == 1 || sscanf(job.key, "now:%d", &ch) == 1) {
@@ -348,6 +389,10 @@ static void *worker(void *arg)
         pic_t *slot = &g_pics[ow][k];
         if (drops == g_drops_of[ow] && !strcmp(slot->key, job.key) && slot->state == 2) {
             slot->state = ok == 0 ? 1 : -1;
+            if (ok == -2 && slot->tries++ < LATER_MAX) {
+                slot->state = 0;
+                slot->due = now_ms() + LATER_MS;
+            }
             slot->px = px;
             slot->w = w;
             slot->h = h;
@@ -377,6 +422,16 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
      * one a channel. */
     int most = owner == UI_AI_PICS_CHANS ? PICS : 32;
     if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
+        static int timed;
+        if (!timed && !g_workers) {     /* nobody waits on it yet: waits by a clock nobody sets */
+            pthread_condattr_t ca;
+            pthread_condattr_init(&ca);
+            pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+            pthread_cond_destroy(&g_cv);
+            pthread_cond_init(&g_cv, &ca);
+            pthread_condattr_destroy(&ca);
+            timed = 1;
+        }
         while (g_workers < WORKERS && pthread_create(&g_threads[g_workers], NULL, worker, NULL) == 0) ++g_workers;
         if (g_workers) {
             pic_t *p = &pic[g_ns[owner]++];
@@ -794,7 +849,7 @@ static int face_ready(char *why, size_t cap)
     if (!st) return 0;
     recdet_status(st);
     int ok = st->face_embed;
-    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : "This recorder has no neural-network engine");
+    snprintf(why, cap, "%s", ok ? "" : st->kinds ? st->why_embed : _("This recorder has no neural-network engine"));
     free(st);
     return ok;
 }
@@ -860,9 +915,9 @@ static void *frame_main(void *arg)
         char why[96] = "";
         uint32_t *px = NULL;
         int pw = 0, ph = 0, rc = -1;
-        if (!fn) snprintf(why, sizeof why, "this build makes no pictures of recordings");
+        if (!fn) snprintf(why, sizeof why, _("this build makes no pictures of recordings"));
         else if (fn(cam, (time_t)t, 10, (unsigned)w, (unsigned)h, &j, &len, &jw, &jh, why, sizeof why) == 0)
-            rc = jpeg_dec_xrgb(j, len, w, h, &px, &pw, &ph) == 0 ? 1 : (snprintf(why, sizeof why, "not decoded"), -1);
+            rc = jpeg_dec_xrgb(j, len, w, h, &px, &pw, &ph) == 0 ? 1 : (snprintf(why, sizeof why, _("not decoded")), -1);
         free(j);
         pthread_mutex_lock(&g_fr_mu);
         free(F.done_px);                    /* made and never given: a newer one was asked */
@@ -890,7 +945,7 @@ static int frame_ask(int cam, long long t, int max_w, int max_h)
     if (!F.thread) {                        /* none to make it: said, not waited for */
         F.done_id = id;
         F.done_rc = -1;
-        snprintf(F.done_why, sizeof F.done_why, "out of memory");
+        snprintf(F.done_why, sizeof F.done_why, _("out of memory"));
     }
     F.want_cam = cam;
     F.want_t = t;
@@ -918,7 +973,7 @@ static int frame_get(int id, ui_pic_t *out, char *why, size_t cap)
         F.done_rc = 0;
     } else if (F.done_id != id && F.want_id != id) {
         rc = -1;                            /* asked again since */
-        if (cap) snprintf(why, cap, "asked again");
+        if (cap) snprintf(why, cap, _("asked again"));
     }
     pthread_mutex_unlock(&g_fr_mu);
     return rc;
@@ -971,7 +1026,7 @@ static int lost_start(int cam, const ui_ai_area_t *box, long long at, long long 
     if (by[1] + by[3] > 255) by[3] = (uint8_t)(255 - by[1]);
     snprintf(hx, sizeof hx, "%02x%02x%02x%02x", by[0], by[1], by[2], by[3]);
     if (lost_box_parse(hx, &r.box) < 0) {
-        snprintf(err, cap, "draw a box round the thing");
+        snprintf(err, cap, _("draw a box round the thing"));
         return -1;
     }
     r.cam1 = cam;

@@ -38,6 +38,7 @@
     search: 'M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0|M21 21l-6 -6',
     lost: 'M11.5 12a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0|M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0|M12 3l0 2|M3 12l2 0|M12 19l0 2|M19 12l2 0',
     plus: 'M12 5l0 14|M5 12l14 0',
+    check: 'M5 12l5 5l10 -10',
     users: 'M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0|M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2|M16 3.13a4 4 0 0 1 0 7.75|M21 21v-2a4 4 0 0 0 -3 -3.85',
     clock: 'M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0|M12 7v5l3 3',
     // drawn here
@@ -87,10 +88,26 @@
     stop: 'M5 7a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2l0 -10',
     slower: 'M21 5v14l-8 -7z|M10 5v14l-8 -7z',
     faster: 'M3 5v14l8 -7z|M14 5v14l8 -7z',
+    reverse: 'M17 4v16l-13 -8l13 -8',
+    prev: 'M20 5v14l-12 -7z|M4 5l0 14',
+    skip: 'M4 5v14l12 -7z|M20 5l0 14',
+    scissors: 'M3 7a3 3 0 1 0 6 0a3 3 0 1 0 -6 0|M3 17a3 3 0 1 0 6 0a3 3 0 1 0 -6 0|M8.6 8.6l10.4 10.4|M8.6 15.4l10.4 -10.4',
+    filter: 'M4 4h16v2.172a2 2 0 0 1 -.586 1.414l-4.414 4.414v7l-6 2v-8.5l-4.48 -4.928a2 2 0 0 1 -.52 -1.345v-2.227z',
+    mute: 'M15 8a5 5 0 0 1 1.912 4.934m-1.377 2.602a5 5 0 0 1 -.535 .464|M17.7 5a9 9 0 0 1 2.362 11.086m-1.676 2.299a9 9 0 0 1 -.686 .615|M9.069 5.054l.431 -.554a.8 .8 0 0 1 1.5 .5v2m0 4v8a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l1.294 -1.664|M3 3l18 18',
+    down: 'M6 9l6 6l6 -6',
+    slow_link: 'M6 18l0 -3|M10 18l0 .01|M14 18l0 .01|M18 18l0 .01',
     antenna: 'M6 18l0 -3|M10 18l0 -6|M14 18l0 -9|M18 18l0 -12',
     bellbolt: 'M13.5 17h-9.5a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6a2 2 0 1 1 4 0a7 7 0 0 1 4 6v1|M9 17v1a3 3 0 0 0 4.368 2.67|M19 16l-2 3h4l-2 3',
     chartline: 'M4 19l16 0|M4 15l4 -6l4 2l4 -5l4 4',
-    // drawn here: the main menu's list and the brand's film
+    eye: 'M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0|M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6',
+    'eye-off': 'M10.585 10.587a2 2 0 0 0 2.829 2.828|M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87|M3 3l18 18',
+    // drawn here: the main menu's list and the decoders' film
+    gauge: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0|M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0|M13.41 10.59l2.59 -2.59|M7 12a5 5 0 0 1 5 -5',
+    focus: 'M11.5 12a.5 .5 0 1 0 1 0a.5 .5 0 1 0 -1 0|M5 12a7 7 0 1 0 14 0a7 7 0 1 0 -14 0|M12 3l0 2|M3 12l2 0|M12 19l0 2|M19 12l2 0',
+    aperture: 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0|M3.6 15h10.55|M6.551 4.938l3.26 10.034|M17.032 4.636l-8.535 6.201|M20.559 14.51l-8.535 -6.201|M12.257 20.916l3.261 -10.034',
+    bulb: 'M3 12h1m8 -9v1m8 8h1m-15.4 -6.4l.7 .7m12.1 -.7l-.7 .7|M9 16a5 5 0 1 1 6 0a3.5 3.5 0 0 0 -1 3a2 2 0 0 1 -4 0a3.5 3.5 0 0 0 -1 -3|M9.7 17l4.6 0',
+    refresh: 'M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4|M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4',
+    power: 'M7 6a7.75 7.75 0 1 0 10 0|M12 4l0 8',
     menu: 'M4 6l16 0|M4 12l16 0|M4 18l16 0',
     film: 'M4 6a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z|M8 4l0 16|M16 4l0 16|M4 8l4 0|M4 16l4 0|M4 12l16 0|M16 8l4 0|M16 16l4 0',
   };
@@ -158,12 +175,23 @@
   // input, no camera analytics"). VG.chanOptions(n, cap, sel): <option>s
   // CAM1..CAMn for a <select>, those lacking `cap` disabled (greyed, as the
   // screen's) with the reason as their title.
-  const LACK = { analytics: 'no camera analytics', camset: 'no camera settings', ptz: 'no PTZ', talk: 'no talk',
-    camera_events: 'no camera events' };
+  const LACK = { analytics: T('no camera analytics'), camset: T('no camera settings'), ptz: T('no PTZ'), talk: T('no talk'),
+    camera_events: T('no camera events') };
+  // Where a channel's number and its camera's name are shown together, one form (the screen's
+  // ui_chan_label): D01-Gate, A01 for an analog input, each kind counted from 1. `n` is the
+  // channel's own number, from 1.
+  const statusOf = (n) => ((VG.status && VG.status.channels) || [])[n - 1] || {};
+  const analogAt = (n) => statusOf(n).kind === 'analog';
+  VG.chanNum = (n) => {
+    let no = 1;
+    for (let i = 1; i < n; ++i) if (analogAt(i) === analogAt(n)) ++no;
+    return (analogAt(n) ? 'A' : 'D') + String(no).padStart(2, '0');
+  };
+  VG.chanName = (n, name) => { const c = statusOf(n), t = name || c.name || c.title; return VG.chanNum(n) + (t ? '-' + t : ''); };
   VG.lacks = function (cam, cap) {
     const c = ((VG.status && VG.status.channels) || [])[cam - 1];
     if (!c || !Array.isArray(c.caps) || c.caps.indexOf(cap) >= 0) return '';
-    return 'CAM' + cam + ': ' + (c.kind === 'analog' ? 'analog input' : 'this channel') + ', ' + (LACK[cap] || 'not here');
+    return 'CAM' + cam + ': ' + (c.kind === 'analog' ? T('analog input') : T('this channel')) + ', ' + (LACK[cap] || T('not here'));
   };
   // A channel's status `s` (its own or a stream's) as the screen says it
   // (ui_chan_signal_status, ui_system.c): an analog input never connects,
@@ -192,18 +220,21 @@
     const opt = { method, cache: 'no-store', credentials: 'same-origin', headers: { 'X-Vigil-Request': '1' } };
     if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
     let r;
-    try { r = await fetch('/api/v1' + path, opt); } catch (e) { return { status: 0, ok: false, data: { error: 'the recorder does not answer' } }; }
-    if (r.status === 401) { location.href = '/login'; return { status: 401, ok: false, data: { error: 'log in first' } }; }
+    try { r = await fetch('/api/v1' + path, opt); } catch (e) { return { status: 0, ok: false, data: { error: T('the recorder does not answer') } }; }
+    if (r.status === 401) { location.href = '/login'; return { status: 401, ok: false, data: { error: T('log in first') } }; }
     let data = null;
     try { data = await r.json(); } catch (e) { /* none */ }
+    // The configuration is edited and sent back: as it is. Its errors are shown.
+    if (!r.ok || !path.startsWith('/config')) T.data(data);
     return { status: r.status, ok: r.ok, data };
   };
   // A request whose body or answer is not JSON (a file up, a file down):
-  // the Response itself, after the same header and the same 401.
-  VG.raw = async function (method, path, body, headers) {
+  // the Response itself, after the same header and the same 401; `signal`
+  // (an AbortController's) gives it up.
+  VG.raw = async function (method, path, body, headers, signal) {
     const h = Object.assign({ 'X-Vigil-Request': '1' }, headers || {});
     let r;
-    try { r = await fetch('/api/v1' + path, { method, body, headers: h, cache: 'no-store', credentials: 'same-origin' }); } catch (e) { return null; }
+    try { r = await fetch('/api/v1' + path, { method, body, headers: h, cache: 'no-store', credentials: 'same-origin', signal }); } catch (e) { return null; }
     if (r.status === 401) location.href = '/login';
     return r;
   };
@@ -257,6 +288,17 @@
     }
     arApply(box, how, r);
   };
+  // Camera c's (the status' entry) as the recorder's screen shows it
+  // (display.video_aspect, the status' `video_aspect`; stretch the default):
+  // in fit and fill at the camera's shape (its `aspect`, the main stream's,
+  // as the screen shows a sub-stream at), not the stream's own. An analog
+  // input always fills its tile (its picture is the decoder's, 1080N half
+  // its width, whose shape says nothing a tile should keep).
+  VG.aspectCam = function (box, c) {
+    const m = VG.status && VG.status.video_aspect, a = c.aspect;
+    VG.aspectFix(box, c.kind !== 'analog' && (m === 'fit' || m === 'fill') ? m : 'stretch',
+      Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
+  };
   VG.aspectForget = function (box) {
     if (arWatch) arWatch.unobserve(box);
     arState.delete(box);
@@ -277,7 +319,7 @@
     // the scale, and the picture's corner in fractions of the tile (0 .. 1 - s):
     // a tile resized (a phone turned) keeps the same part in view
     const z = { s: 1, x: 0, y: 0 };
-    const chip = h('button.dzchip.hidden', { type: 'button', title: 'The whole picture again' });
+    const chip = h('button.dzchip.hidden', { type: 'button', title: T('The whole picture again') });
     chip.addEventListener('click', (e) => { e.stopPropagation(); set(1, 0, 0); });
     chip.addEventListener('dblclick', (e) => e.stopPropagation());
     chip.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -359,8 +401,10 @@
   VG.stamp = (d) => { const p = (n) => String(n).padStart(2, '0'); d = d || new Date();
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()); };
   VG.get = async function (path) { const r = await VG.api('GET', path); if (!r.ok) throw new Error(VG.why(r)); return r.data; };
-  VG.why = (r) => (r.data && (r.data.error === 'permission denied' && r.data.needs ? 'permission denied: needs ' + r.data.needs : r.data.error)) ||
-    (r.status ? 'HTTP ' + r.status : 'no answer');
+  // The error in the API's own words, to decide by.
+  VG.whyEn = (r) => (r.data && (r.data.errorEn || r.data.error)) || '';
+  VG.why = (r) => (r.data && (VG.whyEn(r) === 'permission denied' && r.data.needs ? T('permission denied: needs {0}', r.data.needs) : r.data.error)) ||
+    (r.status ? T('HTTP {0}', r.status) : T('no answer'));
   // A job (202 {"job": n}) followed to its end.
   VG.job = async function (id, onStep) {
     for (;;) {
@@ -379,7 +423,7 @@
   VG.ask = function (opt) {
     return new Promise((done) => {
       const yes = h('button.danger.solid', { type: 'button' }, opt.yes || 'OK');
-      const no = h('button', { type: 'button' }, 'Cancel');
+      const no = h('button', { type: 'button' }, T('Cancel'));
       const box = h('div.ask', { role: 'dialog', 'aria-modal': 'true' }, h('h3', opt.title || ''), opt.body || null,
         h('div.acts', no, yes));
       const veil = h('div.veil', box);
@@ -401,9 +445,9 @@
     const key = (e) => { if (e.key === 'Escape') end(); };
     const power = (what, label) => async () => {
       end();
-      if (!(await VG.ask({ title: label + ' the recorder?', yes: label,
-        body: h('p', 'vigild closes the recordings, syncs the disks, then the board ' +
-          (what === 'reboot' ? 'starts again' : 'turns off') + '. This page goes with it.') }))) return;
+      if (!(await VG.ask({ title: what === 'reboot' ? T('Reboot the recorder?') : T('Shut down the recorder?'), yes: label,
+        body: h('p', what === 'reboot' ? T('vigild closes the recordings, syncs the disks, then the board starts again. This page goes with it.')
+          : T('vigild closes the recordings, syncs the disks, then the board turns off. This page goes with it.')) }))) return;
       const r = await VG.api('POST', '/system/' + what);
       VG.toast(r.ok ? label + '…' : VG.why(r), r.ok ? 'ok' : 'bad');
     };
@@ -413,12 +457,12 @@
       location.href = '/login';
     };
     const sys = VG.can('system');
-    const box = h('div.ask.exit', { role: 'dialog', 'aria-modal': 'true' }, h('h3', 'Exit'),
+    const box = h('div.ask.exit', { role: 'dialog', 'aria-modal': 'true' }, h('h3', T('Exit')),
       h('div.acts',
-        h('button', { type: 'button', on: { click: logout } }, 'Logout'),
-        sys ? h('button', { type: 'button', on: { click: power('reboot', 'Reboot') } }, 'Reboot') : null,
-        sys ? h('button.danger', { type: 'button', on: { click: power('shutdown', 'Shutdown') } }, 'Shutdown') : null,
-        h('button', { type: 'button', on: { click: end } }, 'Cancel')));
+        h('button', { type: 'button', on: { click: logout } }, T('Logout')),
+        sys ? h('button', { type: 'button', on: { click: power('reboot', T('Reboot')) } }, T('Reboot')) : null,
+        sys ? h('button.danger', { type: 'button', on: { click: power('shutdown', T('Shutdown')) } }, T('Shutdown')) : null,
+        h('button', { type: 'button', on: { click: end } }, T('Cancel'))));
     veil.appendChild(box);
     document.addEventListener('keydown', key);
     document.body.appendChild(veil);
@@ -434,11 +478,11 @@
   VG.frame = function (el, opt) {
     const side = opt.side || [];
     const crumbs = [];
-    (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', c)); });
-    const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), 'Back') : null, h('h1', crumbs));
+    (opt.crumbs || []).forEach((c, i) => { if (i) crumbs.push(icon('next')); crumbs.push(h('span', { title: c }, c)); });
+    const head = h('div.shead', opt.back ? h('a.back', { href: opt.back }, icon('back'), T('Back')) : null, h('h1', crumbs));
     const pane = h('div.pane');
     const aside = side.length > 1 ? h('aside', side.map((x) => {
-      const a = h('a', { href: x.href, title: x.dim ? 'not available yet' : '' }, x.icon ? icon(x.icon) : null, h('span', x.title));
+      const a = h('a', { href: x.href, title: x.dim ? T('not available yet') : '' }, x.icon ? icon(x.icon) : null, h('span', x.title));
       if (x.cur) { a.classList.add('cur'); a.setAttribute('aria-current', 'page'); }
       if (x.dim) a.classList.add('dim');
       return a;
@@ -458,33 +502,127 @@
     setTimeout(() => t.remove(), kind === 'bad' ? 6000 : 3000);
   };
 
+  // ---- dates and times --------------------------------------------------------------
+  // As chosen in System > General (ui.date_format, ui.time_format), on every
+  // page, written and typed (ui_fmt.c on the screen): /session says them
+  // first, then each status. `t`: a Date, or Unix seconds.
+  const p2 = (n) => String(n).padStart(2, '0');
+  const at = (t) => (t instanceof Date ? t : new Date(t * 1000));
+  const F = VG.fmt = {
+    order: 'YYYY-MM-DD', h12: false,
+    set(o) {
+      if (!o || !o.date || (o.date === F.order && (o.time === '12h') === F.h12)) return false;
+      F.order = o.date;
+      F.h12 = o.time === '12h';
+      document.body.classList.toggle('h12', F.h12);
+      return true;
+    },
+    ymd(y, m, d) {
+      const v = { YYYY: String(y).padStart(4, '0'), MM: p2(m), DD: p2(d) };
+      return (y == null ? F.order.replace(/^YYYY.|.YYYY$/, '') : F.order).replace(/YYYY|MM|DD/g, (k) => v[k]);
+    },
+    hms(h, m, s) {
+      const t = (F.h12 ? String(h % 12 || 12) : p2(h)) + ':' + p2(m) + (s == null ? '' : ':' + p2(s));
+      return F.h12 ? t + '\u00a0' + (h % 24 < 12 ? T('AM') : T('PM')) : t;
+    },
+    date(t) { const d = at(t); return F.ymd(d.getFullYear(), d.getMonth() + 1, d.getDate()); },
+    day(t) { const d = at(t); return F.ymd(null, d.getMonth() + 1, d.getDate()); },       // where the year is plain
+    time(t, secs = true) { const d = at(t); return F.hms(d.getHours(), d.getMinutes(), secs ? d.getSeconds() : null); },
+    dt(t, secs = true) { return F.date(t) + '  ' + F.time(t, secs); },
+    min(m) { return F.hms(Math.floor(m / 60), m % 60); },                                 // minutes into the day
+    hour(h) { return F.h12 ? (h % 12 || 12) + '\u00a0' + (h % 24 < 12 ? T('AM') : T('PM')) : p2(h); },
+    // the recorder's own local time, "YYYY-MM-DD HH:MM[:SS]", in its zone
+    local(s) { const v = String(s).match(/\d+/g).map(Number); return F.ymd(v[0], v[1], v[2]) + '  ' + F.hms(v[3], v[4], v[5]); },
+    iso(t) { const d = at(t); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); },
+    // A date typed, in the chosen order or ISO's: "YYYY-MM-DD", or null.
+    readDate(s) {
+      const m = /^\s*(\d{1,4})[-./](\d{1,2})[-./](\d{1,4})\s*$/.exec(s);
+      if (!m) return null;
+      const v = m[1].length === 4 ? [m[1], m[2], m[3]] : m[3].length !== 4 ? null : F.order[0] === 'M' ? [m[3], m[1], m[2]] : [m[3], m[2], m[1]];
+      if (!v) return null;
+      const d = new Date(+v[0], v[1] - 1, +v[2]);
+      return d.getMonth() === v[1] - 1 && d.getDate() === +v[2] ? F.iso(d) : null;
+    },
+    // A time typed, HH:MM[:SS] or HHMM[SS], with AM or PM or in 24 hours:
+    // seconds into the day, or null.
+    readTime(s) {
+      const m = /^\s*(\d{1,2})(?:[:.-](\d{1,2})(?:[:.-](\d{1,2}))?)?\s*(\D*?)\s*$/.exec(s) || /^\s*(\d\d)(\d\d)(\d\d)?\s*(\D*?)\s*$/.exec(s);
+      if (!m) return null;
+      const w = m[4].toLowerCase(), pm = w === 'pm' || m[4] === T('PM'), am = w === 'am' || m[4] === T('AM');
+      let h = Number(m[1]);
+      if (m[4] && !am && !pm) return null;
+      if (am || pm) { if (h < 1 || h > 12) return null; h = h % 12 + (pm ? 12 : 0); }
+      const mi = Number(m[2] || 0), sec = Number(m[3] || 0);
+      return h > 23 || mi > 59 || sec > 59 ? null : h * 3600 + mi * 60 + sec;
+    },
+    hint(secs) { return F.hms(14, 30, secs ? 0 : null); },
+    // A field for a time: .seconds, those into the day, or null.
+    timeField(sec, secs) {
+      const el = h('input.tfield', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: F.hint(secs) });
+      const show = (v) => F.hms(Math.floor(v / 3600), Math.floor(v / 60) % 60, secs ? v % 60 : null);
+      Object.defineProperty(el, 'seconds', { get: () => F.readTime(el.value), set: (v) => { el.value = v == null ? '' : show(v); } });
+      el.seconds = sec;
+      el.addEventListener('change', () => { if (el.seconds != null) el.seconds = el.seconds; el.classList.toggle('bad', el.seconds == null); });
+      return el;
+    },
+    // A field for a date, typed or picked in the browser's calendar (whose
+    // own field shows the browser's format, whatever is chosen here):
+    // .value is ISO, as <input type="date">'s; 'change' when it is another.
+    dateField(iso) {
+      const txt = h('input', { type: 'text', spellcheck: 'false', autocomplete: 'off', placeholder: F.date(new Date()) });
+      const nat = h('input', { type: 'date', tabindex: '-1', 'aria-hidden': 'true' });
+      const el = h('span.dfield', txt, h('button.icon-btn', { type: 'button', title: T('Calendar'), on: { click: () => {
+        try { nat.showPicker(); } catch (e) { nat.focus(); }
+      } } }, icon('calendar')), nat);
+      const show = () => { txt.value = nat.value ? F.date(new Date(nat.value + 'T00:00:00')) : ''; txt.classList.remove('bad'); };
+      const said = () => el.dispatchEvent(new Event('change'));
+      txt.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const v = F.readDate(txt.value);
+        if (!v) { txt.classList.add('bad'); VG.toast(T('Type a date as {0}', F.date(new Date())), 'bad'); return; }
+        nat.value = v;
+        show();
+        said();
+      });
+      nat.addEventListener('change', (e) => { e.stopPropagation(); show(); said(); });
+      Object.defineProperty(el, 'value', { get: () => nat.value, set: (v) => { nat.value = v; show(); } });
+      el.value = iso;
+      return el;
+    },
+  };
+
   // ---- the clock -------------------------------------------------------------------
   // The recorder's, as its screen shows it in every header: the status's
   // `time` and how far the browser's clock is from it.
   let skew = 0;
-  const p2 = (n) => String(n).padStart(2, '0');
   function clock() {
     const c = document.getElementById('clock');
     if (!c) return;
-    const d = new Date(Date.now() + skew);
-    c.textContent = d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + '  ' +
-      p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+    c.textContent = F.dt(new Date(Date.now() + skew));
   }
-  VG.on('status', (st) => { if (st && st.time) skew = st.time * 1000 - Date.now(); clock(); });
+  VG.on('status', (st) => { if (st && st.time) skew = st.time * 1000 - Date.now(); if (st) F.set(st.formats); clock(); });
 
   // ---- pushed status and events --------------------------------------------------
   let ws = null, wsRetry = 0;
+  // The bar's left end, a link to the menu, as the screen's main menu has
+  // it: OpenIPC's mark, what the recorder is and which one it is
+  // (System > General). A long name ends in dots, whole in its tooltip.
+  function brand(s) {
+    const n = document.getElementById('host');
+    n.textContent = n.title = s.hostname || '';
+    document.getElementById('kind').textContent = s.platform && s.platform.capture_inputs ? T('DVR') : T('NVR');
+  }
+
   function statusWs() {
     if (!VG.can('live')) return;
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/ws');
     ws.onopen = () => { wsRetry = 0; };
     ws.onmessage = (e) => {
       let m;
-      try { m = JSON.parse(e.data); } catch (err) { return; }
+      try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }
       if (m.type === 'status') {
         VG.status = m.data;
-        const host = document.getElementById('host');
-        if (host) host.textContent = m.data.hostname || '';
+        brand(m.data);
       }
       VG.emit(m.type, m.data);
     };
@@ -518,8 +656,8 @@
         const avail = VG.pages[id].avail;
         el.appendChild(h('div.na-page', icon(ic),
           h('h2', title),
-          h('p', avail ? 'This recorder\'s API has it, but its web page is not built in yet.' : 'Not available yet: ' + what),
-          VG.me.console ? h('p', 'The ', h('a', { href: '#/console' }, 'Console'), ' (the recorder\'s own screen) may have it.') : null));
+          h('p', avail ? T('This recorder\'s API has it, but its web page is not built in yet.') : T('Not available yet: {0}', what)),
+          VG.me.console ? h('p', T('The '), h('a', { href: '#/console' }, T('Console')), T(' (the recorder\'s own screen) may have it.')) : null));
       },
     });
   }
@@ -528,27 +666,27 @@
   // As on the screen (ui_menu.c): six cards, then MANAGEMENT's five
   // settings screens, each a link.
   const CARDS = [
-    ['playback', 'PLAYBACK', 'View, search and play recorded video.', '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
-    ['ai', 'AI', 'View, search and play back smart events.', '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
-    ['alarm', 'EVENTS', 'Live alarms, camera, recorder and system events.', '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
-    ['operation', 'OPERATION', 'System information; update, configuration import and export.', '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
-    ['backup', 'BACKUP', 'Search and back up video files.', '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
-    ['display', 'DISPLAY', 'Display settings and OSD.', '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
+    ['playback', T('PLAYBACK'), T('View, search and play recorded video.'), '#/playback', 'playback', '--vg-color-icon-playback', 'play'],
+    ['ai', T('AI'), T('View, search and play back smart events.'), '#/settings/ai/events', 'playback', '--vg-color-icon-ai', 'ai'],
+    ['alarm', T('EVENTS'), T('Live alarms, camera, recorder and system events.'), '#/settings/alarm/live', 'live', '--vg-color-icon-alarm', 'alarm'],
+    ['operation', T('OPERATION'), T('System information; update, configuration import and export.'), '#/settings/operation', null, '--vg-color-icon-operation', 'operation'],
+    ['backup', T('BACKUP'), T('Search and back up video files.'), '#/settings/backup/search', 'backup', '--vg-color-icon-backup', 'backup'],
+    ['display', T('DISPLAY'), T('Display settings and OSD.'), '#/settings/display', 'system', '--vg-color-icon-display', 'display'],
   ];
-  const MGMT = [['CAMERA', '#/settings/camera', 'cctv'], ['NETWORK', '#/settings/network', 'network'],
-    ['STORAGE', '#/settings/storage', 'storage'], ['SYSTEM', '#/settings/system', 'settings'], ['ACCOUNT', '#/settings/account', 'user']];
+  const MGMT = [[T('CAMERA'), '#/settings/camera', 'cctv'], [T('NETWORK'), '#/settings/network', 'network'],
+    [T('STORAGE'), '#/settings/storage', 'storage'], [T('SYSTEM'), '#/settings/system', 'settings'], [T('ACCOUNT'), '#/settings/account', 'user']];
   VG.page({
-    id: 'menu', title: 'Menu', icon: 'menu', order: 5,
+    id: 'menu', title: T('Menu'), icon: 'menu', order: 5,
     render(el) {
       const cards = CARDS.map(([id, t, text, href, perm, color, ic]) => {
         const p = VG.pages[id];
         const off = (perm && !VG.can(perm)) || (p && p.avail === false);
-        const a = h('a.card', { href, title: off ? (perm && !VG.can(perm) ? 'Your group has no ' + perm + ' permission' : 'Not in the web interface yet') : '' },
+        const a = h('a.card', { href, title: off ? (perm && !VG.can(perm) ? T('Your group has no {0} permission', perm) : T('Not in the web interface yet')) : '' },
           h('span.ic', { style: { color: 'var(' + color + ')' } }, icon(ic)), h('span.tx', h('b', t), h('span', text)));
         if (off) a.classList.add('off');
         return a;
       });
-      el.appendChild(h('div.menu', h('div.cards', cards), h('h3', 'MANAGEMENT'),
+      el.appendChild(h('div.menu', h('div.cards', cards), h('h3', T('MANAGEMENT')),
         h('div.mgmt', MGMT.map(([t, href, ic]) => h('a', { href }, icon(ic), t)))));
     },
   });
@@ -563,7 +701,7 @@
     const list = Object.values(VG.pages).filter((p) => p.nav && allowed(p) && p.avail !== 'hidden' && !(p.hidden && p.hidden()))
       .sort((a, b) => a.order - b.order);
     for (const p of list) {
-      const a = h('a', { href: '#/' + p.id, title: p.title + (p.avail === false ? ': not available yet' : '') },
+      const a = h('a', { href: '#/' + p.id, title: p.title + (p.avail === false ? T(': not available yet') : '') },
         icon(p.icon), h('span', p.title));
       if (p.avail === false) a.classList.add('na');
       if (cur && (cur.id === p.id || cur.navAs === p.id)) a.classList.add('cur');
@@ -593,6 +731,31 @@
     : parts[0] === 'settings' && parts[1] === 'ai' && parts[2] === 'stats' ? '#/settings/ai/activity' : null));
   // ... and Backup (backup.js).
   VG.aliases.push((parts) => (parts[0] === 'backup' ? '#/settings/backup/' + (parts[1] ? parts.slice(1).map(encodeURIComponent).join('/') : 'search') : null));
+  // A recording opened from a page's result (AI's searches): Playback has a
+  // Back to it then (VG.from), and the page, opened again from there by that
+  // Back or the browser's, gets what it gave to keep (VG.kept) and is
+  // scrolled to where it was.
+  let from = null, was = '';
+  VG.from = VG.kept = null;
+  const scrollers = () => [main(), main().querySelector('.pane')];
+  VG.playFrom = (play, keep) => {
+    from = { hash: location.hash, play, keep: keep || null, tops: scrollers().map((e) => (e ? e.scrollTop : 0)),
+      crumbs: [...main().querySelectorAll('.shead h1 span')].map((e) => e.textContent) };
+    VG.go(play);
+  };
+  // The results come after the page: tried until they reach so far down, 5 s
+  // at most, or until the user scrolls or presses something.
+  function scrollBack(tops) {
+    let left = 50;
+    const evs = ['wheel', 'pointerdown', 'keydown'];
+    const end = () => { clearInterval(iv); evs.forEach((n) => document.removeEventListener(n, end, true)); };
+    const iv = setInterval(() => {
+      if (!VG.kept || VG.kept.tops !== tops) { end(); return; }
+      const all = scrollers().map((e, i) => { if (e && tops[i]) e.scrollTop = tops[i]; return !tops[i] || (e && Math.abs(e.scrollTop - tops[i]) < 2); });
+      if (all.every(Boolean) || !--left) end();
+    }, 100);
+    evs.forEach((n) => document.addEventListener(n, end, true));
+  }
   function route() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
     for (const fn of VG.aliases) {
@@ -607,19 +770,23 @@
       const first = open.find((x) => x.id === 'live') || open.sort((x, y) => x.order - y.order)[0];
       if (first) { location.replace('#/' + first.id); return; }
     }
+    VG.from = from && location.hash === from.play ? from : null;
+    VG.kept = from && location.hash === from.hash && was === from.play ? from : null;
+    was = location.hash;
     if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
     const el = main();
     el.textContent = '';
     cur = p;
     buildNav();
-    if (!p) { el.appendChild(h('div.na-page', h('h2', 'Nothing here'))); return; }
+    if (!p) { el.appendChild(h('div.na-page', h('h2', T('Nothing here')))); return; }
     if (!allowed(p)) {
-      el.appendChild(h('div.na-page', h('h2', p.title), h('p', 'Your group has no ' + p.perm + ' permission.')));
+      el.appendChild(h('div.na-page', h('h2', p.title), h('p', T('Your group has no {0} permission.', p.perm))));
       return;
     }
     document.title = p.title + ' - vigil';
     const r = p.render(el, parts.slice(1));
     cleanup = typeof r === 'function' ? r : null;
+    if (VG.kept) scrollBack(VG.kept.tops);
   }
   VG.go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
   VG.route = route;
@@ -628,19 +795,25 @@
     const r = await fetch('/session', { cache: 'no-store' });
     if (r.status === 401) { location.href = '/login'; return; }
     VG.me = await r.json();
+    F.set(VG.me.formats);
     document.getElementById('user').textContent = VG.me.user;
-    document.getElementById('brand').prepend(icon('film'));
     document.getElementById('user').before(icon('user'));
     document.getElementById('exit').onclick = VG.exit;
+    // the browser's language: its own choice, else the recorder's
+    const lang = document.getElementById('lang');
+    for (const [k, n] of [['', T('Auto')]].concat(T.langs)) lang.appendChild(h('option', { value: k }, n));
+    lang.value = T.chosen();
+    lang.onchange = () => T.choose(lang.value);
+    T.page(document.getElementById('top'));
     setInterval(clock, 1000);
     started = true;
     statusWs();
     // The first status, before the WebSocket's.
-    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; VG.emit('status', s.data); document.getElementById('host').textContent = s.data.hostname || ''; } });
+    if (VG.can('live')) VG.api('GET', '/status').then((s) => { if (s.ok && !VG.status) { VG.status = s.data; VG.emit('status', s.data); brand(s.data); } });
     window.addEventListener('hashchange', route);
     route();
     for (const p of Object.values(VG.pages)) probe(p);
   }
   // after the other files' pages (all scripts are deferred, in order)
-  document.addEventListener('DOMContentLoaded', () => { start().catch((e) => { main().textContent = 'Cannot start: ' + e; }); });
+  document.addEventListener('DOMContentLoaded', () => { start().catch((e) => { main().textContent = T('Cannot start: {0}', e); }); });
 })();

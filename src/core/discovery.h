@@ -177,10 +177,12 @@ int disc_password_job(const char *const *keys, int n, unsigned proto, const char
  * (protocol dahua, its TCP port 37777: events and PTZ on it too); HIK:
  * Hikvision (protocol hikvision: RTSP by channel on 554, ISAPI on 80);
  * RTMP, RTMPS: a stream played from an RTMP server (1935, 443), its
- * paths as RTSP's (/live/cam1, or an rtmp:// URL on host:port). */
+ * paths as RTSP's (/live/cam1, or an rtmp:// URL on host:port).
+ * HLS: `main_path` the playlist's whole address, http:// or https://;
+ * host and port come from it. */
 typedef enum {
     DISC_MANUAL_NETIP, DISC_MANUAL_ONVIF, DISC_MANUAL_DAHUA, DISC_MANUAL_RTSP, DISC_MANUAL_DAHUA_TCP,
-    DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS
+    DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS, DISC_MANUAL_HLS
 } disc_manual_kind_t;
 
 typedef struct {
@@ -197,6 +199,7 @@ typedef struct {
     int  stored;                    /* editing channel `stored` (1-based): a password "***" (the
                                      * screen shows the stored one so) is its camera's; 0: none */
     char transport[8];              /* DAHUA_TCP: "auto" ("": the same), "dvrip", "dhip" (cam_addr.h) */
+    int  time_sync;                 /* adding: its clock set to the recorder's (cameras[].time_sync) */
 } disc_manual_t;
 
 /* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),
@@ -268,8 +271,9 @@ int disc_plan(const char *start, const char *mask, int n, int (*used)(const char
  * padding up to it: JSON text (malloc'd) for config_put_json("cameras",
  * ...). `cameras` is the current section as JSON text (unredacted). An
  * empty slot's Record Mode (record_main, record_sub, snapshots: set
- * before the camera) is kept. */
-char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name);
+ * before the camera) is kept. `time_sync`: its clock set to the
+ * recorder's (nothing for an RTMP server's or HLS stream). */
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync);
 
 /* The same with channel `ch`'s camera changed in place: its address and
  * login from `a` (NULL: kept; its onvif_port and onvif_path only when

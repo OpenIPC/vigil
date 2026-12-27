@@ -187,7 +187,7 @@ static void fit(rec_pre_t *p, uint64_t now_us)
             }
         if (!any) break;
         if (!p->over_told) {
-            vg_log("rec: the pre-record buffers are over their %zu KiB: the busiest cameras keep less than "
+            vg_log("rec: the pre-record buffers are over their %zu KB: the busiest cameras keep less than "
                    "%u s before an event", p->budget >> 10, p->pre_ms / 1000);
             p->over_told = 1;
         }
@@ -286,7 +286,7 @@ void rec_pre_flush(rec_pre_t *p, int cam, int stream, size_t max_bytes, rec_list
     rec_pre_stream_t *s = at(p, cam, stream);
     if (!s) return;
     if (s->head && s->bytes > max_bytes) {
-        vg_log("rec: CAM%d%s: the queue to the disk is full; the %zu KiB before the event are not recorded",
+        vg_log("rec: CAM%d%s: the queue to the disk is full; the %zu KB before the event are not recorded",
                cam + 1, stream ? " sub" : "", s->bytes >> 10);
         forget(p, s);
         s->hole = 1;

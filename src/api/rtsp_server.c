@@ -740,11 +740,11 @@ static void session_end(rs_conn_t *c, const char *why)
         return;
     }
     if (c->play_at && c->play)
-        vg_log("rtsp: %s%s%s CH%d %s playback: %s after %ld s, %llu KiB, %llu frames", c->addr,
+        vg_log("rtsp: %s%s%s CH%d %s playback: %s after %ld s, %llu KB, %llu frames", c->addr,
                c->user[0] ? " " : "", c->user, ch_no(c->ch), stream_name(c->sub), why, (long)(mono() - c->play_at),
                (unsigned long long)(c->bytes >> 10), (unsigned long long)rsp_units(c->play));
     else if (c->play_at)
-        vg_log("rtsp: %s%s%s CH%d %s: %s after %ld s, %llu KiB, skipped to a keyframe %u times", c->addr,
+        vg_log("rtsp: %s%s%s CH%d %s: %s after %ld s, %llu KB, skipped to a keyframe %u times", c->addr,
                c->user[0] ? " " : "", c->user, ch_no(c->ch), stream_name(c->sub), why, (long)(mono() - c->play_at),
                (unsigned long long)(c->bytes >> 10), c->drops);
     rs_stream_t *st = c->st;

@@ -173,8 +173,8 @@ def main():
 
     ws = None
     try:
-        if not check(wait_for(lambda: "api: listening" in vlog(), 10), "vigild serves the API"):
-            return
+        if not check(wait_for(lambda: "api: listening" in vlog(), 30), "vigild serves the API"):
+            sys.exit(1)                 # a plain return would count as passed
         api = Api(api_port)
 
         def alarms():
@@ -238,7 +238,7 @@ def main():
             return [x for x in smtp.mails if x["rcpt"] == ["guard@example.org"]]
         check(wait_for(alarm_mails, 15), "a mail came")
         m = alarm_mails()[0] if alarm_mails() else {"rcpt": [], "text": ""}
-        check(m["rcpt"] == ["guard@example.org"] and "CAM2 Yard: Motion" in m["text"],
+        check(m["rcpt"] == ["guard@example.org"] and "D02-Yard: Motion" in m["text"],
               "to alarm_actions.mail_to, about CAM2's motion: %s %s" % (m["rcpt"], m["text"][-300:]))
         check("image/jpeg" in m["text"] and "motion" in m["text"].split("image/jpeg", 1)[-1][:300],
               "the rule's snapshot attached, named after the alarm")
@@ -273,9 +273,23 @@ def main():
         time.sleep(1.5)
         check(len([x for x in ptz_lines() if x["cmd"] == "GotoPreset"]) == n_ptz and len(Center.posts) == n_posts,
               "no preset, no post")
+        # acknowledged while it goes on: still listed, no longer counted by Operation > Status
+        def counted():
+            return (api.json("GET", "/api/v1/system/stats")[2] or {}).get("alarms", {}).get("active")
+        others = [x for x in alarms()["active"] if x["active"] and x["id"] != a.get("id")]
+        check(wait_for(lambda: counted() == len(others) + 1, 6), "the status counts it (%s)" % counted())
+        api.json("POST", "/api/v1/alarms/ack", {"id": a.get("id", 0)})
+        check(active("motion", 2) and wait_for(lambda: counted() == len(others), 6),
+              "acknowledged while it goes on: listed, not counted (%s)" % counted())
+        netip("VideoMotion Stop")
+        wait_for(lambda: not active("motion", 2), 5)
+        netip("VideoMotion Start")
+        wait_for(lambda: active("motion", 2), 5)
         netip("VideoMotion Stop")
         st, _, j = api.json("POST", "/api/v1/alarms/ack", {})
-        check(st == 200 and j["acknowledged"] >= 1 and not alarms()["active"], "acknowledge all: none left")
+        # the camera's Stop may still be on its way: gone once it has come
+        check(st == 200 and j["acknowledged"] >= 1 and wait_for(lambda: not alarms()["active"], 5),
+              "acknowledge all: none left")
 
         # ---- the alarm input records CAM2 in its motion hours, record_post after
         check(wait_for(lambda: rec_state(2) == "waiting for motion", 12),

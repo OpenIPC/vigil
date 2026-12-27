@@ -105,6 +105,10 @@ typedef struct {
      * from their main streams (nvr_row_play; from sub-streams as many as
      * what is left takes, play_subs). */
     int  play_n;
+    /* The video memory the cameras needed beyond the table's when the mode
+     * was applied, MB: in the split set then, and in the check of it at
+     * each start (mgmt_mode_cams_mb). */
+    int  cams_mb;
 } config_mode_t;
 
 typedef struct {
@@ -463,7 +467,15 @@ typedef struct {
 typedef struct {
     char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "2+8" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
+    char view[48];                  /* a views[] name shown instead of `layout`; "" none */
 } config_live_t;
+
+/* A split view of the user's own (view_tiles.h). */
+#define CONFIG_VIEWS 12
+typedef struct {
+    char name[48];                  /* any language's letters: up to 23 of two bytes */
+    char tiles[576];                /* VIEW_TILES_MAX of "x,y,w,h,cam" */
+} config_view_t;
 
 typedef struct {
     char listen[64];                /* "addr:port", "port"; "" = no API */
@@ -594,6 +606,8 @@ typedef struct {
     config_ui_t     ui;
     config_display_t display;
     config_live_t   live;
+    int             n_views;
+    config_view_t   views[CONFIG_VIEWS];
     config_api_t    api;
     config_web_t    web;
     config_zero_t   zero_channel;
@@ -678,6 +692,8 @@ int config_p2p_options(const char *opts, char *buf, size_t cap, const char **arg
  * did not read). 0, or -1 with the error at its path. */
 int config_check_cameras(const vigil_config_t *c, schema_errors_t *errs);
 
+/* views: names unique, and none of live.layout's. 0, or -1 with `errs`. */
+int config_check_views(const vigil_config_t *c, schema_errors_t *errs);
 /* quota: names unique, a channel in one quota at most. 0, or -1 with
  * the error at the later one's path. config_put_json checks it. */
 int config_check_quotas(const vigil_config_t *c, schema_errors_t *errs);
@@ -815,6 +831,14 @@ void config_override(const vigil_config_t *c);
 
 /* Snapshot of the settings in force; returns their generation. */
 unsigned config_get(vigil_config_t *c);
+/* A channel with its camera's name, in the alarms' messages and mails:
+ * "D01-Gate", "A01-Gate" an analog input's, each kind counted from 1
+ * (config_chan_no); "D01" without a name. A channel named by its number
+ * alone is still CAM1 or 1, its own number. config_chan_ref_mode: the
+ * analog inputs of the mode running, told once at the start (else the
+ * settings'). */
+void config_chan_ref_mode(int analog);
+void config_chan_ref(int ch, const char *name, char *out, size_t cap);
 /* The settings in force without a copy, read-only and unchanged until
  * config_unref (a reader that keeps them for long: ~250 KiB each copy);
  * *gen (may be NULL) their generation. NULL only without memory. */

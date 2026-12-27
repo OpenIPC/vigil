@@ -5,12 +5,16 @@
     fake_onvif_events.py [--host 127.0.0.1] [--port 8899] [--user admin]
                          [--password ''] [--life 120] [--ctl UDPPORT]
                          [--script "SECS:NAME:STATE,..."] [--refs] [--no-renew]
-                         [--public HOST:PORT]
+                         [--public HOST:PORT] [--clock-off SECS]
+                         [--tz TZ --tz-off SECS --tz-new SECS]
 
 Answers, over HTTP, SOAP 1.2 with a checked WS-UsernameToken (as
 fake_discovery.py's ONVIF device does):
   /onvif/device_service  GetSystemDateAndTime (no login), GetCapabilities
                          (Events: XAddr /onvif/events), GetServices
+                         SetSystemDateAndTime (the clock, --clock-off s off
+                         at first, in zone --tz, --tz-off s from UTC; another
+                         zone set is --tz-new s from it)
   /onvif/events          CreatePullPointSubscription: a subscription at
                          /onvif/sub/N living --life s (with --refs, Axis-style
                          ReferenceParameters that every later call must send
@@ -41,6 +45,7 @@ one line per call.
 """
 import argparse
 import base64
+import calendar
 import hashlib
 import re
 import socket
@@ -49,6 +54,14 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+
+def when(el, t):
+    return ("<tt:%s><tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d</tt:Second></tt:Time>"
+            "<tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:%s>"
+            % (el, t.tm_hour, t.tm_min, t.tm_sec, t.tm_year, t.tm_mon, t.tm_mday, el))
+
 
 LOCK = threading.Lock()
 COND = threading.Condition(LOCK)
@@ -174,18 +187,27 @@ class Handler(BaseHTTPRequestHandler):
         op = m.group(1) if m else "?"
         base = "http://%s" % a.public if a.public else "http://%s:%d" % (a.host, a.port)
         if op == "GetSystemDateAndTime":
-            t = time.gmtime()
-            return self.reply(200, "<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime><tt:UTCDateTime>"
-                                   "<tt:Time><tt:Hour>%d</tt:Hour><tt:Minute>%d</tt:Minute><tt:Second>%d"
-                                   "</tt:Second></tt:Time><tt:Date><tt:Year>%d</tt:Year><tt:Month>%d</tt:Month>"
-                                   "<tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime></tds:SystemDateAndTime>"
-                                   "</tds:GetSystemDateAndTimeResponse>"
-                              % (t.tm_hour, t.tm_min, t.tm_sec, t.tm_year, t.tm_mon, t.tm_mday))
+            t = time.gmtime(time.time() + a.clock_off)
+            zone = local = ""
+            if a.tz:
+                zone = "<tt:TimeZone><tt:TZ>%s</tt:TZ></tt:TimeZone>" % a.tz
+                local = when("LocalDateTime", time.gmtime(time.time() + a.clock_off + a.tz_off))
+            return self.reply(200, "<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime>%s%s%s"
+                                   "</tds:SystemDateAndTime></tds:GetSystemDateAndTimeResponse>"
+                              % (zone, when("UTCDateTime", t), local))
         if not self.authorized(body):
             log("%s %s NOT AUTHORIZED" % (self.path, op))
             return self.fault("ter:NotAuthorized", "Sender not Authorized")
         if self.path == "/onvif/device_service":
             log("device", op)
+            if op == "SetSystemDateAndTime":
+                v = [int(xml_text(body, k)) for k in ("Year", "Month", "Day", "Hour", "Minute", "Second")]
+                a.clock_off = round(calendar.timegm(tuple(v) + (0, 0, 0)) - time.time())
+                tz = xml_text(body, "TZ")
+                if tz and tz != a.tz:
+                    a.tz, a.tz_off = tz, a.tz_new
+                log("clock set: %d s off, zone %s, %s" % (a.clock_off, tz, xml_text(body, "DateTimeType")))
+                return self.reply(200, "<tds:SetSystemDateAndTimeResponse/>")
             if op == "GetCapabilities":
                 return self.reply(200, "<tds:GetCapabilitiesResponse><tds:Capabilities><tt:Events><tt:XAddr>"
                                        "%s/onvif/events</tt:XAddr><tt:WSSubscriptionPolicySupport>false"
@@ -315,6 +337,10 @@ def main():
     ap.add_argument("--script", default="")
     ap.add_argument("--refs", action="store_true")
     ap.add_argument("--no-renew", action="store_true")
+    ap.add_argument("--clock-off", type=int, default=0)
+    ap.add_argument("--tz", default="")
+    ap.add_argument("--tz-off", type=int, default=0)
+    ap.add_argument("--tz-new", type=int, default=0)
     ap.add_argument("--public", default="", help="HOST:PORT the addresses in the answers name (behind a NAT)")
     args = ap.parse_args()
     srv = Server((args.host, args.port), Handler)

@@ -47,6 +47,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "clock_sync.h"
 #include "audio_fmt.h"
 #include "av_sync.h"
 #include "cJSON.h"
@@ -58,10 +59,10 @@
 #include "log.h"
 #include "rec_fmt.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define OPEN_SECS     10                    /* each step of starting the stream */
 #define TITLE_SECS    3
-#define SYNC_EVERY_S  (12 * 3600)
 #define UNKNOWN_SLOTS 6
 
 enum { KF_NONE = 0, KF_INSTANCE, KF_SET };   /* the keyframe call out (dahua_src_t.kf_step) */
@@ -74,7 +75,7 @@ typedef struct {
     int         text_mode;
     unsigned    conn_id;                    /* text mode: the stream connection's ConnectionID */
     int         title_asked;                /* once per source, not at every reconnect */
-    time_t      synced_at;
+    clock_sync_t sync;
     int         sync_told;                  /* 1 done said, 2 a refusal said */
     /* events */
     int         ev_attached, ev_tried;
@@ -231,8 +232,8 @@ static void time_sync(source_t *s)
 {
     dahua_src_t *d = s->priv;
     char err[128];
-    d->synced_at = time(NULL);
-    if (dahua_ctl_set_time(&d->ctl, d->synced_at, err, sizeof err) == 0) {
+    clock_sync_tried(&d->sync);
+    if (dahua_ctl_set_time(&d->ctl, time(NULL), err, sizeof err) == 0) {
         if (d->sync_told != 1) vg_log("CAM%d %s: its clock set to the recorder's", s->index + 1, d->ctl.host);
         d->sync_told = 1;
     } else if (d->sync_told != 2 && d->ctl.fd >= 0) {
@@ -286,9 +287,9 @@ static void text_send(dahua_src_t *d, const char *body)
 static int data_wait(source_t *s, int cmd)
 {
     dahua_src_t *d = s->priv;
-    time_t deadline = time(NULL) + OPEN_SECS;
+    time_t deadline = vg_mono_s() + OPEN_SECS;
     for (;;) {
-        if ((s->stop && *s->stop) || time(NULL) >= deadline) {
+        if ((s->stop && *s->stop) || vg_mono_s() >= deadline) {
             snprintf(s->err, sizeof s->err, "the stream connection was not answered");
             return -1;
         }
@@ -453,7 +454,8 @@ static int dahua_open(source_t *s)
     dahua_src_t *d = s->priv;
     if (login(s) < 0) goto fail;
     if (!d->title_asked && !d->ctl.stream) take_title(s, TITLE_SECS);
-    if (s->time_sync && !d->ctl.stream) time_sync(s);
+    clock_sync_connected(&d->sync);
+    if (!d->ctl.stream && clock_sync_due(&d->sync, s->time_sync)) time_sync(s);
     if (d->ctl.fd < 0) {
         snprintf(s->err, sizeof s->err, "connection lost");
         goto fail;
@@ -660,7 +662,7 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
         snprintf(s->err, sizeof s->err, "control connection lost");
         return -1;
     }
-    if (s->time_sync && !d->ctl.stream && time(NULL) - d->synced_at >= SYNC_EVERY_S) time_sync(s);
+    if (!d->ctl.stream && clock_sync_due(&d->sync, s->time_sync)) time_sync(s);
     /* The channel's events switched on or off since the connection began. */
     if (s->events && !d->ev_tried && events_attach(s) < 0) {
         snprintf(s->err, sizeof s->err, "control connection lost");
@@ -705,7 +707,7 @@ static int dahua_poll(source_t *s, au_emit_fn emit, void *user)
             whole = 1;
             if (d->data.hdr[0] != DH_CMD_LIVE || !d->data.body_len) continue;
             if (dhav_feed(&d->dhav, d->data.body, d->data.body_len, on_frame, s) < 0)
-                vg_log("dahua %s ch%d %s: a frame larger than %u MiB; dropped", d->ctl.host, d->ctl.channel,
+                vg_log("dahua %s ch%d %s: a frame larger than %u MB; dropped", d->ctl.host, d->ctl.channel,
                        stream_name(d), DH_PAYLOAD_MAX >> 20);
         }
     }

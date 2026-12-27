@@ -14,6 +14,7 @@
 #include "logs.h"
 #include "sys_log.h"
 #include "ui_bridge.h"
+#include "ui_i18n.h"
 #include "ui_logs.h"
 #include "vg_thread.h"
 
@@ -78,19 +79,19 @@ static int query(int kind, const ui_log_filter_t *uf, int offset, int limit, ui_
 static void where(int kind, char *out, size_t cap)
 {
     if (kind == UI_LOG_SYSTEM) {
-        snprintf(out, cap, "The firmware's syslog ring and the kernel's, in RAM: what is older is gone. "
-                           "Export saves what is shown.");
+        snprintf(out, cap, _("The firmware's syslog ring and the kernel's, in RAM: what is older is gone. "
+                           "Export saves what is shown."));
         return;
     }
     char disk[300];
     logbook_disk(book(kind), disk, sizeof disk);
-    if (disk[0]) snprintf(out, cap, "Kept on the recording disk, %s; the newest also in memory.", disk);
+    if (disk[0]) snprintf(out, cap, _("Kept on the recording disk, %s; the newest also in memory."), disk);
     else if (kind == UI_LOG_OPS)
-        snprintf(out, cap, "No recording disk: kept in memory, the last %d on the flash (every %d min and at a clean "
-                           "stop).", LOGS_FLASH_OPS, LOGS_FLASH_SECS / 60);
+        snprintf(out, cap, _("No recording disk: kept in memory, the last %d on the flash (every %d min and at a clean "
+                           "stop)."), LOGS_FLASH_OPS, LOGS_FLASH_SECS / 60);
     else
-        snprintf(out, cap, "No recording disk: kept in memory, the last %d on the flash (every %d min and at a clean "
-                           "stop).", LOGS_FLASH_ALARMS, LOGS_FLASH_SECS / 60);
+        snprintf(out, cap, _("No recording disk: kept in memory, the last %d on the flash (every %d min and at a clean "
+                           "stop)."), LOGS_FLASH_ALARMS, LOGS_FLASH_SECS / 60);
 }
 
 static unsigned long count(int kind) { return kind == UI_LOG_SYSTEM ? 0 : logbook_count(book(kind)); }
@@ -157,7 +158,7 @@ static long export_system(FILE *f, const ui_log_filter_t *uf, int csv, char *err
 {
     sys_logline_t *l = malloc(EXPORT_LINES * sizeof *l);
     if (!l) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     int n = sys_log_read(uf->kernel ? SYS_LOG_KERNEL : SYS_LOG_SYSLOG, uf->level, uf->text, (time_t)uf->from,
@@ -233,7 +234,7 @@ static int export_start(int kind, const ui_log_filter_t *f, int csv, const char 
     pthread_mutex_lock(&X.lock);
     if (X.running) {
         pthread_mutex_unlock(&X.lock);
-        snprintf(err, cap, "one is under way");
+        snprintf(err, cap, _("one is under way"));
         return -1;
     }
     char when[32];
@@ -258,7 +259,7 @@ static int export_start(int kind, const ui_log_filter_t *f, int csv, const char 
     pthread_attr_destroy(&a);
     if (rc != 0) {
         X.running = 0;
-        snprintf(err, cap, "cannot start a thread");
+        snprintf(err, cap, _("cannot start a thread"));
     }
     pthread_mutex_unlock(&X.lock);
     return rc ? -1 : 0;

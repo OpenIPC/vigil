@@ -12,6 +12,7 @@
 #include "mgmt.h"
 #include "mgmt_backup.h"
 #include "ui_bridge.h"
+#include "ui_i18n.h"
 
 _Static_assert(UI_BAK_EV_TYPES == BAK_EV_TYPES && (int)UI_BAK_GAPS_SPLIT == (int)BAK_GAPS_SPLIT &&
                    (int)UI_BAK_LAYOUT_FASTSTART == (int)BAK_LAYOUT_FASTSTART &&
@@ -70,12 +71,12 @@ static int dests(ui_bak_dest_t *out, int max)
 static int start(const ui_bak_req_t *u, char *err, size_t cap)
 {
     if (u->n < 1 || u->n > BAK_ITEMS_MAX) {
-        snprintf(err, cap, u->n < 1 ? "nothing chosen" : "too many spans chosen (%d at most)", BAK_ITEMS_MAX);
+        snprintf(err, cap, u->n < 1 ? _("nothing chosen") : _("too many spans chosen (%d at most)"), BAK_ITEMS_MAX);
         return -1;
     }
     bak_req_t *r = calloc(1, sizeof *r);
     if (!r) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     for (int i = 0; i < u->n; ++i)
@@ -153,7 +154,7 @@ static int forget(unsigned id) { return bak_forget(id); }
 static int eject(const char *dest, char *err, size_t cap)
 {
     int rc = mgmt_backup_eject(dest, err, cap);
-    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, "vigild does not manage this system's disks");
+    if (rc == MGMT_EUNMANAGED) snprintf(err, cap, _("vigild does not manage this system's disks"));
     return rc;
 }
 

@@ -2,6 +2,7 @@
 /* ui_models_bridge.c — the models directory and the plate sets for the
  * screen (ui_model.h's ui_models_t), from models.h and mgmt_models.h: what
  * GET /api/v1/ai/models says, as C. */
+#include "ui_i18n.h"
 #include "ui_models_bridge.h"
 
 #include <pthread.h>
@@ -17,6 +18,7 @@
 #include "mgmt_models.h"
 #include "models.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define SETS_MAX 16
 
@@ -145,19 +147,13 @@ static void status_async(ui_models_st_t *out)
     /* the look just started is waited for a moment (the page's first, an
      * action's outcome); one still running from before (a share that
      * hangs) is not */
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 300 * 1000 * 1000;
-    if (ts.tv_nsec >= 1000000000) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000;
-    }
-    while (started && g_scan_busy && pthread_cond_timedwait(&g_scan_cv, &g_scan_mu, &ts) == 0) {}
+    unsigned long long until = vg_mono_ms() + 300;
+    while (started && g_scan_busy && vg_cond_wait_until(&g_scan_cv, &g_scan_mu, until) == 0) {}
     if (g_scan_have) {
         *out = g_scan;
     } else {
         memset(out, 0, sizeof *out);
-        snprintf(out->install_error, sizeof out->install_error, "the models directories have not answered yet");
+        snprintf(out->install_error, sizeof out->install_error, _("the models directories have not answered yet"));
     }
     pthread_mutex_unlock(&g_scan_mu);
 }
@@ -170,14 +166,14 @@ static int set_ui(const char *path, const char *plates, char *err, size_t cap)
     char *t = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     if (!t) {
-        snprintf(err, cap, "out of memory");
+        snprintf(err, cap, _("out of memory"));
         return -1;
     }
     schema_errors_t errs = { 0 };
     config_rc_t rc = config_put_json("models", t, strlen(t), &errs);
     free(t);
     if (rc == CONFIG_OK || rc == CONFIG_EUNSYNCED) return 0;
-    snprintf(err, cap, "%s", errs.n ? errs.e[0].msg : "not saved");
+    snprintf(err, cap, "%s", errs.n ? errs.e[0].msg : _("not saved"));
     return -1;
 }
 

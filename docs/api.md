@@ -106,9 +106,9 @@ defaults, commented.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `cameras[]` | array, one per channel at most | `[]` | In tile order: the first is CAM1. |
-| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
+| `cameras[].protocol` | `rtsp`, `netip`, `dahua`, `hikvision`, `rtmp`, `rtmps`, `hls`, `hlss`, `capture`, `""` | `""` | How the camera is reached ([architecture.md](architecture.md#sources-camera-protocols)): RTSP, Xiongmai's NETIP, Dahua's own protocol, Hikvision, a stream played from an RTMP server ([rtmp.md](rtmp.md#pull)), HTTP Live Streaming over http or https (experimental, [below](#hls)), or a local video input of a DVR board. `""`: an empty slot, no camera. |
 | `cameras[].host` | string, ≤ 127 | `""` | The camera's address or host name, nothing else (no `/ ? # @`, spaces, brackets). Required for an enabled camera but `capture` (error at `cameras[N].host`). |
-| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443). |
+| `cameras[].port` | integer 0..65535 | 0 | 0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, RTMP 1935, RTMPS 443, HLS 80, HLSS 443). |
 | `cameras[].user` | string, ≤ 63 | `""` | One login for everything vigil asks of the camera: its streams, sub-stream, snapshot, PTZ, talk, settings, ONVIF. Empty: `admin` for NETIP and Dahua, none for RTSP. |
 | `cameras[].password` | string, ≤ 127, secret | `""` | The user's password. `***` in the API, sealed in the file ([Camera passwords](#camera-passwords)). |
 | `cameras[].channel` | integer 0..255 | 0 | NETIP and Dahua: the device's channel, from 0 (an NVR's or an encoder's inputs); `capture`: the local input N. |
@@ -120,14 +120,14 @@ defaults, commented.
 | `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a netip camera, a dahua camera's own events, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an rtsp camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_port`, `onvif_path` | integer 0..65535, request path | 0, `""` | Its ONVIF device service on the camera's host, for the events and PTZ; the camera's user and password log in. Both unset: found from the host. A port without a path: `/onvif/device_service`; a path with port 0: 80. Set when a camera is added over ONVIF. |
-| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera with neither NETIP's nor ONVIF's snapshot; the camera's login, Digest or Basic. Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
+| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera whose protocol gives none; the camera's login, Digest or Basic. Empty: its protocol's own ([Snapshots](#snapshots)). |
 | `cameras[].snapshots` | `on`, `off` | `on` | Record Mode: pictures by its Snapshot week (`schedule[]`, `kind: snapshot`); `off`, none by the schedule. An older file's (or a PUT's) `snapshot_on_event: on` is read as a Snapshot week of `motion`, `ai` and `alarm` all week, `off` as nothing. |
 | `cameras[].rec_detect` | `off`, `low`, `normal`, `high` | `off` | The recorder looking at this camera itself, on a board with a neural-network engine ([detection.md](detection.md); Events > Recorder events): `low` once a second, `normal` 4 times, `high` 8 times, each look waiting for something to move ([detection.md](detection.md#the-motion-gate)); an older `motion` is read as `normal` and written so. What it looks for is the alarm rules' (`rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`, `rec_plate`, `rec_loiter`: the kinds whose rule in force for the camera is enabled; a kind whose model the recorder lacks is not looked for), and the two are kept in step on every write: a kind switched on for a camera at `off` makes it `normal`; its last kind switched off makes it `off`; `off` written with kinds on switches them off (the camera's own rules, disabled); a rate written with no kind on switches all three on. What it finds are the camera's `human`, `vehicle`, `animal` events (origin `recorder`). The engine is shared: past what it has, each camera gets its share. |
 | `cameras[].loiter_s`, `loiter_kinds`, `loiter_area` | 0..3600; `both`, `people`, `vehicles`; `x,y,w,h` | 30, `both`, `""` | Loitering (`rec_loiter`, [detection.md](detection.md#loitering)): staying this long (less than 5 counts as 5; 0, a camera from before it, 30), who, where (fractions of the picture; empty, the whole picture). |
 | `cameras[].rec_sensitivity` | `low`, `normal`, `high` | `normal` | How sure the recorder's detection must be: the network's score of 60, 45, 30. |
 | `cameras[].rec_ignore` | comma list of classes | `""` | The classes the recorder does not report for this camera ([detection.md](detection.md#what-it-looks-for)): of a vehicle `bicycle`, `car`, `motorcycle`, `bus`, `truck`; of an animal `cat`, `dog` (the network's class table, `GET /api/v1/ai/recorder`'s `classes`). Only classes of a kind with several, never every class of a kind (switch the kind off instead). Empty: every class of each kind switched on. |
 | `cameras[].ai_push` | `auto`, `plates`, `people`, `faces`, `all`, `off` | `auto` | A netip camera's AI detections with their pictures, asked for over its NETIP connection ([Camera events](#camera-events), AI push) and kept in the images share ([Event images](#event-images)): `auto` licence plates and people, `all` plates, people and faces. A kind the camera refuses is asked again an hour later. Changes without reconnecting the streams. |
-| `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects and twice a day, where its protocol can: a dahua camera (`global.setCurrentTime`). Changes without reconnecting the streams. |
+| `cameras[].time_sync` | `off`, `on` | `off` | Set the camera's clock to the recorder's local time when it connects, twice a day and when the recorder's own clock was moved: over NETIP (`OPTimeSetting`), a dahua camera's `global.setCurrentTime`, Hikvision's ISAPI, and for an RTSP camera ONVIF (`SetSystemDateAndTime`, with the recorder's time zone; only when its clock is over 1 s off or its zone another). Changes without reconnecting the streams. |
 | `cameras[].record_main` | `auto`, `manual`, `stop` | `auto` | Record Mode of its main stream: `auto` by its Record week (`schedule[]`, `kind: record`; none: all the time), `manual` all the time, `stop` never. Changes without reconnecting the streams. The Record Mode page sets it per channel; an empty slot (`protocol: ""`) keeps it, and `POST /api/v1/channels/N/assign` keeps it for the camera put there. |
 | `cameras[].record_sub` | `auto`, `manual`, `stop` | `stop` | Record Mode of its sub-stream, recorded beside the main stream into chunks of its own ([recording.md](recording.md#sub-streams)): for playback over slow links, four cameras at once, an H.264 copy of an H.265 camera, a low-resolution copy kept longer. `auto` by the same Record week as the main stream, `manual` all the time, `stop` not recorded. An older file's (or a PUT's) `on` is read as `auto`, `off` as `stop`. Kept as `record_main` is. |
 | `record.path` | absolute path, no `.` or `..` | `""` | For older files and tests; not on the screen or the web page. Where recording goes is automatic: a directory (`rec`) on each disk, array or share in `record_targets` (set to Record in Disk Manager). With `record_targets` empty, this is the one pool's directory ([recording.md](recording.md)). Empty: none. Used only on a disk: see [Where recordings may go](#where-recordings-may-go). |
@@ -135,13 +135,13 @@ defaults, commented.
 | `record.keep` | integer 0..64 | 3 | Not used, as `record.segment`. |
 | `record.allow_rootfs` | boolean | `false` | Test-only: count the root filesystem as a disk, for the host tests that record into the build tree. Not on the screen or the web page; the recorder records only onto disks (SATA, USB) and network shares, never onto a board's flash. |
 | `record.on_full` | `overwrite` or `stop` | `overwrite` | A full disk: the oldest recordings make room, or recording stops (`REC disk full`) until there is room. |
-| `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MiB, set when the pool is made (an existing pool keeps its own). |
-| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MiB, on every target; 0: the target less a reserve (2 %, at least 1 GiB, less on small media). A pool grows to a larger value, never shrinks. One target's own: `record_targets[].size_gb`. |
+| `record.chunk_mb` | integer 4..1024 | 256 | The pool's chunk size in MB, set when the pool is made (an existing pool keeps its own). |
+| `record.pool_mb` | integer 0..100000000 | 0 | The most the pool takes, MB, on every target; 0: the target less a reserve (2 %, at least 1 GB, less on small media). A pool grows to a larger value, never shrinks. One target's own: `record_targets[].size_gb`. |
 | `record.fragment_s` | integer 1..10 | 4 | Longest fragment: one starts at every keyframe and at least this often. |
 | `record.flush_s` | integer 0..60 | 0 | How often the recording is forced to the disk (at most this is lost in a power cut); 0: 2 s on disks and shares, 5 s on flash. |
 | `record.index_save_s` | integer 30..3600 | 300 | How often the chunk table is saved whole (and at every chunk closed); the journal covers what is between. |
 | `record.sub_share` | integer 0..90 | 0 | Set here or in the file only (no page has it). Percent of a full pool the recorded sub-streams keep; the main streams keep the rest, and each kind loses its own oldest video inside its part, so the sub-streams outlive the main ones. 0: no split, the oldest video goes first whichever stream it is ([recording.md](recording.md#sub-streams)). |
-| `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MiB, and the busiest get less when they do not fit). 0: from the event. |
+| `record.pre_s` | integer 0..30 | 5 | Motion-only hours (`M`): a recording starts this long before the event, from the seconds kept in memory (whole GOPs, so up to one GOP more; all cameras' buffers share 16 MB, and the busiest get less when they do not fit). 0: from the event. |
 | `record.post_s` | integer 0..3600 | 10 | Motion-only hours: a recording goes on this long after the camera's last detection ends. An alarm rule's record action keeps its own `alarm_actions.record_post`; the later end counts. Events closer than `pre_s` + `post_s` are one recording. |
 | `record.images_pct` | integer 0..20 | 1 | The share of the recording disk kept for the pictures the cameras send with their AI detections (`vigil-images` beside the recording directory; [recording.md](recording.md#event-images)). A pool made or grown leaves it free; an older pool is not made smaller (the share is then what is free beside it). The oldest pictures go when they would take more. 0: none kept. |
 | `snapshot.path` | absolute path, no `.` or `..` | `""` | Where snapshots are kept, on a disk or a USB stick (judged like `record.path`). Empty: next to `record.path` (`/mnt/sda1/rec` → `/mnt/sda1/snapshots`; inside it when its parent is not on the disk). |
@@ -187,7 +187,7 @@ defaults, commented.
 | `telegram.clip` | integer 0..60 | 0 | Seconds of the camera's recording from the alarm's start (with `record.pre_s` before it), sent once recorded; 0: none. At most 16 MB. |
 | `upnp.enabled`, `http_port`, `rtsp_port` | | off | Kept; no UPnP client yet. |
 | `smtp.enabled`, `server`, `port`, `security`, `user`, `password`, `from`, `to` | | off, 587, `starttls` | Mail: trouble events, and a test mail. `to` is a comma-separated list. |
-| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16) that none of the recorder's addresses reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
+| `network.vnic` | boolean | `false` | VNIC: a camera at a private address (10/8, 172.16/12, 192.168/16, 100.64/10) that none of the recorder's addresses and no route but the default one reaches gets an automatic alias in its /24 on `eth0` ([Management](#management), aliases). |
 | `ip_aliases[]` | array, up to 16 | `[]` | More IPv4 addresses for an interface, kept by vigild (`ip addr add`, labelled `<interface>:vg`) beside its static or DHCP address. |
 | `ip_aliases[].interface` | interface name, 12 characters at most | `eth0` | |
 | `ip_aliases[].address` | `a.b.c.d/prefix`, required | | Not 0/8, 127/8 or multicast; below /31 not the subnet's own or broadcast address. Listed twice (on any interface), or an address an interface has already (its own, its static one): `400` at this path. |
@@ -218,7 +218,7 @@ defaults, commented.
 | `alarm_actions.tour_secs` | seconds 2..600 | 10 | Each camera of a rule's tour full screen this long. |
 | `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` alone every plate; [Licence plates](#licence-plates)). |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
-| `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. |
+| `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. The language (`en`, `es`, `pt`, `ru`, `zh`) is also the web interface's where a browser has not chosen its own (docs/i18n.md). |
 | `api.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:8080"` | Where the API listens (IPv4). Empty: no API. A change moves it at once ([Ports](#ports)). |
 | `api.auth` | boolean | `true` | Require a login. See [Authentication](#authentication). |
 | `api.user` | string | `"root"` | The system account: it logs in with every permission (and as `admin` while no user of that name exists). |
@@ -510,6 +510,7 @@ saved over it until it is fixed or removed.
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` (`GET /config/alarm_rules`: `live`, as the screen's Events pages show the rules) |
 | `/config/live` | `live` |
+| `/config/views` | `GET` `live`, `PUT` `system` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
 | `/system/config/…`, `/system/reset` | `system` and `users` |
@@ -602,7 +603,7 @@ to the room the recorder is in.
 | `GET /console` | The zero channel alone in a page; `403` without `remote`. |
 | `GET /login`, `POST /login` | The login form; `user`, `password` → `303` to `/` with the cookie, or the form again with `401` (wrong), `403` (posted from another site), `429` (locked out, `Retry-After`). |
 | `POST /logout` | `303` to `/login`, the cookie cleared. |
-| `GET /session` | `{"user": "root", "permissions": [...], "console": true}`, or `401`: the page asks after its WebSocket closed. |
+| `GET /session` | `{"user": "root", "permissions": [...], "console": true, "formats": {"date": "YYYY-MM-DD", "time": "24h"}}`, or `401`: the page asks after its WebSocket closed. |
 | `GET /kvm.js` | The page's script (gzip-compressed, as every file of the web interface). |
 | WebSocket `/ws` | The pictures and the input. `401` without a session, `403` without `remote` or from another site's page, `503` with two viewers already or `web.enabled` off. |
 
@@ -617,7 +618,8 @@ see the table below), the screen is also a video stream like a camera's: RTSP
 the pictures below when the hello says `"stream": true` (its "Video
 stream" / "Pictures" choice); the input is the same either way. Settings:
 `zero_channel.stream` (off by default), `size` (`auto`: the screen's shape
-at the largest the platform encodes; or `WxH`), `fps`, `kbps`, `codec`
+at the largest the platform encodes, at most 1280x720 with 256 MB of RAM
+or less; or `WxH`), `fps`, `kbps`, `codec`
 (`h264`, `h265` where the encoder has it; on a platform whose encoder
 makes only JPEG the stream is MJPEG whatever is set, and
 `zero_stream.codec` says `mjpeg`). It is never recorded. On a DVR
@@ -1397,8 +1399,9 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   several, or framed as a `0x1FE` media frame); ONVIF's `GetSnapshotUri`
   of the camera's first media profile (the device service as for the
   camera's events: `onvif_port` and `onvif_path`, the address discovery
-  heard, ports 80 and 8899), then that URI fetched as above. A NETIP camera that has no
-  snapshot is asked over ONVIF too. The URI is remembered per camera; a
+  heard, ports 80 and 8899) for an rtsp camera, then that URI fetched as above; for a
+  Dahua or a Hikvision camera its own HTTP picture (`/cgi-bin/snapshot.cgi`,
+  ISAPI's) at `snapshot_port`. The URI is remembered per camera; a
   camera found to have no snapshot is not asked again for ten minutes by
   `auto` (`camera` asks every time). One request at a time goes to each
   camera.
@@ -1445,10 +1448,11 @@ size, where the platform can (`hal_dec_still`: SigmaStar, Novatek, HiSilicon,
 Rockchip, Intel; `docs/platforms/*.md` say which ran on a board): a
 decoder and its share of the media memory taken for a moment and given
 back. It waits for the next keyframe when the session keeps none (up to 5
-s). Elsewhere, or without room for that decoder now, it is the picture the
-channel's tile decodes (the sub-stream in a grid). XM's cameras give
-their sub-stream's size as their own snapshot: a NETIP camera added by a
-search gets `snapshot_source: nvr`.
+s). A recorder short of memory makes it 2 or 4 times smaller each way
+rather than run out. Elsewhere, or without room for that decoder now, it is
+the picture the channel's tile decodes (the sub-stream in a grid). XM's
+cameras give their sub-stream's size as their own snapshot: a NETIP camera
+added by a search gets `snapshot_source: nvr`.
 
 **At a size**, as OpenIPC majestic's `image.jpg` (and the web port's
 [`/image.jpg`](web.md#snapshots-ptz)): `width`, `height` (pixels; one alone
@@ -1531,7 +1535,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/status` | Platform, uptime, configuration generation, one entry per camera. |
 | `GET /api/v1/config` | The configuration in force, passwords redacted. |
 | `PUT /api/v1/config` | Replace the whole configuration. Sections and keys it omits get their defaults. |
-| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`, `web`, `zero_channel`). |
+| `GET /api/v1/config/<section>` | One section (`mode`, `cameras`, `record`, `snapshot`, `schedule`, `quota`, `nas`, `ddns`, `upnp`, `smtp`, `alarm`, `alarm_rules`, `alarm_actions`, `time`, `ui`, `display`, `live`, `views`, `api`, `discovery`, `qos`, `rtsp_server`, `onvif_server`, `netip_server`, `web`, `zero_channel`). |
 | `PUT /api/v1/config/<section>` | Replace one section; the others stay. |
 | `GET /api/v1/schema` | Every setting: type, default, limits, label, help. |
 | `GET /api/v1/ws` | WebSocket: pushed status, events, alarms and configuration changes. |
@@ -1558,8 +1562,12 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | WebSocket `/api/v1/channels/<n>/talk` | Talk to channel n's camera: PCM in, its state out ([Talk](#talk)). |
 | `GET /api/v1/channels/<n>/detection` | What channel n's camera detects and how it is set, read from the camera ([Detection](#detection)). |
 | `PUT /api/v1/channels/<n>/detection` | Write detection settings to channel n's camera, then read them back. |
-| `GET /api/v1/channels/<n>/camera` | Channel n's camera's own image, encoding and OSD settings and what it offers, read from it ([Camera settings](#camera-settings)). |
+| `GET /api/v1/channels/<n>/camera` | Channel n's camera's own image, encoding, OSD, light and exposure settings and what it offers, read from it ([Camera settings](#camera-settings)). |
 | `PUT /api/v1/channels/<n>/camera` | Write some of them to the camera, then read them back. |
+| `GET /api/v1/channels/<n>/camera/info` | What the camera is: model, firmware, build date, addresses, its clock ([Camera maintenance](#camera-maintenance)). |
+| `GET /api/v1/channels/<n>/camera/log?days=` | The camera's own log, the newest first. |
+| `GET /api/v1/channels/<n>/camera/update` | Whether its maker has a newer firmware for it; nothing is installed. |
+| `POST /api/v1/channels/<n>/camera/reboot` | Restart the camera. |
 | `GET /api/v1/ai/events` | Detections found again: the store's event log, the alarm log, their pictures ([Detection](#detection)). |
 | `GET /api/v1/ai/stats` | Detections counted per hour or day, camera and kind. |
 | `GET /api/v1/ai/heatmap` | Where in a camera's picture things happened over a range: its activity grid. |
@@ -1578,7 +1586,7 @@ Errors are `{"error": "…"}`; validation errors add a list:
 | `GET /api/v1/record/…` | The recordings: status, days, spans, events, MSE pieces, export ([Recordings](#recordings)). |
 | `… /api/v1/backup/…` | Video backups to the recorder's disks and shares: destinations, search, jobs ([Video backup](#video-backup)). |
 | `GET /api/v1/logs/...` | The alarm, operation and system logs ([Logs](#logs)). |
-| `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`: `name`, `rx`, `tx` bytes/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
+| `GET /api/v1/system/stats` | Operation > Status's samples, every 2 s, the screen's figures with their history (`*_hist`: up to 300 samples, oldest first, `null` where one was missed): `time`, `interval_ms`, `uptime` and `running` (s: the system's, vigild's); `cpu` (`load` %, `temperature` °C or `null`, `load_hist` permille, `temperature_hist`), `memory` (`total`, `used`, `heap_total` and `heap_free`, the decoders' media heap, bytes or `null`; `used_hist` and `heap_hist` permille), `decoders` (`open`, `max` or `null`, `open_hist`), `network` (`interfaces`, up to 8: `name`, `rx`, `tx` bytes/s, `rx_hist` and `tx_hist` kbit/s; `cameras_in_hist` kbit/s), `disks` (`name`, `model`, `usb`, `pool` (it holds a recording pool, which is full by design), `size`, `used`, `health` `good` \| `warning` \| `failing` \| `unknown` or `null`, `temperature`, `state`, `fault`, `write_hist` and `read_hist` KiB/s), `recording` (`rate` bytes/s, `rate_hist` kbit/s, `targets`: `id`, `state`, `fault`, `oldest`, `rate`, `chunks`, `used`; `images`: `ready`, `used`, `limit`, `count`), `alarms` (`active`, `active_hist`), `shares` (`name`, `mounted`, `pool`, `size`, `used`), `p2p` (`enabled`, `connected`). `503` before the first sample. `system`. |
 | `GET /api/v1/system/zero_stream` | The zero channel's video stream ([Zero channel](#zero-channel)): `state` `off`, `running`, `unsupported`, `failed` or `over budget` (with `why`); running, its `codec`, `width`, `height`, `fps`, `kbps`, the pictures and bytes since it started, `fps_now`, `kbps_now`, `clients`, `rtsp` (`/ch0`). |
 | `GET /api/v1/system/mode` | The recorder's Mode: the one in force and every one the platform can run; an NVR's trade of decoders for analytics ([Mode](#mode)). |
 | `PUT /api/v1/system/mode` | Apply a mode (the cameras move, the memory split, a reboot), or with `dry_run` say what it would do. |
@@ -1602,7 +1610,16 @@ on a 6x6 grid with its last 4 cells empty, the name kept from when it was
 changing it, and when vigild stops, so a restart comes back to it; a `PUT`
 shows it at once (`curl -X PUT .../config/live -d '{"layout":"3x3","page":2}'`).
 A layout larger than the board's channels shows the largest one that fits,
-a page past the last the last one.
+a page past the last the last one. `view` names one of `views` to show
+instead of `layout`; empty, or a name that is not there: `layout`. As with
+any section, a `PUT` without `view` clears it.
+
+`views` is the user's own splits (up to 12): `name` (unique, up to 47
+bytes) and `tiles`, its windows as `x,y,w,h` on a grid of 24 x 24 over
+the screen, spaces between them; `x,y,w,h,N` keeps CAM*N* in that window on
+every page. At least 3 units a side, 36 windows, none over another. A
+panoramic CAM1 across the top and two cameras under it:
+`[{"name":"Front","tiles":"0,0,24,12,1 0,12,12,12 12,12,12,12"}]`.
 
 ### Examples
 
@@ -1639,6 +1656,7 @@ For example:
   "uptime": 3605,
   "time": 1795700819,
   "video_aspect": "stretch",
+  "formats": { "date": "YYYY-MM-DD", "time": "24h" },
   "config": { "generation": 7, "applied": 7 },
   "platform": { "name": "sigmastar", "display": true,
                 "display_modes": ["1920x1080@60", "1280x720@60"], "decoder": true,
@@ -1765,7 +1783,7 @@ picture preset, the margins, the TV output and the volume, where the board
 has them. `audio` is the camera's sound while it
 arrives (its main stream's: `codec` `G.711A`, `G.711U`, `AAC` or `Opus`,
 `rate` in Hz, `channels`), `null` when it sends none, uses a codec vigil
-does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream.
+does not take, or `cameras[].audio` is `off`. `main_capped` (only when true): the main stream has more pixels than an NVR's Mode decodes (`mode.max_res`): the tile shows the sub-stream at every size, full screen too, and playback on the screen reads the sub-stream. `main_refused` (only when true): there is no video memory for the main stream's decoder now: the sub-stream is shown, and the main one tried again once another decoder is given back. `slow_link` (only when true): the camera's pictures keep coming more than a second late (three times within a minute, until a whole minute without): its link is slow or drops; the tile shows an icon.
 
 ### `GET /api/v1/schema`
 
@@ -1833,10 +1851,13 @@ and `GET /api/v1/jobs/7` says how it goes:
 
 | Method and path | |
 |---|---|
-| `GET /api/v1/network/ethernet` | `{"managed", "config": {"dhcp", "address", "netmask", "gateway", "dns1", "dns2", "mtu"}, "status": {"interface", "present", "up", "link", "speed", "duplex", "mac", "mtu", "address", "netmask", "gateway", "dns": [...]}, "pending": {"interface", "seconds"} \| null}` |
-| `PUT /api/v1/network/ethernet` | Any of the `config` keys (the others stay) → `202` `{"job", "confirm_within": 60}`. Undone after 60 s unless confirmed; `"confirm": false` skips that. `400` with the field on a bad address, netmask, gateway, DNS or MTU. |
+| `GET /api/v1/network/ethernet` | `{"managed", "config": {"dhcp", "address", "netmask", "gateway", "dns1", "dns2", "mtu", "speed"}, "status": {"interface", "present", "up", "link", "speed", "duplex", "mac", "mtu", "address", "netmask", "gateway", "dns": [...]}, "speeds": [10, 100], "pending": {"interface", "seconds"} \| null}`. `config.speed`: 0 (all the port has), 10, 100 or 1000 Mbit/s; `speeds`: those the port has, empty when its driver does not say. |
+| `PUT /api/v1/network/ethernet` | Any of the `config` keys (the others stay) → `202` `{"job", "confirm_within": 120, "token"}`. Undone after 120 s unless vigild is reached at the new address: any request that is logged in, or the web's `/?net=<token>`, which needs no login ([management.md](management.md#an-interfaces-stanza)); `"confirm": false`: it stays whatever happens. A static address without a netmask is a /24's. `400` with the field on a bad address, netmask, gateway, DNS, MTU or speed. |
 | `POST /api/v1/network/ethernet/confirm` | Keep the change; `409` when none waits. |
 | `POST /api/v1/network/ethernet/revert` | Undo it now. |
+| `GET /api/v1/network/interfaces` | `{"managed", "vlans_supported" (the kernel has them), "vlans_max": 8, "pending", "interfaces": [{"interface", "kind", "config", "status"}]}`: every interface, each wired port (`kind` `ethernet`, with `speeds`) followed by its tagged VLANs (`vlan`, with `vlan` its number and `parent`), then Wi-Fi's (`wifi`) and LTE's (`lte`), which have no `config`: they are set on their own. `config`, `status`, `speeds` and `pending` as in `/network/ethernet`, which is the same for `eth0` alone. |
+| `PUT /api/v1/network/interfaces/<name>` | Set a wired port (`eth1`) or a VLAN (`eth0.10`, made when it is not there; no `speed`) as `/network/ethernet` sets eth0. A VLAN's change is not waited for: no `confirm_within`. `400` on a bad value, a subnet another interface is in, a port the recorder has not, a kernel without VLANs or a ninth one; `404` for any other name. |
+| `DELETE /api/v1/network/interfaces/<name>` | Remove a VLAN and its aliases → `202` with a job; `404` when there is none, `409` for a port. |
 | `GET /api/v1/network/aliases` | `{"managed", "vnic", "aliases": [{"interface", "address", "auto", "applied"}], "addresses": [{"interface", "address", "label", "alias", "auto"}] \| null}`: `ip_aliases` with whether the interface has each, and every IPv4 address as `ip -4 addr show` listed them at vigild's last look (every 10 s; `null` where vigild does not manage the system), vigild's aliases marked `alias`, VNIC's `auto`. `status.addresses` of `/network/ethernet` is the same for `eth0`. |
 | `PUT /api/v1/network/aliases` | `{"vnic", "aliases": [{"interface", "address"}]}`, each optional (what is left out stays) → `{"ok": true}`, applied within a second. The list is the user's aliases; VNIC's stay as they are (all gone with `"vnic": false`). `400` at `aliases[n]` with the reason: not `a.b.c.d/prefix`, listed already, an interface's own or static address. |
 | `GET /api/v1/network/wifi` | `{"present", "interface", "profile" (wlandev), "adapters": [{"usb_id", "name", "driver", "profile", "bound"}]}`, and with an adapter `ssid`, `password_set`, `can_scan`, and the interface's `status`. |
@@ -1977,8 +1998,9 @@ the manifest does not list yet has `"builds": []` and `nightly`/`latest`
 null. A lite build of a SoC no longer built lite (the glibc boards,
 ultimate only: hi3536dv100, hi3521a, ssr621q, ...) is offered its
 ultimate builds, as sysupgrade moves it: `platform` is then
-`<soc>_ultimate` and `to_ultimate` true; only when the manifest lists no
-lite build of it at all. `builds` are newest first (at most 20, `more` counts the rest); per
+`<soc>_ultimate` and `to_ultimate` true; when the manifest lists no lite
+build of it, or its three newest builds or more have an ultimate and no
+lite. `builds` are newest first (at most 20, `more` counts the rest); per
 build the split NOR package where one is published. `archives`: `*.tgz`
 named like release archives (`openipc.<soc>-…`, `<soc>_…`) in the
 directories mounted under `/mnt` and one level below, this board's SoC
@@ -2258,9 +2280,22 @@ sets, and the current mode's `split_changes` is true. Applying it again
 reboots. A mode in force that leaves the encoder no room keeps the stream
 off too.
 
+`video_memory`, on an NVR whose split follows its decoders (the HiSilicon
+NVRs): what the mode in force needs with the zero channel's stream and the
+cameras as they are, against what is set. `needed_mb`, `set_mb`,
+`cameras_mb` (in it, what the cameras need past the mode's plan: larger
+streams, more reference frames), `short` (clearly less is set than needed)
+and, where applying the mode in force again helps, `split_needed`, the
+`media_mb` and `linux_mb` it sets:
+
+```json
+"video_memory": { "needed_mb": 138, "set_mb": 128, "cameras_mb": 0, "short": true,
+                  "split_needed": { "media_mb": 167, "linux_mb": 89 } }
+```
+
 `auto_split`, where the platform splits its memory through osmem (or, not
-split per mode, sets a share too small for vigild: the Novatek DVRs, Xiongmai,
-the HiSilicon NVRs) on a
+split per mode, sets a share too small for vigild: the Novatek DVRs,
+Xiongmai) on a
 system vigild manages: what the check at start did (`mode.auto_split`,
 [architecture.md](architecture.md#mode-and-capabilities)). `state`: `off`
 (switched off), `checking`, `fits` (the split in force is the mode's),
@@ -2550,7 +2585,9 @@ known devices and cameras, this board's own, and any that answer ARP or
 ping. `"dry_run": true` only plans (no credentials needed, nothing is sent
 to the devices). Each device is changed over the first protocol it answered
 in the order above; a refused password is not tried on another protocol.
-After a change the device is looked for at its new address for up to 10 s
+An address given for one device is set whatever answers there, one a channel
+has included; when another device answers there, the result says so. After a
+change the device is looked for at its new address for up to 10 s
 (`reprobed`).
 
 ### `POST /api/v1/channels/<n>/assign`
@@ -2597,13 +2634,28 @@ a `channel`, that one alone (an NVR's input picked by hand):
 
 | `manual.` | |
 |---|---|
-| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays) |
+| `protocol` | `netip` (Xiongmai XMeye), `onvif`, `dahua_tcp` (Dahua's own protocol), `dahua` (or `dhip`: a Dahua camera's RTSP paths), `hikvision` (or `hik`, `sadp`), `rtsp`, `rtmp`, `rtmps` (a stream an RTMP server plays), `hls` (HTTP Live Streaming, below) |
 | `address` | IPv4 address or host name |
 | `port` | default 34567, 80, 37777, 554 (`dahua`: the RTSP port), 554 (`hikvision`: the RTSP port; ISAPI on 80), 554, 1935, 443 |
 | `user`, `password` | default `admin` (plain RTSP: none) and empty; any characters; not used for `rtmp`, `rtmps` |
 | `channel` | the device's video channel, 1-based: an NVR's or DVR's. Without it, a `netip` or `onvif` device brings all of its channels, as a device found does (below); the other protocols take channel 1 |
 | `main`, `sub` | `rtsp`, `rtmp`, `rtmps` only: the main and the (optional) sub-stream's paths (`/stream1`, `/live/cam1`); an `rtsp://` (`rtmp://`, `rtmps://`) URL is taken for its path when it is on `address` and `port` and has no user or password (those go in their fields) |
 | `transport` | `dahua_tcp` only: `auto` (default), `dhip` or `dvrip`, the camera's `transport` (its login and calls; the video is DVRIP's) |
+| `time_sync` | `true`: set the camera's clock to the recorder's (`cameras[].time_sync: on`); default `true`, as for a device found or `autoadd`. Not for `rtmp`, `rtmps`, `hls`; not read by `devices/test` |
+
+<a id="hls"></a>
+`hls` takes the whole address as `main`, as a player does
+(`https://host/live/index.m3u8?token=…`), and nothing else: the host, the
+port and whether it is `hls` or `hlss` come from it. It is experimental.
+Of a playlist of several sizes the largest up to 1920x1080 is the main
+stream and the largest up to 640x480 the sub-stream; one of a single size
+has no sub-stream, and its main stream is decoded in every tile. Played:
+MPEG transport stream segments (H.264 or H.265, AAC), plain or AES-128,
+live or a file (which starts again at its end), and a transport stream
+without a playlist. Not played, said in the channel's state: fMP4
+segments, DRM and SAMPLE-AES, MPEG-2 video; a sound track in a playlist
+of its own is left out. The path and query are not in the log or the
+status, as they often carry a login.
 
 NETIP gives `protocol: netip`, `channel: N-1` (sub-stream derived),
 `dahua_tcp` `protocol: dahua`, `channel: N-1` (sub-stream derived),
@@ -3078,14 +3130,21 @@ field entered on their own SoCs, and their events come in already ([Camera
 events](#camera-events)). What vigild does is read and change how each
 camera is set to detect, in the camera's own protocol, chosen as its
 events are (`cameras[].events`: `netip`, `onvif`; `auto`: NETIP for a
-netip camera, ONVIF for the others):
+netip camera, Dahua's own for a dahua one, ISAPI for a hikvision one, ONVIF
+for an rtsp one):
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040):
   `Detect.MotionDetect` (`Enable`, `Level` 1..6, `Region`: a 32-bit mask
   per row, 22 columns x 18 rows honoured), `Detect.HumanDetection`
   (`Enable`, `Sensitivity`, `PedRule`: line and area rules sharing the
   slots), `Detect.FaceDetection`, `Detect.CarShapeDetection`; `SystemFunction`
-  (1360) `AlarmFunction` says which exist. Each object is written back
+  (1360) `AlarmFunction` says which exist. What the camera does itself on
+  motion is `Detect.MotionDetect`'s `EventHandler` (`VoiceEnable`,
+  `VoiceType`, `VoiceTipInterval`, `TipEnable`), offered where
+  `SystemFunction` says it can (`SupportAlarmVoiceTips`,
+  `SupportAlarmVoiceTipInterval`, `SupportAlarmLinkLight`), its sounds in
+  `Ability.VoiceTipType`; the traces are `Detect.HumanDetection`'s
+  `ShowTrack`. Each object is written back
   whole, as it was read, with only these fields changed.
 - **ONVIF** (the Analytics service): `GetSupportedRules`,
   `GetAnalyticsModules` (the `tt:CellMotionEngine`'s `Sensitivity` and
@@ -3096,8 +3155,8 @@ netip camera, ONVIF for the others):
   is drawn); a vendor's people or vehicle rule shows as supported, not set
   here.
 
-A camera is changed only by a `PUT` (or the screen's Save, after its
-question), never by vigild on its own. Every write is read back and
+A camera is changed only by a `PUT` (or the screen's
+Save), never by vigild on its own. Every write is read back and
 compared: `verified: false` with `mismatch` when the camera answered OK
 and kept its own values (XM's ONVIF does: its `ModifyRules` and
 `CreateRules` change nothing). Reading or writing takes a few seconds; the
@@ -3112,12 +3171,17 @@ request waits for it. Permission `cameras`.
               "sensitivity": {"motion": 20, "human": 50},
               "motion_region": {"columns": 22, "rows": 18},
               "lines": 4, "line_direction": true, "fields": 4, "field_points": 8,
-              "lines_and_fields": 4},
+              "lines_and_fields": 4,
+              "alarm": {"siren": true, "sounds": [{"id": 520, "name": "Please leave"}],
+                        "repeat": 3600, "light": true},
+              "traces": true},
  "settings": {"enabled": ["motion", "line_crossing"],
               "sensitivity": {"motion": 40, "human": 50},
               "motion_region": ["1111111111111111111111", "..."],
               "lines": [{"a": [0.1, 0.75], "b": [0.9, 0.75], "direction": "both"}],
-              "fields": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]}}
+              "fields": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]],
+              "alarm": {"siren": false, "sound": 520, "repeat": 0, "light": false},
+              "traces": false}}
 ```
 
 `state`: `ready`; `none` (the camera has no detection to set this way:
@@ -3130,7 +3194,11 @@ camera's rules), whether a line's direction can be set. Points are `[x,
 y]` from the picture's top left, 0..1; a row of `motion_region` is a
 column per character, `1` watched. A line's `direction`: `both`, `a_to_b`
 (crossing from its left to its right as seen walking from `a` to `b`),
-`b_to_a`. `?cached=1`: what was read last, without asking the camera.
+`b_to_a`. `alarm`: what the camera does itself on motion: sounds its siren
+(`sound`: which, of `sounds`; `repeat`: how often, in seconds, up to
+`editable`'s, 0 there when it cannot be set) and lights its lamp; `traces`:
+it draws the targets' traces on its picture. Only those the camera has.
+`?cached=1`: what was read last, without asking the camera.
 
 ### `PUT /api/v1/channels/<n>/detection`
 
@@ -3219,7 +3287,8 @@ of a question are kept 20 s, so paging reads the day once.
 (`time` a tile's `picture_time`), around `box` (`box_key`; none, the whole
 picture), 192 x 108 JPEG at most, made the first time and kept on the
 recording disk (`vigil-thumbs`); 404 when nothing was recorded then or
-there is no recording disk, 503 in a build without it.
+there is no recording disk, 503 in a build without it, or when the picture
+could not be decoded just now (no decoder free): ask again.
 
 ### `POST /api/v1/ai/faces/search`
 
@@ -3246,30 +3315,48 @@ itself, as a recorder's "camera parameters" pages do: the **image**
 (brightness, contrast, saturation, sharpness, hue, day/night: the IR-cut
 filter, mirror, flip, WDR and its level), the **encoding** of each stream
 (codec, resolution, frame rate, bitrate and its mode, GOP, profile,
-quality) and the **OSD** (the name the camera draws on its picture, and
-whether it and the time are drawn, in which corner). Each camera offers
+quality), the **OSD** (the name the camera draws on its picture, and
+whether it and the time are drawn, in which corner), its **light** (white
+light, backlight compensation, IR-cut filter) and its **params** (shutter,
+gain, noise reduction, white balance, defog and the like; both over NETIP
+so far). Each camera offers
 some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
-vigild speaks the channel's own protocol first (NETIP for a netip
-camera, ONVIF for the others), and asks the other one for a part (image,
-encoding, OSD) the first does not offer — a NETIP camera with few
-configurations whose ONVIF has its picture settings — with the same user
-and password; `backend` says which answered for each part, and a write
-goes back through it.
+A camera is asked in the protocol it was added with, and in no other: NETIP
+for a netip camera, Dahua's own for a `dahua://` one, ISAPI for a
+`hikvision://` one, ONVIF for an rtsp one (for an RTMP or HLS
+server only where `onvif_port` or `onvif_path` is set).
+What that protocol does not give is not offered, though the camera's ONVIF
+may have it: many have it switched off. `backend` names the
+protocol, for each part (`netip`, `dahua`, `isapi`, `onvif`).
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040, the
   camera's `channel` its index): `AVEnc.VideoColor` (the enabled time section's
   `Brightness`, `Contrast`, `Saturation`, `Hue` 0..100 and `Acutance`,
   two 0..15 sharpnesses set alike), `Camera.Param` (`DayNightColor` 0 auto,
-  1 colour, 2 black and white; `PictureMirror`, `PictureFlip`),
-  `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level),
+  1 colour, 2 black and white, and with two lights 3 smart, 4 white, 5
+  infrared; `PictureMirror`, `PictureFlip`; exposure, gain, backlight, slow
+  shutter and the rest of light and params), `Camera.WhiteLight` and
+  `Camera.ClearFog` where the camera has them,
+  `Camera.ParamEx` (`BroadTrends`: `AutoGain` WDR on, `Gain` its level;
+  metering, corridor, style, low light; `DayNightSwitch`: `SwitchMode`
+  and `KeepDayPeriod`, `"0 07:00:00-18:00:00"`; `AutomaticAdjustment`, the
+  switching's sensitivity), `Camera.SpecialNight` and `fVideo.Volume` (the
+  speaker's), each where the abilities `Camera` and `SystemFunction` say the
+  camera has it, and the day/night modes they name (or the ability
+  `CameraDayLightModes` lists; `auto`, `day` and `night` always, also where
+  `SupportHideNormalDLMode` asks clients not to show them),
   `Simplify.Encode` (`MainFormat`, `ExtraFormat`: `Compression`,
   `Resolution` by XM's names, `FPS`, `BitRate`, `BitRateControl`, `GOP` in
-  seconds, `Quality` 1..6), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
+  seconds, `Quality` 1..6, `VideoEnable`, `AudioEnable`),
+  `AVEnc.SmartH264V2` (the smart modes, of a camera whose `SystemFunction`
+  has `SmartH264`; `Encode264ability` says which), `AVEnc.VideoWidget` (`ChannelTitle.Name`, the
   title's and the time's `EncodeBlend` and `RelativePos`), and the
-  `EncodeCapability` ability (1360) for the resolutions and codecs each
-  stream offers. Each object is written back whole as it was read, with
+  `EncodeCapability` ability (1360) for the resolutions, codecs and power
+  each stream offers. `AVEnc.DefinitionCfgTable`, the camera's table of
+  bitrates, is never asked for: the question makes some cameras restart.
+  Each object is written back whole as it was read, with
   only what changed. XM's encoding has no profile; its GOP is in seconds.
 - **ONVIF**: Imaging (`GetImagingSettings`, `GetOptions`,
   `SetImagingSettings` with only what changed; the IR-cut filter `ON` is
@@ -3279,11 +3366,13 @@ goes back through it.
   (H.264 and H.265, CBR or VBR, profiles per codec), else Media's (H.264
   only, no bitrate mode), and the OSDs (`GetOSDs`, `GetOSDOptions`,
   `SetOSD`, `CreateOSD`, `DeleteOSD`: hiding the name or the time deletes
-  its OSD, showing it creates one). The main stream is the first
+  its OSD, showing it creates one; on a camera that names no corners they
+  are put there by coordinates; the plain texts after the name are
+  `texts`, as many as `GetOSDOptions` allows). The main stream is the first
   profile's encoder, the sub-stream the next profile's other one.
 
-A camera is changed only by a `PUT` (or the screen's Save, after its
-question), never by vigild on its own. A write sends only what differs
+A camera is changed only by a `PUT` (or the screen's
+Save), never by vigild on its own. A write sends only what differs
 from what the camera has now, and reads it back: `refused` lists what the
 camera answered with an error (`"Camera.ParamEx: Ret 605 (feature not
 supported)"`, an ONVIF fault's text), `verified` false with `mismatch`
@@ -3296,25 +3385,43 @@ seconds; the request waits for it. Permission `cameras`.
 
 ```json
 {"channel": 1, "state": "ready", "error": "",
- "backend": {"image": "netip", "encoding": "netip", "osd": "netip"},
+ "backend": {"image": "netip", "encoding": "netip", "osd": "netip", "light": "netip", "params": "netip",
+             "masks": "netip", "roi": "netip", "texts": "onvif"},
  "image": {"brightness": {"value": 50, "min": 0, "max": 100},
            "sharpness": {"value": 12, "min": 0, "max": 15},
            "day_night": {"value": "auto", "options": ["auto", "day", "night"]},
            "mirror": {"value": false}, "flip": {"value": false},
            "wdr": {"value": false}, "wdr_level": {"value": 50, "min": 0, "max": 100}},
  "encoding": {
-   "main": {"codec": {"value": "h264", "options": ["h264", "h265"]},
-            "resolution": {"value": "1920x1080", "options": ["704x576", "1280x720", "1920x1080"]},
-            "fps": {"value": 25, "min": 1, "max": 30},
-            "bitrate": {"value": 4096, "min": 32, "max": 16384, "unit": "kbit/s"},
+   "main": {"enabled": {"value": true, "fixed": true}, "audio": {"value": false},
+            "codec": {"value": "h265+", "options": ["h264", "h264+", "h265", "h265+", "h265++"]},
+            "resolution": {"value": "1920x1080", "options": ["704x576", "1280x720", "1920x1080"],
+                           "names": ["D1", "720P", "1080P"]},
+            "fps": {"value": 25, "min": 1, "max": 25},
+            "bitrate": {"value": 2662, "min": 32, "max": 16384, "unit": "kbit/s"},
             "bitrate_mode": {"value": "vbr", "options": ["cbr", "vbr"]},
             "gop": {"value": 2, "min": 1, "max": 12, "unit": "s"},
             "quality": {"value": 4, "min": 1, "max": 6}},
-   "sub": {"...": "the same"}},
+   "sub": {"...": "the same"},
+   "power": 62208000,
+   "vbr": {"fps": 25, "h265_pct": 65, "i_frame": 9,
+           "rates": {"1920x1080": [1024, 2048, 3072, 4096, 6144, 8192]}}},
  "osd": {"name": {"value": "Gate", "max_length": 31}, "name_shown": {"value": true},
          "name_position": {"value": "bottom_right",
                            "options": ["top_left", "top_right", "bottom_left", "bottom_right"]},
-         "time_shown": {"value": true}, "time_position": {"value": "top_left", "options": ["..."]}}}
+         "time_shown": {"value": true}, "time_position": {"value": "top_left", "options": ["..."]}},
+ "light": {"white_light": {"value": "auto", "options": ["auto", "on", "timer", "off"]},
+           "white_light_from": {"value": "18:00"}, "white_light_to": {"value": "06:00"},
+           "backlight": {"value": "off", "options": ["off", "on", "auto"]},
+           "day_night_threshold": {"value": 30, "min": 10, "max": 50}},
+ "params": {"exposure": {"value": 0, "options": [0, 20000, 8333, 4000], "unit": "us"},
+            "auto_gain": {"value": true}, "gain": {"value": 50, "min": 0, "max": 100},
+            "slow_shutter": {"value": "low", "options": ["off", "low", "medium", "high"]}},
+ "masks": {"max": 4, "areas": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.25}]},
+ "roi": {"max": 4, "level": {"min": 0, "max": 5},
+         "areas": [{"x": 0.4, "y": 0.4, "width": 0.2, "height": 0.3, "level": 4}]},
+ "texts": {"max": 2, "max_length": 31, "positions": ["top_left", "top_right", "bottom_left", "bottom_right"],
+           "lines": [{"text": "Dock 3", "position": "bottom_left"}]}}
 ```
 
 `state`: `ready`; `none` (the camera has no settings vigil can set:
@@ -3326,6 +3433,18 @@ name for one whose size vigil does not know. `profile` (`baseline`,
 `main`, `high`) lists what the stream's codec offers. A position the
 camera has that is not a corner reads `custom`: kept, not chosen.
 `?cached=1`: what was read last, without asking the camera.
+
+Of `encoding`: `enabled` with `fixed` is a stream the camera never
+switches off (XM's main one). A codec's `+` and `++` are the camera's
+smart modes, listed where it has them. The sub-stream's `resolution` may
+have `with_main`: under each main resolution, the sub-stream's that go
+with it (all of them under one that is not listed). `power`: the pixels a
+second (width x height x `fps`, a D1 counted 720 wide) that the streams
+switched on may have together; the highest frame rate follows from it.
+`vbr`: in VBR the `quality` (1 the lowest to 6) sets the bitrate, which is
+then read only: `rates` of the resolution, `h265_pct` percent of it for
+H.265, times `(gop x fps + i_frame) / (gop x vbr.fps + i_frame)`, each step
+rounded down.
 
 ### `PUT /api/v1/channels/<n>/camera`
 
@@ -3343,10 +3462,88 @@ curl -u root:pw -X PUT http://nvr:8080/api/v1/channels/1/camera -d '{
 The camera is read first and the values checked against what it offers
 now: `400` with the reason, nothing sent, for a resolution, codec or
 choice it does not offer, a name longer than it takes, an unknown key;
-a number outside its range is brought into it. `200`: the camera's state
+a number outside its range is brought into it, and so are a frame rate
+over the camera's `power`, a sub-stream resolution that does not go with a
+new main one, and a bitrate in VBR: `adjusted` says which. `200`: the camera's state
 after it, with `written` (the parts sent), `refused`, `verified` and
 `mismatch`. `409` for a part the camera has none of, `502` when it cannot
 be read or refuses everything, `404` for an empty channel.
+
+`?cached=1` writes over what was last read instead (as `GET`'s): for a
+page that shows it and sends only what was changed there. Over NETIP that
+is one connection: what the body names is put into what the camera has at
+that moment, so a setting changed elsewhere since stays, and only what
+was written is read back. About a second on a camera that takes three to
+be read whole.
+
+`light` and `params` are written the same way: `true` or `false`, a number,
+one of the `options` (a shutter time in microseconds, `0` automatic), a time
+of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,
+`white_light_from`, `_to`, `_brightness`, `_seconds`, `_sensitivity`,
+`backlight`, `over_exposure_guard`, `highlight`, `ir_cut`, `ir_cut_swap`,
+`day_night_switch` (`auto`, `day`, `night`, or `timer`: day from `day_from`
+to `day_to`), `day_night_sensitivity` (how readily it switches in the
+modes `smart`, `white`, `ir` and `plate`), `day_night_threshold` (the same
+in the others), `special_night`, `lights` (the light a camera with several
+uses in the dark: `infrared`, `white`, `smart`, white once something
+moves, or `off`), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure_min`, `_max`,
+`_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
+`auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
+`defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
+`corridor` (`off`, `corridor1`, `mirrored`, `corridor2`), `style`,
+`speaker_volume`, `mains` (anti-flicker by the mains' frequency: `off`,
+`50hz`, `60hz`), `noise` (day and night alike). `backlight` is `off`, `on`,
+`auto`, `highlight` (`highlight` its level) or `wdr`, those the camera has.
+
+A camera on Dahua's own protocol (`dahua://`) is read and written over it
+(`backend` `dahua`): the picture, the encoding with the sub-stream's switch
+and the sound, the light, the parameters, regions of interest, masks where
+it draws them as covers, and its name, the time and texts on the picture. It is
+asked in that protocol alone, ONVIF on or not. Its
+picture has a profile for the day, the night and in general: the one in
+force now, by the camera's own clock, is shown and written. Its
+smart codecs are `h264+` and `h265+`; many such cameras take one only by a
+restart, which vigild then asks for: `restarting: true`. Not set: the
+shutter, and masks on newer cameras, which keep them in a service of their
+own.
+
+A Hikvision camera (`hikvision://`) is read and written over ISAPI
+(`backend` `isapi`), every part, each setting only where the camera says
+what it can be ([hikvision.md](hikvision.md#settings-detection-and-maintenance)).
+WDR, backlight and highlight suppression are the one `backlight`: such a
+camera refuses most of them together, and vigild switches the others off
+first. Where a smart codec needs a restart the camera is restarted
+(`restarting: true`), a recorder is not.
+
+`masks` (privacy masks: covered in the camera, before it encodes), `roi`
+(regions of interest: encoded better than the rest, `level` the higher the
+better) and `texts` (lines drawn on the picture beside the name) are lists,
+written whole: `{"masks": {"areas": [...]}}`, `{"texts": {"lines": [...]}}`,
+an empty list removing them all. An area is in fractions of the picture
+from its top left; one smaller than a hundredth of it is made that, one
+over its edge is moved in (`adjusted`), one outside it is refused, and so
+are more than `max`. A line without a `position` goes to the first corner
+the camera offers. Masks and regions come over NETIP (`AVEnc.VideoWidget`'s
+`Covers`, as many as its `BlindCapability` says; `AVEnc.ROI`, where its
+`SystemFunction` has `SupportROI`); texts over ONVIF for an rtsp camera and
+over Dahua's own protocol, not over NETIP. A camera running
+OpenIPC lists masks over NETIP and does not draw them: none are offered.
+
+## Camera maintenance
+
+Asked of the camera in the protocol it was added with, and in no other:
+NETIP, Dahua's own on a `dahua://` channel or ISAPI on a `hikvision://`
+one, with the channel's user and password. A camera added over another protocol, or one that does not answer,
+gives `502` with the reason. Each request waits for the camera (seconds). Permission
+`cameras`; `404` for an empty channel.
+
+| Method and path | |
+|---|---|
+| `GET /api/v1/channels/<n>/camera/info` | `{"model", "hardware", "firmware", "built", "serial", "mac", "ip", "time" (the camera's clock, "YYYY-MM-DD HH:MM:SS"), "run_minutes"}`, those it says. |
+| `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
+| `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
+| `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
+| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`; a Dahua camera's picture, light, encoding, texts on the picture and motion detection, table by table; a Hikvision camera's `factoryReset` in its `basic` mode, `502` on a recorder's channel, as it would be the whole recorder's), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
 
 ## Event images
 
@@ -3415,7 +3612,7 @@ goes on past it), and `export.mp4` leaves it out (`X-Vigil-Offline: 1`;
 | `GET /api/v1/record/status` | The pool: `state` (`ready`, `waiting` with `place`, `read-only`, `error`, `off`), `why`, `path`, `pool` (`id`, `chunk_mb`, `chunks`, `wanted`, `free`, `open`, `closed`, `bad`, `size_bytes`, `used_bytes`), `rebuild` (`running`, `done`, `total`), `media` (`disk`, `flash`, `share`), `flush_s`, `write_kbps`, `queue` (`bytes`, `max`), `dropped` (AUs dropped for a disk that did not keep up), `pre` (the pre-record buffers: `seconds` is `record.pre_s`, `bytes` held now, `peak`, `max` their cap, `trimmed` GOPs given up for it), `oldest`, `newest`, `days_kept` (the pool at the write rate now), `cameras[]` (`camera`, `oldest`, `newest`, `chunks`, `bytes`). |
 | `GET /api/v1/record/depth` | The estimated depth (docs/recording.md, "Estimated depth"): `cameras[]` (each channel with recording asked for: `camera`, `name`, `main_kbps` and `sub_kbps` for the streams recorded, their incoming rate averaged over about 5 minutes, 0 while not coming; `mb_per_hour`, `gb_per_day`), the total `mb_per_hour` and `gb_per_day`, and `groups[]` (`name`, `redundant`, `cameras`, `size_bytes` (its pools made whole), `gb_per_day` (its cameras'), `days` when known). Every stream is taken as recorded all the time. |
 | `GET /api/v1/record/days?camera=&stream=&month=YYYY-MM` | `{"days": [1, 5, 28]}`: the days of the month (local time) with video. |
-| `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}]}`: the recorded spans in the range, in time order, each with the events in it. `stream=auto`: either stream's, joined (what Auto plays). |
+| `GET /api/v1/record/spans?camera=&stream=&from=&to=` | `{"spans": [{"from", "to", "events": [{"time", "type", "duration"}]}], "outside": [{"time", "type", "duration"}]}`: the recorded spans in the range, in time order, each with the events in it; `outside`: the events while the stream was not recorded. `stream=auto`: either stream's, joined (what Auto plays). |
 | `GET /api/v1/record/segments?camera=&stream=&from=&to=` | `{"camera", "stream", "from", "to", "segments": [{"from", "to", "bytes", "kind", "events"}]}`: the recording's segments (`record.block`, docs/recording.md "Segments": what a recorder lists as its files) overlapping the range, in time order and whole (one that began more than 6 h before `from` is given from there); `kind` `continuous` or `event` (recorded for an event); `events` the event types during it (`["motion"]`); `bytes` its video's. A segment ends where the next begins or at a gap; the spans' timeline is not cut by them. |
 | `GET /api/v1/record/events?camera=&type=&from=&to=&limit=&order=asc\|desc` | `{"events": [{"time", "duration", "camera", "type", "recorded"}]}`: events starting in the range (camera and type optional; types as in [Camera events](#camera-events), `disk`, and `plate`: a licence plate read, with its `plate` when the plates' log has it); `recorded`: the camera's stream was being recorded then; `duration` so far for one going on. `limit` 1..100000, default 1000. |
 | `GET /api/v1/record/init?camera=&stream=&at=` | The MSE init segment (`ftyp`+`moov`) of the video at or after `at`; `X-Vigil-Codecs` has the codecs string for `MediaSource.isTypeSupported` (`avc1.640028`, `hvc1.1.6.L120.90`), with the camera's sound when a browser plays it (`avc1.640028,mp4a.40.2`, `…,opus`). `X-Vigil-Audio`: `included`, `none`, or `left out` (G.711, which MSE does not take: the init has the picture alone, and the fragments' sound is hidden, a `free` box, so the picture plays). `audio=0`: the picture alone whatever the sound, for keyframes-only fragments (`keys=1`). `stream=auto`: Auto's at `at` (docs/recording.md "Auto": the sub-stream where it has video, else the main one; with nothing at `at`, the one whose video comes first); `X-Vigil-Stream` says which (`main`, `sub`), with any stream. `X-Vigil-Aspect`: `display.video_aspect` (`stretch`, `fit`, `fill`), and in `fit` and `fill` `X-Vigil-Shape`, the camera's shape `w:h` as the recorder's player shows the recording at (a sub-stream's from the main stream's recording near `at`, else its own size and SAR): the web's Playback fits or fills at it, for a user without the live status too. |
@@ -3453,7 +3650,7 @@ to the browser instead, `GET /api/v1/record/export.mp4` (above,
 | `GET /api/v1/backup/jobs/<id>` | One job, with its `files` (`[{"name", "camera", "stream", "from", "to", "bytes", "estimate", "state"}]`, `state` `waiting`, `writing`, `done`, `failed`, `empty`). |
 | `DELETE /api/v1/backup/jobs/<id>` | Cancel it (queued or running: the file being written is removed, the done ones stay), or forget it once it ended (`{"id", "state": "forgotten"}`). |
 
-A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
+A job: `{"id", "state": "queued" | "running" | "done" | "failed" | "cancelled", "dest", "label", "dir", "user", "cameras", "from", "to", "events", "layout", "gaps", "eject", "ejected", "eject_note" (only when the unmount asked for did not come off: why), "planned", "files_total", "files_done", "files_failed", "current", "bytes_total", "bytes_done", "current_bytes", "current_estimate", "progress", "speed" (bytes/s), "eta" (s), "held" (waiting for the recording writer), "created", "started", "finished", "message"}`.
 A job is `done` when its files are written even if some could not be read
 (a chunk the ring reused meanwhile: `files_failed`, said in `message`), and
 `failed` when nothing was there, the destination had no room for the
