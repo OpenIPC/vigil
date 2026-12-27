@@ -361,7 +361,7 @@ static int fake_zero_status(char *text, size_t cap)
 static int wait_text(const char *text, int ms);
 static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls);
 static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
-static int       g_fcs_writes, g_fcs_refuse_osd, g_fcs_slow_ms;
+static int       g_fcs_writes, g_fcs_refuse_osd, g_fcs_slow_ms, g_fcs_read_ms;
 static unsigned  g_fcs_parts;
 static void shots_camset(void);
 static int  wait_text(const char *text, int ms);
@@ -16863,6 +16863,7 @@ static int fcs_read(const cs_camera_t *cam, const volatile int *quit, unsigned r
                    char *err, size_t cap)
 {
     (void)quit, (void)rd, (void)err, (void)cap;
+    if (g_fcs_read_ms) usleep((useconds_t)g_fcs_read_ms * 1000);
     int netip = fcs_nc(cam);
     *caps = netip ? g_fcs_nc : g_fcs_oc;
     *set = netip ? g_fcs_ns : g_fcs_os;
@@ -17105,7 +17106,7 @@ static void test_camset_page(void)
     ui_page_t *under = ui_page_top();
     click_text("IPC Settings");
     CHECK(wait_text("Main stream", 3000) && find("IPC Settings", 0) && find("Encode", 0) && find("Light", 0) &&
-              find("Image", 0) && find("Parameters", 0) && find("OSD", 0) && find("Privacy masks", 0) && find("ROI", 0) &&
+              find("Image", 0) && !find("Parameters", 0) && find("OSD", 0) && find("Privacy masks", 0) && find("ROI", 0) &&
               find("Maintenance", 0) && find("Info", 0),
           "the toolbar's IPC Settings: the first camera, its sub-pages");
     CHECK(ui_page_top() != under && lv_screen_active() == under->scr && !find("Reorder", 1),
@@ -17177,20 +17178,31 @@ static void test_camset_page(void)
     CHECK(g_fcs_parts == CS_PART_IMAGE && g_fcs_last.image.brightness == 70 && g_fcs_last.image.mirror &&
               g_fcs_last.image.flip, "the image only: 70, turned (%u %d)", g_fcs_parts, g_fcs_last.image.brightness);
 
-    nav_to("Parameters");
-    CHECK(row_with("Slow shutter") && row_with("Auto gain (AGC)") && row_with("WDR") && row_with("Defog") &&
-              !row_with("Lens correction"), "the parameters as the camera offers them");
+    CHECK(row_with("Slow shutter") && row_with("Auto gain (AGC)") && row_with("Defog") && !row_with("Lens correction") &&
+              in_row("Gain", &lv_slider_class) && find("WDR", 0),
+          "exposure and the rest as the camera offers them, its gain a slider");
+    lv_obj_t *gain = in_row("Gain", &lv_slider_class);
+    if (gain) {
+        lv_obj_t *sc = gain;
+        while (sc && lv_obj_get_scroll_bottom(sc) <= 0) sc = lv_obj_get_parent(sc);
+        if (sc) lv_obj_scroll_by(sc, 0, -lv_obj_get_scroll_bottom(sc), LV_ANIM_OFF);
+        shot("camset_image_end");
+        lv_area_t sa, ha;
+        lv_obj_get_coords(gain, &sa);
+        lv_obj_get_coords(lv_obj_get_parent(gain), &ha);
+        CHECK(abs((sa.y1 + sa.y2) - (ha.y1 + ha.y2)) <= 2, "the slider is in the middle of its row (%d..%d in %d..%d)",
+              (int)sa.y1, (int)sa.y2, (int)ha.y1, (int)ha.y2);
+    }
     lv_obj_t *ex = in_row("Shutter", &lv_dropdown_class);
     CHECK(ex && !strncmp(lv_dropdown_get_options(ex), "Auto\n1/50 s\n1/120 s\n", 20) &&
               !strstr(lv_dropdown_get_options(ex), "1/15 s"), "shutter times in words: %s",
           ex ? lv_dropdown_get_options(ex) : "-");
     CHECK(!greyed(in_row("Longest", &lv_dropdown_class)) && greyed(in_row("Defog level", &lv_textarea_class)),
           "automatic: its limits can be set; no defog: its level not");
-    shot("camset_params");
     dd_pick(ex, 2);
     CHECK(greyed(in_row("Longest", &lv_dropdown_class)), "a fixed time has no limits");
     set_switch(in_row("Defog", &lv_switch_class), 1);
-    CHECK(camset_save_wait("Written to CAM1 and read back"), "the parameters written");
+    CHECK(camset_save_wait("Written to CAM1 and read back"), "the shutter and defog written");
     CHECK(g_fcs_parts == CS_PART_PARAM && g_fcs_last.x.v[CS_X_EXPOSURE] == 8333 && g_fcs_last.x.v[CS_X_DEFOG] == 1 &&
               g_fcs_last.x.v[CS_X_EXP_MAX] == 65536, "1/120 s, defog, the rest as it was (%u)", g_fcs_parts);
     /* A slow camera: the page stays, and so does what is changed while it
@@ -17277,6 +17289,33 @@ static void test_camset_page(void)
     CHECK(g_tiles[0].w == live0 && g_tiles[1].w > 0, "... and the live view's tiles (%d, %d)", g_tiles[0].w, live0);
     test_camset_hole();
 
+    /* Opened again: what was read before is there at once, to be changed
+     * and saved while the camera is read anew; what it has meanwhile shows. */
+    ui_camset_open(0, UI_CAMSET_IMAGE);
+    CHECK(wait_text("Brightness", 3000), "read");
+    button(BTN_RIGHT);
+    run(100);
+    int con0 = g_fcs_os.image.contrast;
+    g_fcs_read_ms = 700;
+    g_fcs_os.image.contrast = con0 + 3;
+    w = g_fcs_writes;
+    ui_camset_open(0, UI_CAMSET_IMAGE);
+    run(50);
+    ta = in_row("Brightness", &lv_textarea_class);
+    CHECK(ta && find("Reading the camera", 1), "shown at once, read under it");
+    if (ta) lv_textarea_set_text(ta, "44");
+    click_btn(TR(S_SAVE));
+    for (int t = 0; t < 40 && (g_fcs_writes == w || find("the camera...", 1)); ++t) run_slept(100);
+    char want[12];
+    snprintf(want, sizeof want, "%d", con0 + 3);
+    ta = in_row("Contrast", &lv_textarea_class);
+    CHECK(g_fcs_writes == w + 1 && g_fcs_last.image.brightness == 44 && ta && !strcmp(lv_textarea_get_text(ta), want),
+          "saved after the reading, with what the camera had of its own (%d, %s)", g_fcs_writes - w,
+          ta ? lv_textarea_get_text(ta) : "-");
+    g_fcs_read_ms = 0;
+    button(BTN_RIGHT);
+    run(100);
+
     /* Another camera chosen in the header, with changes: asked first, the
      * choice as it was meanwhile. */
     ui_camset_open(1, UI_CAMSET_IMAGE);
@@ -17342,7 +17381,7 @@ static void shots_camset(void)
     g_fcs_xm = 0;
     dd_pick(first_of(ui_page_top()->tools, &lv_dropdown_class), 0);
     wait_text("GOP, frames", 3000);
-    static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" }, { "Parameters", "ipc-params" },
+    static const char *const k[][2] = { { "Light", "ipc-light" }, { "Image", "ipc-image" },
                                         { "OSD", "ipc-osd" },
                                         { "Privacy masks", "ipc-masks" }, { "ROI", "ipc-roi" }, { "Detection", "ipc-detection" },
                                         { "Maintenance", "ipc-maintenance" }, { "Info", "ipc-info" } };
@@ -17354,6 +17393,11 @@ static void shots_camset(void)
             nanosleep(&ts, NULL);
         }
         shot(k[i][1]);
+        lv_obj_t *sl = i == 1 ? in_row("Gain", &lv_slider_class) : NULL;
+        if (sl) {
+            lv_obj_scroll_to_view_recursive(sl, LV_ANIM_OFF);
+            shot("ipc-image-end");
+        }
     }
     button(BTN_RIGHT);
     run(100);

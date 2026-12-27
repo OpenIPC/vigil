@@ -118,7 +118,7 @@ void ui_ai_area_pick(int ch, const ui_ai_area_t *init, const char *title, const 
  * its log, reboot and versions; `first` the sub-page. Another camera is
  * chosen in its header. Saving needs the cameras permission. */
 enum {
-    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_PARAMS, UI_CAMSET_OSD, UI_CAMSET_MASKS,
+    UI_CAMSET_ENCODING, UI_CAMSET_LIGHT, UI_CAMSET_IMAGE, UI_CAMSET_OSD, UI_CAMSET_MASKS,
     UI_CAMSET_ROI, UI_CAMSET_DETECTION, UI_CAMSET_MAINT, UI_CAMSET_INFO,
     UI_CAMSET_N
 };
@@ -277,6 +277,8 @@ lv_obj_t *ui_set_password(ui_set_t *s, lv_obj_t *box, int max_len, int w);
 /* A number: - [ n ] + within min..max (Up/Down step it). */
 lv_obj_t *ui_set_number(ui_set_t *s, lv_obj_t *box, int value, int min, int max);
 int       ui_set_number_get(lv_obj_t *ta);
+/* A slider, its value beside it; lv_slider_get_value() reads it. */
+lv_obj_t *ui_set_slider(ui_set_t *s, lv_obj_t *box, int value, int min, int max);
 lv_obj_t *ui_set_switch(ui_set_t *s, lv_obj_t *box, int on);
 /* The width of a column of names (VG_FONT_SM_LV): `w` px (at 100 %), more
  * when one of the `n` names is longer in the language used. */

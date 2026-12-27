@@ -166,7 +166,7 @@ OPEN += [(p, "add", btn(b)) for p, b in (
     ("#/settings/alarm/recorder", "Copy to..."))]
 # IPC Settings, a camera with everything (webui_test's answers), each tab.
 OPEN += [(ADD, "ipc " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => r(!!document.querySelector('.ipc .pane *')), 700))" % k)
-         for k in ("encode", "light", "image", "params", "osd", "detection", "maintenance", "info")]
+         for k in ("encode", "light", "image", "osd", "masks", "roi", "detection", "maintenance", "info")]
 # Ethernet on a board (webui_test's answers): the VLAN form, and the way to a new address.
 ETHERNET = "#/settings/network/ethernet"
 OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"

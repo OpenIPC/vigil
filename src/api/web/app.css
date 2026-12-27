@@ -513,6 +513,7 @@ table.wk th.on { color: var(--vg-color-accent); }
 .ipc .pos { min-width: 110px; text-align: center; }
 .ipc td:not(:last-child) { white-space: nowrap; width: 1%; padding-right: var(--vg-space-lg); }
 .ipc .inl { display: inline-flex; align-items: center; gap: var(--vg-space-sm); }
+.ipc .slide { min-height: 29px; } .ipc .slide input { width: 160px; min-width: 0; padding: 0; min-height: 0; } .ipc .slide .num { min-width: 26px; text-align: right; }
 @media (max-width: 720px) {
   .veil:has(> .ipc) { padding: 0; } .ipc .shead .grow:empty { display: none; }
   .ask.ipc { width: 100vw; height: 100vh; max-height: 100vh; border: 0; border-radius: 0; }

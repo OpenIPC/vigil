@@ -95,20 +95,31 @@ void cm_netip_sysinfo(const cJSON *si, cm_info_t *o)
 static int n_info(const cs_camera_t *cam, const volatile int *quit, cm_info_t *out, char *err, size_t cap)
 {
     netip_ctl_t c;
-    int ret, rc;
+    int rc;
     if ((rc = login(&c, cam, quit, err, cap)) < 0) goto done;
     rc = -1;
-    cJSON *si = netip_ctl_get(&c, NETIP_SYSINFO, "SystemInfo", &ret, err, cap);
-    if (!si) goto done;
+    netip_ask_t q[3] = { { .id = NETIP_SYSINFO, .name = "SystemInfo" }, { .id = NETIP_TIME_QUERY, .name = "OPTimeQuery" },
+                         { .id = NETIP_CONFIG_GET, .name = "NetWork.NetCommon" } };
+    if (netip_ctl_ask(&c, q, 3, err, cap) < 0) goto done;
+    char e[160];
+    for (int i = 0; i < 3; ++i)         /* one that does not take them together: by itself */
+        if (q[i].got == NETIP_ASK_NOT && (i == 0 || q[0].v))
+            q[i].v = netip_ctl_get(&c, q[i].id, q[i].name, &q[i].ret, i ? e : err, i ? sizeof e : cap);
+    cJSON *si = q[0].v;
+    if (!si) {
+        if (q[0].got != NETIP_ASK_NOT) snprintf(err, cap, "SystemInfo: Ret %d", q[0].ret);
+        cJSON_Delete(q[1].v);
+        cJSON_Delete(q[2].v);
+        goto done;
+    }
     cm_netip_sysinfo(si, out);
     cJSON_Delete(si);
     rc = 0;
     /* The rest is a bonus: a camera may not have it. */
-    char e[160];
-    cJSON *v = netip_ctl_get(&c, NETIP_TIME_QUERY, "OPTimeQuery", &ret, e, sizeof e);
+    cJSON *v = q[1].v;
     if (cJSON_IsString(v)) schema_clean_text(v->valuestring, out->time, sizeof out->time);
     cJSON_Delete(v);
-    v = netip_ctl_get(&c, NETIP_CONFIG_GET, "NetWork.NetCommon", &ret, e, sizeof e);
+    v = q[2].v;
     if (cJSON_IsObject(v)) {
         schema_clean_text(str(v, "MAC"), out->mac, sizeof out->mac);
         if (disc_netip_hexip(str(v, "HostIP"), out->ip, sizeof out->ip) < 0) out->ip[0] = 0;

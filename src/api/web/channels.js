@@ -874,7 +874,7 @@
     style: [T('Style'), { default: T('Default'), style1: T('Style 1'), style2: T('Style 2') }],
   };
   const shutter = (us) => (!us ? AUTO : us >= 1e6 ? T('{0} s', Math.floor(us / 1e6)) : T('1/{0} s', Math.round(1e6 / us)));
-  const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'], ['params', T('Parameters'), 'adjust'],
+  const TABS = [['encode', T('Encode'), 'gauge'], ['light', T('Light'), 'bulb'], ['image', T('Image'), 'aperture'], 
     ['osd', 'OSD', 'clock'], ['masks', T('Privacy masks'), 'eye-off'], ['roi', T('ROI'), 'focus'], ['detection', T('Detection'), 'cctv'], ['maintenance', T('Maintenance'), 'stethoscope'], ['info', T('Info'), 'info']];
   const LOG_PAGE = 50;
 
@@ -888,6 +888,7 @@
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol && x.c.protocol !== 'capture' && !VG.lacks(x.n, 'camset'));
     if (!cams.length) { VG.toast(T('No cameras yet'), 'warn'); if (onclose) onclose(); return; }
     if (!cams.some((x) => x.n === ch)) ch = cams[0].n;
+    if (tab === 'params') tab = 'image';                // its name before
     if (!TABS.some((t) => t[0] === tab)) tab = 'encode';
 
     let gone = false, stop = null, unlive = null;
@@ -917,8 +918,14 @@
     // The tab shown: what it changed (asked about before it is left) and
     // its reading again. A newer one makes an older's answers late: `my`.
     let gen = 0, dirty = null, reread = null;
+    // What was read of the camera, for every tab: shown at once, and read
+    // again under it when it is older than FRESH.
+    const FRESH = 60000;
+    let seen = {}, writes = 0;
+    const keepSeen = (k, d) => { if (seen.ch !== ch) seen = { ch }; seen[k] = { d, t: Date.now() }; };
+    const lastSeen = (k) => (seen.ch === ch && seen[k]) || null;
     const leave = async () => !(dirty && dirty()) || VG.ask({ title: T('Discard the changes?'), yes: T('Discard') });
-    const busy = (t) => { line.textContent = t || ''; again.disabled = pick.disabled = !!t; };
+    const busy = (t, under) => { line.textContent = t || ''; again.disabled = !!t; pick.disabled = !!t && !under; };   // `under`: what is shown can be used meanwhile
     function show(t) {
       tab = t;
       ++gen;
@@ -1072,6 +1079,12 @@
         } else if (typeof s.value === 'string') {
           c = h('input', { value: val, maxlength: s.max_length || 31 });
           c.oninput = () => set(c.value);
+        } else if (k === 'gain' || k === 'speaker_volume') {
+          const v = h('span.num', String(val));
+          c = h('input', { type: 'range', min: s.min, max: s.max, value: val, title: label });
+          c.oninput = () => { v.textContent = c.value; set(Number(c.value)); };
+          els[part + '.' + k] = c;
+          return F.row(label, h('span.inl.slide', c, v));
         } else {
           c = h('input', { type: 'number', min: s.min, max: s.max, value: val });
           c.oninput = () => set(Number(c.value));
@@ -1244,12 +1257,13 @@
             sw.onchange = () => { const m = src('image'); if (!sent && sw.checked === !!(m.mirror.value && m.flip.value)) { delete want.image.mirror; delete want.image.flip; } else want.image.mirror = want.image.flip = sw.checked; };
             orient = [F.row(T('Turned 180 degrees'), sw)];
           }
-          c = [sec(T('Picture'), [one('brightness', T('Brightness')), one('contrast', T('Contrast')), one('saturation', T('Saturation')), one('sharpness', T('Sharpness')), one('hue', T('Hue')), ...xs('params', 'style')]),
-            sec(T('Orientation'), [...orient, ...xs('params', 'corridor')])];
-        } else if (tab === 'params') {
-          c = [[sec(T('Exposure'), xs('params', 'exposure', 'exposure_min', 'exposure_max', 'exposure_level', 'exposure_sensitivity', 'metering', 'slow_shutter', 'auto_iris', 'anti_flicker')),
+          // what XM's cameras call WDR is done in software: DWDR
+          const wdr = (cam.backend || {}).image === 'netip' ? 'DWDR' : 'WDR';
+          c = [[sec(T('Picture'), [one('brightness', T('Brightness')), one('contrast', T('Contrast')), one('saturation', T('Saturation')), one('sharpness', T('Sharpness')), one('hue', T('Hue')), ...xs('params', 'style')]),
+            sec(T('Exposure'), xs('params', 'exposure', 'exposure_min', 'exposure_max', 'exposure_level', 'exposure_sensitivity', 'metering', 'slow_shutter', 'auto_iris', 'anti_flicker')),
             sec(T('Gain'), xs('params', 'auto_gain', 'gain'))].flat(),
-          [sec(T('Wide dynamic range'), [one('wdr', 'WDR'), one('wdr_level', T('Level'))]), sec(T('Noise reduction'), xs('params', 'noise_day', 'noise_night')),
+          [sec(T('Orientation'), [...orient, ...xs('params', 'corridor')]), sec(wdr, [one('wdr', T('Enabled')), one('wdr_level', T('Level'))]),
+            sec(T('Noise reduction'), xs('params', 'noise_day', 'noise_night')),
             sec(T('Enhancement'), xs('params', 'white_balance', 'defog', 'defog_level', 'stabilise', 'lens_correction', 'low_light')), sec(T('Sound'), xs('params', 'speaker_volume'))].flat()];
         } else {
           const o = (k, label, words) => ctl(cam.osd, 'osd', k, label, words);
@@ -1261,14 +1275,38 @@
         if (tab === 'encode' && cam.encoding) encFit('main');
         sync();
       }
-      async function load(cached) {
-        busy(T('Reading the camera...'));
-        const r = await VG.api('GET', '/channels/' + ch + '/camera' + (cached ? '?cached=1' : ''));
+      // The camera's settings read: `shown0`, under those shown already,
+      // which are drawn anew only when it has something else.
+      async function load(shown0) {
+        const w0 = writes, ch0 = ch;
+        busy(T('Reading the camera...'), shown0);
+        const r = await VG.api('GET', '/channels/' + ch + '/camera');
+        if (r.ok && r.data.state === 'ready' && ch0 === ch && w0 === writes) keepSeen('cam', r.data);
         if (my !== gen || gone) return;
-        busy('');
+        if (!sent) busy('');
+        if (w0 !== writes) return;                      // a save meanwhile read it back
+        const before = shown0 && shown();
         cam = r.ok ? r.data : { state: 'error', error: errText(r) };
-        draw();
+        if (!shown0 || cam.state !== 'ready') { draw(); return; }
+        settle(null);
+        if (shown() !== before) draw(true); else sync();
       }
+      async function open() {
+        let l = lastSeen('cam');
+        if (!l) {
+          busy(T('Reading the camera...'));
+          const r = await VG.api('GET', '/channels/' + ch + '/camera?cached=1');
+          if (my !== gen || gone) return;
+          if (r.ok && r.data.state === 'ready') l = { d: r.data, t: 0 };
+        }
+        if (!l) { load(false); return; }
+        cam = l.d;
+        draw();
+        if (Date.now() - l.t > FRESH) load(true); else busy('');
+      }
+      // What is the camera's already is no change: what it was asked for (`was`), or has.
+      const settle = (was) => Object.keys(want).forEach((p) => Object.keys(want[p]).forEach((k) => {
+        if ((was && k in was[p] && Object.is(was[p][k], want[p][k])) || (src(p)[k] && src(p)[k].value === want[p][k])) delete want[p][k]; }));
       // What a write came to, as the screen says it (ui_camset.c, result_of_write).
       function written(got) {
         const who = 'CAM' + ch;
@@ -1302,6 +1340,7 @@
         const r0 = ch;
         busy(T('Writing to the camera...'));
         sent = none();
+        ++writes;
         Object.keys(want).forEach((k) => Object.assign(sent[k], want[k]));
         // over what was read for this page: the camera is not read whole again first
         const r = await VG.api('PUT', '/channels/' + ch + '/camera?cached=1', b);
@@ -1316,15 +1355,15 @@
         // What the camera has now, under what was changed meanwhile; the page
         // is drawn anew only when that is not what it shows.
         cam = r.data;
-        Object.keys(want).forEach((p) => Object.keys(want[p]).forEach((k) => {
-          if ((k in was[p] && Object.is(was[p][k], want[p][k])) || (src(p)[k] && src(p)[k].value === want[p][k])) delete want[p][k]; }));
+        keepSeen('cam', cam);
+        settle(was);
         if (shown() !== before) draw(true); else sync();
         if (again1 && changed()) save();
       }
       pane.appendChild(h('div.acts.sticky', h('button', { type: 'button', on: { click: () => draw() } }, T('Cancel')),
         h('button.primary', { type: 'button', on: { click: save } }, icon('floppy'), T(' Save'))));
-      reread = () => { showResult(''); load(false); };
-      load(false);
+      reread = () => { showResult(''); draw(); load(cam && cam.state === 'ready'); };
+      open();
     }
 
     // Its log, the newest first, a page at a time; a newer firmware looked for; a reboot.
@@ -1388,6 +1427,10 @@
       reread = async () => {
         const r = await get(my, 'info');
         if (!r) return;
+        if (r.ok) keepSeen('info', r);
+        draw(r);
+      };
+      const draw = (r) => {
         pane.textContent = '';
         if (!r.ok) { pane.appendChild(h('p.st-warn', errText(r))); return; }
         const i = r.data, m = i.run_minutes, when = (t) => (/^\d+-\d+-\d+ \d+:\d+:\d+$/.test(t || '') ? VG.fmt.local(t) : t);
@@ -1396,7 +1439,9 @@
           sec(T('Network and time'), rows([[T('IP address'), i.ip], ['MAC', i.mac], [T('Camera time'), when(i.time)],
             [T('Run time'), m == null || m < 0 ? '' : m >= 1440 ? T('{0} d {1} h', Math.floor(m / 1440), Math.floor(m / 60) % 24) : T('{0} h {1} min', Math.floor(m / 60), m % 60)]]))));
       };
-      reread();
+      const l = lastSeen('info');
+      if (l) draw(l.d);
+      if (!l || Date.now() - l.t > FRESH) reread();
     }
     show(tab);
   };

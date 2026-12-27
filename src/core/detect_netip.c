@@ -432,22 +432,25 @@ static int raw_read(raw_t *r, const det_camera_t *cam, const volatile int *quit,
 {
     memset(r, 0, sizeof *r);
     if (netip_ctl_init(&r->c, &cam->addr, quit, err, cap) < 0) return -1;
-    if (netip_ctl_login(&r->c, err, cap) < 0) return -1;
-    int ret, any = 0;
+    netip_ask_t q[5] = { { .id = NETIP_ABILITY_GET, .name = "SystemFunction" } };
+    for (int i = 0; i < 4; ++i) q[1 + i] = (netip_ask_t){ .id = NETIP_CONFIG_GET, .name = CFG[i] };
+    if (netip_ctl_ask(&r->c, q, 5, err, cap) < 0) return -1;
+    int any = 0, lost = 0;
     char e[160];
-    r->alarm_fn = netip_ctl_get(&r->c, NETIP_ABILITY_GET, "SystemFunction", &ret, e, sizeof e);
-    if (ret < 0 && r->c.fd < 0) {
-        snprintf(err, cap, "%s", e);
-        return -1;
-    }
-    for (int i = 0; i < 4; ++i) {
-        r->cfg[i] = netip_ctl_get(&r->c, NETIP_CONFIG_GET, CFG[i], &ret, e, sizeof e);
-        if (ret < 0 && r->c.fd < 0) {
-            snprintf(err, cap, "%s", e);
-            return -1;
+    for (int i = 0; i < 5; ++i) {
+        /* one that does not take them together: by itself */
+        if (q[i].got == NETIP_ASK_NOT && !lost) {
+            q[i].v = netip_ctl_get(&r->c, q[i].id, q[i].name, &q[i].ret, e, sizeof e);
+            if (q[i].ret < 0 && r->c.fd < 0) {
+                snprintf(err, cap, "%s", e);
+                lost = 1;
+            }
         }
-        any |= of_channel(r->cfg[i], r->c.channel) != NULL;
+        if (i) r->cfg[i - 1] = q[i].v;
+        else r->alarm_fn = q[i].v;
+        if (i) any |= of_channel(q[i].v, r->c.channel) != NULL;
     }
+    if (lost) return -1;
     if (!any) {
         snprintf(err, cap, "the camera has no detection settings over NETIP (no Detect configuration)");
         return 1;

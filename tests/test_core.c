@@ -6634,6 +6634,89 @@ static void test_netip_ctl(void)
     close(sv[1]);
 }
 
+/* Many questions at once, against a camera of the test's own: `mode` 0
+ * answers in order but never "B" and refuses "C" without its name, 1 takes
+ * only the first of what it reads at once, 2 closes at "B". */
+typedef struct {
+    int fd, mode, asked;
+} ask_cam_t;
+
+static void *ask_cam(void *arg)
+{
+    ask_cam_t *a = arg;
+    static uint8_t m[4096], in[8192];
+    for (;;) {
+        ssize_t n = recv(a->fd, in, sizeof in, 0);
+        if (n <= 0) break;
+        for (size_t o = 0; o + NETIP_HDR_LEN <= (size_t)n;) {
+            netip_hdr_t h;
+            if (netip_hdr_get(in + o, &h) < 0 || o + NETIP_HDR_LEN + h.len > (size_t)n) break;
+            const char *b = (const char *)in + o + NETIP_HDR_LEN, *nm = strstr(b, "\"Name\":\"");
+            char name = nm ? nm[8] : '?', out[160];
+            o += NETIP_HDR_LEN + h.len;
+            ++a->asked;
+            if (name == 'B' && a->mode == 2) goto end;
+            if (name == 'B' && !a->mode) continue;
+            if (name == 'C') snprintf(out, sizeof out, "{\"Ret\":607}\n");
+            else snprintf(out, sizeof out, "{\"Name\":\"%c\",\"Ret\":100,\"%c\":{\"id\":%d}}\n", name, name, h.msgid);
+            size_t len = netip_msg(m, h.msgid + 1, 0, 0, out, (uint32_t)strlen(out));
+            if (send(a->fd, m, len, MSG_NOSIGNAL) != (ssize_t)len) goto end;
+            if (a->mode == 1) break;
+        }
+        usleep(20000);                  /* what is asked meanwhile comes in one read */
+    }
+end:
+    shutdown(a->fd, SHUT_RDWR);
+    return NULL;
+}
+
+static void test_netip_ask(void)
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
+        netip_ctl_t c;
+        char err[128] = "";
+        CHECK(netip_ctl_init(&c, CAM("netip://admin:@cam/"), NULL, err, sizeof err) == 0, "init: %s", err);
+        c.fd = sv[0];
+        ask_cam_t cam = { .fd = sv[1], .mode = mode };
+        pthread_t t;
+        if (pthread_create(&t, NULL, ask_cam, &cam)) return;
+        netip_ask_t q[] = { { .id = 1042, .name = "A" }, { .id = 1360, .name = "C" }, { .id = 1360, .name = "B" },
+                            { .id = 1360, .name = "D" }, { .id = 1042, .name = "E" } };
+        int rc = netip_ctl_ask(&c, q, 5, err, sizeof err);
+        CHECK(rc == 0, "asked together (%d): %s", mode, err);
+        for (int i = 0; i < 5; ++i) {
+            const cJSON *id = cJSON_GetObjectItemCaseSensitive(q[i].v, "id");
+            CHECK(!q[i].v || (q[i].got == NETIP_ASK_GOT && id && id->valueint == q[i].id), "%s is its own answer (%d)",
+                  q[i].name, mode);
+        }
+        if (mode == 0) {
+            CHECK(q[0].v && q[3].v && q[4].v, "answered: three values");
+            CHECK(q[2].got == NETIP_ASK_SILENT && !q[2].v, "one never answered is told so, not waited 4 s for (%d)", q[2].got);
+            CHECK(q[1].got == NETIP_ASK_GOT && q[1].ret == 607, "a refusal without a name is the right one's (%d, %d)",
+                  q[1].got, q[1].ret);
+            CHECK(c.fd >= 0, "still connected");
+            /* The one never answered, alone: known in two rounds. */
+            netip_ask_t b[] = { { .id = 1360, .name = "B" } };
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            CHECK(netip_ctl_ask(&c, b, 1, err, sizeof err) == 0 && b[0].got == NETIP_ASK_SILENT, "alone: told so too (%d)",
+                  b[0].got);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            CHECK(t1.tv_sec - t0.tv_sec < 3, "... without the 4 s an answer may take");
+        } else {
+            CHECK(q[0].got == NETIP_ASK_GOT && q[4].got == NETIP_ASK_NOT && c.fd < 0,
+                  "one that does not take them together (%d): the rest to be asked by themselves", mode);
+            for (int i = 0; i < 5; ++i) CHECK(q[i].got != NETIP_ASK_SILENT, "nothing said of %s (%d)", q[i].name, mode);
+        }
+        for (int i = 0; i < 5; ++i) cJSON_Delete(q[i].v);
+        netip_ctl_close(&c);
+        pthread_join(t, NULL);
+        close(sv[1]);
+    }
+}
+
 static void test_netip_server_proto(void)
 {
     /* The header. */
@@ -11538,6 +11621,7 @@ int main(int argc, char **argv)
     test_netip_server_proto();
     test_onvif_channel_profiles();
     test_netip_ctl();
+    test_netip_ask();
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();

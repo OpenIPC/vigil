@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_camset.c — IPC Settings: a camera's own settings, in a window over
  * the page that opened it (docs/ui.md, IPC Settings). The camera is
- * chosen in the header; the sub-pages: Encode, Light, Image, Parameters
+ * chosen in the header; the sub-pages: Encode, Light, Image
  * and OSD, each built from what the camera offers (ui_camset_t: its
  * ranges, its choices; nothing it lacks shown; on Encode, what each
  * choice leaves of the others), Privacy masks and ROI, drawn on its
@@ -34,14 +34,13 @@
 #define MAP_MAX   64
 #define FPS_ALL   60                    /* a longer range of frame rates: the usual ones only */
 
-enum { B_NUM, B_SW, B_DD, B_TEXT, B_RES, B_ROT, B_TIME };
+enum { B_NUM, B_SW, B_DD, B_TEXT, B_RES, B_ROT, B_TIME, B_SLIDE };
 
 /* What each sub-page writes. */
 static const unsigned TAB_PARTS[UI_CAMSET_N] = {
     [UI_CAMSET_ENCODING] = UI_CS_PART_ENC,
     [UI_CAMSET_LIGHT] = UI_CS_PART_IMAGE | UI_CS_PART_LIGHT,
     [UI_CAMSET_IMAGE] = UI_CS_PART_IMAGE | UI_CS_PART_PARAM,
-    [UI_CAMSET_PARAMS] = UI_CS_PART_IMAGE | UI_CS_PART_PARAM,
     [UI_CAMSET_OSD] = UI_CS_PART_OSD | UI_CS_PART_TEXTS,
     [UI_CAMSET_MASKS] = UI_CS_PART_MASKS,
     [UI_CAMSET_ROI] = UI_CS_PART_ROI,
@@ -84,11 +83,11 @@ static struct {
     ui_cs_t     cur;                    /* as last read */
     ui_cs_set_t edit;                   /* what the widgets say */
     unsigned    gen;                    /* of the result waited for */
-    int         waiting;                /* a read (1) or a write (2) is out */
+    int         waiting;                /* out: a read (1), a write (2), a read under what was read before (3) */
     char        result[480];            /* what the last write came to */
     int         result_bad;
     page_t     *page;
-    ui_cs_set_t sent;                   /* what the write under way asked for: edits go on meanwhile */
+    ui_cs_set_t sent;                   /* what the write under way asked for, or was shown as a read began: edits go on meanwhile */
     int         again_save;             /* Save clicked meanwhile */
     lv_obj_t   *pic, *pic_why;          /* its sub-stream, live, under the sub-pages' list */
     int         pic_ch;                 /* the camera shown there, -1 none yet */
@@ -109,7 +108,7 @@ static const char *const POS_WORDS[UI_CSPOS_N] = { N_("Top left"), N_("Top right
 
 /* The light's and the parameters' settings: a name, and, a choice's,
  * the words of its values. The rest of them are told by their id. */
-enum { K_NUM, K_SW, K_DD, K_SHUTTER, K_TIME };
+enum { K_NUM, K_SW, K_DD, K_SHUTTER, K_TIME, K_SLIDE };
 typedef struct {
     const char *label;
     int         kind;
@@ -142,7 +141,7 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_AE_SPEED] = { N_("Exposure sensitivity"), K_NUM, { 0 } },
     [UI_CSX_METERING] = { N_("Metering"), K_DD, { N_("Whole picture"), N_("Center") } },
     [UI_CSX_AGC] = { N_("Auto gain (AGC)"), K_SW, { 0 } },
-    [UI_CSX_GAIN] = { N_("Gain"), K_NUM, { 0 } },
+    [UI_CSX_GAIN] = { N_("Gain"), K_SLIDE, { 0 } },
     [UI_CSX_SLOW] = { N_("Slow shutter"), K_DD, { N_("Off"), N_("Low"), N_("Medium"), N_("High") } },
     [UI_CSX_IRIS] = { N_("Auto iris"), K_SW, { 0 } },
     [UI_CSX_WB] = { N_("White balance"), K_DD, { N_("Auto"), N_("Indoor"), N_("Outdoor") } },
@@ -156,7 +155,7 @@ static const x_row_t X[UI_CSX_N] = {
     [UI_CSX_LOW_LIGHT] = { N_("Low light mode"), K_SW, { 0 } },
     [UI_CSX_CORRIDOR] = { N_("Corridor mode"), K_DD, { N_("Off"), N_("Corridor 1"), N_("Mirrored"), N_("Corridor 2") } },
     [UI_CSX_STYLE] = { N_("Style"), K_DD, { N_("Default"), N_("Style 1"), N_("Style 2") } },
-    [UI_CSX_VOLUME] = { N_("Speaker volume"), K_NUM, { 0 } },
+    [UI_CSX_VOLUME] = { N_("Speaker volume"), K_SLIDE, { 0 } },
 };
 
 static int offered(ui_range_t r) { return r.min <= r.max; }
@@ -198,6 +197,7 @@ static void collect(page_t *p)
         bind_t *b = &p->b[i];
         switch (b->kind) {
         case B_NUM: *(int *)b->v = ui_set_number_get(b->w); break;
+        case B_SLIDE: *(int *)b->v = lv_slider_get_value(b->w); break;
         case B_SW: *(int *)b->v = lv_obj_has_state(b->w, LV_STATE_CHECKED); break;
         case B_ROT: {
             int on = lv_obj_has_state(b->w, LV_STATE_CHECKED);
@@ -361,6 +361,8 @@ static void x_row(page_t *p, sect_t *t, int id)
     if (!offered(c->r[id])) return;
     if (d->kind == K_NUM) {
         number_row(p, sect(t), _(d->label), NULL, c->r[id], v);
+    } else if (d->kind == K_SLIDE) {
+        bind(p, ui_set_slider(p->s, ui_set_row(sect(t), _(d->label), NULL), *v, c->r[id].min, c->r[id].max), B_SLIDE, v);
     } else if (d->kind == K_SW) {
         switch_row(p, sect(t), _(d->label), NULL, v);
     } else if (d->kind == K_DD) {
@@ -384,7 +386,7 @@ static void x_row(page_t *p, sect_t *t, int id)
     }
     if (p->n > n0) {
         p->b[p->n - 1].x = id;
-        if (d->kind != K_NUM && d->kind != K_TIME)
+        if (d->kind != K_NUM && d->kind != K_TIME && d->kind != K_SLIDE)
             lv_obj_add_event_cb(p->b[p->n - 1].w, sync_cb, LV_EVENT_VALUE_CHANGED, p);
     }
 }
@@ -405,10 +407,12 @@ static void reopen_async(void *u)
 
 static void start_read(void)
 {
+    int shown = g.cur.state == UI_CS_READY;
     ui_cs_t now;
     CS()->get(g.ch, &now);
     g.gen = now.gen;
-    g.waiting = 1;
+    g.waiting = shown ? 3 : 1;
+    g.sent = g.cur.set;
     if (CS()->read(g.ch) < 0) g.waiting = 0;
 }
 
@@ -543,10 +547,10 @@ static void poll_cb(lv_timer_t *t)
     CS()->get(g.ch, &got);
     if (got.state == UI_CS_BUSY || got.gen == g.gen) return;
     int was = g.waiting, noted = g.result[0] != 0, rebuild = 1;
-    if (was == 2) collect(p);
+    if (was != 1) collect(p);
     g.waiting = 0;
     if (was == 2) result_of_write(&got);
-    if (was == 1) {
+    if (was == 1 || (was == 3 && got.state != UI_CS_READY)) {
         g.cur = got;
         g.edit = got.set;
     } else if (got.state == UI_CS_READY) {
@@ -565,8 +569,8 @@ static void poll_cb(lv_timer_t *t)
     if (more) write_now(p);
 }
 
-/* The camera's settings as last read, and asked for again: what was read
- * before may be old. */
+/* The camera's settings as last read, shown at once, and asked for again:
+ * they may be old. */
 static void load(void)
 {
     memset(&g.cur, 0, sizeof g.cur);
@@ -770,7 +774,12 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
     ui_cs_image_t *v = &g.edit.image;
     lv_obj_t *col[2];
     ui_set_columns(pane, col);
-    sect_t pic = { col[0], _("Picture"), NULL }, o = { col[1], _("Orientation"), NULL };
+    /* What XM's cameras call WDR is done in software: DWDR. */
+    int dwdr = !strcmp(g.cur.backend[0], "netip");
+    sect_t pic = { col[0], _("Picture"), NULL }, ex = { col[0], _("Exposure"), NULL }, ga = { col[0], _("Gain"), NULL };
+    sect_t o = { col[1], _("Orientation"), NULL }, wd = { col[1], dwdr ? "DWDR" : "WDR", NULL };
+    sect_t nr = { col[1], _("Noise reduction"), NULL }, en = { col[1], _("Enhancement"), NULL };
+    sect_t so = { col[1], _("Sound"), NULL };
     const struct {
         const char *label;
         ui_range_t  r;
@@ -783,6 +792,9 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
     for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
         if (offered(k[i].r)) number_row(p, sect(&pic), k[i].label, NULL, k[i].r, k[i].v);
     x_row(p, &pic, UI_CSX_STYLE);
+    X_ROWS(p, &ex, UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING,
+           UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER);
+    X_ROWS(p, &ga, UI_CSX_AGC, UI_CSX_GAIN);
     if (c->rotate_only && c->mirror && c->flip) {
         bind(p, ui_set_switch(s, ui_set_row(sect(&o), _("Turned 180 degrees"), NULL), v->mirror && v->flip), B_ROT, NULL);
     } else {
@@ -790,29 +802,12 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
         if (c->flip) switch_row(p, sect(&o), _("Flip"), NULL, &v->flip);
     }
     x_row(p, &o, UI_CSX_CORRIDOR);
-    none_here(p, pane);
-    return p;
-}
-
-static void *params_open(ui_set_t *s, lv_obj_t *pane)
-{
-    page_t *p = page_new(s, UI_CAMSET_PARAMS);
-    if (!p || !head(pane)) return p;
-    const ui_cs_image_caps_t *c = &g.cur.caps.image;
-    lv_obj_t *col[2];
-    ui_set_columns(pane, col);
-    sect_t ex = { col[0], _("Exposure"), NULL }, ga = { col[0], _("Gain"), NULL };
-    sect_t wd = { col[1], _("Wide dynamic range"), NULL }, nr = { col[1], _("Noise reduction"), NULL };
-    sect_t en = { col[1], _("Enhancement"), NULL }, so = { col[1], _("Sound"), NULL };
-    X_ROWS(p, &ex, UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING,
-           UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER);
-    X_ROWS(p, &ga, UI_CSX_AGC, UI_CSX_GAIN);
     if (c->wdr) {
-        switch_row(p, sect(&wd), _("WDR"), NULL, &g.edit.image.wdr);
+        switch_row(p, sect(&wd), _("Enabled"), NULL, &v->wdr);
         lv_obj_add_event_cb(p->b[p->n - 1].w, sync_cb, LV_EVENT_VALUE_CHANGED, p);
     }
     if (offered(c->wdr_level)) {
-        number_row(p, sect(&wd), _("Level"), NULL, c->wdr_level, &g.edit.image.wdr_level);
+        number_row(p, sect(&wd), _("Level"), NULL, c->wdr_level, &v->wdr_level);
         p->b[p->n - 1].x = UI_CSX_N;
     }
     X_ROWS(p, &nr, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT);
@@ -1507,7 +1502,6 @@ static const ui_set_item_t k_items[UI_CAMSET_N] = {
     [UI_CAMSET_ENCODING] = { N_("Encode"), &ui_icon_nav_encoding, enc_open, dirty, save, cancel, close_page },
     [UI_CAMSET_LIGHT] = { N_("Light"), &ui_icon_nav_light, light_open, dirty, save, cancel, close_page },
     [UI_CAMSET_IMAGE] = { N_("Image"), &ui_icon_nav_image, image_open, dirty, save, cancel, close_page },
-    [UI_CAMSET_PARAMS] = { N_("Parameters"), &ui_icon_nav_rec_mode, params_open, dirty, save, cancel, close_page },
     [UI_CAMSET_OSD] = { N_("OSD"), &ui_icon_nav_osd, osd_open, dirty, save, cancel, close_page },
     [UI_CAMSET_MASKS] = { N_("Privacy masks"), &ui_icon_nav_masks, masks_open, dirty, save, cancel, close_page },
     [UI_CAMSET_ROI] = { N_("ROI"), &ui_icon_nav_roi, roi_open, dirty, save, cancel, close_page },

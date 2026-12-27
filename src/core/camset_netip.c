@@ -1014,6 +1014,48 @@ static cJSON *of_channel(cJSON *v, int ch)
     return cJSON_IsObject(v) ? v : NULL;
 }
 
+/* Questions to be asked together, and where each answer goes. */
+typedef struct {
+    netip_ask_t q[NETIP_ASK_MAX];
+    cJSON     **to[NETIP_ASK_MAX];
+    int         must[NETIP_ASK_MAX];    /* no answer to it: the camera cannot be read */
+    int         n, silent;
+} ask_t;
+
+static void ask_add(ask_t *a, int id, const char *name, cJSON **to, int must)
+{
+    if (a->n >= NETIP_ASK_MAX) return;
+    a->q[a->n] = (netip_ask_t){ .id = id, .name = name };
+    a->to[a->n] = to;
+    a->must[a->n++] = must;
+}
+
+/* 0, or -1 with `err`. A camera that does not take them together is asked
+ * one by one; an old one may not answer a name it does not know at all: it
+ * has not got it, and is not asked for the others few cameras have. */
+static int ask_all(raw_t *r, ask_t *a, char *err, size_t cap)
+{
+    char e[160];
+    if (!a->n) return 0;
+    if (netip_ctl_ask(&r->c, a->q, a->n, err, cap) < 0) return -1;
+    int rc = 0;
+    for (int i = 0; i < a->n; ++i) {
+        netip_ask_t *q = &a->q[i];
+        if (q->got == NETIP_ASK_NOT && rc == 0 && (a->must[i] || !a->silent)) {
+            q->v = netip_ctl_get(&r->c, q->id, q->name, &q->ret, e, sizeof e);
+            if (q->ret < 0 && r->c.fd < 0) {
+                a->silent = 1;
+                if (a->must[i]) {
+                    snprintf(err, cap, "%s", e);
+                    rc = -1;
+                }
+            }
+        }
+        *a->to[i] = q->v;
+    }
+    return rc;
+}
+
 /* The objects of the parts `parts` (all for a read). 0, 1 none at all, -1. */
 static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, unsigned parts, char *err, size_t cap)
 {
@@ -1025,54 +1067,33 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
     static const unsigned PART_OF[N_OBJ] = { CS_PART_IMAGE, CS_PART_IMAGE | XPARTS, CS_PART_IMAGE | XPARTS, CS_PART_ENC,
                                              CS_PART_OSD | CS_PART_MASKS, CS_PART_IMAGE | CS_PART_LIGHT, CS_PART_PARAM,
                                              0, 0, 0, 0 };
-    int ret, any = 0, silent = 0;
-    char e[160];
-    for (int i = 0; i < N_OBJ; ++i) {
-        if (!(parts & PART_OF[i]) || (silent && i >= O_WHITE)) continue;
-        r->cfg[i] = netip_ctl_get(&r->c, NETIP_CONFIG_GET, CFG[i], &ret, e, sizeof e);
-        /* An old camera may not answer a name it does not know at all: it
-         * has not got it (the next call connects again), and is not asked
-         * for the others few cameras have. */
-        if (ret < 0 && r->c.fd < 0 && i >= O_WHITE && any) {
-            silent = 1;
-            continue;
-        }
-        if (ret < 0 && r->c.fd < 0) {
-            snprintf(err, cap, "%s", e);
-            return -1;
-        }
-        any |= of_channel(r->cfg[i], r->c.channel) != NULL;
-    }
-    const struct { const char *name; unsigned parts; cJSON **to; } ABILITY[] = {
-        { "EncodeCapability", CS_PART_ENC, &r->enc_cap },
-        { "Camera", CS_PART_IMAGE | XPARTS, &r->cam_cap },
-        { "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC | CS_PART_ROI, &r->sysfn },
+    const struct { int id; const char *name; unsigned parts; cJSON **to; } ABILITY[] = {
+        { NETIP_ABILITY_GET, "EncodeCapability", CS_PART_ENC, &r->enc_cap },
+        { NETIP_ABILITY_GET, "Camera", CS_PART_IMAGE | XPARTS, &r->cam_cap },
+        { NETIP_ABILITY_GET, "SystemFunction", CS_PART_IMAGE | XPARTS | CS_PART_ENC | CS_PART_ROI, &r->sysfn },
+        { NETIP_CONFIG_GET, "General.Location", CS_PART_ENC, &r->location },
+        { NETIP_SYSINFO, "SystemInfo", CS_PART_ENC | CS_PART_MASKS, &r->sysinfo },
     };
-    for (int i = 0; any && i < 3; ++i) {
-        if (kept || !(parts & ABILITY[i].parts) || (silent && i)) continue;
-        *ABILITY[i].to = netip_ctl_get(&r->c, NETIP_ABILITY_GET, ABILITY[i].name, &ret, e, sizeof e);
-        if (ret < 0 && r->c.fd < 0 && i) {
-            silent = 1;
-            continue;
-        }
-        if (ret < 0 && r->c.fd < 0) {
-            snprintf(err, cap, "%s", e);
-            return -1;
-        }
-    }
+    /* All together: a camera takes as long to one answer as to all. */
+    ask_t a = { 0 };
+    for (int i = 0; i < N_OBJ; ++i)
+        if (parts & PART_OF[i]) ask_add(&a, NETIP_CONFIG_GET, CFG[i], &r->cfg[i], i < O_WHITE);
+    for (size_t i = 0; i < sizeof ABILITY / sizeof ABILITY[0]; ++i)
+        if (!kept && (parts & ABILITY[i].parts)) ask_add(&a, ABILITY[i].id, ABILITY[i].name, ABILITY[i].to, i == 0);
+    if (ask_all(r, &a, err, cap) < 0) return -1;
+    int any = 0;
+    for (int i = 0; i < N_OBJ; ++i) any |= of_channel(r->cfg[i], r->c.channel) != NULL;
     /* The rest: of a camera that says it has them, the encoding's of one
-     * that has an encoding. One that does not answer is not asked for more. */
+     * that has an encoding. */
     const cJSON *fn = item(r->sysfn, "OtherFunction");
     int enc = (parts & CS_PART_ENC) && of_channel(r->cfg[O_ENCODE], r->c.channel);
     int smart = enc && on(item(item(r->sysfn, "EncodeFunction"), "SmartH264"));
     int masks = (parts & CS_PART_MASKS) && cJSON_GetArraySize(item(of_channel(r->cfg[O_WIDGET], r->c.channel), "Covers")) > 0;
     int roi = (parts & CS_PART_ROI) && on(item(item(r->sysfn, "EncodeFunction"), "SupportROI"));
     const struct { int id; const char *name; int ask; cJSON **to; } MORE[] = {
-        { NETIP_SYSINFO, "SystemInfo", enc || masks, &r->sysinfo },
         { NETIP_ABILITY_GET, "BlindCapability", masks, &r->blind },
         { NETIP_ABILITY_GET, "ROIRuleLimitAbility", roi, &r->roi_cap },
         { NETIP_CONFIG_GET, CFG[O_ROI], roi, &r->cfg[O_ROI] },
-        { NETIP_CONFIG_GET, "General.Location", enc, &r->location },
         { NETIP_CONFIG_GET, CFG[O_SMART], smart, &r->cfg[O_SMART] },
         { NETIP_ABILITY_GET, "Encode264ability", smart, &r->h264 },
         { NETIP_ABILITY_GET, "CameraDayLightModes",
@@ -1080,16 +1101,15 @@ static int raw_read(raw_t *r, const cs_camera_t *cam, const volatile int *quit, 
         { NETIP_CONFIG_GET, CFG[O_NIGHT], (parts & CS_PART_LIGHT) && on(item(fn, "SpecialNight")), &r->cfg[O_NIGHT] },
         { NETIP_CONFIG_GET, CFG[O_VOLUME], (parts & CS_PART_PARAM) && on(item(fn, "SupportSetVolume")), &r->cfg[O_VOLUME] },
     };
-    for (size_t i = 0; i < sizeof MORE / sizeof MORE[0] && !silent; ++i) {
-        if (!MORE[i].ask || (kept && !(MORE[i].id == NETIP_CONFIG_GET && MORE[i].to != &r->location))) continue;
-        *MORE[i].to = netip_ctl_get(&r->c, MORE[i].id, MORE[i].name, &ret, e, sizeof e);
-        if (ret < 0 && r->c.fd < 0) silent = 1;
-    }
+    a.n = 0;
+    for (size_t i = 0; any && i < sizeof MORE / sizeof MORE[0]; ++i)
+        if (MORE[i].ask && (!kept || MORE[i].id == NETIP_CONFIG_GET)) ask_add(&a, MORE[i].id, MORE[i].name, MORE[i].to, 0);
+    if (ask_all(r, &a, err, cap) < 0) return -1;
     if (!any) {
         snprintf(err, cap, "the camera answers none of its image, encoding or OSD settings over NETIP");
         return 1;
     }
-    if (parts == CS_PARTS && !silent) kept_put(r);
+    if (parts == CS_PARTS && !a.silent) kept_put(r);
     return 0;
 }
 

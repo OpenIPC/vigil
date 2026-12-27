@@ -52,6 +52,9 @@ typedef struct {
     uint8_t  part[NETIP_HDR_LEN];
     size_t   part_n;
     uint32_t skip;
+    /* a question this camera has answered (netip_ctl_ask) */
+    int         known_id;
+    const char *known;
 } netip_ctl_t;
 
 /* For camera `a` (protocol netip: its port and channel; another protocol:
@@ -87,6 +90,21 @@ int netip_ctl_ret(const struct cJSON *doc);
  * its value (detached, the caller's), or NULL with *ret the camera's Ret
  * (-1 no answer, `err`). */
 struct cJSON *netip_ctl_get(netip_ctl_t *c, int msgid, const char *name, int *ret, char *err, size_t cap);
+/* Several such questions at once: a camera takes some 0.2 s to an answer,
+ * and as long to a dozen asked together. */
+enum { NETIP_ASK_NOT, NETIP_ASK_GOT, NETIP_ASK_SILENT };
+#define NETIP_ASK_MAX 16
+typedef struct {
+    int           id;                   /* 1042, 1360, 1020 */
+    const char   *name;                 /* a constant: the connection keeps it */
+    struct cJSON *v;                    /* its value, the caller's; NULL: `ret` says why */
+    int           ret;
+    int           got;                  /* NETIP_ASK_*: answered; one this camera never answers, though it
+                                         * does others asked with it; or not known, the camera did not take
+                                         * them together: to be asked by itself */
+} netip_ask_t;
+/* Log in and ask the `n` (up to NETIP_ASK_MAX). -1 with `err`: no login. */
+int netip_ctl_ask(netip_ctl_t *c, netip_ask_t *q, int n, char *err, size_t cap);
 /* ConfigSet of `name` to `value`. The camera's Ret, -1 no answer (`err`). */
 int netip_ctl_set(netip_ctl_t *c, const char *name, const struct cJSON *value, char *err, size_t cap);
 

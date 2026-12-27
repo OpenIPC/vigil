@@ -653,6 +653,30 @@ int ui_set_number_get(lv_obj_t *ta)
     return (int)v;
 }
 
+static void slider_cb(lv_event_t *e)
+{
+    lv_label_set_text_fmt(lv_event_get_user_data(e), "%d", (int)lv_slider_get_value(lv_event_get_target(e)));
+}
+
+lv_obj_t *ui_set_slider(ui_set_t *s, lv_obj_t *box, int value, int min, int max)
+{
+    lv_obj_t *h = ui_set_hbox(box);
+    lv_obj_set_height(h, VG_SIZE_BUTTON);       /* as a number's, level with its label */
+    lv_obj_t *sl = lv_slider_create(h);
+    lv_slider_set_range(sl, min, max);
+    lv_slider_set_value(sl, value, LV_ANIM_OFF);
+    lv_obj_set_width(sl, UI_PX(150));
+    lv_obj_set_style_margin_hor(sl, VG_SPACE_MD, 0);
+    ui_focus_style(sl);
+    lv_group_add_obj(ui_set_group(s), sl);
+    lv_obj_t *l = ui_label(h, "", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_set_style_min_width(l, UI_PX(30), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text_fmt(l, "%d", (int)lv_slider_get_value(sl));
+    lv_obj_add_event_cb(sl, slider_cb, LV_EVENT_VALUE_CHANGED, l);
+    return sl;
+}
+
 lv_obj_t *ui_set_switch(ui_set_t *s, lv_obj_t *box, int on)
 {
     lv_obj_t *sw = lv_switch_create(box);

@@ -1930,7 +1930,7 @@ def ipc_settings(c):
     c.js(btn % ("#main", "IPC Settings"))
     check(c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2 && location.hash === '#/settings/camera/channels' &&"
                  " [...document.querySelectorAll('.ipc aside a')].map(a => a.textContent).join() ==="
-                 " 'Encode,Light,Image,Parameters,OSD,Privacy masks,ROI,Detection,Maintenance,Info'", 15),
+                 " 'Encode,Light,Image,OSD,Privacy masks,ROI,Detection,Maintenance,Info'", 15),
           "browser: IPC Settings: a window over Channels, the screen's sub-pages")
     check(c.js("(() => { const [a, b] = [...document.querySelectorAll('.ipc .cols > div')].map(x => x.getBoundingClientRect());"
                " const w = document.querySelector('.ipc').getBoundingClientRect();"
@@ -1983,10 +1983,10 @@ def ipc_settings(c):
     c.js(btn % (".ipc", "Save"))
     check(c.wait("JSON.stringify(window.__put) === '{\"light\":{\"white_light\":\"timer\",\"white_light_from\":\"19:30\"}}'", 5),
           "browser: ... written: what was changed, no more (%s)" % c.js("JSON.stringify(window.__put)"))
-    c.js(tab % "Parameters")
+    c.js(tab % "Image")
     c.wait("/Slow shutter/.test(%s)" % text, 5)
     check(c.js("[...%s.options].slice(0, 3).map(o => o.textContent).join() === 'Auto,1/50 s,1/120 s'" % (row % "Shutter")) is True and
-          c.js(row % "Defog level" + ".disabled") is True, "browser: ... Parameters: shutter times in words")
+          c.js(row % "Defog level" + ".disabled") is True, "browser: ... Image: shutter times in words")
     c.js(pick % ("Shutter", "8333", "change"))
     check(c.js(row % "Longest" + ".disabled") is True, "browser: ... a fixed time has no limits")
     c.js(btn % (".ipc", "Save"))

@@ -2070,7 +2070,6 @@ uw	Page	Página	Страница	页
 uw	Pal	Pal	Pal	PAL
 w	Pan and tilt	Giro e inclinación	Поворот и наклон	水平与俯仰
 uw	Panoramic 32:9	Panorámica 32:9	Панорама 32:9	全景 32:9
-uw	Parameters	Parámetros	Параметры	参数
 uw	Passed	Superado	Пройдено	通过
 uw	Password	Contraseña	Пароль	密码
 w	Password changed: log in again	Contraseña cambiada: inicie sesión otra vez	Пароль изменён: войдите снова	密码已修改：请重新登录
@@ -3081,7 +3080,6 @@ uw	View, search and play back smart events.	Ver, buscar y reproducir eventos int
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
 uw	Views	Vistas	Виды	视图
 uw	Volume	Volumen	Громкость	音量
-u	WDR	WDR	WDR	WDR
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
 uw	Warm Light	Luz cálida	Тёплый свет	白光
 uw	Warning	Aviso	Предупреждение	警告
@@ -3147,7 +3145,6 @@ uw	Who	Quién	Кто	操作者
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
-uw	Wide dynamic range	Amplio rango dinámico	Широкий динамич. диапазон (WDR)	宽动态
 uw	Window's camera	Cámara de la ventana	Камера окна	窗口的摄像机
 uw	Windows	Ventanas	Окна	窗口
 uw	With a disk: the pool's directory under its mount point.	Con un disco: el directorio del pool bajo su punto de montaje.	С диском: папка пула под его точкой монтирования.	有disk时：录像池在其挂载点下的目录。

@@ -2558,11 +2558,12 @@ without a picture, why. The sub-pages:
   bright, how long, how sensitive; mood and music on a lamp that has them).
 - **Image**: brightness, contrast, saturation, sharpness, hue, the colour
   style; mirror and flip, or "Turned 180 degrees" on a camera that only
-  turns its picture; corridor mode (two ways round, or mirrored).
-- **Parameters**: the shutter and its limits, exposure, metering, slow
-  shutter, iris, anti-flicker; gain; WDR; noise reduction; white balance,
-  defog, stabilization, lens correction, low light mode; the volume of its
-  speaker.
+  turns its picture; corridor mode (two ways round, or mirrored); the
+  shutter and its limits, exposure, metering, slow shutter, iris,
+  anti-flicker; gain, a slider; DWDR (WDR of a camera set over ONVIF: XM's
+  is done in software); noise reduction; white balance, defog,
+  stabilization, lens correction, low light mode; the volume of its
+  speaker, a slider.
 - **OSD**: the name the camera draws, whether it and the date and time are
   drawn, in which corner; on a camera that can draw them, lines of text of
   its own, each with its corner (an empty one is removed).
@@ -2583,10 +2584,12 @@ without a picture, why. The sub-pages:
 Each is built from what the camera offers, in its own ranges and choices;
 what it lacks is not shown, a sub-page it offers nothing of says so, and
 what has no effect as the others stand (the warm light's times when it is
-not by time, the limits of a fixed shutter) is greyed. Light and Parameters
-come over NETIP so far, and Maintenance and Info are asked over it alone.
+not by time, the limits of a fixed shutter) is greyed. Light and most of
+Image come over NETIP so far, and Maintenance and Info are asked over it alone.
 The camera is read when the window opens, when another is chosen and with
-Read again (`camset.h` asks the channel's own protocol first, and the other
+Read again, under what was last read of it, which is shown at once and can be
+changed meanwhile (over NETIP all is asked at once, `netip_ctl_ask`: a camera
+takes as long to a dozen answers as to one) (`camset.h` asks the channel's own protocol first, and the other
 for a part the first lacks), through the core's worker (`cs_request_*`,
 `cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
 editable while it is read. **Save** writes what the sub-page shown changed,
@@ -2643,7 +2646,7 @@ cameras permission; without it the page says so.
 ![IPC Settings: Encode, the streams side by side](../tests/ui/camset_encoding.png)
 ![Light](../tests/ui/camset_light.png)
 ![Image](../tests/ui/camset_image.png)
-![Parameters](../tests/ui/camset_params.png)
+![Image: its gain, a slider](../tests/ui/camset_image_end.png)
 ![OSD: the name and the time](../tests/ui/camset_osd.png)
 ![Privacy masks](../tests/ui/camset_masks.png)
 ![ROI: a region with its level](../tests/ui/camset_roi.png)
