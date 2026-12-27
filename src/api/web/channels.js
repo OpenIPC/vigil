@@ -1079,7 +1079,7 @@
         } else if (typeof s.value === 'string') {
           c = h('input', { value: val, maxlength: s.max_length || 31 });
           c.oninput = () => set(c.value);
-        } else if (k === 'gain' || k === 'speaker_volume') {
+        } else if (['brightness', 'contrast', 'saturation', 'sharpness', 'hue', 'gain', 'speaker_volume'].includes(k)) {
           const v = h('span.num', String(val));
           c = h('input', { type: 'range', min: s.min, max: s.max, value: val, title: label });
           c.oninput = () => { v.textContent = c.value; set(Number(c.value)); };

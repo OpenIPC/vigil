@@ -2556,8 +2556,8 @@ without a picture, why. The sub-pages:
   night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
   guard, highlight suppression; the warm light (auto, on, by time, off, how
   bright, how long, how sensitive; mood and music on a lamp that has them).
-- **Image**: brightness, contrast, saturation, sharpness, hue, the colour
-  style; mirror and flip, or "Turned 180 degrees" on a camera that only
+- **Image**: brightness, contrast, saturation, sharpness, hue, sliders; the
+  colour style; mirror and flip, or "Turned 180 degrees" on a camera that only
   turns its picture; corridor mode (two ways round, or mirrored); the
   shutter and its limits, exposure, metering, slow shutter, iris,
   anti-flicker; gain, a slider; DWDR (WDR of a camera set over ONVIF: XM's

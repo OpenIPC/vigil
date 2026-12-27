@@ -17171,8 +17171,8 @@ static void test_camset_page(void)
               !row_with("Mirror") && row_with("Style"),
           "the image as the camera offers it: no hue, mirror and flip as one turn");
     shot("camset_image");
-    ta = in_row("Brightness", &lv_textarea_class);
-    if (ta) lv_textarea_set_text(ta, "70");
+    ta = in_row("Brightness", &lv_slider_class);
+    if (ta) lv_slider_set_value(ta, 70, LV_ANIM_OFF);
     set_switch(in_row("Turned 180 degrees", &lv_switch_class), 1);
     CHECK(camset_save_wait("Written to CAM1 and read back"), "the image written");
     CHECK(g_fcs_parts == CS_PART_IMAGE && g_fcs_last.image.brightness == 70 && g_fcs_last.image.mirror &&
@@ -17301,17 +17301,15 @@ static void test_camset_page(void)
     w = g_fcs_writes;
     ui_camset_open(0, UI_CAMSET_IMAGE);
     run(50);
-    ta = in_row("Brightness", &lv_textarea_class);
+    ta = in_row("Brightness", &lv_slider_class);
     CHECK(ta && find("Reading the camera", 1), "shown at once, read under it");
-    if (ta) lv_textarea_set_text(ta, "44");
+    if (ta) lv_slider_set_value(ta, 44, LV_ANIM_OFF);
     click_btn(TR(S_SAVE));
     for (int t = 0; t < 40 && (g_fcs_writes == w || find("the camera...", 1)); ++t) run_slept(100);
-    char want[12];
-    snprintf(want, sizeof want, "%d", con0 + 3);
-    ta = in_row("Contrast", &lv_textarea_class);
-    CHECK(g_fcs_writes == w + 1 && g_fcs_last.image.brightness == 44 && ta && !strcmp(lv_textarea_get_text(ta), want),
-          "saved after the reading, with what the camera had of its own (%d, %s)", g_fcs_writes - w,
-          ta ? lv_textarea_get_text(ta) : "-");
+    ta = in_row("Contrast", &lv_slider_class);
+    CHECK(g_fcs_writes == w + 1 && g_fcs_last.image.brightness == 44 && ta && lv_slider_get_value(ta) == con0 + 3,
+          "saved after the reading, with what the camera had of its own (%d, %d)", g_fcs_writes - w,
+          ta ? (int)lv_slider_get_value(ta) : -1);
     g_fcs_read_ms = 0;
     button(BTN_RIGHT);
     run(100);
@@ -17326,8 +17324,8 @@ static void test_camset_page(void)
           "CAM2 chosen of %s", cam ? lv_dropdown_get_options(cam) : "-");
     dd_pick(cam, 0);
     CHECK(wait_text("Brightness", 3000) && lv_dropdown_get_selected(cam) == 0, "CAM1 chosen: the same sub-page of it");
-    ta = in_row("Brightness", &lv_textarea_class);
-    if (ta) lv_textarea_set_text(ta, "33");
+    ta = in_row("Brightness", &lv_slider_class);
+    if (ta) lv_slider_set_value(ta, 33, LV_ANIM_OFF);
     dd_pick(cam, 1);
     CHECK(ui_popup_is_open() && find("Discard", 1) && lv_dropdown_get_selected(cam) == 0, "changes: asks first");
     click_btn("Discard");

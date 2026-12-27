@@ -278,6 +278,11 @@ static void number_row(page_t *p, lv_obj_t *sect, const char *label, const char 
     bind(p, ui_set_number(p->s, box, *v, r.min, r.max), B_NUM, v);
 }
 
+static void slider_row(page_t *p, lv_obj_t *sect, const char *label, ui_range_t r, int *v)
+{
+    bind(p, ui_set_slider(p->s, ui_set_row(sect, label, NULL), *v, r.min, r.max), B_SLIDE, v);
+}
+
 static void switch_row(page_t *p, lv_obj_t *sect, const char *label, const char *help, int *v)
 {
     lv_obj_t *box = ui_set_row(sect, label, help);
@@ -362,7 +367,7 @@ static void x_row(page_t *p, sect_t *t, int id)
     if (d->kind == K_NUM) {
         number_row(p, sect(t), _(d->label), NULL, c->r[id], v);
     } else if (d->kind == K_SLIDE) {
-        bind(p, ui_set_slider(p->s, ui_set_row(sect(t), _(d->label), NULL), *v, c->r[id].min, c->r[id].max), B_SLIDE, v);
+        slider_row(p, sect(t), _(d->label), c->r[id], v);
     } else if (d->kind == K_SW) {
         switch_row(p, sect(t), _(d->label), NULL, v);
     } else if (d->kind == K_DD) {
@@ -790,7 +795,7 @@ static void *image_open(ui_set_t *s, lv_obj_t *pane)
         { _("Hue"), c->hue, &v->hue },
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i)
-        if (offered(k[i].r)) number_row(p, sect(&pic), k[i].label, NULL, k[i].r, k[i].v);
+        if (offered(k[i].r)) slider_row(p, sect(&pic), k[i].label, k[i].r, k[i].v);
     x_row(p, &pic, UI_CSX_STYLE);
     X_ROWS(p, &ex, UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING,
            UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_FLICKER);
