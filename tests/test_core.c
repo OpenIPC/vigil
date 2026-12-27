@@ -6682,6 +6682,29 @@ static void test_ai_push_pair(void)
     ai_pair_add(&pr, &a, 8600, shot_keep, &k);
     ai_pair_flush(&pr, shot_keep, &k);
     CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 0, "a frame alone, no box: the frame");
+    {
+        /* The same face entering and leaving, a crop each time (measured:
+         * 48x48 to 96x96): the clearer kept as the target, no frame. */
+        uint8_t *face2 = fake_jpeg(96, 96, 3000);
+        static const int clear[3][2] = { { 89, 60 }, { 60, 89 }, { 70, 70 } };
+        static const size_t want[3] = { 1610, 3000, 3000 };
+        for (int i = 0; i < 3; ++i) {
+            char js[2][256];
+            for (int j = 0; j < 2; ++j)
+                snprintf(js[j], sizeof js[j], "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{"
+                         "\"Clearness\":%d,\"EnterOrLeave\":%d,\"FaceDetectType\":\"FaceDetection\",\"FaceID\":553}}",
+                         clear[i][j], j);
+            memset(&k, 0, sizeof k);
+            push_of(&a, js[0], face, 1610);
+            push_of(&b, js[1], face2, 3000);
+            ai_pair_add(&pr, &a, 8700, shot_keep, &k);
+            ai_pair_add(&pr, &b, 8900, shot_keep, &k);
+            CHECK(k.n == 1 && k.target_len[0] == want[i] && k.full_len[0] == 0,
+                  "two crops of a face, clearness %d and %d: one target, no frame (%d, %zu %zu)", clear[i][0], clear[i][1],
+                  k.n, k.full_len[0], k.target_len[0]);
+        }
+        free(face2);
+    }
     free(face);
     /* Only the frame asked for: nothing waits. */
     ai_pair_init(&pr, AI_PIC_FULL);

@@ -194,7 +194,7 @@ int ai_push_json(const char *json, size_t len, ai_push_t *p)
     }
     p->kind = AI_KIND_NONE;
     p->detect[0] = p->object[0] = p->cam_time[0] = p->plate[0] = 0;
-    p->color = p->plate_type = p->conf = p->enter = -1;
+    p->color = p->plate_type = p->conf = p->enter = p->clear = -1;
     p->unconfirmed = 0;
     memset(&p->box, 0, sizeof p->box);
 
@@ -231,6 +231,7 @@ int ai_push_json(const char *json, size_t len, ai_push_t *p)
     }
     if ((v = cJSON_GetObjectItemCaseSensitive(o, "PlateType"))) p->plate_type = int_of(v, -1);
     if ((v = cJSON_GetObjectItemCaseSensitive(o, "EnterOrLeave"))) p->enter = int_of(v, -1);
+    if ((v = cJSON_GetObjectItemCaseSensitive(o, "Clearness"))) p->clear = int_of(v, -1);
     p->unconfirmed = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "Unconfirmed"));
     /* The box: the old schema's CarPlateX..., a ...Rect object, plain X..
      * at the top. */
@@ -333,6 +334,9 @@ static void slot_free(ai_pair_t *p, int i)
     memset(&p->s[i], 0, sizeof p->s[i]);
 }
 
+/* Smaller than QVGA: no camera's frame, so a crop. */
+static int crop_sized(int w, int h) { return w > 0 && w < 320 && h < 240; }
+
 /* Which of a slot's pictures is the frame: what the pushes said, else
  * the larger, else (one alone) by the box or its size. */
 static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
@@ -344,7 +348,24 @@ static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
     shot.meta.jpeg = NULL;
     shot.meta.jpeg_len = 0;
     int as[2] = { s->said[0], s->n > 1 ? s->said[1] : 0 };
-    if (s->n == 2) {
+    if (s->n == 2 && !as[0] && !as[1] && crop_sized(s->w[0], s->h[0]) && crop_sized(s->w[1], s->h[1])) {
+        /* Two crops of one target (a stock XM camera's face, entering and
+         * leaving): the clearer one, else the larger. */
+        int best = s->clear[0] != s->clear[1] ? s->clear[1] > s->clear[0]
+                                              : (long)s->w[1] * s->h[1] > (long)s->w[0] * s->h[0];
+        if (best) {
+            uint8_t *t = s->pic[0];
+            s->pic[0] = s->pic[1];
+            s->pic[1] = t;
+            s->len[0] = s->len[1];
+            s->w[0] = s->w[1];
+            s->h[0] = s->h[1];
+        }
+        free(s->pic[1]);
+        s->pic[1] = NULL;
+        s->n = 1;
+        as[0] = AI_PIC_TARGET;
+    } else if (s->n == 2) {
         if (!as[0] && as[1]) as[0] = as[1] ^ AI_PIC_BOTH;
         if (!as[1] && as[0]) as[1] = as[0] ^ AI_PIC_BOTH;
         if (!as[0] || as[0] == as[1]) {
@@ -362,9 +383,8 @@ static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
         else if (b->w && s->w[0] && (s->w[0] >= 2 * b->w || s->h[0] >= 2 * b->h)) as[0] = AI_PIC_FULL;
         else if (b->w && s->w[0]) as[0] = AI_PIC_TARGET;
         /* No box in pixels: a stock XM IPC asked for both sends its face's
-         * crop alone (48x48 measured), its box in 0..8191; no camera's
-         * frame is smaller than QVGA. */
-        else if (s->w[0] && s->w[0] < 320 && s->h[0] < 240) as[0] = AI_PIC_TARGET;
+         * crop alone (48x48 measured), its box in 0..8191. */
+        else if (crop_sized(s->w[0], s->h[0])) as[0] = AI_PIC_TARGET;
         else as[0] = AI_PIC_FULL;
     }
     for (int k = 0; k < s->n; ++k) {
@@ -434,6 +454,7 @@ void ai_pair_add(ai_pair_t *p, const ai_push_t *push, int64_t now_ms, ai_shot_fn
             s->w[s->n] = push->jpeg_w;
             s->h[s->n] = push->jpeg_h;
             s->said[s->n] = push->pic;
+            s->clear[s->n] = push->clear;
             ++s->n;
         }
     }

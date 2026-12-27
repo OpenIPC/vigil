@@ -11,7 +11,8 @@
  * read as binaries; OpenIPC/majestic#375 for OPIntelAnalysePushImg's
  * records; OpenIPC/vigil#60's stock captures (OPSCalendar's Mask, the
  * 2062 claim). Inferred, not seen on the wire: the 0x1FE frame of
- * OPBreviaryPic's pictures (how VMS reads them) and 1444's nibble order.
+ * OPBreviaryPic's pictures (how VMS reads them). 1444's nibble order is as
+ * XMEye draws it (OpenIPC/vigil#136).
  * As XM devices behave:
  *   - login (1000) with the 8-character hash of the password; the reply
  *     says "DeviceType " (with the space: python-dvr reads that key),

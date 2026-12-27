@@ -49,7 +49,9 @@
  * time and plate) are told apart by their size (the larger is the frame)
  * or, for one alone, by the target's box (a picture much larger than the
  * box is the frame) or, with no box in pixels, by its size (under QVGA:
- * the target). Asked for both, a camera may send them in either
+ * the target; two such, both crops of it: a stock XM camera sends a face
+ * as it enters and as it leaves, and no frame; the clearer is kept).
+ * Asked for both, a camera may send them in either
  * order: ai_pair_t holds the first for AI_PAIR_MS for its twin.
  */
 #ifndef AI_PUSH_H
@@ -96,6 +98,7 @@ typedef struct {
     int            plate_type;              /* PlateType; -1 */
     int            conf;                    /* 0..100; -1 not said */
     int            enter;                   /* EnterOrLeave; -1 */
+    int            clear;                   /* Clearness, a stock XM camera's face; -1 */
     int            unconfirmed;             /* "Unconfirmed": true (OpenIPC majestic's plate guess) */
     ai_box_t       box;                     /* the target in the frame, the camera's pixels */
     int            pic;                     /* AI_PIC_FULL / _TARGET as a field says; 0 not said */
@@ -154,6 +157,7 @@ typedef struct {
         uint8_t  *pic[2];                   /* in arrival order */
         size_t    len[2];
         int       w[2], h[2], said[2];      /* said: AI_PIC_* the push's field gave, 0 */
+        int       clear[2];
         int       n;
         int64_t   since_ms;
     } s[AI_PAIR_SLOTS];
