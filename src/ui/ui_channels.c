@@ -4028,14 +4028,16 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
             if (ch == at_or) want = n;
             slot_value(c, ch, "protocol", url, sizeof url);
             m->target_ch[n] = ch + 1;
+            char num[16];
+            ui_chan_num(ch, num, sizeof num);
             m->occupied[n] = url[0] != 0;
             size_t l = strlen(opts);
             if (url[0]) {
                 slot_value(c, ch, "name", nm, sizeof nm);
-                if (!nm[0]) ui_chan_title(ch, nm, sizeof nm);
-                snprintf(opts + l, sizeof opts - l, _("%s%d  %.24s (replace)"), n ? "\n" : "", ch + 1, nm);
+                if (!nm[0]) snprintf(nm, sizeof nm, "%s", ui_channel(ch)->name);
+                snprintf(opts + l, sizeof opts - l, _("%s%s%s%.24s (replace)"), n ? "\n" : "", num, nm[0] ? "-" : "", nm);
             } else {
-                snprintf(opts + l, sizeof opts - l, _("%s%d  empty"), n ? "\n" : "", ch + 1);
+                snprintf(opts + l, sizeof opts - l, _("%s%s  empty"), n ? "\n" : "", num);
                 if (first < 0) first = n;
             }
             ++n;

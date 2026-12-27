@@ -542,7 +542,7 @@
         const c = S.cams[i] || {};
         if (live(i).kind === 'analog' || c.protocol === 'capture') continue;
         if (first < 0 && !c.protocol) first = i + 1;
-        target.appendChild(h('option', { value: String(i + 1) }, (i + 1) + '  ' + (c.protocol ? (c.name || live(i).title || 'CAM' + (i + 1)) + T(' (replace)') : T('empty'))));
+        target.appendChild(h('option', { value: String(i + 1) }, c.protocol ? VG.chanName(i + 1, c.name) + T(' (replace)') : VG.chanNum(i + 1) + '  ' + T('empty')));
       }
       const name = h('input', { placeholder: T('optional'), maxlength: 31, value: ed ? (S.cams[at] || {}).name || '' : '' });
       const en = h('input.switch', { type: 'checkbox' }), clk = h('input.switch', { type: 'checkbox' });
@@ -1111,15 +1111,12 @@
       if (onclose) onclose();
     } });
     window.addEventListener('hashchange', left);
-    const pick = h('select', { title: T('Camera') }, cams.map((x) => {
-      const t = x.c.name || titles[x.n] || '';
-      return h('option', { value: x.n }, 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''));
-    }));
+    const pick = h('select', { title: T('Camera') }, cams.map((x) => h('option', { value: x.n }, VG.chanName(x.n, x.c.name || titles[x.n]))));
     const again = h('button.icon-btn', { type: 'button', title: T('Read again') }, icon('refresh'));
     const on = cams.filter((x) => x.c.enabled !== false);   // one switched off is not in the table
     const every = h('button', { type: 'button', on: { click: async () => {
       if (!await leave() || gone) return;
-      allChannels(tab === 'light', on, (x) => { const t = x.c.name || titles[x.n] || ''; return 'CAM' + x.n + (t && t !== 'CAM' + x.n ? '  ' + t : ''); },
+      allChannels(tab === 'light', on, (x) => VG.chanName(x.n, x.c.name || titles[x.n]),
         (wrote) => { if (wrote && !gone) { ++writes; seen = {}; show(tab); } });
     } } }, T('All channels'));
     const line = h('span.muted.grow');

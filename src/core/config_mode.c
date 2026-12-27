@@ -242,6 +242,13 @@ int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch)
     return ch < row->analog;
 }
 
+int config_chan_no(const vigil_config_t *c, const chmode_row_t *row, int ch)
+{
+    int analog = config_chan_analog(c, row, ch), no = 1;
+    for (int i = 0; i < ch && i < CHANNEL_MAX; ++i) no += config_chan_analog(c, row, i) == analog;
+    return no;
+}
+
 int config_chan_input(const vigil_config_t *c, const chmode_row_t *row, int ch)
 {
     if (ch < 0 || ch >= CHANNEL_MAX) return -1;

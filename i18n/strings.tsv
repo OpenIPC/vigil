@@ -196,12 +196,12 @@ u	%s scan of %s started	Examen %s de %s iniciado	Запущена проверк
 u	%s self-test of %s started: the disk keeps working meanwhile	Autotest %s de %s iniciado: el disco sigue funcionando mientras tanto	Запущен самотест (%s) диска %s: диск при этом продолжает работать	%s自检已开始：%s，硬盘期间照常工作
 u	%s takes %d disks or more: %d ticked.	%s requiere %d discos o más: %d marcados.	Для %s нужно не менее %d дисков, отмечено: %d.	%s至少需要%d块硬盘：已勾选%d块。
 u	%s unmounted: safe to remove	%s desmontado: se puede retirar	%s размонтирован: можно извлекать	%s已卸载：可安全移除
-u	%s%d  %.24s (replace)	%s%d  %.24s (sustituir)	%s%d  %.24s (заменить)	%s%d  %.24s（替换）
-u	%s%d  empty	%s%d  vacío	%s%d  пусто	%s%d  空
 u	%s%d missing	%s%d ausentes	%s%d отсутствует	%s%d缺失
 u	%s%d more	%s%d más	%sещё %d	另有%s%d个
 u	%s%s  (%s, %s free)%s	%s%s  (%s, %s libres)%s	%s%s  (%s, свободно %s)%s	%s%s  (%s，可用%s)%s
+u	%s%s  empty	%s%s  vacío	%s%s  пусто	%s%s  空
 u	%s%s is the plate model set in use%s.%s%s%s	%s%s es el conjunto de modelos de matrículas en uso%s.%s%s%s	%s%s — используемый комплект моделей распознавания номеров%s.%s%s%s	%s%s是当前使用的车牌模型集%s。%s%s%s
+u	%s%s%s%.24s (replace)	%s%s%s%.24s (sustituir)	%s%s%s%.24s (заменить)	%s%s%s%.24s（替换）
 u	%s%s%s%s, %s. Everything on it is erased: its partitions, files and recordings. Recording onto it pauses while it is formatted. It cannot be undone.	%s%s%s%s, %s. Se borra todo su contenido: particiones, archivos y grabaciones. La grabación en él se pausa mientras se formatea. No se puede deshacer.	%s%s%s%s, %s. Всё на нём будет стёрто: разделы, файлы и записи. На время форматирования запись на него приостановится. Отменить это нельзя.	%s%s%s%s，%s。其上所有内容将被擦除：分区、文件和录像。格式化期间暂停录制到该盘。此操作无法撤销。
 u	%s%sno recording	%s%ssin grabación	%s%sнет записи	%s%s未录像
 u	%s's events are every camera's now; Save writes them	Los eventos de %s son ahora los de todas las cámaras; Guardar los escribe	События %s теперь общие для всех камер; «Сохранить» запишет их	%s的事件现为所有摄像机共用；保存后写入

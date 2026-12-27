@@ -130,12 +130,7 @@ static void dur_text(long long s, char *out, size_t cap)
     else snprintf(out, cap, "%lld:%02lld", s / 60, s % 60);
 }
 
-static void cam_text(int cam, char *out, size_t cap)
-{
-    const ui_chan_t *c = ui_channel(cam - 1);
-    if (c && c->name[0]) snprintf(out, cap, "CAM %d  %s", cam, c->name);
-    else snprintf(out, cap, "CAM %d", cam);
-}
+static void cam_text(int cam, char *out, size_t cap) { ui_chan_label(cam - 1, out, cap); }
 
 /* ---- Search ----------------------------------------------------------------------------------- */
 

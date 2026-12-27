@@ -238,7 +238,7 @@ def main():
             return [x for x in smtp.mails if x["rcpt"] == ["guard@example.org"]]
         check(wait_for(alarm_mails, 15), "a mail came")
         m = alarm_mails()[0] if alarm_mails() else {"rcpt": [], "text": ""}
-        check(m["rcpt"] == ["guard@example.org"] and "CAM2 Yard: Motion" in m["text"],
+        check(m["rcpt"] == ["guard@example.org"] and "D02-Yard: Motion" in m["text"],
               "to alarm_actions.mail_to, about CAM2's motion: %s %s" % (m["rcpt"], m["text"][-300:]))
         check("image/jpeg" in m["text"] and "motion" in m["text"].split("image/jpeg", 1)[-1][:300],
               "the rule's snapshot attached, named after the alarm")

@@ -831,6 +831,14 @@ void config_override(const vigil_config_t *c);
 
 /* Snapshot of the settings in force; returns their generation. */
 unsigned config_get(vigil_config_t *c);
+/* A channel with its camera's name, in the alarms' messages and mails:
+ * "D01-Gate", "A01-Gate" an analog input's, each kind counted from 1
+ * (config_chan_no); "D01" without a name. A channel named by its number
+ * alone is still CAM1 or 1, its own number. config_chan_ref_mode: the
+ * analog inputs of the mode running, told once at the start (else the
+ * settings'). */
+void config_chan_ref_mode(int analog);
+void config_chan_ref(int ch, const char *name, char *out, size_t cap);
 /* The settings in force without a copy, read-only and unchanged until
  * config_unref (a reader that keeps them for long: ~250 KiB each copy);
  * *gen (may be NULL) their generation. NULL only without memory. */

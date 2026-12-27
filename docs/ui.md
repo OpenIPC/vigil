@@ -12,7 +12,14 @@ configuration schema, and how to run and test it without a board.
 Cameras are named by their channel everywhere ("CAM3": menus, lists,
 toasts, notifications, a row's camera), whatever their titles; the
 title is shown where it is the thing itself: on the tile (`display.name`)
-and on the Channels page, where it is set. Where a channel is picked
+and on the Channels page, where it is set. Where the number and
+the camera's name are shown together it is one text, "D03-Gate", or
+"A03-Gate" for an analog input, each kind counted from 1: the IP cameras of
+a mixed Mode start at D01 after the inputs (`ui_chan_label`; the web's
+`VG.chanName`; the core's `config_chan_ref`, in alarm messages and mails).
+That is IPC Settings and its All channels, the alarm rules' camera, Manual
+add's channel, Backup's list, the estimated depth, RTMP's list; the Bitrate
+page numbers its rows so too (`ui_chan_num`). Where a channel is picked
 (the AI searches' and statistics' cameras, PLAYBACK's squares, Backup,
 the alarm rules' camera and PTZ camera, the alarm log's channel, a
 recording schedule, the disk groups) it is its number alone, "3", in a

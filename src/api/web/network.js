@@ -798,7 +798,7 @@
     pane.appendChild(editor);
     const AUDIO = [['camera', T('The camera\'s (AAC)')], ['silent', T('Silence')], ['off', T('None')]];
     let list = [], timer, nch = 1, names = [];
-    const chText = (c) => String(c) + (names[c - 1] ? ' · ' + names[c - 1] : '');
+    const chText = (c) => VG.chanName(c, names[c - 1]);
     const sent = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : b >= 1e6 ? T('{0} MB', (b / 1e6).toFixed(1)) : T('{0} KB', Math.round(b / 1e3)));
     function state(x, st) {
       if (!x.enabled || !st || st.state === 'off') return h('span', h('span.dot.none'), T('off'));

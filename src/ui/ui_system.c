@@ -243,7 +243,7 @@ static void br_fill(br_t *b)
         ui_ch_status_t s = on ? ui_chan_signal_status(st, st->main_status) : UI_CH_EMPTY;
         unsigned kbps = st->main_kbps + st->sub_kbps;
         sum += kbps;
-        snprintf(v[0], sizeof v[0], "%d", ch + 1);
+        ui_chan_num(ch, v[0], sizeof v[0]);
         res_text(v[1], sizeof v[1], st->main_w, st->main_h);
         res_text(v[2], sizeof v[2], st->sub_w, st->sub_h);
         snprintf(v[3], sizeof v[3], "%s", s == UI_CH_LIVE ? _("Connected") : status_word(s, 0, st->main_state));

@@ -177,6 +177,17 @@
   // screen's) with the reason as their title.
   const LACK = { analytics: T('no camera analytics'), camset: T('no camera settings'), ptz: T('no PTZ'), talk: T('no talk'),
     camera_events: T('no camera events') };
+  // Where a channel's number and its camera's name are shown together, one form (the screen's
+  // ui_chan_label): D01-Gate, A01 for an analog input, each kind counted from 1. `n` is the
+  // channel's own number, from 1.
+  const statusOf = (n) => ((VG.status && VG.status.channels) || [])[n - 1] || {};
+  const analogAt = (n) => statusOf(n).kind === 'analog';
+  VG.chanNum = (n) => {
+    let no = 1;
+    for (let i = 1; i < n; ++i) if (analogAt(i) === analogAt(n)) ++no;
+    return (analogAt(n) ? 'A' : 'D') + String(no).padStart(2, '0');
+  };
+  VG.chanName = (n, name) => { const c = statusOf(n), t = name || c.name || c.title; return VG.chanNum(n) + (t ? '-' + t : ''); };
   VG.lacks = function (cam, cap) {
     const c = ((VG.status && VG.status.channels) || [])[cam - 1];
     if (!c || !Array.isArray(c.caps) || c.caps.indexOf(cap) >= 0) return '';

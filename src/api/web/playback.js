@@ -780,7 +780,7 @@
     const noFocus = { mousedown: (e) => e.preventDefault() };
     const ib = (ic, title, fn) => h('button.ib', { type: 'button', title, on: { ...noFocus, click: fn } }, icon(ic));
     const dd = (title, fn) => h('button.dd', { type: 'button', title, 'aria-haspopup': 'true', on: { ...noFocus, click: (e) => fn(e.currentTarget) } });
-    const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
+    const chBtns = list.map((c) => h('button', { type: 'button', title: VG.chanName(c.camera, c.name), 'aria-pressed': 'false',
       disabled: c.status === 'empty', on: { ...noFocus, click: () => toggleCam(c.camera) } }, String(c.camera)));
     const calMon = h('span'), calDays = h('div.days');
     const turn = (d) => { month.setMonth(month.getMonth() + d); loadDays(); };

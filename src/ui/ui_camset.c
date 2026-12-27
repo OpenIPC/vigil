@@ -682,11 +682,10 @@ static void window_head(ui_set_t *s, lv_obj_t *box)
     char opts[64 * 56] = "";
     int sel = 0;
     for (int i = 0; i < g.n_chans; ++i) {
-        char cam[48], name[48];
-        ui_chan_ref(g.chans[i], cam, sizeof cam);
-        ui_chan_title(g.chans[i], name, sizeof name);
+        char name[48];
+        ui_chan_label(g.chans[i], name, sizeof name);
         size_t o = strlen(opts);
-        snprintf(opts + o, sizeof opts - o, strcmp(cam, name) ? "%s%s  %s" : "%s%s", i ? "\n" : "", cam, name);
+        snprintf(opts + o, sizeof opts - o, "%s%s", i ? "\n" : "", name);
         if (g.chans[i] == g.ch) sel = i;
     }
     g.s = s;

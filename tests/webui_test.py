@@ -496,8 +496,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # CAM2's H.265 recording, where the browser has no H.265: the software decoder, paced
         if "h265" not in codecs and c.js("VG.hevcAvailable()"):
             # the buttons add and take out cameras (up to four, as the screen's): CAM2 alone
-            c.js("document.querySelector('.chpick button[title^=\"CAM2\"]').click()")
-            c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"D02\"]').click()")
+            c.js("document.querySelector('.chpick button[title^=\"D01\"]').click()")
             c.wait("(() => { const b = document.querySelector('.pb-bar'); return b && b.querySelector('.sp-rec'); })()", 15)
             c.js("(() => { const b = document.querySelector('.pb-bar');"
                  " const s = [...b.querySelectorAll('.sp-rec')].pop();"
@@ -1570,9 +1570,9 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("VG.api = window.__api; location.hash = '#/settings/network/ports'")
         # Playback of two cameras at once, the screen's 2x2 (up to four)
         c.js("location.hash = '#/playback'")
-        c.wait("!!document.querySelector('.chpick button[title^=\"CAM1\"]')", 10)
-        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').classList.contains('on');"
-             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"CAM' + n + '\"]').click(); })()")
+        c.wait("!!document.querySelector('.chpick button[title^=\"D01\"]')", 10)
+        c.js("(() => { const on = (n) => document.querySelector('.chpick button[title^=\"D0' + n + '\"]').classList.contains('on');"
+             " for (const n of [1, 2]) if (!on(n)) document.querySelector('.chpick button[title^=\"D0' + n + '\"]').click(); })()")
         check(c.wait("document.querySelectorAll('.pbgrid .ptile').length === 2 && document.querySelectorAll('.pb-bar .track[data-cam]').length === 2", 10),
               "browser: Playback, two cameras: two tiles, a track each")
         # The clock on Auto, with a short sub-stream span of CAM1 that day
@@ -1662,7 +1662,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Paused, a camera taken out: the one left stays paused (Pause is the page's)
         c.js("document.querySelector('.pb .ctl button[title=\"Play or pause\"]').click()")
         time.sleep(1)
-        c.js("document.querySelector('.chpick button[title^=\"CAM1\"]').click()")
+        c.js("document.querySelector('.chpick button[title^=\"D01\"]').click()")
         one = lambda: (lambda v: v and len(v) == 1 and v[0] is not None)(json.loads(c.js(tt) or "null"))
         p0 = json.loads(c.js(tt) or "null") if wait_for(one, 15) else None
         time.sleep(3)
@@ -1954,7 +1954,7 @@ def ipc_settings(c):
     c.js("document.querySelectorAll('.ipc .shead button').forEach((b, i, l) => { if (i === l.length - 1) b.click(); }); VG.camset(1, 'encode')")
     c.wait("document.querySelectorAll('.ipc .cols .panel').length === 2", 5)
     c.js(btn % (".ipc", "All channels"))
-    check(c.wait("[...document.querySelectorAll('.ipcall tbody th')].map(t => t.textContent.slice(0, 4)).join() === 'CAM1'", 5) and
+    check(c.wait("[...document.querySelectorAll('.ipcall tbody th')].map(t => t.textContent.slice(0, 3)).join() === 'D01'", 5) and
           c.js("document.querySelectorAll('.ipc .shead select option').length") == 2, "browser: ... one switched off is not in the table")
     c.js(btn % (".ipcall", "Cancel"))
     c.js("VG.get = window.__get; delete window.__get")
@@ -1992,13 +1992,16 @@ def ipc_settings(c):
           % c.js(col % (0, "Bitrate, kbit/s") + ".value"))
     check(c.js(col % (0, "Frame rate") + ".options.length") == 23, "browser: ... frame rates up to what the camera can (%s)"
           % c.js(col % (0, "Frame rate") + ".options.length"))
+    named = c.js("(() => { const st = VG.status; VG.status = { channels: ['analog', 'analog', 'ip', 'ip'].map((kind) => ({ kind })) };"
+                 " const r = [1, 2, 3, 4].map((n) => VG.chanName(n, n === 3 ? 'Gate' : '')); VG.status = st; return r.join(' '); })()")
+    check(named == "A01 A02 D01-Gate D02", "browser: two inputs, then IP cameras from D01 (%s)" % named)
     c.js(choose % (0, "Resolution", "1920x1080"))
     check(c.js(col % (0, "Frame rate") + ".options.length") == 25 and c.js(col % (1, "Resolution") + ".options.length") == 3,
           "browser: ... a smaller main stream: more of both")
     c.js("(() => { const s = " + col % (1, "Enabled") + "; s.checked = false; s.dispatchEvent(new Event('change')); })()")
     check(c.js(col % (1, "Codec") + ".disabled") is True, "browser: ... a stream switched off: the rest of it grey")
     c.js(btn % (".ipc", "Cancel"))
-    check(c.js("/^CAM1/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) &&"
+    check(c.js("/^D01/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) &&"
                " document.querySelectorAll('.ipc .shead select option').length >= 2") is True, "browser: ... the camera in its header")
     c.js(tab % "Light")
     check(c.wait("/On from/.test(%s)" % text, 5) and c.js(row % "On from" + ".disabled") is True,
@@ -2110,7 +2113,7 @@ def ipc_settings(c):
     c.js(tab % "Info")
     check(c.wait("/IPC-DM-G6S/.test(%s) && /6 d 20 h/.test(%s)" % (text, text), 5), "browser: ... Info: the model, how long it has run")
     c.js("(() => { const s = document.querySelector('.ipc .shead select'); s.selectedIndex = 1; s.dispatchEvent(new Event('change')); })()")
-    check(c.wait("/^CAM2/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) && /IPC-DM-G6S/.test(%s)" % text, 5),
+    check(c.wait("/^D02/.test(document.querySelector('.ipc .shead select').selectedOptions[0].textContent) && /IPC-DM-G6S/.test(%s)" % text, 5),
           "browser: ... another camera, the same tab")
     # Detection: only what the camera detects, the picture drawn on, the window's own Read again and question
     c.js(tab % "Detection")

@@ -1150,6 +1150,7 @@ static void tell_mode(const vigil_config_t *c)
     char why[160] = "";
     int rc = config_mode_row(c, b, total, &row, why, sizeof why);
     if (rc < 0) vg_log("mode: the one chosen does not fit here (%s): the default instead", why);
+    config_chan_ref_mode(row.analog);
     hal_run_mode_t m = { row.analog, row.afmt, row.ip, row.ipfmt, config_analog_sub(c), 0, 0, 0 };
     /* An NVR's trade (nvr_budget.h): the largest picture decoded and the
      * local display, which the platform lays its video memory out for. */

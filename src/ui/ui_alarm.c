@@ -1371,14 +1371,7 @@ static void footer_build(rules_t *p)
 
 /* ---- the camera picked ---- */
 
-static void chan_name(int ch, char *out, size_t cap)
-{
-    char ref[24];
-    ui_chan_ref(ch, ref, sizeof ref);
-    const char *nm = ch < UI_MAX_CHANNELS ? ui_channel(ch)->name : "";
-    if (nm[0]) snprintf(out, cap, "%s \xc2\xb7 %s", ref, nm);
-    else snprintf(out, cap, "%s", ref);
-}
+static void chan_name(int ch, char *out, size_t cap) { ui_chan_label(ch, out, cap); }
 
 static void cam_btn_show(rules_t *p)
 {

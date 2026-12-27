@@ -729,7 +729,7 @@
     const [cfg] = await Promise.all([camList(), recTimes()]);
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
     if (!cams.length) { pane.appendChild(h('p.muted', T('No camera yet: add one under Camera.'))); return null; }
-    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, VG.chanName(x.n, x.c.name))));
     const day = h('select', [['today', T('Today')], ['yesterday', T('Yesterday')], ['custom', T('Chosen day')]].map(([v, t]) => h('option', { value: v }, t)));
     const dPick = VG.fmt.dateField(ymd(new Date()));
     const gap = h('select', [['60', T('1 minute')], ['300', T('5 minutes')], ['900', T('15 minutes')], ['0', T('Every event')]].map(([v, t]) => h('option', { value: v }, t)));
@@ -918,7 +918,7 @@
     const cfg = await camList();
     const cams = cfg.map((c, i) => ({ n: i + 1, c })).filter((x) => x.c.protocol);
     if (!cams.length) { pane.appendChild(h('p.muted', T('No camera yet: add one under Camera.'))); return null; }
-    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const cam = h('select', cams.map((x) => h('option', { value: String(x.n) }, VG.chanName(x.n, x.c.name))));
     const per = h('select', [['today', T('Today')], ['yesterday', T('Yesterday')], ['week', T('Last 7 days')], ['custom', T('Custom')]].map(([v, t]) => h('option', { value: v }, t)));
     const today = new Date();
     const dFrom = VG.fmt.dateField(ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6))), dTo = VG.fmt.dateField(ymd(today));
@@ -1108,7 +1108,7 @@
     let cam = Number(args && args[0]) || cams[0].n;
     if (!cams.some((x) => x.n === cam)) cam = cams[0].n;
     let t = Number(args && args[1]) || Math.floor(Date.now() / 1000) - 3600;
-    const camSel = h('select', cams.map((x) => h('option', { value: String(x.n) }, 'CAM' + x.n + (x.c.name ? ' ' + x.c.name : ''))));
+    const camSel = h('select', cams.map((x) => h('option', { value: String(x.n) }, VG.chanName(x.n, x.c.name))));
     camSel.value = String(cam);
     const dayLbl = h('span'), timeLbl = h('b.tnum');
     const prevDay = h('button', { type: 'button' }, '‹'), nextDay = h('button', { type: 'button' }, '›');

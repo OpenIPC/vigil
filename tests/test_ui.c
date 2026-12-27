@@ -5696,7 +5696,7 @@ static void test_channels_manual(void)
           "Manual add: \"Add channel 3\", NETIP, port 34567");
     char sel[32] = "";
     if (dd_near("Channel")) lv_dropdown_get_selected_str(dd_near("Channel"), sel, sizeof sel);
-    CHECK(!strcmp(sel, "3  empty"), "the first empty channel chosen: %s", sel);
+    CHECK(!strcmp(sel, "D03  empty"), "the first empty channel chosen: %s", sel);
     lv_textarea_set_text(textarea(0), "192.168.1.30");
     shot("manual_netip");
     click_text("Test");
@@ -8206,7 +8206,7 @@ static void test_storage_pages(void)
     /* Estimated depth, under the list: each channel recorded, the total,
      * the group's days. */
     lv_obj_t *dep = find("Estimated depth", 0);
-    CHECK(dep && find("CAM1 Gate", 0) && find("main + sub", 0) && find("4.6", 0) && find("no video", 0) &&
+    CHECK(dep && find("D01-Gate", 0) && find("main + sub", 0) && find("4.6", 0) && find("no video", 0) &&
               find("Total", 0) && find("14 days", 0) && find("980.0 GB", 0),
           "Disk Manager: Estimated depth, CAM1 4.6 Mbit/s, CAM4 no video, 14 days on main");
     if (dep) lv_obj_scroll_to_view_recursive(dep, LV_ANIM_OFF);
@@ -8622,7 +8622,7 @@ static void test_backup_page(void)
     click_text("26");
     click_text(LV_SYMBOL_REFRESH "  Search");
     run(200);
-    CHECK(find("Results: 9 segments", 1) && find("9 of 9 chosen", 1) && find("CAM 1", 1) && find("CAM 2", 1),
+    CHECK(find("Results: 9 segments", 1) && find("9 of 9 chosen", 1) && find("D01", 1) && find("D02", 1),
           "the week: 9 segments, all chosen");
     CHECK(find("Does not fit", 1) && disabled(LV_SYMBOL_DOWNLOAD "  Back up"), "does not fit: Back up disabled");
     bshot("backup-results");
@@ -9923,7 +9923,7 @@ static lv_obj_t *ev_cam_item_in(lv_obj_t *o, const char *ref)
         lv_obj_t *l = lv_obj_get_child(o, 0);
         const char *t = lv_obj_check_type(l, &lv_label_class) ? lv_label_get_text(l) : "";
         size_t n = strlen(ref);
-        if (!strncmp(t, ref, n) && (!t[n] || t[n] == ' ')) return o;
+        if (!strncmp(t, ref, n) && (!t[n] || t[n] == ' ' || t[n] == '-')) return o;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = ev_cam_item_in(lv_obj_get_child(o, (int32_t)i), ref);
@@ -9935,19 +9935,19 @@ static lv_obj_t *ev_cam_item_in(lv_obj_t *o, const char *ref)
 static lv_obj_t *ev_cam_item(int ch)
 {
     char ref[16];
-    snprintf(ref, sizeof ref, "CAM%d", ch + 1);
+    ui_chan_num(ch, ref, sizeof ref);
     return ev_cam_item_in(lv_layer_top(), ref);
 }
 
 static lv_obj_t *refused_chan(lv_obj_t *o, const char *num);
 
-/* Copy to...'s check box whose text starts with `prefix` ("All", "CAM3"). */
+/* Copy to...'s check box whose text starts with `prefix` ("All", "D03"). */
 static lv_obj_t *copy_box_in(lv_obj_t *o, const char *prefix)
 {
     if (lv_obj_check_type(o, &lv_checkbox_class)) {
         const char *t = lv_checkbox_get_text(o);
         size_t n = strlen(prefix);
-        if (!strncmp(t, prefix, n) && (!t[n] || t[n] == ' ')) return o;
+        if (!strncmp(t, prefix, n) && (!t[n] || t[n] == ' ' || t[n] == '-')) return o;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(o); ++i) {
         lv_obj_t *r = copy_box_in(lv_obj_get_child(o, (int32_t)i), prefix);
@@ -9987,7 +9987,7 @@ static void test_alarm_pages(void)
     CHECK(find("The switch arms the event's actions", 1) && find("Motion", 0) && find("Line crossing", 0) &&
               find("Alarm input", 0) && find("Listed plate", 0) && btn("Copy to..."),
           "Camera events: a row per event, Listed plate among them, Copy to...");
-    CHECK(find("CAM1 \xc2\xb7 Gate  " LV_SYMBOL_DOWN, 0), "the first camera picked: Gate");
+    CHECK(find("D01-Gate  " LV_SYMBOL_DOWN, 0), "the first camera picked: Gate");
     /* the camera's list: every channel, those without a camera dimmed */
     ev_cam_menu();
     {
@@ -10017,7 +10017,7 @@ static void test_alarm_pages(void)
     CHECK(find("Rows as the camera says over NETIP", 1) && find("It has 1 alarm output.", 1) && find("Ask again", 1),
           "... said above the rows, Ask again");
     CHECK(find("Plate", 0) && find("Listed plate", 0), "Plate (any read) and Listed plate rows");
-    CHECK(find("CAM2 \xc2\xb7 Yard  " LV_SYMBOL_DOWN, 0) && !find("Its events from", 0) && !find("Events from", 0) &&
+    CHECK(find("D02-Yard  " LV_SYMBOL_DOWN, 0) && !find("Its events from", 0) && !find("Events from", 0) &&
               find("Off: shown and listed only", 0),
           "Yard picked: its events, all off; where they come from is the camera's own setting, not here");
     set_switch(switch_in_row("Motion"), 1);
@@ -10141,20 +10141,20 @@ static void test_alarm_pages(void)
     run(VG_DURATION_TOAST);
     click_btn("Copy to...");
     run(100);
-    CHECK(find("Copy CAM2's events to...", 0) && copy_box("All") && copy_box("CAM1") && copy_box("CAM3") &&
-              !copy_box("CAM2") && btn("Copy"),
+    CHECK(find("Copy CAM2's events to...", 0) && copy_box("All") && copy_box("D01") && copy_box("D03") &&
+              !copy_box("D02") && btn("Copy"),
           "Copy to: All at the top, a box per channel (not Yard itself)");
     click_obj(copy_box("All"));
-    CHECK(ticked(copy_box("CAM1")) && ticked(copy_box("CAM3")) && ticked(copy_box("CAM4")), "All ticks every channel");
+    CHECK(ticked(copy_box("D01")) && ticked(copy_box("D03")) && ticked(copy_box("D04")), "All ticks every channel");
     click_obj(copy_box("All"));
-    CHECK(!ticked(copy_box("CAM1")) && !ticked(copy_box("CAM3")), "... and unticks them");
-    click_obj(copy_box("CAM1"));
-    click_obj(copy_box("CAM3"));
-    click_obj(copy_box("CAM4"));
+    CHECK(!ticked(copy_box("D01")) && !ticked(copy_box("D03")), "... and unticks them");
+    click_obj(copy_box("D01"));
+    click_obj(copy_box("D03"));
+    click_obj(copy_box("D04"));
     CHECK(ticked(copy_box("All")) == (g_model.channels == 4), "every box ticked by hand: All ticked too");
-    click_obj(copy_box("CAM1"));
-    click_obj(copy_box("CAM4"));
-    CHECK(!ticked(copy_box("All")) && ticked(copy_box("CAM3")), "CAM3 alone");
+    click_obj(copy_box("D01"));
+    click_obj(copy_box("D04"));
+    CHECK(!ticked(copy_box("All")) && ticked(copy_box("D03")), "CAM3 alone");
     run(100);
     shot("events_copy");
     click_btn("Copy");
@@ -10199,7 +10199,7 @@ static void test_alarm_pages(void)
               find("Plate read", 0) && find("No plate model: see Plate models below", 0) && find("Engine:", 1) &&
               find("looked at again for a face", 1) && find("turns the recorder's own detection", 1),
           "Recorder events: the engine's bar, the recorder's kinds (Plate read greyed: no plates on this engine)");
-    CHECK(find("CAM1 \xc2\xb7 Gate  " LV_SYMBOL_DOWN, 0) && find("Off: no kind switched on", 0) && first_of(row_with("Sensitivity"), &lv_dropdown_class) &&
+    CHECK(find("D01-Gate  " LV_SYMBOL_DOWN, 0) && find("Off: no kind switched on", 0) && first_of(row_with("Sensitivity"), &lv_dropdown_class) &&
               lv_dropdown_get_selected(first_of(row_with("Sensitivity"), &lv_dropdown_class)) == 1,
           "Gate: looks for nothing (Off), its sensitivity Normal");
     /* Gate's Person on: it looks, at Normal; its sensitivity High */
@@ -10279,7 +10279,7 @@ static void test_alarm_pages(void)
     click_btn("Copy to...");
     run(100);
     CHECK(find("Copy CAM2's recorder events to...", 0), "Copy to: the recorder's events");
-    click_obj(copy_box("CAM3"));
+    click_obj(copy_box("D03"));
     click_btn("Copy");
     run(100);
     click_text(SAVE);
@@ -11779,7 +11779,7 @@ static void test_empty_slot(void)
     sel[0] = 0;
     dd = dd_near("Channel");
     if (dd) lv_dropdown_get_selected_str(dd, sel, sizeof sel);
-    CHECK(find("Add channel 4", 0) && !strcmp(sel, "4  empty"), "+: Add channel 4 (%s)", sel);
+    CHECK(find("Add channel 4", 0) && !strcmp(sel, "D04  empty"), "+: Add channel 4 (%s)", sel);
     button(BTN_RIGHT);
     run(100);
     /* Its edit icon: the window as well; More settings... the camera
@@ -17115,7 +17115,7 @@ static void test_camset_page(void)
     lv_obj_t *cam = first_of(ui_page_top()->tools, &lv_dropdown_class);
     char sel[64] = "";
     if (cam) lv_dropdown_get_selected_str(cam, sel, sizeof sel);
-    CHECK(cam && !strncmp(sel, "CAM1", 4),
+    CHECK(cam && !strncmp(sel, "D01", 3),
           "the header's camera: %s of %s", sel, cam ? lv_dropdown_get_options(cam) : "-");
     CHECK(row_with("Bitrate mode") && row_with("Profile") && row_with("GOP, frames") && find("Sub-stream", 0),
           "both streams, the bitrate mode, the profile, GOP in frames");
@@ -17321,7 +17321,7 @@ static void test_camset_page(void)
     CHECK(wait_text("This camera has none of these settings.", 3000), "Yard: no image settings: said");
     cam = first_of(ui_page_top()->tools, &lv_dropdown_class);
     CHECK(camset_pic(1), "CAM2's picture");
-    CHECK(cam && lv_dropdown_get_selected(cam) == 1 && !strncmp(lv_dropdown_get_options(cam), "CAM1  ", 6),
+    CHECK(cam && lv_dropdown_get_selected(cam) == 1 && !strncmp(lv_dropdown_get_options(cam), "D01-", 4),
           "CAM2 chosen of %s", cam ? lv_dropdown_get_options(cam) : "-");
     dd_pick(cam, 0);
     CHECK(wait_text("Brightness", 3000) && lv_dropdown_get_selected(cam) == 0, "CAM1 chosen: the same sub-page of it");
@@ -17458,7 +17458,7 @@ static void test_camset_all(void)
     int w0 = g_fcs_writes;
     lv_obj_t *cams = lv_obj_get_parent(lv_obj_get_parent(all_cell(0, 0)));
     int n = (int)lv_obj_get_child_count(cams);
-    CHECK(n == 3 && find_in(cams, "CAM4", 1) && !find_in(cams, "CAM3", 1), "the camera switched off is not listed (%d)", n);
+    CHECK(n == 3 && find_in(cams, "D04", 1) && !find_in(cams, "D03", 1), "the camera switched off is not listed (%d)", n);
     int dashes = 0;
     for (int k = 0; k <= SOUND; ++k) dashes += !strcmp(all_text(2, k), "-");
     CHECK(dashes == SOUND + 1 && !find_in(cams, "no answer", 1), "the one that cannot be read: a dash in each column (%d)", dashes);
@@ -17655,8 +17655,30 @@ static lv_obj_t *mode_radio(int nth) { return nth_of(&lv_checkbox_class, nth); }
  * reboots: saved, in force), the analog inputs first; then a channel
  * picker for what only IP cameras have, the inputs greyed with the reason
  * under the pointer. The configuration goes back after. */
+static int two_inputs(int ch) { return ch < 2; }
+
+/* A channel's number with its camera's name: analog inputs and IP cameras
+ * each count from 1. */
+static void test_chan_label(void)
+{
+    int (*was)(int) = g_model.chan_analog;
+    char a[16], b[16], c[16], l[64];
+    g_model.chan_analog = two_inputs;
+    ui_chan_num(1, a, sizeof a);
+    ui_chan_num(2, b, sizeof b);
+    ui_chan_num(5, c, sizeof c);
+    CHECK(!strcmp(a, "A02") && !strcmp(b, "D01") && !strcmp(c, "D04"), "two inputs, then IP cameras from D01 (%s %s %s)", a, b, c);
+    g_model.chan_analog = NULL;
+    ui_chan_num(2, b, sizeof b);
+    CHECK(!strcmp(b, "D03"), "no inputs: D03 (%s)", b);
+    ui_chan_label(60, l, sizeof l);
+    CHECK(!strcmp(l, "D61"), "no name: the number alone (%s)", l);
+    g_model.chan_analog = was;
+}
+
 static void test_mode_page(void)
 {
+    test_chan_label();
     vigil_config_t *saved = malloc(sizeof *saved);
     config_get(saved);
     /* Three IP cameras, CAM1-CAM3; no mode chosen yet. */
@@ -17882,7 +17904,7 @@ static void test_mode_page(void)
         run(200);
     }
     CHECK(find("CAM1 becomes CAM5, CAM2 becomes CAM6", 1), "the IP cameras move after the inputs");
-    CHECK(find("No room for this IP camera", 1) && find("CAM3 Garage", 1), "CAM3 has no room, said");
+    CHECK(find("No room for this IP camera", 1) && find("D03-Garage", 1), "CAM3 has no room, said");
     CHECK(find("Not verified: this mode", 1), "not run on a board: said");
     shot("operation_mode_renumber");
     CHECK(g_fw_on_ui == 0, "the U-Boot environment never read on the UI thread (%d times)", g_fw_on_ui);

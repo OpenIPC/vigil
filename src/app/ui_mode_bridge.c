@@ -316,7 +316,7 @@ static int catalogue_nvr(const char *res, const char *disp, int play, ui_mode_ca
 static void ref(const vigil_config_t *c, int slot, char *out, size_t cap)
 {
     const char *name = slot < c->n_cameras ? c->cameras[slot].name : "";
-    snprintf(out, cap, "CAM%d%s%.38s", slot + 1, name[0] ? " " : "", name);
+    snprintf(out, cap, "D%02d%s%.38s", config_chan_no(c, &g_row, slot), name[0] ? "-" : "", name);    /* only IP cameras are taken off */
 }
 
 static int plan(const char *id, ui_mode_plan_t *o, char *err, size_t cap)

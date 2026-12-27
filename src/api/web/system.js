@@ -272,7 +272,7 @@
           const s = on && x.main ? VG.sigStatus(x, x.main.status) : 'empty', k = (x.main_kbps || 0) + (x.sub_kbps || 0);
           sum += k;
           const st = x.streams || [];
-          return h('tr', h('td', String(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
+          return h('tr', h('td', VG.chanNum(x.camera)), h('td', res(st[0])), h('td', res(st[1])),
             cell(s === 'live' ? T('Connected') : stateWord(s, x.main && x.main.state), stateLvl(s)), h('td', on && k ? kbit(k) : '-'));
         })))));
       box.appendChild(h('p', T('Total: {0}', kbit(sum))));
@@ -839,7 +839,7 @@
         ? T(' restarts the recorder: the mode is saved{0} and the recorder reboots. Nothing is recorded until it is back, about a minute.', p.data.linux_mb ? T(', Linux gets {0} MB and the video {1} MB of the memory,', p.data.linux_mb, p.data.media_mb) : '')
         : T(' saves it; vigild does not reboot this system, so restart vigild for the new channels.'))));
       if (p.data.moved.length) what.appendChild(h('p', T('Analog inputs come first: {0}.', p.data.moved.map((x) => T('CAM{0} becomes CAM{1}', x.from, x.to)).join(', '))));
-      if (p.data.dropped.length) what.appendChild(h('p.bad', T('No room for {0}, taken off the channels (their recordings stay on the disk): {1}', p.data.dropped.length === 1 ? T('this IP camera') : T('these IP cameras'), p.data.dropped.map((x) => 'CAM' + x.camera + (x.name ? ' ' + x.name : '')).join(', '))));
+      if (p.data.dropped.length) what.appendChild(h('p.bad', T('No room for {0}, taken off the channels (their recordings stay on the disk): {1}', p.data.dropped.length === 1 ? T('this IP camera') : T('these IP cameras'), p.data.dropped.map((x) => VG.chanName(x.camera, x.name)).join(', '))));
       if (!m.verified) what.appendChild(h('p.note', T('Not verified: this mode fits what the recorder\'s chips are rated for, but has not been run on such a board yet.')));
       act.classList.remove('hidden');
     };

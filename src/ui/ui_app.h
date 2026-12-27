@@ -380,6 +380,11 @@ void ui_chan_title(int ch, char *buf, size_t cap);
 /* "CAM3": how every other screen names a camera in words (menus, lists,
  * toasts, a row's camera), by its channel, whatever its title. */
 void ui_chan_ref(int ch, char *buf, size_t cap);
+/* "D01-Gate": where a channel's number and its camera's name are shown
+ * together. A01 for an analog input, each kind counted from 1; "D01"
+ * without a name (ui_chan_num: always). */
+void ui_chan_num(int ch, char *buf, size_t cap);
+void ui_chan_label(int ch, char *buf, size_t cap);
 
 /* Where a channel is picked (cameras to search, back up, play, put in a
  * group), it is its number alone, "3": a ui_btn square as high as a

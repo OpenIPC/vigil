@@ -317,7 +317,7 @@
         if (src === 'animal' && (p === 'dahua' || p === 'hikvision')) return T('{0} cameras do not report animals', p === 'dahua' ? T('Dahua') : T('Hikvision'));
         return '';
       }
-      const chanName = (k) => 'CAM' + (k + 1) + ((cams[k] && cams[k].name) ? ' · ' + cams[k].name : '');
+      const chanName = (k) => VG.chanName(k + 1, cams[k] && cams[k].name);
       // What each camera says it reports (GET /alarms/caps), by channel (0-based)
       const caps = {};
       if (mode === 'camera') {

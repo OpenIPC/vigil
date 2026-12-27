@@ -197,6 +197,23 @@ void ui_chan_title(int ch, char *buf, size_t cap)
 
 void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
 
+static int chan_is_analog(int ch) { return g_model && g_model->chan_analog && ch >= 0 && g_model->chan_analog(ch); }
+
+void ui_chan_num(int ch, char *buf, size_t cap)
+{
+    int analog = chan_is_analog(ch), no = 1;
+    for (int i = 0; i < ch; ++i) no += chan_is_analog(i) == analog;
+    snprintf(buf, cap, "%c%02d", analog ? 'A' : 'D', no);
+}
+
+void ui_chan_label(int ch, char *buf, size_t cap)
+{
+    const char *name = ch >= 0 && ch < UI_MAX_CHANNELS ? g_status[ch].name : "";
+    char num[16];
+    ui_chan_num(ch, num, sizeof num);
+    snprintf(buf, cap, "%s%s%s", num, name[0] ? "-" : "", name);
+}
+
 lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch)
 {
     char num[12];

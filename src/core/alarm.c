@@ -310,8 +310,7 @@ static void who_text(int ch, char *out, size_t cap)
     }
     channel_status_t st;
     channels_status(ch, &st);
-    if (st.name[0]) snprintf(out, cap, "CAM%d %s", ch + 1, st.name);
-    else snprintf(out, cap, "CAM%d", ch + 1);
+    config_chan_ref(ch, st.name, out, cap);
 }
 
 static char *center_json(const akey_t *k, const char *state, time_t t)

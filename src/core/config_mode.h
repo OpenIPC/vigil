@@ -52,6 +52,10 @@ int config_reorder_channels(vigil_config_t *c, const int *order, int n, int anal
 /* Channel `ch` (0-based) is an analog input under `row`: a capture camera,
  * or an empty channel among the mode's analog ones. */
 int config_chan_analog(const vigil_config_t *c, const chmode_row_t *row, int ch);
+/* The number people know it by: analog inputs and IP cameras each count from
+ * 1 (A01.. then D01..), so the IP cameras keep theirs whatever inputs come
+ * before them. */
+int config_chan_no(const vigil_config_t *c, const chmode_row_t *row, int ch);
 /* Its capabilities (CHMODE_CAP_*). */
 unsigned config_chan_caps(const vigil_config_t *c, const chmode_row_t *row, int ch);
 /* Channel `ch`'s capture input (0-based), -1 when it is no analog input. */

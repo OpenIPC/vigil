@@ -2025,8 +2025,9 @@ static void depth_cells(const ui_rec_depth_t *d, char *out, size_t cap)
     for (int i = 0; i < d->n; ++i) {
         const ui_depth_ch_t *c = &d->ch[i];
         unsigned kbps = (c->rec_main ? c->main_kbps : 0) + (c->rec_sub ? c->sub_kbps : 0);
-        char name[48];
-        snprintf(name, sizeof name, "CAM%d%s%.31s", c->ch, c->name[0] ? " " : "", c->name);
+        char num[16], name[56];
+        ui_chan_num(c->ch - 1, num, sizeof num);
+        snprintf(name, sizeof name, "%s%s%.31s", num, c->name[0] ? "-" : "", c->name);
         const char *what = c->rec_main && c->rec_sub ? _("main + sub") : c->rec_sub ? _("sub") : _("main");
         if (!kbps) ADD("%s\t%s\t%s\t-\t-\n", name, what, _("no video"));
         else

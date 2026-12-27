@@ -677,7 +677,7 @@ static lv_obj_t *text(lv_obj_t *parent, const char *t, int w, lv_color_t c)
 static lv_obj_t *table_line(lv_obj_t *parent, const char *cam, lv_obj_t *cell[COLS], int h)
 {
     lv_obj_t *l = line_of(parent, GAP);
-    lv_obj_set_style_pad_ver(l, UI_PX(2), 0);
+    lv_obj_set_style_pad_ver(l, LV_MAX(UI_PX(2), 2), 0);
     text(l, cam, CAM_W, UI_C(TEXT));
     for (int k = 0; k < COLS; ++k) {
         lv_obj_t *c = cell[k] = lv_obj_create(l);
@@ -759,12 +759,9 @@ void ui_camset_all_open(int light, const int *chans, int n, void (*closed)(int w
     lv_obj_set_scroll_dir(a->body, LV_DIR_VER);
     for (int i = 0; i < n; ++i) {
         row_t *r = &rows[i];
-        char cam[48], name[48];
         r->ch = chans[i];
         for (int k = 0; k < 2 * COLS; ++k) r->pick[k / COLS][k % COLS] = NONE;
-        ui_chan_ref(r->ch, cam, sizeof cam);
-        ui_chan_title(r->ch, name, sizeof name);
-        snprintf(t, sizeof t, strcmp(cam, name) ? "%s  %s" : "%s", cam, name);
+        ui_chan_label(r->ch, t, sizeof t);
         l = table_line(a->body, t, r->cell, ROW_H);
         for (int k = 0; k < COLS; ++k) {
             lv_obj_t *c = r->cell[k];
