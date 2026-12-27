@@ -19,6 +19,7 @@ static const struct {
 } k_langs[] = {
     { "en", "English" },
     { "es", "Español" },
+    { "pt", "Português" },
     { "ru", "Русский" },
 #if VG_FONT_CJK
     { "zh", "简体中文" },

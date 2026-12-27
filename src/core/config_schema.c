@@ -544,7 +544,7 @@ static const char *const nas_types[] = { "smb", "nfs", "ftp", NULL };
 static const char *const ddns_providers[] = { "dyndns", "noip", "freedns", "custom", NULL };
 static const char *const smtp_security[] = { "none", "starttls", "tls", NULL };
 static const char *const alarm_protocols[] = { "http", NULL };
-static const char *const languages[] = { "en", "es", "ru", "zh", NULL };
+static const char *const languages[] = { "en", "es", "pt", "ru", "zh", NULL };
 static const char *const date_formats[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY", NULL };
 static const char *const time_formats[] = { "24h", "12h", NULL };
 

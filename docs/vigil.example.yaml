@@ -1003,7 +1003,7 @@ watchdog:
 # On-screen UI
 ui:
   # Language: Of the menus on the screen, and of the web interface where a
-  # browser has not chosen its own. One of: en, es, ru, zh. Default en.
+  # browser has not chosen its own. One of: en, es, pt, ru, zh. Default en.
   language: en
   # Date format. One of: YYYY-MM-DD, DD.MM.YYYY, MM/DD/YYYY. Default
   # YYYY-MM-DD.

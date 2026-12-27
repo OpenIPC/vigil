@@ -2631,7 +2631,7 @@ own.
 ### Words
 
 Every text is written in English where it is used, marked `_("...")`, and
-translated through `i18n/strings.tsv` (docs/i18n.md: Spanish, Russian,
+translated through `i18n/strings.tsv` (docs/i18n.md: Spanish, Portuguese, Russian,
 Chinese). The settings screens' common words are also a table of their own
 (`ui_i18n.h`), each a row `X(S_ID, "English")` used as `TR(S_ID)`, looked up
 in the same catalogue. The Language selector (System › General,

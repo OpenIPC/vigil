@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The web interface's texts fit their places, in every language.
 
-  webui_fit.py <vigild> <testdata dir> [--shots DIR] [--lang en,es,ru,zh] [--any-font]
+  webui_fit.py <vigild> <testdata dir> [--shots DIR] [--lang en,es,pt,ru,zh] [--any-font]
 
 Opens every page the pages themselves link to, in Chrome, per language, at
 a desktop's width and a phone's, and lists the texts that are cut: wider
@@ -22,7 +22,7 @@ import time
 import webui_test as U
 
 SIZES = (("desktop", 1280, 800), ("phone", 390, 800))
-LANGS = ("en", "es", "ru", "zh")
+LANGS = ("en", "es", "pt", "ru", "zh")
 
 # Texts of the recorder's own data, or shortened on purpose with the whole
 # text in a tooltip: dots there are the design.

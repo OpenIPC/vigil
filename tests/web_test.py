@@ -319,8 +319,8 @@ def main():
         check(st == 200 and hdr.get("Content-Type", "").startswith("text/javascript") and
               hdr.get("Content-Encoding") == "gzip" and b"WebSocket" in gzip.decompress(body), "the page's script")
         # ---- the language: the browser's cookie, else ui.language (English here)
-        for want, ck in (("en", None), ("ru", "vigil_lang=ru"), ("zh", "a=b; vigil_lang=zh"), ("en", "vigil_lang=xx"),
-                         ("en", "vigil_lang=../kvm"), ("en", "vigil_lang=keys")):
+        for want, ck in (("en", None), ("ru", "vigil_lang=ru"), ("pt", "vigil_lang=pt"), ("zh", "a=b; vigil_lang=zh"),
+                         ("en", "vigil_lang=xx"), ("en", "vigil_lang=../kvm"), ("en", "vigil_lang=keys")):
             h = {"Cookie": ck} if ck else {}
             st, hdr, body = http(port, "GET", "/i18n.js", headers=dict(h, **{"Accept-Encoding": "gzip"}))
             if hdr.get("Content-Encoding") == "gzip":
