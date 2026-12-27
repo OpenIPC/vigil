@@ -86,7 +86,7 @@ def jlines(path):
 def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     tmp = tempfile.mkdtemp(prefix="vigil-detect-", dir=os.getcwd())
-    api_port, cam1, cam2 = free_port(), free_port(), free_port()
+    api_port, cam1, cam2, cam8 = free_port(), free_port(), free_port(), free_port()
     onv = [free_port() for _ in range(5)]
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
@@ -106,9 +106,10 @@ def main():
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "  - url: \"rtsp://admin:onv@127.0.0.1:9/e\"\n    name: Broken\n    events: \"off\"\n"
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
+                "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Denied\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (cam1, cam2, onv[0], onv[1], onv[2], onv[3], onv[4], api_port, json.dumps(shadow),
+                % (cam1, cam2, onv[0], onv[1], onv[2], onv[3], onv[4], cam8, api_port, json.dumps(shadow),
                    json.dumps(os.path.join(tmp, "users.yaml"))))
     dlog = os.path.join(tmp, "detect.log")
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1),
@@ -116,7 +117,10 @@ def main():
                               stdout=open(os.path.join(tmp, "cam1.log"), "w"), stderr=subprocess.STDOUT),
              subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2),
                                "--password", "cam", "--detect", "none"],
-                              stdout=open(os.path.join(tmp, "cam2.log"), "w"), stderr=subprocess.STDOUT)]
+                              stdout=open(os.path.join(tmp, "cam2.log"), "w"), stderr=subprocess.STDOUT),
+             subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam8),
+                               "--password", "cam", "--detect", "denied"],
+                              stdout=open(os.path.join(tmp, "cam8.log"), "w"), stderr=subprocess.STDOUT)]
     olog = [os.path.join(tmp, "onvif%d.log" % i) for i in range(5)]
     for i, extra in enumerate(([], ["--xm"], ["--no-analytics"], ["--no-rules"], ["--rules-error"])):
         procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_analytics.py"),
@@ -126,7 +130,7 @@ def main():
     # The fakes first: vigild answers at once, and a detection read is one
     # connection to the camera, with no retry, so a fake still starting
     # (a loaded CI runner) was "connect: Connection refused".
-    for port, name in [(cam1, "cam1"), (cam2, "cam2")] + [(onv[i], "onvif%d" % i) for i in range(5)]:
+    for port, name in [(cam1, "cam1"), (cam2, "cam2"), (cam8, "cam8")] + [(onv[i], "onvif%d" % i) for i in range(5)]:
         if not listening(port):
             for pr in procs:
                 pr.kill()
@@ -222,6 +226,8 @@ def main():
               "CAM2 (no Detect configuration): none, why: %s" % (d.get("error") if d else st))
         st, d = api(api_port, "PUT", "/api/v1/channels/2/detection", {"settings": {"enabled": ["motion"]}})
         check(st == 409, "writing to it: 409 (%s)" % st)
+        st, d = api(api_port, "GET", "/api/v1/channels/8/detection")
+        check(st == 200 and d["state"] == "none", "CAM8 (settings answered, every kind denied): none (%s)" % (d or st))
 
         # ---- ONVIF ----
         st, d = api(api_port, "GET", "/api/v1/channels/3/detection")

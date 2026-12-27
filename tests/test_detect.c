@@ -204,6 +204,23 @@ static void test_netip(void)
     CHECK(c2.supported == (CH_EV_FACE | CH_EV_VEHICLE) && back.enabled == CH_EV_FACE && c2.cols == 0 &&
               c2.max_lines == 0, "faces on, cars off, no grid, no lines");
     cJSON_Delete(nofn);
+
+    /* OpenIPC's: Detect.* answered for every kind, the flags say which it has. */
+    cJSON *off = cJSON_Parse("{\"Enable\": false}");
+    static const struct { const char *fn; unsigned want; } k_fn[] = {
+        { "{\"HumanDection\": false, \"FaceDetect\": false, \"CarShapeDetection\": false}", 0 },
+        { "{\"HumanDection\": true, \"FaceDetect\": false, \"CarShapeDetection\": true}", CH_EV_HUMAN | CH_EV_VEHICLE },
+        /* XM's: the older flag off, the newer on */
+        { "{\"HumanDection\": false, \"HumanPedDetection\": true, \"FaceDetect\": true}",
+          CH_EV_HUMAN | CH_EV_FACE | CH_EV_VEHICLE },
+    };
+    for (size_t i = 0; i < sizeof k_fn / sizeof k_fn[0]; ++i) {
+        cJSON *f = cJSON_Parse(k_fn[i].fn);
+        det_netip_parse(NULL, off, off, off, f, &c2, &back);
+        CHECK(c2.supported == k_fn[i].want, "the kinds AlarmFunction says it has: %s (%#x)", k_fn[i].fn, c2.supported);
+        cJSON_Delete(f);
+    }
+    cJSON_Delete(off);
     cJSON_Delete(m);
     cJSON_Delete(h);
     cJSON_Delete(fn);

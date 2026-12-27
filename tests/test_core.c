@@ -9052,6 +9052,10 @@ static void test_cam_io_wire(void)
     cio_netip_parse(NULL, NULL, &c);
     CHECK(!c.said && c.inputs == -1 && c.outputs == -1, "netip: nothing said, nothing known");
     cJSON_Delete(fn);
+    fn = cJSON_Parse("{\"AlarmFunction\": {\"FaceDetect\": true}}");
+    cio_netip_parse(fn, NULL, &c);
+    CHECK(c.events == CH_EV_FACE, "netip: faces as cameras say them, FaceDetect (%x)", c.events);
+    cJSON_Delete(fn);
     cJSON_Delete(si);
 
     /* NETIP Alarm.AlarmOut: both vocabularies, written back as found */

@@ -74,7 +74,8 @@ void cio_netip_parse(const cJSON *sysfn, const cJSON *sysinfo, cio_caps_t *c)
     static const struct { const char *key; unsigned bits; } k[] = {
         { "MotionDetect", CH_EV_MOTION }, { "BlindDetect", CH_EV_TAMPER }, { "LossDetect", CH_EV_VIDEO_LOSS },
         { "HumanDection", CH_EV_HUMAN }, { "HumanPedDetection", CH_EV_HUMAN }, { "HumanDetection", CH_EV_HUMAN },
-        { "PEAInHumanPed", CH_EV_LINE | CH_EV_INTRUSION }, { "FaceDetection", CH_EV_FACE },
+        { "PEAInHumanPed", CH_EV_LINE | CH_EV_INTRUSION }, { "FaceDetect", CH_EV_FACE },    /* as cameras say it */
+        { "FaceDetection", CH_EV_FACE },
         { "CarShapeDetection", CH_EV_VEHICLE },
     };
     for (size_t i = 0; fn && i < sizeof k / sizeof k[0]; ++i) say(c, k[i].bits, yes(item(fn, k[i].key)));

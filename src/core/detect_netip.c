@@ -72,6 +72,15 @@ static int flag(const cJSON *fn, const char *k)
     return v ? on(v) : -1;
 }
 
+/* Neither flag says yes and one says no: the camera has not got the kind.
+ * OpenIPC's cameras answer Detect.* for kinds they lack ({"Enable": false}),
+ * and leave out the flags they do not know. */
+static int lacks(const cJSON *fn, const char *a, const char *b)
+{
+    int x = flag(fn, a), y = flag(fn, b);
+    return x != 1 && y != 1 && (x == 0 || y == 0);
+}
+
 /* To the nearest both ways: a point read and written back is the camera's
  * own number again. Rounded down, every save moved the areas a unit. */
 static int to_coord(int v)
@@ -183,7 +192,9 @@ void det_netip_parse(const cJSON *motion, const cJSON *human, const cJSON *face,
         caps->sens_step[k] = 1;
     }
     if (flag(alarm_fn, "MotionDetect") == 0) motion = NULL;
-    if (flag(alarm_fn, "HumanDection") == 0 && flag(alarm_fn, "HumanPedDetection") == 0) human = NULL;
+    if (lacks(alarm_fn, "HumanDection", "HumanPedDetection")) human = NULL;
+    if (lacks(alarm_fn, "FaceDetect", "FaceDetection")) face = NULL;
+    if (flag(alarm_fn, "CarShapeDetection") == 0) car = NULL;
     if (cJSON_IsObject(motion)) {
         caps->supported |= CH_EV_MOTION;
         if (item(motion, "Enable")) caps->switchable |= CH_EV_MOTION;
@@ -504,6 +515,11 @@ static int nread(const det_camera_t *cam, int ch, const volatile int *quit, det_
         det_netip_parse(of_channel(r.cfg[0], c), of_channel(r.cfg[1], c), of_channel(r.cfg[2], c),
                         of_channel(r.cfg[3], c), cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "AlarmFunction"), caps,
                         set);
+        if (!caps->supported) {             /* settings answered, every kind denied: nothing to show */
+            err[0] = 0;
+            raw_free(&r);
+            return 1;
+        }
         const cJSON *fn = cJSON_GetObjectItemCaseSensitive(r.alarm_fn, "OtherFunction");
         cJSON *voices = NULL;
         if (flag(fn, "SupportAlarmVoiceTips") == 1 && flag(fn, "SupportAlarmVoiceTipsType") == 1) {
