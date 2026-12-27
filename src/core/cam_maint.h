@@ -8,9 +8,9 @@
  * Only asked for by a user. The camera looks for a newer firmware on its
  * own server and says what it found: nothing is downloaded or installed.
  *
- * Protocols sit behind cm_ops_t, as camset.h's do: Dahua's own for its
- * cameras (cam_maint_dahua.c), NETIP (cam_maint_netip.c) for every other,
- * as its settings are: many speak it beside their own protocol.
+ * Protocols sit behind cm_ops_t, as camset.h's do: NETIP
+ * (cam_maint_netip.c) and Dahua's own (cam_maint_dahua.c). A camera is
+ * asked in the one it was added with, and in no other.
  *
  * cm_info, cm_log, cm_update, cm_reboot and cm_defaults block for seconds, on a
  * connection of their own; the screen asks through cm_request / cm_poll
@@ -80,8 +80,7 @@ void cm_shutdown(void);
 
 /* ---- the backends ---- */
 
-/* Each: 0, -1 failed (`err`), -2 the camera does not speak this at all
- * (no session: `err`). */
+/* Each: 0, -1 failed (`err`). */
 typedef struct {
     const char *name;
     int (*info)(const cs_camera_t *cam, const volatile int *quit, cm_info_t *out, char *err, size_t cap);

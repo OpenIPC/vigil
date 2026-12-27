@@ -3528,7 +3528,6 @@ uw	first sync	primera sincronización	первая синхронизация	�
 uw	fix it before exporting the accounts	corríjalo antes de exportar las cuentas	исправьте до экспорта учётных записей	请先修复再导出账户
 uw	focus and iris are not driven over ISAPI here	aquí el enfoque y el iris no se controlan por ISAPI	управление фокусом и диафрагмой по ISAPI здесь не поддерживается	此处不支持经ISAPI控制聚焦和光圈
 u	for %s	para %s	для %s	适用于%s
-uw	for cameras that speak NETIP only, so far	por ahora, solo para cámaras con NETIP	пока только для камер с NETIP	目前仅支持使用NETIP的摄像机
 w	for {0}	para {0}	для {0}	适用于{0}
 uw	format it first if that array is no longer wanted	formatéelo antes si ya no quiere esa matriz	сначала отформатируйте, если этот массив больше не нужен	若不再需要该阵列，请先格式化
 uw	frag or faststart	frag o faststart	frag или faststart	frag或faststart
@@ -3891,6 +3890,7 @@ uw	not mounted: trying again	no montado: reintentando	не смонтирова�
 uw	not now	ahora no	не сейчас	暂不
 uw	not one of its options	no es una de sus opciones	такого варианта нет	不在可选项中
 uw	not one vigil sets	no es uno que vigil ajuste	vigil его не задаёт	不由vigil设置
+uw	not over this camera's protocol, so far	por ahora no, con el protocolo de esta cámara	по протоколу этой камеры пока недоступно	目前不支持通过此摄像机的协议进行
 uw	not passed on (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	no se transmite (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	не передаётся (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	不予传递（--mtu、--transport、--keepalive、--server-timeout、--network-selector、--create-network、--web-port、--bind-dev、--verbose）
 uw	not published yet	aún sin publicar	пока не опубликовано	尚未发布
 u	not read	no leído	не прочитано	未读取

@@ -416,7 +416,7 @@ def main():
         check(st == 200 and val(d, "image", "day_night") == "smart" and d["roi"]["areas"] == [], "and read as they are now")
         check(api(api_port, "POST", "/api/v1/channels/2/camera/defaults")[0] == 502, "CAM2, no NETIP: 502")
         st, d = api(api_port, "GET", "/api/v1/channels/2/camera/info")
-        check(st == 502 and "NETIP only" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
+        check(st == 502 and "not over this camera's protocol" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
         check(api(api_port, "GET", "/api/v1/channels/30/camera/info")[0] == 404 and
               api(api_port, "GET", base + "nothing")[0] == 404, "no camera there, no such page: 404")
 

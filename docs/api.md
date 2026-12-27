@@ -3523,9 +3523,10 @@ OpenIPC lists masks over NETIP and does not draw them: none are offered.
 
 ## Camera maintenance
 
-Asked of the camera over Dahua's own protocol on a `dahua://` channel, over
-NETIP on every other, with the channel's user and password: a camera that
-does not speak it answers `502` with the reason. Each request waits for the camera (seconds). Permission
+Asked of the camera in the protocol it was added with, and in no other:
+NETIP, or Dahua's own on a `dahua://` channel, with the channel's user and
+password. A camera added over another protocol, or one that does not answer,
+gives `502` with the reason. Each request waits for the camera (seconds). Permission
 `cameras`; `404` for an empty channel.
 
 | Method and path | |

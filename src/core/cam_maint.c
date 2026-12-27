@@ -41,16 +41,18 @@ static const cm_ops_t *start(int ch, cs_camera_t *cam, char *err, size_t cap)
         return NULL;
     }
     pthread_mutex_lock(&g_mu);
-    const cm_ops_t *o = g_test ? g_test : cam_is(&cam->addr, "dahua") ? &cm_dahua_ops : &cm_netip_ops;
+    const cm_ops_t *t = g_test;
     pthread_mutex_unlock(&g_mu);
-    return o;
+    /* Only the protocol it was added with is spoken to it. */
+    const cm_ops_t *o = cam_is(&cam->addr, "netip") ? &cm_netip_ops : cam_is(&cam->addr, "dahua") ? &cm_dahua_ops : NULL;
+    if (o) return t ? t : o;
+    snprintf(err, cap, "not over this camera's protocol, so far");
+    wipe(cam, sizeof *cam);
+    return NULL;
 }
 
-/* A camera of another protocol that does not answer NETIP either: said so,
- * not as a broken connection. */
-static int finish(cs_camera_t *cam, int rc, char *err, size_t cap)
+static int finish(cs_camera_t *cam, int rc)
 {
-    if (rc == -2 && !cam_is(&cam->addr, "netip")) snprintf(err, cap, "for cameras that speak NETIP only, so far");
     wipe(cam, sizeof *cam);
     return rc < 0 ? -1 : 0;
 }
@@ -61,7 +63,7 @@ int cm_info(int ch, cm_info_t *out, char *err, size_t cap)
     memset(out, 0, sizeof *out);
     out->run_min = -1;
     const cm_ops_t *o = start(ch, &cam, err, cap);
-    return o ? finish(&cam, o->info(&cam, &g_quit, out, err, cap), err, cap) : -1;
+    return o ? finish(&cam, o->info(&cam, &g_quit, out, err, cap)) : -1;
 }
 
 /* The newest `max` lines, a ring while they come. */
@@ -114,7 +116,7 @@ int cm_log(int ch, int days, cm_log_t *out, int max, int *n, char *err, size_t c
     strftime(from, sizeof from, "%Y-%m-%d %H:%M:%S", &a);
     strftime(to, sizeof to, "%Y-%m-%d %H:%M:%S", &b);
     ring_t r = { out, max, 0, 0 };
-    int rc = finish(&cam, o->log(&cam, &g_quit, from, to, ring_add, &r, err, cap), err, cap);
+    int rc = finish(&cam, o->log(&cam, &g_quit, from, to, ring_add, &r, err, cap));
     if (rc < 0) return rc;
     /* Newest first: a full ring turned to begin at its oldest, then all of it over. */
     if (r.n == max && r.at) {
@@ -132,7 +134,7 @@ int cm_update(int ch, cm_update_t *out, char *err, size_t cap)
     cs_camera_t cam;
     memset(out, 0, sizeof *out);
     const cm_ops_t *o = start(ch, &cam, err, cap);
-    return o ? finish(&cam, o->update(&cam, &g_quit, out, err, cap), err, cap) : -1;
+    return o ? finish(&cam, o->update(&cam, &g_quit, out, err, cap)) : -1;
 }
 
 int cm_reboot(int ch, char *err, size_t cap)
@@ -140,7 +142,7 @@ int cm_reboot(int ch, char *err, size_t cap)
     cs_camera_t cam;
     const cm_ops_t *o = start(ch, &cam, err, cap);
     if (!o) return -1;
-    int rc = finish(&cam, o->reboot(&cam, &g_quit, err, cap), err, cap);
+    int rc = finish(&cam, o->reboot(&cam, &g_quit, err, cap));
     vg_log("camera: CAM%d: reboot asked for by a user%s%s", ch + 1, rc < 0 ? ": failed: " : ": taken", rc < 0 ? err : "");
     return rc;
 }
@@ -150,7 +152,7 @@ int cm_defaults(int ch, char *err, size_t cap)
     cs_camera_t cam;
     const cm_ops_t *o = start(ch, &cam, err, cap);
     if (!o) return -1;
-    int rc = finish(&cam, o->defaults(&cam, &g_quit, err, cap), err, cap);
+    int rc = finish(&cam, o->defaults(&cam, &g_quit, err, cap));
     vg_log("camera: CAM%d: its default settings asked for by a user%s%s", ch + 1, rc < 0 ? ": failed: " : ": taken",
            rc < 0 ? err : "");
     if (rc == 0) {
