@@ -20,6 +20,7 @@
 #include "rec_place.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* ---- cells -------------------------------------------------------------------------------- */
 
@@ -557,10 +558,7 @@ static void *writer(void *arg)
             if (G.disk && !disk) drop_all();
             G.disk = disk;
         }
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += 1;
-        if (G.flush_req == G.flush_done) pthread_cond_timedwait(&G.cv, &G.mu, &ts);
+        if (G.flush_req == G.flush_done) vg_cond_wait_ms(&G.cv, &G.mu, 1000);
         unsigned req = G.flush_req, done = G.flush_done;
         int stop = G.stop;
         pthread_mutex_unlock(&G.mu);
@@ -618,11 +616,9 @@ void activity_flush(void)
     pthread_mutex_lock(&G.mu);
     unsigned req = ++G.flush_req;
     pthread_cond_broadcast(&G.cv);
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += 5;
+    unsigned long long until = vg_mono_ms() + 5000;
     while (G.up && (int)(G.flush_done - req) < 0)
-        if (pthread_cond_timedwait(&G.cv, &G.mu, &ts) == ETIMEDOUT) break;
+        if (vg_cond_wait_until(&G.cv, &G.mu, until) == ETIMEDOUT) break;
     pthread_mutex_unlock(&G.mu);
 }
 

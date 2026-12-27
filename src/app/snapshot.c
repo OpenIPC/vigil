@@ -39,6 +39,7 @@
 #include "pic_room.h"
 #include "sys_stat.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* A detection's picture for the images share (event 4): at most this
  * size; a keyframe looked for from the detection on, once recorded. */
@@ -1327,15 +1328,7 @@ static void *worker(void *arg)
             }
         }
         if (!due) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += (time_t)(wait / 1000);
-            ts.tv_nsec += (long)(wait % 1000) * 1000000;
-            if (ts.tv_nsec >= 1000000000) {
-                ++ts.tv_sec;
-                ts.tv_nsec -= 1000000000;
-            }
-            pthread_cond_timedwait(&W.wake, &W.lock, &ts);
+            vg_cond_wait_ms(&W.wake, &W.lock, (unsigned)wait);
             continue;
         }
         /* The job is the worker's while it runs (nothing else frees it). */

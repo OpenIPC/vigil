@@ -452,6 +452,15 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/dahua_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data)
     set_tests_properties(dahua_e2e PROPERTIES TIMEOUT 240)
+    # The recorder's clock set while it runs, by a preloaded library: not
+    # with the sanitizers, whose own has to come first.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_C_FLAGS MATCHES "-fsanitize")
+      add_library(clock_shim MODULE clock_shim.c)
+      add_test(NAME clock_e2e
+               COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/clock_test.py $<TARGET_FILE:vigild>
+                       $<TARGET_FILE:clock_shim> ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+      set_tests_properties(clock_e2e PROPERTIES TIMEOUT 90)
+    endif()
     # A Dahua camera's settings, motion switch, information, log and
     # defaults over its own protocol, from what real ones answered.
     add_test(NAME dahua_settings_e2e

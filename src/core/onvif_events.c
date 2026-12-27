@@ -21,6 +21,7 @@
 #include "onvif_proto.h"
 #include "source.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define PULL_SECS      5            /* PullMessages' Timeout: the camera holds the call this long */
 #define LIFE_SECS      120          /* the subscription's life, asked for and renewed */
@@ -575,13 +576,13 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
         return;
     }
     if (life <= 0) life = LIFE_SECS;
-    time_t ends = time(NULL) + life;
+    time_t ends = vg_mono_s() + life;
     w->last_err[0] = 0;
     vg_log("CAM%d: ONVIF events from %s", w->ch + 1, evx);
 
     int fails = 0, answered = 1;           /* the camera answered the last call */
     while (!w->stop) {
-        time_t now = time(NULL);
+        time_t now = vg_mono_s();
         if (ends - now <= RENEW_BEFORE) {
             snprintf(body, sizeof body, "<wsnt:Renew><wsnt:TerminationTime>PT%dS</wsnt:TerminationTime></wsnt:Renew>",
                      LIFE_SECS);
@@ -597,7 +598,7 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
             }
             long l = onvif_ev_life(r.body, r.len);
             free(r.body);
-            ends = time(NULL) + (l > 0 ? l : LIFE_SECS);
+            ends = vg_mono_s() + (l > 0 ? l : LIFE_SECS);
         }
         snprintf(body, sizeof body,
                  "<tev:PullMessages><tev:Timeout>PT%dS</tev:Timeout><tev:MessageLimit>64</tev:MessageLimit>"
@@ -626,7 +627,7 @@ static void subscription(onvif_ev_t *w, const disc_onvif_t *dev, const char *evx
         int n = onvif_ev_parse(r.body, r.len, note_cb, w);
         long l = onvif_ev_life(r.body, r.len);
         free(r.body);
-        if (l > 0) ends = time(NULL) + l;
+        if (l > 0) ends = vg_mono_s() + l;
         clock_gettime(CLOCK_MONOTONIC, &t1);
         /* A camera that ignores Timeout answers at once: not a busy loop. */
         if (n <= 0 && t1.tv_sec - t0.tv_sec < 1) sleep_stop(w, 1);

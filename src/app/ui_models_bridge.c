@@ -18,6 +18,7 @@
 #include "mgmt_models.h"
 #include "models.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define SETS_MAX 16
 
@@ -146,14 +147,8 @@ static void status_async(ui_models_st_t *out)
     /* the look just started is waited for a moment (the page's first, an
      * action's outcome); one still running from before (a share that
      * hangs) is not */
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += 300 * 1000 * 1000;
-    if (ts.tv_nsec >= 1000000000) {
-        ts.tv_sec++;
-        ts.tv_nsec -= 1000000000;
-    }
-    while (started && g_scan_busy && pthread_cond_timedwait(&g_scan_cv, &g_scan_mu, &ts) == 0) {}
+    unsigned long long until = vg_mono_ms() + 300;
+    while (started && g_scan_busy && vg_cond_wait_until(&g_scan_cv, &g_scan_mu, until) == 0) {}
     if (g_scan_have) {
         *out = g_scan;
     } else {

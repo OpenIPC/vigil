@@ -28,6 +28,7 @@
 #include "hi_cap.h"
 #include "hi3521a_plan.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define READERS    (HI3521A_VENC_SUB + HI3521A_IN_MAX)
 #define SELECT_MS  200
@@ -101,7 +102,7 @@ static void drain_one(int chn, reader_t *r)
     if (len) {
         vg_au_t au = { .codec = VG_CODEC_H264, .data = r->buf, .len = len, .pts_us = pts, .discont = r->discont };
         r->discont = 0;
-        r->last_data = time(NULL);
+        r->last_data = vg_mono_s();
         r->cb(r->user, &au);
     }
 }
@@ -167,7 +168,7 @@ void hi_cap_reader_stop(int chn)
     pthread_mutex_unlock(&r->lock);
 }
 
-int hi_cap_reader_active(int chn) { return chn >= 0 && chn < READERS && time(NULL) - g_r[chn].last_data < 2; }
+int hi_cap_reader_active(int chn) { return chn >= 0 && chn < READERS && vg_mono_s() - g_r[chn].last_data < 2; }
 
 /* At once (bInstant): the next picture out of the encoder is the IDR. */
 int hi_cap_force_idr(int chn) { return chn >= 0 && HI_MPI_VENC_RequestIDR(chn, HI_TRUE) == HI_SUCCESS ? 0 : -1; }

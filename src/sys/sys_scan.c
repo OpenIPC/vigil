@@ -17,6 +17,7 @@
 #include "sys_ata.h"
 #include "sys_scan.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define ATA_READ_VERIFY_EXT 0x42
 #define VERIFY_TIMEOUT_MS   30000   /* a weak sector takes the drive seconds of retries */
@@ -160,12 +161,10 @@ void scan_shutdown(void)
     /* The thread sees the stop between blocks, and a block of a weak
      * area can take a READ VERIFY's whole timeout, or a read the kernel
      * retries: wait a little, then leave it to the exit. */
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += SHUTDOWN_WAIT_S;
+    unsigned long long until = vg_mono_ms() + SHUTDOWN_WAIT_S * 1000;
     int on = 1;
     while (live && (on = G.st.state == SCAN_RUNNING || G.st.state == SCAN_PAUSED) &&
-           pthread_cond_timedwait(&g_wake, &g_lock, &until) == 0) {}
+           vg_cond_wait_until(&g_wake, &g_lock, until) == 0) {}
     on = live && (G.st.state == SCAN_RUNNING || G.st.state == SCAN_PAUSED);
     if (on) G.req.done = NULL;              /* nobody to tell when it ends */
     char disk[sizeof G.st.disk];

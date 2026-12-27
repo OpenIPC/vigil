@@ -287,7 +287,9 @@ def main():
         wait_for(lambda: active("motion", 2), 5)
         netip("VideoMotion Stop")
         st, _, j = api.json("POST", "/api/v1/alarms/ack", {})
-        check(st == 200 and j["acknowledged"] >= 1 and not alarms()["active"], "acknowledge all: none left")
+        # the camera's Stop may still be on its way: gone once it has come
+        check(st == 200 and j["acknowledged"] >= 1 and wait_for(lambda: not alarms()["active"], 5),
+              "acknowledge all: none left")
 
         # ---- the alarm input records CAM2 in its motion hours, record_post after
         check(wait_for(lambda: rec_state(2) == "waiting for motion", 12),

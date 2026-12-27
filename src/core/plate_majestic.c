@@ -20,6 +20,7 @@
 #include "snap_cam.h"
 #include "source.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* ---- the record's fields ----------------------------------------------------------
  *
@@ -391,7 +392,7 @@ static void *watch(void *arg)
     while (pl && w->srcs && !w->stop) {
         /* A camera followed on the feed is asked for the ring again now and
          * then: it may have been starting, or been upgraded since. */
-        if (w->legacy && time(NULL) - w->legacy_at >= retry_s()) {
+        if (w->legacy && vg_mono_s() - w->legacy_at >= retry_s()) {
             w->legacy = 0;
             w->primed = 0;
         }
@@ -413,7 +414,7 @@ static void *watch(void *arg)
             if (!w->legacy_at)
                 vg_log("CAM%d: majestic plates: no %s (%s); following %s", w->ch + 1, PLATE_MJ_RING, err, PLATE_MJ_PATH);
             w->legacy = 1;
-            w->legacy_at = time(NULL);
+            w->legacy_at = vg_mono_s();
             w->primed = 0;
             continue;
         }

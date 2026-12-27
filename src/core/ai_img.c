@@ -24,6 +24,7 @@
 #include "rec_pool.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define LINE_MAX_   512
 #define HEADROOM    (16ull << 20)       /* left free on the disk beside the reserve */
@@ -978,10 +979,7 @@ static void *writer(void *arg)
         }
         if (!G.qn) {
             if (G.stop) break;
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_sec += 1;
-            pthread_cond_timedwait(&G.cv, &G.mu, &ts);
+            vg_cond_wait_ms(&G.cv, &G.mu, 1000);
             continue;
         }
         item_t it = G.q[0];

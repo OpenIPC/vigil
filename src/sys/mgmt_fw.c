@@ -27,6 +27,7 @@
 #include "rec_place.h"
 #include "rec_store.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 #include <sys/statvfs.h>
 
 #define FW_UPLOAD    FW_DIR "/upload.tgz"
@@ -773,12 +774,10 @@ static void flash(const char *path)
     g_quiet = 1;
     g_quiet_ack = 0;
     if (g_quiet_hooked) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += QUIET_WAIT_MS / 1000;
+        unsigned long long until = vg_mono_ms() + QUIET_WAIT_MS;
         changed();
         while (!g_quiet_ack && !g_stop)
-            if (pthread_cond_timedwait(&C, &L, &ts) == ETIMEDOUT) break;
+            if (vg_cond_wait_until(&C, &L, until) == ETIMEDOUT) break;
     }
     unlock();
     /* The recordings closed and on the disk before anything else: the
@@ -1355,11 +1354,9 @@ void mgmt_fw_shutdown(void)
     pthread_cond_broadcast(&C);
     /* A thread in a tar or md5sum pass ends with it: 2 s at most, then it
      * is left to end with the process. */
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += 2;
+    unsigned long long until = vg_mono_ms() + 2000;
     changed();
     while (g_threads > 0)
-        if (pthread_cond_timedwait(&C, &L, &ts) == ETIMEDOUT) break;
+        if (vg_cond_wait_until(&C, &L, until) == ETIMEDOUT) break;
     unlock();
 }

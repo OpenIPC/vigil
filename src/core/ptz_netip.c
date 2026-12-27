@@ -42,6 +42,7 @@
 #include "netip_proto.h"
 #include "ptz.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define MSG_PTZ        1400
 #define IDLE_CLOSE_MS  60000        /* the connection goes after a minute without a command */
@@ -225,7 +226,7 @@ static void idle(void *v, long long idle_ms)
         netip_ctl_hangup(&n->c);
         return;
     }
-    if (time(NULL) - n->c.last_sent >= n->c.alive) {
+    if (vg_mono_s() - n->c.last_sent >= n->c.alive) {
         char req[96], err[64];
         snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->c.session);
         cJSON *r = netip_ctl_call(&n->c, NETIP_KEEPALIVE, req, err, sizeof err);

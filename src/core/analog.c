@@ -13,6 +13,7 @@
 
 #include "log.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define CHANNELS 64
 #define SIG_TRIES   5               /* a kind the chip's write failed for: tried again that often */
@@ -345,10 +346,7 @@ static void *worker(void *arg)
                 pthread_cond_wait(&A.cond, &A.lock);
                 continue;
             }
-            struct timespec dl;
-            clock_gettime(CLOCK_REALTIME, &dl);
-            dl.tv_sec += SIG_RETRY_S;
-            if (pthread_cond_timedwait(&A.cond, &A.lock, &dl) == ETIMEDOUT) {
+            if (vg_cond_wait_ms(&A.cond, &A.lock, SIG_RETRY_S * 1000) == ETIMEDOUT) {
                 A.sig_dirty |= A.sig_retry;
                 A.sig_retry = 0;
             }
@@ -398,17 +396,10 @@ void analog_stop(void)
 
 int analog_wait_idle(int timeout_ms)
 {
-    struct timespec dl;
-    clock_gettime(CLOCK_REALTIME, &dl);
-    dl.tv_sec += timeout_ms / 1000;
-    dl.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
-    if (dl.tv_nsec >= 1000000000L) {
-        ++dl.tv_sec;
-        dl.tv_nsec -= 1000000000L;
-    }
+    unsigned long long until = vg_mono_ms() + (unsigned)timeout_ms;
     int rc = 0;
     pthread_mutex_lock(&A.lock);
-    while (A.running && (A.n || A.busy || any_state()) && rc == 0) rc = pthread_cond_timedwait(&A.idle, &A.lock, &dl);
+    while (A.running && (A.n || A.busy || any_state()) && rc == 0) rc = vg_cond_wait_until(&A.idle, &A.lock, until);
     int left = A.n || A.busy || any_state();
     pthread_mutex_unlock(&A.lock);
     return left ? -1 : 0;

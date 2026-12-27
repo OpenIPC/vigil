@@ -26,6 +26,7 @@
 #include "onvif_events.h"
 #include "onvif_proto.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define CALL_MS   5000
 #define RELAYS    ALARM_OUTS_MAX
@@ -733,7 +734,7 @@ static void *worker(void *arg)
     /* outputs switched off as vigild stops are still sent */
     for (;;) {
         out_req_t q = { -1, 0, 0 };
-        time_t now = time(NULL), next = 0;
+        time_t now = vg_mono_s(), next = 0;
         for (int ch = 0; ch < CHANNEL_MAX && q.ch < 0; ++ch) {
             unsigned d = (unsigned)(g_out_want[ch] ^ g_out_sent[ch]);
             if (!d) continue;
@@ -759,7 +760,7 @@ static void *worker(void *arg)
             } else if (!(g_out_want[q.ch] >> q.n & 1) && !(g_out_sent[q.ch] >> q.n & 1)) {
                 /* still wished off: not sent after all, again in a while */
                 g_out_sent[q.ch] = (unsigned char)(g_out_sent[q.ch] | 1u << q.n);
-                g_out_retry[q.ch] = time(NULL) + OUT_RETRY_S;
+                g_out_retry[q.ch] = vg_mono_s() + OUT_RETRY_S;
             }
             continue;
         }
@@ -773,8 +774,7 @@ static void *worker(void *arg)
         }
         if (g_stop) break;
         if (next) {
-            struct timespec at = { next, 0 };
-            pthread_cond_timedwait(&g_cv, &g_mu, &at);
+            vg_cond_wait_ms(&g_cv, &g_mu, (unsigned)(next - now) * 1000u);
         } else {
             pthread_cond_wait(&g_cv, &g_mu);
         }

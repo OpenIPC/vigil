@@ -258,7 +258,9 @@ void clock_read(sys_clock_t *c)
     memset(c, 0, sizeof *c);
     sys_read_line("/etc/timezone", c->zone, sizeof c->zone);
     sys_read_line("/etc/TZ", c->tz, sizeof c->tz);
-    c->rtc = sys_exists("/dev/rtc0") || sys_exists("/sys/class/rtc/rtc0");
+    /* /dev/rtc: a clock chip whose driver is not of the kernel's RTC class
+     * (openxiongmai's open_rtc). */
+    c->rtc = sys_exists("/dev/rtc0") || sys_exists("/dev/rtc") || sys_exists("/sys/class/rtc/rtc0");
     char buf[4096];
     if (sys_read("/etc/ntp.conf", buf, sizeof buf) > 0)
         for (char *line = buf; line && *line && c->n_servers < 4;) {

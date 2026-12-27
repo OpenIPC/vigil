@@ -21,6 +21,7 @@
 #include "sys.h"
 #include "sys_curl.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 #define QUEUE       16
 #define PHOTO_WAIT  10              /* s a picture is waited for */
@@ -217,12 +218,9 @@ static void *worker(void *arg)
         int fresh = 0;
         for (int i = 0; i < QUEUE && !fresh; ++i) fresh = g_q[i].used && !passed[i];
         if (fresh) continue;
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
         /* At most a second: the stop flag looked at as often, whatever
          * was missed. */
-        ts.tv_sec += 1;
-        pthread_cond_timedwait(&g_wake, &L, &ts);
+        vg_cond_wait_ms(&g_wake, &L, 1000);
     }
     pthread_mutex_unlock(&L);
     secret_wipe(c, sizeof *c);           /* its copy held every password and token */

@@ -66,6 +66,7 @@
 #include "web_int.h"
 #include "zero_stream.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /* Each WebSocket holds a worker: KVM_CLIENTS zero channels, up to 8 live
  * views, the API's status WebSockets (6, shared with the API's port),
@@ -919,14 +920,7 @@ static void *viewer(void *arg)
         int stop = w->stop;
         int wait = !stop && ((w->sent - w->acked >= INFLIGHT && now - w->sent_at < ACK_WAIT_MS) || w->paused);
         if (wait) {
-            struct timespec t;
-            clock_gettime(CLOCK_REALTIME, &t);
-            t.tv_nsec += 100 * 1000000L;
-            if (t.tv_nsec >= 1000000000L) {
-                ++t.tv_sec;
-                t.tv_nsec -= 1000000000L;
-            }
-            pthread_cond_timedwait(&g_ws_cond, &g_ws_lock, &t);
+            vg_cond_wait_ms(&g_ws_cond, &g_ws_lock, 100);
         }
         stop = w->stop;
         pthread_mutex_unlock(&g_ws_lock);

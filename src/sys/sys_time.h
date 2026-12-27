@@ -64,7 +64,7 @@ int tz_parse(const char *posix, tz_rule_t *r);
 typedef struct {
     char zone[64];                  /* /etc/timezone ("" none) */
     char tz[96];                    /* /etc/TZ */
-    int  rtc;                       /* /dev/rtc0 is there */
+    int  rtc;                       /* /dev/rtc0 or /dev/rtc is there */
     char servers[4][64];            /* /etc/ntp.conf */
     int  n_servers;
 } sys_clock_t;

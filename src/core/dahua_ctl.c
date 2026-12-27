@@ -16,6 +16,7 @@
 #include "dahua_ctl.h"
 #include "net.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define LOGIN_SECS 10
 #define RPC_MAX    (1u << 20)               /* an answer longer than this is not one we asked for */
@@ -139,7 +140,7 @@ int dahua_ctl_send(dahua_ctl_t *c, const uint8_t h[DH_HDR_LEN], const void *body
         m.msg_iov[0].iov_base = (uint8_t *)m.msg_iov[0].iov_base + k;
         m.msg_iov[0].iov_len -= k;
     }
-    c->last_sent = time(NULL);
+    c->last_sent = vg_mono_s();
     return 0;
 }
 
@@ -147,7 +148,7 @@ void dahua_ctl_heartbeat(dahua_ctl_t *c)
 {
     int every = c->dhip && c->keepalive_s > 0 ? c->keepalive_s * 2 / 3 : DAHUA_HEARTBEAT_S;
     if (every < 5) every = 5;
-    if (c->fd < 0 || time(NULL) - c->last_sent < every) return;
+    if (c->fd < 0 || vg_mono_s() - c->last_sent < every) return;
     uint8_t h[DH_HDR_LEN];
     if (!c->dhip) {
         dh_header(h, DH_CMD_HEARTBEAT, 0);
@@ -283,9 +284,9 @@ static void handle(dahua_ctl_t *c)
  * 0, -1 (connection gone: hung up), -2 (no answer in time). */
 static int wait_for(dahua_ctl_t *c, int (*done)(const dahua_ctl_t *), int secs, char *err, size_t cap)
 {
-    time_t deadline = time(NULL) + secs;
+    time_t deadline = vg_mono_s() + secs;
     while (!done(c)) {
-        if ((c->quit && *c->quit) || time(NULL) >= deadline) {
+        if ((c->quit && *c->quit) || vg_mono_s() >= deadline) {
             snprintf(err, cap, "no answer within %d s", secs);
             return -2;
         }
@@ -303,7 +304,7 @@ static int wait_for(dahua_ctl_t *c, int (*done)(const dahua_ctl_t *), int secs, 
 static int next_packet(dahua_ctl_t *c, time_t deadline, char *err, size_t cap)
 {
     for (;;) {
-        if ((c->quit && *c->quit) || time(NULL) >= deadline) {
+        if ((c->quit && *c->quit) || vg_mono_s() >= deadline) {
             snprintf(err, cap, "no answer to the login");
             return -2;
         }
@@ -325,7 +326,7 @@ static int login_dvrip(dahua_ctl_t *c, int *linked, int *auth, int *unreach, cha
         return -1;
     }
     *linked = 1;
-    time_t deadline = time(NULL) + LOGIN_SECS;
+    time_t deadline = vg_mono_s() + LOGIN_SECS;
     uint8_t h[DH_HDR_LEN];
     dh_realm_request(h);
     char realm[128] = "", rnd[64] = "", body[CAM_USER_MAX + 80];
@@ -368,7 +369,7 @@ static int login_dvrip(dahua_ctl_t *c, int *linked, int *auth, int *unreach, cha
     c->session = l.session;
     c->channels = l.channels;
     c->version = l.version;
-    c->last_sent = time(NULL);
+    c->last_sent = vg_mono_s();
     return 0;
 fail:
     if (r == -1 && unreach) *unreach = 1;
@@ -636,7 +637,7 @@ static int login_dhip(dahua_ctl_t *c, int port, int *auth, int *unreach, char *e
     cJSON_Delete(a);
     free(u);
     if (rc < 0) dahua_ctl_hangup(c);
-    else c->last_sent = time(NULL);
+    else c->last_sent = vg_mono_s();
     return rc;
 }
 

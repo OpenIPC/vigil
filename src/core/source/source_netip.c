@@ -78,6 +78,7 @@
 #include "net.h"
 #include "netip_proto.h"
 #include "source.h"
+#include "vg_wait.h"
 
 #define MSG_LOGIN        1000
 #define MSG_KEEPALIVE    1006
@@ -197,7 +198,7 @@ static int recv_all(source_t *s, uint8_t *buf, size_t len, time_t deadline)
     netip_t *n = s->priv;
     size_t got = 0;
     while (got < len) {
-        if ((s->stop && *s->stop) || time(NULL) >= deadline) return -2;
+        if ((s->stop && *s->stop) || vg_mono_s() >= deadline) return -2;
         ssize_t r = recv(n->fd, buf + got, len - got, 0);
         if (r > 0) { got += (size_t)r; continue; }
         if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
@@ -214,7 +215,7 @@ static void ai_reset(source_t *s);
 static int transact(source_t *s, int msgid, const char *json, char *reply, size_t cap, int secs)
 {
     netip_t *n = s->priv;
-    time_t deadline = time(NULL) + secs;
+    time_t deadline = vg_mono_s() + secs;
     if (send_msg(n, msgid, json) < 0) {
         snprintf(s->err, sizeof s->err, "send failed");
         return -1;
@@ -543,7 +544,7 @@ static int push_take(source_t *s, int msgid, const uint8_t *b, size_t len)
         if (rc != 1 || need > AI_PUSH_MAX) push_reset(n);
         return 1;
     }
-    if (n->push_len && time(NULL) - n->push_at > PUSH_PART_S) {
+    if (n->push_len && vg_mono_s() - n->push_at > PUSH_PART_S) {
         vg_log("CAM%d %s: an AI push record's rest did not come; dropped", s->index + 1, n->host);
         push_reset(n);
     }
@@ -559,7 +560,7 @@ static int push_take(source_t *s, int msgid, const uint8_t *b, size_t len)
     push_reset(n);
     if (need <= AI_PUSH_MAX && push_append(n, b, len) == 0) {
         n->push_msgid = msgid;
-        n->push_at = time(NULL);
+        n->push_at = vg_mono_s();
     }
     return 1;
 }
@@ -577,7 +578,7 @@ static int ai_send(source_t *s, int e, const char *opr)
 static int ai_tick(source_t *s)
 {
     netip_t *n = s->priv;
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     unsigned want = s->ai;
     if (n->ai_wait >= 0) {
         if (now < n->ai_wait_until) return 0;
@@ -624,7 +625,7 @@ static void ai_answer(source_t *s, const uint8_t *body, size_t len)
         ai_push_set_accepted(s->index, n->ai_on);
         n->ai_retry[e] = 0;
     } else {
-        n->ai_retry[e] = time(NULL) + AI_RETRY_S;
+        n->ai_retry[e] = vg_mono_s() + AI_RETRY_S;
     }
     /* Each outcome once per source, not at every reconnection. */
     unsigned bit = 1u << (e + (ret == 100 ? 8 : 0));
@@ -682,7 +683,7 @@ static int netip_open(source_t *s)
         snprintf(s->err, sizeof s->err, "send failed");
         goto fail;
     }
-    n->last_ka = time(NULL);
+    n->last_ka = vg_mono_s();
     clock_sync_connected(&n->sync);
     s->key_how = "NETIP OPForceIframe";
     s->codec = VG_CODEC_NONE;               /* the first I-frame says */
@@ -1027,7 +1028,7 @@ static int netip_poll(source_t *s, au_emit_fn emit, void *user)
 {
     netip_t *n = s->priv;
     int got = 0;
-    time_t now = time(NULL);
+    time_t now = vg_mono_s();
     if (now - n->last_ka >= n->alive) {
         char req[128];
         snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->session);
