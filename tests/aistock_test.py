@@ -36,7 +36,7 @@ def main():
     vigild, clip = sys.argv[1], sys.argv[2]
     tmp = tempfile.mkdtemp(prefix="vigil-aistock-", dir=os.getcwd())
     api_port, cam, cam2 = free_port(), free_port(), free_port()
-    ctl = free_port(socket.SOCK_DGRAM)
+    ctl, alarms = free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_DGRAM)
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
@@ -62,7 +62,7 @@ def main():
     cam_log = os.path.join(tmp, "cam.log")
     fake = subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam),
                              "--fps", "10", "--ai", "all", "--ai-stock", "--ai-msgid", "3016",
-                             "--ai-ctl", str(ctl), "--ai-stock-drop", "62"],
+                             "--ai-ctl", str(ctl), "--alarm-ctl", str(alarms), "--ai-stock-drop", "62", "--ai-stock-slow", "3.6"],
                             stdout=open(cam_log, "w"), stderr=subprocess.STDOUT)
     cam2_log = os.path.join(tmp, "cam2.log")
     fake2 = subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2),
@@ -101,6 +101,17 @@ def main():
         check(wait_for(lambda: "asked on a connection of its own, the pictures on a claimed one (2062)" in vlog(), 15),
               "vigild notices the silence and says what it does instead")
 
+        # ---- the camera takes 3.6 s to log in: what comes beside the video does not wait for it
+        # (one of the two streams' own logins was the first slow one)
+        check(wait_for(lambda: cam_said().count("a slow login") == 2, 10), "the push connection's login begun, slow")
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        udp.sendto(b"VideoMotion Start", ("127.0.0.1", alarms))
+        seen = wait_for(lambda: "motion" in ((q("/api/v1/status").get("channels") or [{}])[0].get("events") or []), 8)
+        took = time.monotonic() - t0
+        check(seen and took < 1.5, "an alarm among the video taken at once meanwhile (%.1f s)" % took)
+        check("AI pushes claimed" not in vlog(), "the login still under way then")
+
         # ---- the two connections: subscriptions on one, pictures claimed on the other
         check(wait_for(lambda: "AI push claim for session 0x" in cam_said() and "-> 100" in cam_said(), 10),
               "the session's pushes claimed (2062 -> 2063 Ret 100)")
@@ -109,7 +120,7 @@ def main():
         check(wait_for(lambda: all("AI subscription %s Start mask 3 -> 100" % k in cam_said()
                                    for k in ("CarPlate", "HumanDetection", "Face")), 30),
               "CarPlate, HumanDetection and Face asked for on the connection of their own, accepted")
-        check(wait_for(lambda: "the camera pushes its Face detections with pictures" in vlog(), 5),
+        check(wait_for(lambda: "Face pictures asked for (these cameras say yes to any kind)" in vlog(), 5),
               "the acceptance logged")
         check(vlog().count("CAM1 127.0.0.1: no answer to OPIntelAnalysePushImg") == 1,
               "the media connection asked once only")
@@ -126,6 +137,9 @@ def main():
                   "its FaceID and its picture: %s" % doc)
             st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=target" % imgs[0]["id"])
             check(st == 200 and body == PERSON_T, "the picture as the camera sent it (%s, %d bytes)" % (st, len(body)))
+
+        check(wait_for(lambda: "the camera sends faces' pictures" in vlog(), 5) and "sends people's" not in vlog() and
+              "sends licence" not in vlog(), "only the kind a picture came of taken as the camera's")
 
         # ---- a person too
         push("human obj=p-3")

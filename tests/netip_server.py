@@ -149,6 +149,7 @@ yet); --ai-split N splits a record over messages of N bytes.
   --ai-stock-drop S the first claimed session's logged-in connection closed
                     by the camera S seconds after its claim, once (the
                     NT98566 IPCs did now and then)
+  --ai-stock-slow S each login after the first answered S seconds late
   --ai-ctl PORT     UDP on 127.0.0.1: each datagram a detection pushed to the
                     clients that asked for its kind, "KIND [key=value ...]":
                       plate text=A123BC [color=0] [conf=95] [obj=ID]
@@ -905,14 +906,18 @@ class Client(threading.Thread):
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
                         time.sleep(0.2)
                 if msgid == 1000:
+                    if self.args.ai_stock:
+                        with SESSIONS_LOCK:
+                            first = not SESSIONS
+                            SESSIONS[self.session] = self
+                        if self.args.ai_stock_slow and not first:
+                            print("netip_server: a slow login", flush=True)
+                            time.sleep(self.args.ai_stock_slow)
                     ok = req.get("UserName") == self.args.user and req.get("PassWord") == sofia(self.args.password)
                     self.send(1001, {"Ret": 100, "SessionID": "0x%08X" % self.session,
                                      "AliveInterval": 20, "DeviceType ": "IPC"} if ok else {"Ret": 203})
                     if not ok:
                         return
-                    if self.args.ai_stock:
-                        with SESSIONS_LOCK:
-                            SESSIONS[self.session] = self
                 elif msgid == 1450 and req.get("Name") == "OPTimeSetting":
                     print("netip_server: clock set: %s" % req.get("OPTimeSetting"), flush=True)
                     self.send(1451, {"Name": "OPTimeSetting", "Ret": 100, "SessionID": "0x%08X" % self.session})
@@ -1168,6 +1173,7 @@ def main():
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
     ap.add_argument("--ai-stock-drop", type=float, default=0)
+    ap.add_argument("--ai-stock-slow", type=float, default=0, help="seconds each login after the first takes")
     ap.add_argument("--ai-stock", action="store_true", help="XM firmware's AI push: a session's pushes claimed (2062)")
     ap.add_argument("--gop", type=int, default=0, help="frames between I-frames, at least")
     ap.add_argument("--clock-skew", type=int, default=0, help="seconds the camera's clock is off (its AI pushes' Time)")

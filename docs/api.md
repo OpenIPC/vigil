@@ -982,8 +982,8 @@ and the JSON, and count the JSON's `\n\0`; a record is then told by its
 JPEG starting at 0x20. Asked for both pictures, they sent the target
 alone (a face's 48x48 crop, its box as `OriginalCoordinates` in
 0..8191); a picture alone smaller than QVGA is taken as the target. The
-two connections live beside the video (the claim's answer is waited for
-without holding it up), the logged-in one kept alive at half the login's
+two connections live beside the video (opened on a thread of their own,
+so that a slow login does not hold it up), the logged-in one kept alive at half the login's
 `AliveInterval`: at the interval itself the cameras closed it within
 minutes. Even so, both cameras closed it now and then, at the same
 moment, minutes apart (the cause is not known): vigild opens them again 5 s
@@ -992,6 +992,11 @@ the kinds again there; the video does not notice. A camera
 where they never opened (no AI push at all) is tried again an hour
 later. The camera's alarms (1500) stay on the media
 connection, where XM's firmwares do send them.
+
+Such a camera says Ret 100 to any `IntelType`, made-up ones too, so its
+answer says nothing: vigild counts a kind as the camera's (the NETIP
+server's `SystemFunction`) once a picture of it has come (`the camera
+sends faces' pictures`).
 
 The wire, from OpenIPC/majestic#375 (`src/core/ai_push.h`):
 
