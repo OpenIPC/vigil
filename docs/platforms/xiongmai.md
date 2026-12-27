@@ -78,12 +78,23 @@ and a helper); a refresh copies the last one's changes from the buffer on
 the screen rather than scaling them again. At 1280x720 the buffers are the
 UI's size and only dithered.
 
-## What this HAL does not do yet
+## The video read back
 
-The Console's pictures are the menus over black (`hal_caps()->video_grab`
-0: the Console's bar says so, as the video layer is not read back), and
-`hal_display_still` (a tile's picture) is not there either: snapshots are
-the cameras' own or `hal_dec_still`'s (below).
+The Console's pictures have the cameras in them, and `hal_display_still`
+gives a tile's picture. Both read each channel's newest buffer, the one
+last given to `open_vo`, mapped from `/dev/mmz` (uncached) at the size of
+the channel's window, without holding the decoder up. `open_vo` gives that
+buffer out again only after another picture has replaced it on the screen,
+so a copy that takes longer than two pictures of its camera may be torn.
+With `hal_caps()->video_grab` 1 the Heatmap's motion is measured on the
+tiles too, a picture a second each.
+
+On an NBD88X09S-KL (XM8536D, output 1920x1080, its video layer 1280x720,
+three cameras in a 2x2 grid) reading 1280x720 of NV12 took about 10 ms, 23
+at worst. A Console viewer got about 3 pictures a second at the screen's
+size and 5 at half of it: composing and encoding them in software takes the
+half core a viewer may have. Not tried on the XM8536E, whose layer is the
+output's own size.
 
 ## The Mode's table
 
