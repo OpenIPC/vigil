@@ -72,8 +72,17 @@ static int flag(const cJSON *fn, const char *k)
     return v ? on(v) : -1;
 }
 
-static int to_coord(int v) { return v <= 0 ? 0 : v >= XM_COORD ? DET_COORD : (int)((long)v * DET_COORD / XM_COORD); }
-static int to_xm(int v) { return v <= 0 ? 0 : v >= DET_COORD ? XM_COORD - 1 : (int)((long)v * XM_COORD / DET_COORD); }
+/* To the nearest both ways: a point read and written back is the camera's
+ * own number again. Rounded down, every save moved the areas a unit. */
+static int to_coord(int v)
+{
+    return v <= 0 ? 0 : v >= XM_COORD ? DET_COORD : (int)(((long)v * DET_COORD + XM_COORD / 2) / XM_COORD);
+}
+static int to_xm(int v)
+{
+    int u = v <= 0 ? 0 : (int)(((long)v * XM_COORD + DET_COORD / 2) / DET_COORD);
+    return u < XM_COORD ? u : XM_COORD - 1;
+}
 
 static int level_to_sens(int v, int levels) { return v < 1 ? 0 : v > levels ? 100 : (v - 1) * 100 / (levels - 1); }
 static int sens_to_level(int s, int levels) { return 1 + (s * (levels - 1) + 50) / 100; }
@@ -110,6 +119,57 @@ static int rule_area(const cJSON *r, det_field_t *f)
         ++f->n;
     }
     return f->n >= 3 && nz;
+}
+
+/* The rules' lines and areas, and the slot each is in. The camera has a
+ * switch per rule, the recorder one per kind: of a kind that is on, the
+ * rules that are off are not in use (cameras come with every slot filled,
+ * only the first on) and are left out; of a kind that is off all are
+ * listed, for turning it on again, a repeated one once. */
+typedef struct { int line[DET_LINES_MAX], field[DET_FIELDS_MAX]; } slots_t;
+
+static int same_pts(const det_pt_t *a, const det_pt_t *b, int n)
+{
+    for (int k = 0; k < n; ++k)
+        if (a[k].x != b[k].x || a[k].y != b[k].y) return 0;
+    return 1;
+}
+
+static int same_line(const det_line_t *a, const det_line_t *b)
+{
+    return a->dir == b->dir && same_pts(&a->a, &b->a, 1) && same_pts(&a->b, &b->b, 1);
+}
+
+static int same_field(const det_field_t *a, const det_field_t *b) { return a->n == b->n && same_pts(a->p, b->p, a->n); }
+
+static void rules_read(const cJSON *rules, det_set_t *s, slots_t *at)
+{
+    const cJSON *r;
+    s->n_lines = s->n_fields = 0;
+    s->enabled &= ~(unsigned)(CH_EV_LINE | CH_EV_INTRUSION);
+    cJSON_ArrayForEach(r, rules) {
+        det_line_t l;
+        det_field_t f;
+        if (!on(item(r, "Enable"))) continue;
+        if (num(item(r, "RuleType"), 0) == 0 ? rule_line(r, &l) : 0) s->enabled |= CH_EV_LINE;
+        if (num(item(r, "RuleType"), 0) == 1 ? rule_area(r, &f) : 0) s->enabled |= CH_EV_INTRUSION;
+    }
+    int slot = -1;
+    cJSON_ArrayForEach(r, rules) {
+        int type = num(item(r, "RuleType"), 0), en = on(item(r, "Enable")), dup = 0;
+        ++slot;
+        if (type == 0 && s->n_lines < DET_LINES_MAX && (en || !(s->enabled & CH_EV_LINE))) {
+            det_line_t *l = &s->lines[s->n_lines];
+            if (!rule_line(r, l)) continue;
+            for (int i = 0; i < s->n_lines && !en; ++i) dup |= same_line(l, &s->lines[i]);
+            if (!dup) at->line[s->n_lines++] = slot;
+        } else if (type == 1 && s->n_fields < DET_FIELDS_MAX && (en || !(s->enabled & CH_EV_INTRUSION))) {
+            det_field_t *f = &s->fields[s->n_fields];
+            if (!rule_area(r, f)) continue;
+            for (int i = 0; i < s->n_fields && !en; ++i) dup |= same_field(f, &s->fields[i]);
+            if (!dup) at->field[s->n_fields++] = slot;
+        }
+    }
 }
 
 void det_netip_parse(const cJSON *motion, const cJSON *human, const cJSON *face, const cJSON *car,
@@ -161,17 +221,8 @@ void det_netip_parse(const cJSON *motion, const cJSON *human, const cJSON *face,
             caps->line_dir = 1;
             caps->field_pts = DET_PTS_MAX;
             caps->max_shapes = slots;
-            const cJSON *r;
-            cJSON_ArrayForEach(r, rules) {
-                int type = num(item(r, "RuleType"), 0), en = on(item(r, "Enable"));
-                if (type == 0 && s->n_lines < DET_LINES_MAX && rule_line(r, &s->lines[s->n_lines])) {
-                    ++s->n_lines;
-                    if (en) s->enabled |= CH_EV_LINE;
-                } else if (type == 1 && s->n_fields < DET_FIELDS_MAX && rule_area(r, &s->fields[s->n_fields])) {
-                    ++s->n_fields;
-                    if (en) s->enabled |= CH_EV_INTRUSION;
-                }
-            }
+            slots_t at;
+            rules_read(rules, s, &at);
         }
     }
     if (cJSON_IsObject(face)) {
@@ -200,6 +251,12 @@ static void put_num(cJSON *o, const char *k, int v)
     cJSON_AddNumberToObject(o, k, v);
 }
 
+/* "Enable", only when it differs. */
+static void switch_to(cJSON *o, int v)
+{
+    if (o && on(item(o, "Enable")) != !!v) put_bool(o, "Enable", v);
+}
+
 static cJSON *child(cJSON *o, const char *k)
 {
     cJSON *c = cJSON_GetObjectItemCaseSensitive(o, k);
@@ -210,17 +267,21 @@ static cJSON *child(cJSON *o, const char *k)
     return c;
 }
 
-/* PedRule slot `r` as line `l`, area `f`, or neither (both NULL: off, no geometry). */
+/* PedRule slot `r` as line `l`, area `f`, or neither (both NULL: off, no
+ * geometry). What the other kind has in the slot stays: it is not used. */
 static void put_rule(cJSON *r, const det_line_t *l, const det_field_t *f, int en)
 {
     put_bool(r, "Enable", en && (l || f));
     if (l || f) put_num(r, "RuleType", l ? 0 : 1);
-    cJSON *rl = child(r, "RuleLine"), *pts = child(rl, "Pts");
-    put_num(pts, "StartX", l ? to_xm(l->a.x) : 0);
-    put_num(pts, "StartY", l ? to_xm(l->a.y) : 0);
-    put_num(pts, "StopX", l ? to_xm(l->b.x) : 0);
-    put_num(pts, "StopY", l ? to_xm(l->b.y) : 0);
-    if (l) put_num(rl, "AlarmDirect", xm_dir(l->dir));
+    if (!f) {
+        cJSON *rl = child(r, "RuleLine"), *pts = child(rl, "Pts");
+        put_num(pts, "StartX", l ? to_xm(l->a.x) : 0);
+        put_num(pts, "StartY", l ? to_xm(l->a.y) : 0);
+        put_num(pts, "StopX", l ? to_xm(l->b.x) : 0);
+        put_num(pts, "StopY", l ? to_xm(l->b.y) : 0);
+        if (l) put_num(rl, "AlarmDirect", xm_dir(l->dir));
+    }
+    if (l) return;
     cJSON *rr = child(r, "RuleRegion");
     cJSON *old = cJSON_GetObjectItemCaseSensitive(rr, "Pts");
     int slots = cJSON_IsArray(old) ? cJSON_GetArraySize(old) : 0;
@@ -238,35 +299,55 @@ static void put_rule(cJSON *r, const det_line_t *l, const det_field_t *f, int en
     put_num(rr, "PtsNum", n);
 }
 
+/* Lines and areas: nothing written when they are as the camera has them,
+ * their switches alone when only those differ. */
+static void rules_apply(cJSON *rules, const det_set_t *s)
+{
+    det_set_t cur = { 0 };
+    slots_t at;
+    rules_read(rules, &cur, &at);
+    int slots = cJSON_GetArraySize(rules), k = 0, line = !!(s->enabled & CH_EV_LINE),
+        field = !!(s->enabled & CH_EV_INTRUSION), same = cur.n_lines == s->n_lines && cur.n_fields == s->n_fields;
+    for (int i = 0; same && i < s->n_lines; ++i) same = same_line(&cur.lines[i], &s->lines[i]);
+    for (int i = 0; same && i < s->n_fields; ++i) same = same_field(&cur.fields[i], &s->fields[i]);
+    if (same) {
+        for (int i = 0; i < s->n_lines; ++i) switch_to(cJSON_GetArrayItem(rules, at.line[i]), line);
+        for (int i = 0; i < s->n_fields; ++i) switch_to(cJSON_GetArrayItem(rules, at.field[i]), field);
+        return;
+    }
+    for (int i = 0; i < s->n_lines && k < slots; ++i, ++k) put_rule(cJSON_GetArrayItem(rules, k), &s->lines[i], NULL, line);
+    for (int i = 0; i < s->n_fields && k < slots; ++i, ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, &s->fields[i], field);
+    for (; k < slots; ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, NULL, 0);
+}
+
+/* Only what differs from the camera's: the rest stays as it wrote it. */
 void det_netip_apply(cJSON *motion, cJSON *human, cJSON *face, cJSON *car, const det_caps_t *caps,
                      const det_set_t *s)
 {
-    if (motion && (caps->switchable & CH_EV_MOTION)) put_bool(motion, "Enable", !!(s->enabled & CH_EV_MOTION));
-    if (motion && (caps->sensitive & CH_EV_MOTION) && s->sens[0] >= 0)
+    if (motion && (caps->switchable & CH_EV_MOTION)) switch_to(motion, !!(s->enabled & CH_EV_MOTION));
+    if (motion && (caps->sensitive & CH_EV_MOTION) && s->sens[0] >= 0 &&
+        s->sens[0] != level_to_sens(num(item(motion, "Level"), 3), XM_LEVELS))
         put_num(motion, "Level", sens_to_level(s->sens[0], XM_LEVELS));
     if (motion && caps->cols > 0 && caps->rows > 0) {
         cJSON *reg = cJSON_GetObjectItemCaseSensitive(motion, "Region");
         int n = cJSON_IsArray(reg) ? cJSON_GetArraySize(reg) : 0;
         for (int r = 0; r < n && r < caps->rows; ++r) {
             char v[16];
-            snprintf(v, sizeof v, "0x%08X", (unsigned)s->grid[r]);
+            const cJSON *q = cJSON_GetArrayItem(reg, r);
+            uint32_t was = cJSON_IsString(q) ? (uint32_t)strtoul(q->valuestring, NULL, 0) : 0, all = (1u << XM_COLS) - 1;
+            if (cJSON_IsString(q) && ((was ^ s->grid[r]) & all) == 0) continue;
+            snprintf(v, sizeof v, "0x%08X", (unsigned)((was & ~all) | (s->grid[r] & all)));
             cJSON_ReplaceItemInArray(reg, r, cJSON_CreateString(v));
         }
     }
-    if (human && (caps->switchable & CH_EV_HUMAN)) put_bool(human, "Enable", !!(s->enabled & CH_EV_HUMAN));
-    if (human && (caps->sensitive & CH_EV_HUMAN) && s->sens[1] >= 0)
+    if (human && (caps->switchable & CH_EV_HUMAN)) switch_to(human, !!(s->enabled & CH_EV_HUMAN));
+    if (human && (caps->sensitive & CH_EV_HUMAN) && s->sens[1] >= 0 &&
+        s->sens[1] != level_to_sens(num(item(human, "Sensitivity"), 2), XM_HLEVELS))
         put_num(human, "Sensitivity", sens_to_level(s->sens[1], XM_HLEVELS));
     cJSON *rules = human ? cJSON_GetObjectItemCaseSensitive(human, "PedRule") : NULL;
-    if (cJSON_IsArray(rules) && (caps->max_lines > 0 || caps->max_fields > 0)) {
-        int slots = cJSON_GetArraySize(rules), k = 0;
-        for (int i = 0; i < s->n_lines && k < slots; ++i, ++k)
-            put_rule(cJSON_GetArrayItem(rules, k), &s->lines[i], NULL, !!(s->enabled & CH_EV_LINE));
-        for (int i = 0; i < s->n_fields && k < slots; ++i, ++k)
-            put_rule(cJSON_GetArrayItem(rules, k), NULL, &s->fields[i], !!(s->enabled & CH_EV_INTRUSION));
-        for (; k < slots; ++k) put_rule(cJSON_GetArrayItem(rules, k), NULL, NULL, 0);
-    }
-    if (face && (caps->switchable & CH_EV_FACE)) put_bool(face, "Enable", !!(s->enabled & CH_EV_FACE));
-    if (car && (caps->switchable & CH_EV_VEHICLE)) put_bool(car, "Enable", !!(s->enabled & CH_EV_VEHICLE));
+    if (cJSON_IsArray(rules) && (caps->max_lines > 0 || caps->max_fields > 0)) rules_apply(rules, s);
+    if (face && (caps->switchable & CH_EV_FACE)) switch_to(face, !!(s->enabled & CH_EV_FACE));
+    if (car && (caps->switchable & CH_EV_VEHICLE)) switch_to(car, !!(s->enabled & CH_EV_VEHICLE));
 }
 
 /* ---- what the camera does itself on motion ------------------------------------------------ */

@@ -243,6 +243,65 @@ static const char k_rules[] =
     "</tt:ElementItem></tt:Parameters></tan:Rule>"
     "</tan:GetRulesResponse>";
 
+/* A camera as they come: every slot filled, the first alone on. */
+static void test_netip_slots(void)
+{
+#define PTS "\"Pts\": {\"StartX\": 100, \"StartY\": 100, \"StopX\": 8100, \"StopY\": 8100}"
+#define SLOT(en) "{\"Enable\": " en ", \"RuleType\": 1, \"RuleLine\": {\"AlarmDirect\": 2, " PTS "}, \"RuleRegion\": " \
+    "{\"AlarmDirect\": 2, \"PtsNum\": 4, \"Pts\": [{\"X\": 100, \"Y\": 100}, {\"X\": 8100, \"Y\": 100}, " \
+    "{\"X\": 8100, \"Y\": 8191}, {\"X\": 101, \"Y\": 8100}]}}"
+    cJSON *h = cJSON_Parse("{\"Enable\": 0, \"Sensitivity\": 1, \"ShowTrack\": 0, \"PedRule\": [" SLOT("true") "," SLOT("false")
+                           "," SLOT("false") "," SLOT("false") "]}");
+    cJSON *m = cJSON_Parse("{\"Enable\": 1, \"Level\": 3, \"Region\": [\"0x3fffff\", \"0xffffffff\"]}");
+    cJSON *h0 = cJSON_Duplicate(h, 1), *m0 = cJSON_Duplicate(m, 1);
+    CHECK(h && m, "the samples parse");
+    det_caps_t c;
+    det_set_t s, w;
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &s);
+    CHECK(s.n_fields == 1 && s.n_lines == 0 && (s.enabled & CH_EV_INTRUSION), "the one that is on (%d)", s.n_fields);
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    CHECK(cJSON_Compare(h, h0, 1) && cJSON_Compare(m, m0, 1), "nothing changed: nothing written, to the last unit");
+
+    w = s;
+    w.enabled &= ~(unsigned)CH_EV_INTRUSION;
+    det_netip_apply(m, h, NULL, NULL, &c, &w);
+    cJSON_ReplaceItemInObject(cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 0), "Enable", cJSON_CreateFalse());
+    CHECK(cJSON_Compare(h, h0, 1), "off: its switch alone");
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &s);
+    CHECK(s.n_fields == 1 && !(s.enabled & CH_EV_INTRUSION), "off, it is still there, the same four once");
+    s.enabled |= CH_EV_INTRUSION;
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    cJSON_ReplaceItemInObject(cJSON_GetArrayItem(cJSON_GetObjectItem(h0, "PedRule"), 0), "Enable", cJSON_CreateTrue());
+    CHECK(cJSON_Compare(h, h0, 1), "on again: that one alone");
+
+    s.fields[0].p[0].x = 2500;
+    det_netip_apply(m, h, NULL, NULL, &c, &s);
+    const cJSON *r = cJSON_GetArrayItem(cJSON_GetObjectItem(h, "PedRule"), 0);
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "RuleLine"), "Pts"), "StopX")->valueint == 8100,
+          "an area moved: its slot's line stays");
+    det_netip_parse(m, h, NULL, NULL, NULL, &c, &w);
+    CHECK(w.n_fields == 1 && w.fields[0].p[0].x == 2500 && w.fields[0].p[3].x == s.fields[0].p[3].x, "and reads back");
+    for (int u = 0, bad = 0; u < 8192; ++u) {
+        char t[256];
+        snprintf(t, sizeof t, "{\"PedRule\": [{\"Enable\": true, \"RuleType\": 0, \"RuleLine\": {\"Pts\": {\"StartX\": %d, "
+                 "\"StartY\": 0, \"StopX\": 9, \"StopY\": 50}}}]}", u);
+        cJSON *x = cJSON_Parse(t);
+        det_netip_parse(NULL, x, NULL, NULL, NULL, &c, &s);
+        s.lines[0].b.y = 5000;
+        det_netip_apply(NULL, x, NULL, NULL, &c, &s);
+        r = cJSON_GetArrayItem(cJSON_GetObjectItem(x, "PedRule"), 0);
+        bad += cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(r, "RuleLine"), "Pts"), "StartX")->valueint != u;
+        cJSON_Delete(x);
+        if (u == 8191) CHECK(!bad, "every coordinate written back as it was (%d not)", bad);
+    }
+    cJSON_Delete(h);
+    cJSON_Delete(h0);
+    cJSON_Delete(m);
+    cJSON_Delete(m0);
+#undef SLOT
+#undef PTS
+}
+
 static void test_onvif(void)
 {
     det_onvif_state_t st;
@@ -533,6 +592,7 @@ int main(void)
     test_soap_faults();
     test_cells();
     test_netip();
+    test_netip_slots();
     test_onvif();
     test_check_json();
     test_channels();

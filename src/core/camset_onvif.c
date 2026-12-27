@@ -570,11 +570,15 @@ static unsigned corners(const char *opts, size_t olen)
 #define XY_LOW   9170
 #define XY_CHAR  175
 #define XY_NEAR  750
-static void corner_xy(int pos, const char *s, int *x, int *y)
+/* Dahua's texts are in a box of a fixed width, against its right edge in
+ * the picture's right half whatever their length (measured: they end 0.19
+ * past x): one x for all. Its time's box is as wide as the time. */
+#define XY_BOXED 7725
+static void corner_xy(int pos, const char *s, int boxed, int *x, int *y)
 {
     int n = 0;
     for (; *s; ++s) n += (*s & 0xC0) != 0x80;
-    int right = XY_RIGHT - n * XY_CHAR;
+    int right = boxed ? XY_BOXED : XY_RIGHT - n * XY_CHAR;
     *x = (pos == CS_POS_UR || pos == CS_POS_LR) && right > XY_LEFT ? right : XY_LEFT;
     *y = pos == CS_POS_LL || pos == CS_POS_LR ? XY_LOW : XY_TOP;
 }
@@ -583,9 +587,9 @@ static void corner_xy(int pos, const char *s, int *x, int *y)
 static void corner_name(osd_t *o)
 {
     if (!o->kind || o->pos != CS_POS_CUSTOM) return;
-    for (int p = 0; p < CS_POS_CUSTOM; ++p) {
-        int x, y;
-        corner_xy(p, o->kind == 2 ? TIME_LIKE : o->text, &x, &y);
+    for (int k = 0; k < 2 * CS_POS_CUSTOM; ++k) {
+        int x, y, p = k % CS_POS_CUSTOM;
+        corner_xy(p, o->kind == 2 ? TIME_LIKE : o->text, k >= CS_POS_CUSTOM && o->kind != 2, &x, &y);
         if (abs(o->x - x) <= XY_NEAR && abs(o->y - y) <= XY_NEAR) {
             o->pos = p;
             return;
@@ -681,6 +685,7 @@ typedef struct {
     const volatile int *quit;
     disc_onvif_t dev, media, media2, imaging;
     int by_xy;                          /* its OSDs are placed by coordinates alone */
+    int boxed;                          /* ... and its texts in boxes (Dahua) */
     int has_media, has_media2, has_imaging;
     /* What GetProfiles said. */
     char prof[CS_STREAMS][64], venc[CS_STREAMS][64], vsc[64], source[64];
@@ -1152,6 +1157,16 @@ static int write_enc(conn_t *c, const cs_set_t *want, char *body, char refused[]
     return bad;
 }
 
+static int is_dahua(conn_t *c)
+{
+    disc_http_t r;
+    char e[128], m[64] = "";
+    if (call(&c->dev, "<tds:GetDeviceInformation/>", "GetDeviceInformation", &r, e, sizeof e) != 0) return 0;
+    disc_xml_text(r.body, r.len, "Manufacturer", m, sizeof m, NULL);
+    free(r.body);
+    return !strncasecmp(m, "dahua", 5);
+}
+
 /* An OSD element for SetOSD / CreateOSD: `token` "" for a new one. */
 static void osd_xml(buf_t *o, const char *pre, const char *token, const char *vsc, int time, int pos, const int xy[2],
                     const char *text_)
@@ -1181,7 +1196,7 @@ static int write_osd_item(conn_t *c, const osd_t *have, int time, const cs_osd_i
      * names for them, and for one kept where the camera has it. */
     int pos = w->pos == CS_POS_CUSTOM && !have->kind ? CS_POS_UL : w->pos, at[2] = { have->x, have->y };
     const int *xy = pos == CS_POS_CUSTOM || c->by_xy ? at : NULL;
-    if (xy && pos != CS_POS_CUSTOM) corner_xy(pos, time ? TIME_LIKE : name, &at[0], &at[1]);
+    if (xy && pos != CS_POS_CUSTOM) corner_xy(pos, time ? TIME_LIKE : name, !time && c->boxed, &at[0], &at[1]);
     if (!w->on && have->kind) {
         char t[96];
         esc(have->token, t, sizeof t);
@@ -1234,6 +1249,7 @@ static int write_osd(conn_t *c, unsigned parts, const cs_set_t *want, char *body
     osd_t name, time, more[CS_TEXTS_MAX];
     int n_more = osd_find(a.body, a.len, b.body, b.len, &name, &time, more), bad = 0;
     c->by_xy = !corners(b.body, b.len);
+    c->boxed = c->by_xy && is_dahua(c);
     free(a.body);
     free(b.body);
     if (parts & CS_PART_OSD) {

@@ -532,13 +532,13 @@ def main():
         check(st == 200 and val(d, "osd", "name_position") == "bottom_left" and val(d, "osd", "time_position") == "top_right" and
               d["osd"]["name_position"]["options"] == ["top_left", "top_right", "bottom_left", "bottom_right"] and
               d["texts"]["max"] == 1 and len(d["texts"]["positions"]) == 4, "CAM7: the corners told from coordinates (%s)" % d.get("osd"))
-        st, d = api(api_port, "PUT", "/api/v1/channels/7/camera", {"osd": {"name": "Side door", "name_position": "bottom_right"},
-                                                                  "texts": {"lines": [{"text": "Dock", "position": "top_left"}]}})
+        st, d = api(api_port, "PUT", "/api/v1/channels/7/camera", {"osd": {"time_position": "bottom_right", "name_position": "top_left"},
+                                                                  "texts": {"lines": [{"text": "Warehouse entrance 2", "position": "top_right"}]}})
         ops = jlines(olog[2])
         xy = [tuple(round(float(v), 2) for v in x["osd"]["xy"]) for x in ops if x.get("osd")]
-        check(st == 200 and d.get("verified") is True and d.get("refused") == [] and [x["op"] for x in ops] == ["SetOSD", "CreateOSD"] and
-              xy == [(0.65, -0.83), (-0.96, 0.91)] and val(d, "osd", "name_position") == "bottom_right" and
-              d["texts"]["lines"] == [{"text": "Dock", "position": "top_left"}],
+        check(st == 200 and d.get("verified") is True and d.get("refused") == [] and [x["op"] for x in ops] == ["SetOSD", "SetOSD", "CreateOSD"] and
+              sorted(xy) == [(-0.96, 0.91), (0.3, -0.83), (0.55, 0.91)] and val(d, "osd", "time_position") == "bottom_right" and
+              d["texts"]["lines"] == [{"text": "Warehouse entrance 2", "position": "top_right"}],
               "CAM7: a corner written as coordinates, read back as a corner (%s %s)" % (xy, d.get("mismatch") if d else st))
 
         # ---- CAM4: NETIP's encoding, ONVIF's picture and OSD ----

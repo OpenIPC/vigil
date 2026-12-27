@@ -311,6 +311,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<tds:GetCapabilitiesResponse><tds:Capabilities>%s<tt:Media><tt:XAddr>"
                                    "%s/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities>"
                                    "</tds:GetCapabilitiesResponse>" % (img, base))
+        if op == "GetDeviceInformation" and self.server.args.osd_xy:
+            return self.reply(200, "<tds:GetDeviceInformationResponse><tds:Manufacturer>Dahua</tds:Manufacturer>"
+                                   "<tds:Model>X</tds:Model></tds:GetDeviceInformationResponse>")
         if op == "GetServices":
             svc = [("http://www.onvif.org/ver10/media/wsdl", "media_service")]
             if not a.no_media2:
@@ -382,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "<trt:GetOSDsResponse>%s</trt:GetOSDsResponse>"
                               % "".join(STATE.osd_xml(t, "trt:OSDs") for t in sorted(STATE.osds)))
         if op == "GetOSDOptions":
-            if a.osd_xy:            # as Xiongmai's and OpenIPC's: coordinates alone
+            if a.osd_xy:            # as Dahua's: coordinates alone
                 return self.reply(200, '<trt:GetOSDOptionsResponse><trt:OSDOptions><tt:MaximumNumberOfOSDs Total="3" '
                                        'PlainText="2" DateAndTime="1"/><tt:Type>Text</tt:Type><tt:PositionOption>Custom'
                                        '</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type><tt:Type>DateAndTime'
@@ -498,7 +501,7 @@ def main():
     ap.add_argument("--refuse-osd", action="store_true")
     ap.add_argument("--osd-xy", action="store_true", help="its OSDs are placed by coordinates alone")
     args = ap.parse_args()
-    if args.osd_xy:                 # as one of Xiongmai's had them
+    if args.osd_xy:                 # as Dahua's come
         STATE.osds["OSD_1"].update(pos="Custom", xy=("-0.963867", "-0.833740"))
         STATE.osds["OSD_2"].update(pos="Custom", xy=("0.298584", "0.914062"))
     srv = Server((args.host, args.port), Handler)
