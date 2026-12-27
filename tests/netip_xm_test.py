@@ -130,7 +130,7 @@ def main():
     cs_log = os.path.join(tmp, "camset.jsonl")
     logs = [open(os.path.join(tmp, n), "w") for n in ("cam1.log", "cam2.log", "vigild.log")]
     procs = [subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1_port),
-                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav, "--ai", "CarPlate", "--ai-ctl", str(aictl),
+                               "--password", CAM_PASS, "--ptz-log", ptz_log, "--talk-wav", talk_wav, "--ai", "CarPlate,HumanDetection,Face", "--ai-ctl", str(aictl),
                                "--clock-skew", "-2700",       # the camera's clock 45 min behind
                                "--detect-log", os.path.join(tmp, "detect.jsonl"),
                                "--camset-log", cs_log], stdout=logs[0],
@@ -475,22 +475,28 @@ def main():
         r = p3.json(2062, {"Name": "OPIntelAnalysePushImg", "SessionID": c.sid(), "OPIntelAnalysePushImg": {
             "Channel": 0, "IntelType": "CarPlate", "Opr": "Claim"}})
         check(r.get("Ret") == 100 and r.get("Name") == "", "2062 claim on a second connection: 2063 Ret 100 (%s)" % r)
+
+        def pushed(msgid, secs=15):
+            """Two records that came as `msgid`: (JPEG, JSON)."""
+            buf, recs, t_end = b"", [], time.time() + secs
+            while time.time() < t_end and len(recs) < 2:
+                try:
+                    m, b = p3.recv(2)
+                except (socket.timeout, TimeoutError):
+                    continue
+                if m != msgid:
+                    continue
+                buf += b
+                while len(buf) >= 32:
+                    il, _, jl, _ = struct.unpack("<IIII", buf[:16])
+                    if len(buf) < 32 + il + jl:
+                        break
+                    recs.append((buf[32:32 + il], json.loads(buf[32 + il:32 + il + jl].rstrip(b"\0").decode())))
+                    buf = buf[32 + il + jl:]
+            return recs
+
         udp.sendto(b"plate text=XY777Z", ("127.0.0.1", aictl))
-        buf, recs, t_end = b"", [], time.time() + 15
-        while time.time() < t_end and len(recs) < 2:
-            try:
-                m, b = p3.recv(2)
-            except (socket.timeout, TimeoutError):
-                continue
-            if m != 2064:
-                continue
-            buf += b
-            while len(buf) >= 32:
-                il, _, jl, _ = struct.unpack("<IIII", buf[:16])
-                if len(buf) < 32 + il + jl:
-                    break
-                recs.append((buf[32:32 + il], json.loads(buf[32 + il:32 + il + jl].rstrip(b"\0").decode())))
-                buf = buf[32 + il + jl:]
+        recs = pushed(2064)
         js = [r[1].get("OPIntelAnalysePushImg") or {} for r in recs]
         check(len(recs) == 2 and all(r[0][:2] == b"\xff\xd8" for r in recs) and all(j.get("CarPlate") == "XY777Z" and
               j.get("PlateCode") == "XY777Z" for j in js) and sorted(j.get("ImgType") for j in js) == [1, 2],
@@ -876,6 +882,29 @@ def main():
             check(r.get("Ret") == 107, "viewer: the camera's settings refused (%s)" % r)
         r = Netip(nport).login("root", "wrong")
         check(r.get("Ret") == 203, "a wrong password: 203 (%s)" % r)
+
+        # people and faces: last, the checks above have a day without them
+        def ai_on():
+            """The kinds Gate was asked for."""
+            return {l.split()[3] for l in open(os.path.join(tmp, "cam1.log")) if "AI subscription" in l and " Start " in l}
+
+        cams = json.loads(api("GET", "/api/v1/config/cameras")[1])
+        gate = [x.get("name") for x in cams].index("Gate")      # the swap above left it on channel 2
+        cams[gate]["ai_push"] = "all"
+        st, b = api("PUT", "/api/v1/config/cameras", cams)
+        check(st == 200 and wait_for(lambda: ai_on() >= {"CarPlate", "HumanDetection", "Face"}, 15),
+              "Gate asked for people and faces too (%s %s, %s)" % (st, b[:120], ai_on()))
+        p3 = Netip(nport)
+        p3.session = c.session
+        p3.json(2062, {"Name": "OPIntelAnalysePushImg", "SessionID": c.sid(), "OPIntelAnalysePushImg": {
+            "Channel": gate, "IntelType": "Face", "Opr": "Claim"}})
+        for intel, ctl_kind, fdt in (("HumanDetection", b"human", "Pedestrian"), ("Face", b"face", "Face")):
+            r = c.json(2060, {"Name": "OPIntelAnalysePushImg", "SessionID": c.sid(), "OPIntelAnalysePushImg": {
+                "Channel": gate, "IntelType": intel, "Opr": "Start", "ImgTypeMsk": 3}})
+            udp.sendto(ctl_kind, ("127.0.0.1", aictl))
+            js = [x[1].get("OPIntelAnalysePushImg") or {} for x in pushed(3016)]
+            check(r.get("Ret") == 100 and len(js) == 2 and all(j.get("FaceDetectType") == fdt for j in js),
+                  "3016, not the plates' 2064: %s's two pictures (%s)" % (intel, js))
     finally:
         for p in procs:
             p.terminate()

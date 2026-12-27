@@ -136,7 +136,7 @@
 #define AIQ_BYTES    (6u << 20)         /* ... their bytes at most, a connection; all
                                          * connections' together: mem_budget()->netip_ai */
 #define AIQ_BURST    2                  /* records sent a turn of the connection's loop */
-#define AI_CHUNK     (32u << 10)        /* a record's bytes a 2064 message, the rest in the next */
+#define AI_CHUNK     (32u << 10)        /* a record's bytes a message, the rest in the next */
 #define PTZ_HOLD     10000              /* ms a started PTZ move runs without its stop: XM's
                                          * clients send the stop when the button is let go */
 
@@ -220,7 +220,7 @@ typedef struct {
      * waiting for this connection's thread. */
     uint8_t         ai_k[CHANNEL_MAX], ai_m[CHANNEL_MAX][3];   /* ai_m: per kind (plate, human, face) */
     int             ai_claim;
-    struct { uint8_t *b; size_t n; } aq[AIQ_MAX];
+    struct { uint8_t *b; size_t n; uint16_t id; } aq[AIQ_MAX];
     int             aq_n;
     size_t          aq_bytes;
     int             aq_sending;             /* aq[0] is being sent: not to be dropped */
@@ -1742,7 +1742,7 @@ static int titles_set(conn_t *c, const cJSON *list, char *why, size_t cap)
     return 100;
 }
 
-/* ---- AI pushes (2060 subscribe, 2062 claim, 2064 records: OPIntelAnalysePushImg) ---------- */
+/* ---- AI pushes (2060 subscribe, 2062 claim, 2064 / 3016 records: OPIntelAnalysePushImg) --- */
 
 static void wake(conn_t *c);
 static conn_t *session_conn(uint32_t session);
@@ -1837,6 +1837,11 @@ static unsigned ai_sub_of(ai_kind_t k)
     return k == AI_KIND_PLATE ? AI_SUB_PLATE : k == AI_KIND_HUMAN ? AI_SUB_HUMAN : k == AI_KIND_FACE ? AI_SUB_FACE : 0;
 }
 
+/* The message a kind's records go in: an XM recorder reads the plates' from
+ * 2064 and people's and faces' from 3016 only (its firmware, V4.03.R11;
+ * XM's cameras send them so). */
+static uint16_t ai_msgid(unsigned k) { return k == AI_SUB_PLATE ? 2064 : 3016; }
+
 /* ai_m's index of AI_SUB_* bit `k`. */
 static int ai_ix(unsigned k) { return k == AI_SUB_PLATE ? 0 : k == AI_SUB_HUMAN ? 1 : 2; }
 
@@ -1850,9 +1855,9 @@ static void ai_unqueue(conn_t *c, int i)
     --c->aq_n;
 }
 
-/* Under g_lock: a copy of record `b` into `c`'s queue (the oldest dropped
- * when it is full). */
-static void ai_enqueue(conn_t *c, const uint8_t *b, size_t n)
+/* Under g_lock: a copy of record `b`, to go as message `id`, into `c`'s
+ * queue (the oldest dropped when it is full). */
+static void ai_enqueue(conn_t *c, uint16_t id, const uint8_t *b, size_t n)
 {
     /* room: this connection's oldest go first; past what all may hold, the new one is not kept */
     int first = c->aq_sending ? 1 : 0;
@@ -1864,6 +1869,7 @@ static void ai_enqueue(conn_t *c, const uint8_t *b, size_t n)
     memcpy(x, b, n);
     c->aq[c->aq_n].b = x;
     c->aq[c->aq_n].n = n;
+    c->aq[c->aq_n].id = id;
     ++c->aq_n;
     c->aq_bytes += n;
     g_aq_all += n;
@@ -1902,15 +1908,15 @@ static void on_shot(void *user, int ch, const ai_shot_t *sh)
         conn_t *c = &g_conn[i];
         if (!c->used || c->done || !c->session || !(c->ai_k[ch] & k) || !(c->perms & PERM_LIVE)) continue;
         conn_t *d = ai_dest(c);
-        if (full && (c->ai_m[ch][ix] & 1)) ai_enqueue(d, full, fl);
-        if (tgt && (c->ai_m[ch][ix] & 2)) ai_enqueue(d, tgt, tl);
+        if (full && (c->ai_m[ch][ix] & 1)) ai_enqueue(d, ai_msgid(k), full, fl);
+        if (tgt && (c->ai_m[ch][ix] & 2)) ai_enqueue(d, ai_msgid(k), tgt, tl);
     }
     pthread_mutex_unlock(&g_lock);
     free(full);
     free(tgt);
 }
 
-/* Send what on_shot queued (the connection's thread): each record as 2064
+/* Send what on_shot queued (the connection's thread): each record in
  * messages of AI_CHUNK bytes at most, the rest in the next. -1: gone. */
 static int ai_send(conn_t *c)
 {
@@ -1928,6 +1934,7 @@ static int ai_send(conn_t *c)
         }
         uint8_t *b = c->aq[0].b;
         size_t n = c->aq[0].n;
+        uint16_t id = c->aq[0].id;
         c->aq[0].b = NULL;                      /* sent from here: its bytes still counted until freed */
         c->aq_sending = 1;
         uint32_t sess = c->owner ? c->owner : c->session;
@@ -1936,7 +1943,7 @@ static int ai_send(conn_t *c)
         for (size_t at = 0; at < n && rc == 0; at += AI_CHUNK) {
             size_t part = n - at > AI_CHUNK ? AI_CHUNK : n - at;
             uint8_t hdr[NETIP_HDR_LEN];
-            netip_hdr_t r = { .version = 1, .session = sess, .seq = c->mseq++, .msgid = 2064, .len = (uint32_t)part };
+            netip_hdr_t r = { .version = 1, .session = sess, .seq = c->mseq++, .msgid = id, .len = (uint32_t)part };
             netip_hdr_put(hdr, &r);
             rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, b + at, part) < 0 ? -1 : 0;
         }

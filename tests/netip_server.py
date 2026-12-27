@@ -336,12 +336,15 @@ class Detect:
     def has(self, name):
         if self.kind == "none":
             return False
-        return name == "Detect.MotionDetect" or self.kind == "xm"
+        return name == "Detect.MotionDetect" or self.kind in ("xm", "denied")
 
     def get(self, name):
         with self.lock:
             if name == "SystemFunction":
                 fn = json.loads(json.dumps(self.sysfn))
+                if self.kind == "denied":
+                    return 100, {"AlarmFunction": {k: False for k in ("MotionDetect", "HumanDection", "FaceDetect",
+                                                                      "CarShapeDetection")}}
                 if self.kind != "xm":
                     fn["AlarmFunction"].pop("HumanDection")
                     fn["AlarmFunction"].pop("PEAInHumanPed")
@@ -1065,7 +1068,8 @@ def main():
     ap.add_argument("--snap-mode", default="one", choices=["one", "split", "framed", "refuse", "silent"])
     ap.add_argument("--sub-file", default="")
     ap.add_argument("--sub-fps", type=int, default=25)
-    ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none"])
+    ap.add_argument("--detect", default="xm", choices=["xm", "motion", "none", "denied"],
+                    help="denied: OpenIPC's without a detector, Detect.* answered and AlarmFunction false")
     ap.add_argument("--detect-log", default="")
     ap.add_argument("--detect-stubborn", action="store_true")
     ap.add_argument("--camset", default="xm", choices=["xm", "encode", "none"])
