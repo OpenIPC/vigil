@@ -14,14 +14,18 @@
  * detection only); Opr Start, Stop, Request (one result); ImgTypeMsk 1
  * the whole frame, 2 the target (the plate, the person, the face), 3 both.
  *
- * Push: a binary record, on the connection that subscribed:
+ * Push: a binary record, on the connection that subscribed (majestic) or
+ * on one that claimed the session's pushes (2062: stock XM cameras,
+ * source_netip.c):
  *   @0x00  u32 image_len     the JPEG's length (little-endian)
  *   @0x04  u32 0
- *   @0x08  u32 json_len      the JSON's length + 1 (its NUL)
- *   @0x0C  u32 0
- *   @0x10  16 bytes          reserved
+ *   @0x08  u32 json_len      the JSON's length + 1 (its NUL; a stock XM
+ *                            camera counts its "\n\0")
+ *   @0x0C  u32 0             (stock XM cameras: 20 bytes of leftovers
+ *   @0x10  16 bytes reserved  up to 0x20, then a JPEG must start there)
  *   @0x20  the JPEG, image_len bytes
- *          16 bytes of padding (observed; looked for, not counted on)
+ *          16 bytes of padding (majestic; looked for, not counted on;
+ *          none from a stock XM camera)
  *   @0x30 + image_len: the JSON, NUL-terminated:
  *   {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": {
  *     "FaceDetectType": "VehicleDetection", "EnterOrLeave": 0,
@@ -44,7 +48,10 @@
  * "target"), else the pictures of one detection (the same object id, or
  * time and plate) are told apart by their size (the larger is the frame)
  * or, for one alone, by the target's box (a picture much larger than the
- * box is the frame). Asked for both, a camera may send them in either
+ * box is the frame) or, with no box in pixels, by its size (under QVGA:
+ * the target; two such, both crops of it: a stock XM camera sends a face
+ * as it enters and as it leaves, and no frame; the clearer is kept).
+ * Asked for both, a camera may send them in either
  * order: ai_pair_t holds the first for AI_PAIR_MS for its twin.
  */
 #ifndef AI_PUSH_H
@@ -91,6 +98,7 @@ typedef struct {
     int            plate_type;              /* PlateType; -1 */
     int            conf;                    /* 0..100; -1 not said */
     int            enter;                   /* EnterOrLeave; -1 */
+    int            clear;                   /* Clearness, a stock XM camera's face; -1 */
     int            unconfirmed;             /* "Unconfirmed": true (OpenIPC majestic's plate guess) */
     ai_box_t       box;                     /* the target in the frame, the camera's pixels */
     int            pic;                     /* AI_PIC_FULL / _TARGET as a field says; 0 not said */
@@ -149,6 +157,7 @@ typedef struct {
         uint8_t  *pic[2];                   /* in arrival order */
         size_t    len[2];
         int       w[2], h[2], said[2];      /* said: AI_PIC_* the push's field gave, 0 */
+        int       clear[2];
         int       n;
         int64_t   since_ms;
     } s[AI_PAIR_SLOTS];

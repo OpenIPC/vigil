@@ -743,7 +743,7 @@ writes, user management and upgrades get `Ret 107`.
 | 1450 system | `OPTimeSetting` (`YYYY-MM-DD hh:mm:ss`, local): the clock set; `OPMachine` `Reboot`: the recorder reboots. `Ret 102` where vigild does not manage the system, and for the other actions |
 | 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `appEventHumanDetectAlarm` (a person), `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalIO` (the alarm input), an animal `VideoMotion` with `ObjectType` `animal`, a licence plate read `PlateDetect` (its own event, `Start` then `Stop` at once, its text as `CarPlate`; a guess raises none), else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`; `ObjectType` and `CarPlate` are keys stock clients ignore); 16 waiting at most, the oldest dropped |
 | 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or XM's file subtype letters: `R` continuous, `M` motion, `A` another event, `N` a licence plate, `U` a person, `F` a face, `I` an intrusion or a line crossed, `T` a vehicle (car shape: XMApp's and the XM timeline's, not in the SDK's enum; stock clients do not send it); `H`, `K`, `V`, `P`, `S`, `G` none here; another letter `Ret 119`; vigil's `Plate`: only the recordings with a plate whose text holds it, look-alikes, case and spaces aside): each segment (`record.block`) as an XM file named with the first letter asked it has; with `Type` `jpg`, the cameras' event pictures instead (their whole frame, `N` a plate, `U` a person, `F` a face, `T` a vehicle; named `...[N][@<id>][1].jpg`, downloaded as a recording is, its JPEG), with `N` (or a `Plate`) its plate's text as `CarPlate` and `PlateCode`; 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
-| 1444 by-time search | a day's recordings minute by minute (`LowChannel`/`HighChannel` channel bit masks, `BeginTime` its day, `Type`, `Event` as `OPFileQuery`'s, `LowStreamType`/`HighStreamType` hex, a bit a channel for the sub-stream): XM's `SDK_SearchByTimeResult` raw, not JSON, as XM's NetSdk reads 1445's body: a u32 count, then per channel a u32 `iChannel` and 720 bytes, 1440 minutes at 4 bits (0 nothing, 1 regular, 2 alarm, 3 motion), the earlier minute in the low nibble (not confirmed on a stock device) |
+| 1444 by-time search | a day's recordings minute by minute (`LowChannel`/`HighChannel` channel bit masks, `BeginTime` its day, `Type`, `Event` as `OPFileQuery`'s, `LowStreamType`/`HighStreamType` hex, a bit a channel for the sub-stream): XM's `SDK_SearchByTimeResult` raw, not JSON, as XM's NetSdk reads 1445's body: a u32 count, then per channel a u32 `iChannel` and 720 bytes, 1440 minutes at 4 bits (0 nothing, 1 regular, 2 alarm, 3 motion), the earlier minute in the low nibble (as XMEye draws it) |
 | 1362 channel abilities | as VMS asks an NVR: `ChannelSystemFunction@<key>` (`SupportPeaInHumanPed`, `CarShapeDetection`, `HumanDection`, `FaceDetection`, `MotionDetect`, `SupportIPCTalk`; others 0) and `bypass@SystemFunction` (each camera's as a SystemFunction object), a `.[N]` suffix taken: the Name echoed, its value an array a channel each (1 has it); from what vigil knows of its cameras (their detection, their talk), without waiting on them; other names 607 |
 | 2038 `OPBreviaryPic` | a range's thumbnails (`Channel`, `NumJpg`, `Type` F faces / N plates / U people / `*`, `StartTime`, `EndTime`): the first 2039 `JpgNum`, then a 2039 a picture, the JPEG in a 0x1FE media frame whose header has its time (as VMS reads them), from the cameras' event pictures; for `*` a slice with none gets the recording's own picture at its first recorded moment (XM's apps' playback strip; 192×108, on the platforms that decode a picture on the side) |
 | 2060 / 2062 `OPIntelAnalysePushImg` | the cameras' detections with their pictures pushed as XM's cameras push them: 2060 (`Channel`, `IntelType` `CarPlate` / `HumanDetection` / `Face`, `Opr` `Start` / `Stop` / `Request`, `ImgTypeMsk` 1 whole, 2 target, 3 both) answered 2061 (`FDR`, `RSP` 605, others 607; live permission); 2062 `Claim` on a second connection naming the session, from the address that logged in, takes them (2063, `Name` "" as a stock IPC answers); each picture a record, 2064 for a plate, 3016 for a person or a face as XM's recorders read them (u32 picture length, 0, JSON length with its NUL, 0, 16 reserved bytes, the JPEG, the JSON: a plate's in both of XM's schemas, a person's or a face's as `Pedestrian` / `Face`, `ImgType` 1 or 2; `Time` the recorder's clock when it came, as the recordings are indexed, the camera's own in `CameraTime`), 32 KiB a message, the rest in the next; 8 waiting at most a connection |
@@ -956,6 +956,48 @@ as msgid N`). A kind the camera refuses (or does not answer within 5 s)
 is logged once and asked again an hour later; one of a kind vigil does
 not know is logged once and dropped. Turning a kind off sends Stop.
 
+That is majestic's way. XM's own firmwares (measured on NT98566 IPCs,
+V5.00.R02) never answer a 2060 on a connection that streams, though they
+answer at once on one that does not, and push the pictures only to a
+connection that claims the session's pushes. So when the first 2060 gets
+no answer within 5 s among the video, vigild logs it once (`CAM1 <host>:
+no answer to OPIntelAnalysePushImg … among the video: asked on a
+connection of its own, the pictures on a claimed one (2062)`) and does
+as XM's clients do: it logs in on a second connection, where the
+subscriptions go, and on a third, without a login, claims that session's
+pushes:
+
+```
+-> 2062 (header's session: the second connection's)
+        {"Name": "OPIntelAnalysePushImg", "SessionID": "0x0000008C",
+         "OPIntelAnalysePushImg": {"Channel": 0, "Opr": "Claim"}}
+<- 2063 {"Name": "", "Ret": 100, "SessionID": "0x0000008c"}
+<- 2066 (empty), every 30 s
+<- 3016 the records
+```
+
+Their records keep whatever was in the camera's buffer from 0x0C to 0x20
+(the reserved words are not 0 there), carry no padding between the JPEG
+and the JSON, and count the JSON's `\n\0`; a record is then told by its
+JPEG starting at 0x20. Asked for both pictures, they sent the target
+alone (a face's 48x48 crop, its box as `OriginalCoordinates` in
+0..8191); a picture alone smaller than QVGA is taken as the target. The
+two connections live beside the video (opened on a thread of their own,
+so that a slow login does not hold it up), the logged-in one kept alive at half the login's
+`AliveInterval`: at the interval itself the cameras closed it within
+minutes. Even so, both cameras closed it now and then, at the same
+moment, minutes apart (the cause is not known): vigild opens them again 5 s
+later when they had lasted a minute (else a minute later) and asks for
+the kinds again there; the video does not notice. A camera
+where they never opened (no AI push at all) is tried again an hour
+later. The camera's alarms (1500) stay on the media
+connection, where XM's firmwares do send them.
+
+Such a camera says Ret 100 to any `IntelType`, made-up ones too, so its
+answer says nothing: vigild counts a kind as the camera's (the NETIP
+server's `SystemFunction`) once a picture of it has come (`the camera
+sends faces' pictures`).
+
 The wire, from OpenIPC/majestic#375 (`src/core/ai_push.h`):
 
 ```
@@ -985,7 +1027,9 @@ carries is not in the spec: a field that says so (`ImgType`, `PicType`,
 detection (the same `VehicleID`/`ObjectID`, else the same time and plate,
 either order, the first held 2 s for the other) are told apart by size,
 and a picture alone is the frame when it is much larger than the
-target's box. The same plate pushed again within 30 s (a car tracked
+target's box (with no box in pixels, the target when smaller than QVGA; two
+such of one detection are both crops of it, and the clearer, by
+`Clearness`, is kept). The same plate pushed again within 30 s (a car tracked
 frame after frame), the same object within 30 s, or a detection without
 an id within 5 s keeps no new pictures.
 

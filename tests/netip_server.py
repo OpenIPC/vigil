@@ -136,6 +136,20 @@ then pushed a record per picture: a 32-byte header (u32 JPEG length, 0,
 u32 JSON length + 1, 0, 16 reserved bytes), the JPEG, 16 bytes of padding,
 the JSON with its NUL. The msgid is --ai-msgid (the real one is not known
 yet); --ai-split N splits a record over messages of N bytes.
+  --ai-stock        as XM's own firmwares (measured on an NT98566 camera):
+                    each login its own session; a 2060 on a connection that
+                    streams is never answered; a connection that sends 2062
+                    {"OPIntelAnalysePushImg": {"Opr": "Claim"}} with a
+                    session in its header (no login of its own) is answered
+                    2063 Ret 100, an empty 2066, and gets that session's
+                    pushes, the target picture only unless order= says
+                    otherwise; the records keep whatever was in the buffer at
+                    0x0C..0x1F, no padding, the JSON ending "\n\0". Use
+                    with --ai-msgid 3016 (the real one).
+  --ai-stock-drop S the first claimed session's logged-in connection closed
+                    by the camera S seconds after its claim, once (the
+                    NT98566 IPCs did now and then)
+  --ai-stock-slow S each login after the first answered S seconds late
   --ai-ctl PORT     UDP on 127.0.0.1: each datagram a detection pushed to the
                     clients that asked for its kind, "KIND [key=value ...]":
                       plate text=A123BC [color=0] [conf=95] [obj=ID]
@@ -538,7 +552,7 @@ CLIPS = {}                      # "h265", "d1": (aus, h265, width, height)
 DETECT = [None]
 CLIENTS = set()
 CLIENTS_LOCK = threading.Lock()
-DROPPED = [False]
+DROPPED = [False, False]             # --drop-after done; --ai-stock-drop done
 
 
 def alarm_body(session, event, status, channel):
@@ -580,6 +594,12 @@ def ai_json(kind, opts, pic):
     elif kind == "human":
         o.update({"FaceDetectType": "HumanDetection", "ObjectID": opts.get("obj", "person-1"),
                   "Rect": {"LeftX": 285, "TopY": 110, "Width": 70, "Height": 190}})
+    elif kind == "face" and opts.get("stock") == "1":
+        # as a stock XM IPC says it (NT98566, V5.00.R02): FaceID, the box in 0..8191
+        fid = int(opts.get("obj", "553"))
+        o = {"AlgorithmVersion": 0, "Clearness": 89, "EnterOrLeave": 0, "FaceDetectType": "FaceDetection",
+             "FaceID": fid, "FaceSN": fid, "PictureType": "jpg", "Time": now,
+             "OriginalCoordinates": {"bottom": 6143, "left": 2730, "right": 6143, "top": 2730}}
     elif kind == "face":
         o.update({"FaceDetectType": "FaceDetection", "ObjectID": opts.get("obj", "face-1")})
     else:
@@ -589,9 +609,17 @@ def ai_json(kind, opts, pic):
     return {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": o}
 
 
-def ai_record(jpeg, doc):
+def ai_record(jpeg, doc, stock=False):
+    if stock:
+        js = json.dumps(doc).encode() + b"\n\x00"
+        return struct.pack("<III", len(jpeg), 0, len(js)) + bytes(range(0xD7, 0xD7 - 20, -1)) + jpeg + js
     js = json.dumps(doc).encode() + b"\x00"
     return struct.pack("<IIII16x", len(jpeg), 0, len(js), 0) + jpeg + b"\x00" * 16 + js
+
+
+SESSIONS = {}                           # --ai-stock: session -> its logged-in Client
+SESSIONS_LOCK = threading.Lock()
+NEXT_SESSION = [0x8C]
 
 
 class Client(threading.Thread):
@@ -606,6 +634,11 @@ class Client(threading.Thread):
         self.force_key = False          # 1562: the next frame is a keyframe
         self.alarms = False
         self.ai = set()                 # IntelTypes subscribed to
+        self.claimer = None             # --ai-stock: the connection that claimed this session's pushes
+        if args.ai_stock:
+            with SESSIONS_LOCK:
+                self.session = NEXT_SESSION[0]
+                NEXT_SESSION[0] += 1
         self.lock = threading.Lock()
 
     def alarm(self, event, status, channel=0):
@@ -623,14 +656,19 @@ class Client(threading.Thread):
             return
         pics = ai_pics()
         full, target = (pics["car"], pics["plate"]) if kind == "plate" else (pics["person"], pics["person_t"])
-        msgid, split = self.args.ai_msgid, self.args.ai_split
+        msgid, split, stock = self.args.ai_msgid, self.args.ai_split, self.args.ai_stock
+        to = self.claimer if stock else self
+        if to is None:
+            return                      # stock: nobody claimed them
         try:
-            for pic in opts.get("order", "full,target").split(","):
-                rec = ai_record(full if pic == "full" else target, ai_json(kind, opts, pic))
+            for pic in opts.get("order", "target" if stock else "full,target").split(","):
+                if stock:
+                    opts = dict(opts, stock="1")
+                rec = ai_record(full if pic == "full" else target, ai_json(kind, opts, pic), stock)
                 parts = [rec[i:i + split] for i in range(0, len(rec), split)] if split else [rec]
-                with self.lock:
+                with to.lock:
                     for part in parts:
-                        self.s.sendall(HDR.pack(0xFF, 1, self.session, 0, msgid, len(part)) + part)
+                        to.s.sendall(HDR.pack(0xFF, 1, self.session, 0, msgid, len(part)) + part)
                 print("netip_server: AI push %s %s (%d bytes, %d messages)" % (kind, pic, len(rec), len(parts)),
                       flush=True)
         except OSError:
@@ -648,6 +686,14 @@ class Client(threading.Thread):
             if not self.alarms:
                 return
             self.alarm(event, status, channel)
+
+    def drop_after_claim(self):
+        time.sleep(self.args.ai_stock_drop)
+        print("netip_server: AI push session 0x%08X closed by the camera" % self.session, flush=True)
+        try:
+            self.s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def drop_later(self):
         time.sleep(self.args.drop_after)
@@ -860,6 +906,13 @@ class Client(threading.Thread):
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
                         time.sleep(0.2)
                 if msgid == 1000:
+                    if self.args.ai_stock:
+                        with SESSIONS_LOCK:
+                            first = not SESSIONS
+                            SESSIONS[self.session] = self
+                        if self.args.ai_stock_slow and not first:
+                            print("netip_server: a slow login", flush=True)
+                            time.sleep(self.args.ai_stock_slow)
                     ok = req.get("UserName") == self.args.user and req.get("PassWord") == sofia(self.args.password)
                     self.send(1001, {"Ret": 100, "SessionID": "0x%08X" % self.session,
                                      "AliveInterval": 20, "DeviceType ": "IPC"} if ok else {"Ret": 203})
@@ -966,6 +1019,10 @@ class Client(threading.Thread):
                     intel, opr = sub.get("IntelType", ""), sub.get("Opr", "")
                     if not self.args.ai:
                         continue                # a camera without it: no answer, as old firmwares
+                    if self.args.ai_stock and self.streaming:
+                        print("netip_server: AI subscription %s %s among the video: not answered (stock)" % (
+                            intel, opr), flush=True)
+                        continue
                     ok = self.args.ai == "all" or intel in self.args.ai.split(",")
                     print("netip_server: AI subscription %s %s mask %s -> %s" % (
                         intel, opr, sub.get("ImgTypeMsk"), 100 if ok else 607), flush=True)
@@ -977,6 +1034,23 @@ class Client(threading.Thread):
                             CLIENTS.add(self)
                     elif opr == "Stop":
                         self.ai.discard(intel)
+                elif msgid == 2062 and self.args.ai_stock:
+                    with SESSIONS_LOCK:
+                        owner = SESSIONS.get(sess)
+                    claim = (req.get("OPIntelAnalysePushImg") or {}).get("Opr")
+                    ok = owner is not None and claim == "Claim"
+                    print("netip_server: AI push claim for session 0x%08X -> %s" % (sess, 100 if ok else 103),
+                          flush=True)
+                    self.session = sess
+                    self.send(2063, {"Name": "", "Ret": 100 if ok else 103, "SessionID": "0x%08X" % sess})
+                    if ok:
+                        owner.claimer = self
+                        self.send(2066, b"", raw=True)
+                        if self.args.ai_stock_drop and not DROPPED[1]:
+                            DROPPED[1] = True
+                            threading.Thread(target=owner.drop_after_claim, daemon=True).start()
+                elif msgid == 2062:
+                    print("netip_server: AI push claim (not known here): not answered", flush=True)
                 elif msgid == 1500:
                     print("netip_server: alarm subscription", flush=True)
                     if self.args.alarm_refuse:
@@ -1000,6 +1074,17 @@ class Client(threading.Thread):
                     SPEAKER[0].stop("hung up")
             self.streaming = False
             self.alarms = False
+            with SESSIONS_LOCK:
+                if SESSIONS.get(self.session) is self:
+                    del SESSIONS[self.session]
+                for c in SESSIONS.values():
+                    if c.claimer is self:
+                        c.claimer = None
+            if self.claimer is not None:
+                try:
+                    self.claimer.s.shutdown(socket.SHUT_RDWR)   # the session's end ends its claim
+                except OSError:
+                    pass
             with CLIENTS_LOCK:
                 CLIENTS.discard(self)
             self.s.close()
@@ -1087,6 +1172,9 @@ def main():
     ap.add_argument("--ai-ctl", type=int, default=0)
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
+    ap.add_argument("--ai-stock-drop", type=float, default=0)
+    ap.add_argument("--ai-stock-slow", type=float, default=0, help="seconds each login after the first takes")
+    ap.add_argument("--ai-stock", action="store_true", help="XM firmware's AI push: a session's pushes claimed (2062)")
     ap.add_argument("--gop", type=int, default=0, help="frames between I-frames, at least")
     ap.add_argument("--clock-skew", type=int, default=0, help="seconds the camera's clock is off (its AI pushes' Time)")
     ap.add_argument("--mid-gop", action="store_true", help="start each stream halfway into the file")
