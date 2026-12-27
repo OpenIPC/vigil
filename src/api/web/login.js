@@ -9,6 +9,9 @@
     es: ['Iniciar sesión', 'Usuario', 'Contraseña', 'Mantener la sesión en este dispositivo',
       'Usuario o contraseña incorrectos.', 'Este inicio de sesión no viene de esta página.',
       'El grabador acaba de arrancar: inténtelo de nuevo en unos segundos.', 'Demasiados intentos fallidos: espere $1 s.'],
+    pt: ['Entrar', 'Usuário', 'Senha', 'Manter a sessão neste dispositivo',
+      'Usuário ou senha incorretos.', 'Este acesso não veio desta página.',
+      'O gravador acabou de iniciar: tente de novo em alguns segundos.', 'Muitas tentativas sem sucesso: aguarde $1 s.'],
     ru: ['Вход', 'Пользователь', 'Пароль', 'Не выходить на этом устройстве',
       'Неверное имя пользователя или пароль.', 'Этот вход выполнен не с этой страницы.',
       'Регистратор только что запустился: повторите через несколько секунд.', 'Слишком много неудачных попыток: подождите $1 с.'],
@@ -35,7 +38,7 @@
   var sel = document.createElement('select');
   sel.id = 'lang';
   sel.setAttribute('aria-label', 'Language');
-  [['en', 'English'], ['es', 'Español'], ['ru', 'Русский'], ['zh', '简体中文']].forEach(function (x) {
+  [['en', 'English'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['zh', '简体中文']].forEach(function (x) {
     var o = document.createElement('option');
     o.value = x[0];
     o.lang = x[0];

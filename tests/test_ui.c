@@ -1517,7 +1517,7 @@ static const char *t_back(const char *label, int *at)
         for (n = 1; s < end && *s == 2 && n < 16384; ++n) {
             const char *f = s + 1;
             rows[n].en = f;
-            for (int i = 0; i < 4 && f < end; ++i, f += strlen(f) + 1)
+            for (int i = 0; i < 5 && f < end; ++i, f += strlen(f) + 1)
                 if (i == lang) rows[n].tr = f;
             unsigned h = 5381;
             for (const char *c = rows[n].tr; *c; ++c) h = h * 33 + (unsigned char)*c;

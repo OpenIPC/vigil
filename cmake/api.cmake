@@ -76,7 +76,7 @@ endif()
 file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/web_gz)
 # The pages' languages (docs/i18n.md): /i18n.js is one of these.
 set(_web_i18n "")
-foreach(l keys en es ru zh)
+foreach(l keys en es pt ru zh)
   list(APPEND _web_i18n ${CMAKE_BINARY_DIR}/web_i18n/i18n_${l}.js)
 endforeach()
 add_custom_command(OUTPUT ${_web_i18n}

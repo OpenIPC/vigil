@@ -377,7 +377,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Its languages: a script of its own, as the page's policy runs none inside it.
         langs = c.wait("(() => { const s = document.querySelector('.langs select');"
                        " return s && s.options.length ? [...s.options].map((o) => o.textContent).join() + ':' + s.value : ''; })()")
-        check(langs == "English,Español,Русский,简体中文:en", "browser: the login form offers the languages (%s)" % langs)
+        check(langs == "English,Español,Português,Русский,简体中文:en", "browser: the login form offers the languages (%s)" % langs)
         c.js("(() => { const s = document.querySelector('.langs select'); s.value = 'ru'; s.dispatchEvent(new Event('change')); })()")
         check(c.wait("document.querySelector('button').textContent === 'Вход' && /Пароль/.test(document.body.textContent)"),
               "browser: the login form in the language chosen on it")

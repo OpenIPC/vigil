@@ -9,7 +9,7 @@
 #   not in each of them again: a third of the flash they take
 if(OUT)
   execute_process(COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C ${AWK} -F "\t"
-                          "NR > 1 && $1 ~ /u/ { gsub(/\\\\n/, \"\\001\"); gsub(/\\\\t/, \"\\003\"); gsub(/\\\\\\\\/, \"\\\\\"); print \"\\002\" $2 \"\\t\" $3 \"\\t\" $4 \"\\t\" $5 }"
+                          "NR > 1 && $1 ~ /u/ { gsub(/\\\\n/, \"\\001\"); gsub(/\\\\t/, \"\\003\"); gsub(/\\\\\\\\/, \"\\\\\"); print \"\\002\" $2 \"\\t\" $3 \"\\t\" $4 \"\\t\" $5 \"\\t\" $6 }"
                           ${TSV}
                   OUTPUT_FILE ${OUT}.bin RESULT_VARIABLE rc)
   if(NOT rc EQUAL 0)
@@ -33,7 +33,7 @@ if(WEB)
   file(MAKE_DIRECTORY ${WEB})
   file(WRITE ${WEB}/i18n_en.js "var VG_I18N = { lang: \"en\", v: [] };\n")
   set(col 2)
-  foreach(l keys es ru zh)
+  foreach(l keys es pt ru zh)
     set(var "var VG_I18N = { lang: \\\"${l}\\\", v: [")
     set(end "] };")
     if(l STREQUAL "keys")
@@ -50,7 +50,7 @@ if(WEB)
     endif()
     math(EXPR col "${col} + 1")
   endforeach()
-  foreach(l en es ru zh)
+  foreach(l en es pt ru zh)
     execute_process(COMMAND ${CMAKE_COMMAND} -E cat ${WEB}/i18n_${l}.js ${JS} OUTPUT_FILE ${WEB}/i18n_${l}.tmp)
     file(RENAME ${WEB}/i18n_${l}.tmp ${WEB}/i18n_${l}.js)
   endforeach()

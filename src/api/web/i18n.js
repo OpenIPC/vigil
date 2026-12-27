@@ -46,7 +46,7 @@ T.data = (d) => {
   }
   return d;
 };
-T.langs = [['en', 'English'], ['es', 'Español'], ['ru', 'Русский'], ['zh', '简体中文']];
+T.langs = [['en', 'English'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['zh', '简体中文']];
 T.lang = VG_I18N.lang;
 // The dates' language: the browser's own for English, as its user set it.
 T.loc = T.lang === 'en' ? undefined : T.lang;
