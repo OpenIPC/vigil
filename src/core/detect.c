@@ -347,9 +347,7 @@ static det_backend_t backend_of(const det_camera_t *c)
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
     if (cam_is(&c->addr, "netip")) return DET_BACKEND_NETIP;
     if (cam_is(&c->addr, "dahua")) return DET_BACKEND_DAHUA;
-    /* Nothing over its own protocol yet, and it may have no ONVIF. */
-    if (cam_is(&c->addr, "hikvision")) return DET_BACKEND_NONE;
-    return DET_BACKEND_ONVIF;
+    return cam_by_onvif(&c->addr) ? DET_BACKEND_ONVIF : DET_BACKEND_NONE;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)

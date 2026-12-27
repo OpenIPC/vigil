@@ -3316,7 +3316,6 @@ uw	an address and its prefix: 192.168.1.250/24	una dirección y su prefijo: 192.
 uw	an address that does not read	una dirección ilegible	некорректный адрес	地址无法解析
 uw	an address too long	dirección demasiado larga	слишком длинный адрес	地址过长
 w	an alarm sounds the buzzer now: acknowledge it first	una alarma hace sonar el zumbador ahora: confírmela primero	зуммер сейчас включён тревогой: сначала подтвердите её	蜂鸣器正因报警鸣响：请先确认报警
-uw	an analog input has none	una entrada analógica no tiene	у аналогового входа их нет	模拟输入没有
 uw	an analog input stays where the Mode puts it	una entrada analógica se queda donde la pone el Modo	аналоговый вход остаётся там, где его ставит режим	模拟输入固定在模式指定的位置
 uw	an answer's header too long	cabecera de respuesta demasiado larga	слишком длинный заголовок ответа	应答头过长
 uw	an archive is a .tgz file on a disk under /mnt	un archivo de actualización es un .tgz en un disco bajo /mnt	архив — файл .tgz на диске в /mnt	升级包为/mnt下磁盘上的.tgz文件
@@ -3790,6 +3789,7 @@ uw	no signal	sin señal	нет сигнала	无信号
 uw	no signal kind to choose	no hay tipo de señal que elegir	тип сигнала не выбирается	无可选信号类型
 w	no signal kind to choose on this channel (not an analog input, or no chip for it)	en este canal no se puede elegir el tipo de señal (no es una entrada analógica o no hay chip para ello)	на этом канале нельзя выбрать тип сигнала (это не аналоговый вход или нет нужной микросхемы)	此通道不能选择信号类型（不是模拟输入，或没有相应芯片）
 uw	no snapshot directory: neither snapshot.path nor record.path is set	sin directorio de capturas: no están definidos snapshot.path ni record.path	нет папки снимков: не задан ни snapshot.path, ни record.path	没有抓图目录：snapshot.path和record.path均未设置
+uw	no snapshot over this camera's protocol			
 uw	no sound from the talker for {0} s	sin sonido del interlocutor durante {0} s	от говорящего нет звука {0} с	对讲方{0}秒没有声音
 uw	no sound output on this board	esta placa no tiene salida de sonido	на этой плате нет звукового выхода	本主板无声音输出
 uw	no spaces or control characters	sin espacios ni caracteres de control	без пробелов и управляющих символов	不能含空格或控制字符
@@ -4334,6 +4334,7 @@ uw	this firmware has no iw to scan with	este firmware no tiene iw para explorar	
 uw	this firmware has no mdadm (the vigil package's RAID option)	este firmware no tiene mdadm (la opción RAID del paquete vigil)	в этой прошивке нет mdadm (опция RAID пакета vigil)	本固件没有mdadm（vigil软件包的RAID选项）
 uw	this firmware has no sysupgrade	este firmware no tiene sysupgrade	в этой прошивке нет sysupgrade	本固件没有sysupgrade
 uw	this firmware's kernel has no VLANs	el kernel de este firmware no admite VLAN	ядро этой прошивки не поддерживает VLAN	此固件的内核不支持 VLAN
+uw	this input has none			
 w	this is the newest nightly build.	esta es la compilación diaria más reciente.	это самая новая ночная сборка.	这已是最新的nightly版本。
 uw	this kernel has md but no RAID level (CONFIG_MD_RAID1, ...)	este núcleo tiene md pero ningún nivel RAID (CONFIG_MD_RAID1, ...)	в этом ядре есть md, но нет уровня RAID (CONFIG_MD_RAID1, ...)	此内核有md但没有任何RAID级别(CONFIG_MD_RAID1, ...)
 uw	this kernel has no md (CONFIG_BLK_DEV_MD)	este núcleo no tiene md (CONFIG_BLK_DEV_MD)	в этом ядре нет md (CONFIG_BLK_DEV_MD)	此内核没有md(CONFIG_BLK_DEV_MD)

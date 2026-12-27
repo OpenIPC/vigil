@@ -10420,6 +10420,17 @@ static void test_snap_cam(void)
     w = 0;
     CHECK(snap_jpeg_check(com, &n, &w, &h) == 0 && w == 640 && h == 360, "bytes between two markers passed over (%ux%u)", w, h);
     free(com);
+    static const struct { const char *proto; int port, by; } ov[] = {
+        { "rtsp", 0, 1 }, { "netip", 0, 0 }, { "netip", 80, 0 }, { "dahua", 80, 0 }, { "hikvision", 80, 0 },
+        { "hls", 0, 0 },  { "hls", 80, 1 },  { "rtmp", 0, 0 },   { "capture", 0, 0 }, { "", 0, 0 },
+    };
+    for (size_t i = 0; i < sizeof ov / sizeof *ov; ++i) {
+        cam_addr_t oa;
+        memset(&oa, 0, sizeof oa);
+        snprintf(oa.protocol, sizeof oa.protocol, "%s", ov[i].proto);
+        oa.onvif_port = ov[i].port;
+        CHECK(cam_by_onvif(&oa) == ov[i].by, "%s, ONVIF port %d: by ONVIF %d", ov[i].proto, ov[i].port, ov[i].by);
+    }
     char su[128];
     dh_snapshot_url("10.0.0.5", 0, 2, su, sizeof su);
     CHECK(!strcmp(su, "http://10.0.0.5/cgi-bin/snapshot.cgi?channel=3"), "Dahua's picture: %s", su);

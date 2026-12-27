@@ -181,6 +181,9 @@ static snap_rc_t by_camera(const vigil_config_t *c, int ch, snap_jpeg_t *j, char
         snprintf(used, ucap, "camera/dahua");
         dh_snapshot_url(host, cam->addr.snapshot_port, cam->addr.channel, snap, sizeof snap);
         rc = snap_http_get(snap, user, pass, CAMERA_MS, NULL, j, err, cap);
+    } else if (!cam_by_onvif(&cam->addr)) {
+        snprintf(err, cap, "no snapshot over this camera's protocol");
+        rc = SNAP_EUNSUPPORTED;
     } else {
         snprintf(used, ucap, "camera/onvif");
         rc = by_onvif(c, ch, user, pass, j, err, cap);

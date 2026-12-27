@@ -3324,7 +3324,8 @@ some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
 A camera is asked in the protocol it was added with, and in no other: NETIP
-for a netip camera, Dahua's own for a `dahua://` one, ONVIF for an rtsp one.
+for a netip camera, Dahua's own for a `dahua://` one, ONVIF for an rtsp one (for an RTMP or HLS
+server only where `onvif_port` or `onvif_path` is set).
 What that protocol does not give is not offered, though the camera's ONVIF
 may have it: many have it switched off. A camera added over Hikvision's
 protocol has no settings here yet (`state` `none`). `backend` names the
