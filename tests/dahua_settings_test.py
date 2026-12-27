@@ -66,7 +66,7 @@ def run(vigild, data, tmp, procs):
     # ---- read
     st, d = api.call("GET", "/api/v1/channels/1/camera")
     b = (d or {}).get("backend", {})
-    check(st == 200 and d["state"] == "ready" and {b.get(k) for k in ("image", "encoding", "light", "params", "masks", "roi")} == {"dahua"},
+    check(st == 200 and d["state"] == "ready" and {b.get(k) for k in ("image", "encoding", "osd", "light", "params", "masks", "roi", "texts")} == {"dahua"},
           "CAM1: read over its own protocol (%s)" % (b or d))
     m = d["encoding"]["main"]
     check(val(m, "resolution") == "2880x1620" and val(m, "codec") == "h265" and m["fps"]["max"] == 20 and
@@ -121,6 +121,16 @@ def run(vigild, data, tmp, procs):
     check(st == 200 and d.get("verified") is True and c[0]["EncodeBlend"] is True and c[0]["Rect"] == [4096, 4096, 6143, 6143] and
           c[1]["EncodeBlend"] is False, "a mask (%s)" % c[0])
 
+    # ---- the name, the time, a text of its own
+    st, d = api.call("PUT", "/api/v1/channels/1/camera", {"osd": {"name": "Gate", "time_shown": False, "name_position": "top_left"},
+                                                          "texts": {"lines": [{"text": "Yard 2", "position": "top_left"}]}})
+    s = {x["name"]: x["table"][0] for x in sets()[-2:]}
+    g = s.get("VideoWidget", {})
+    check(st == 200 and d.get("verified") is True and s.get("ChannelTitle", {}).get("Name") == "Gate" and
+          g["TimeTitle"]["EncodeBlend"] is False and g["ChannelTitle"]["Rect"][:2] == [148, 352] and
+          g["CustomTitle"][0]["Text"] == "Yard 2" and g["CustomTitle"][0]["Rect"][1] == 770 and g["Covers"][0]["EncodeBlend"] is True,
+          "Gate and a text under it, no time, the mask kept (%s)" % (d.get("mismatch") if st == 200 else d))
+
     # ---- detection: no ONVIF, the switch and the sensitivity all the same
     st, d = api.call("GET", "/api/v1/channels/1/detection")
     check(st == 200 and d["state"] == "ready" and d["backend"] == "dahua" and d["editable"]["enabled"] == ["motion"] and
@@ -151,7 +161,7 @@ def run(vigild, data, tmp, procs):
     st, d = api.call("POST", base + "defaults")
     got = sets()[n:]
     check(st == 200 and d.get("restored") is True and all(x["changed"] for x in got) and
-          sorted(x["name"] for x in got) == ["Encode", "LightingScheme", "MotionDetect", "VideoColor", "VideoInBacklight",
+          sorted(x["name"] for x in got) == ["ChannelTitle", "Encode", "LightingScheme", "MotionDetect", "VideoColor", "VideoInBacklight",
                                              "VideoInDayNight", "VideoWidget"], "its defaults: only the tables that differ (%s)" % [x["name"] for x in got])
     st, d = api.call("GET", "/api/v1/channels/1/camera")
     check(st == 200 and val(d, "image", "brightness") == 50 and val(d, "encoding", "main", "resolution") == "2880x1620", "... and read so")

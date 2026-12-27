@@ -33,7 +33,7 @@
  *          ModifyAnalyticsModules, ModifyRules, CreateRules, DeleteRules.
  *
  *   Dahua  its MotionDetect table (configManager): the switch, the
- *          sensitivity, the area; lines and fields over ONVIF.
+ *          sensitivity, the area.
  *
  * Writing changes the camera: it is done only when asked (the API's PUT,
  * the AI page's Save after its question), never by vigild on its own.

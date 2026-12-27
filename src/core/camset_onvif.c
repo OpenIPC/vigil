@@ -1018,7 +1018,9 @@ static int read_parts(conn_t *c, unsigned parts, cs_caps_t *caps, cs_set_t *s, c
 
 static int ofits(const cs_camera_t *cam)
 {
-    if (cam_is(&cam->addr, "capture")) return 0;
+    /* A Dahua camera added over its own protocol is asked in that alone:
+     * it may have no ONVIF. */
+    if (cam_is(&cam->addr, "capture") || cam_is(&cam->addr, "dahua")) return 0;
     return cam_is(&cam->addr, "netip") ? 1 : 2;
 }
 

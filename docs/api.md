@@ -3321,8 +3321,9 @@ so far). Each camera offers
 some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
-vigild speaks the channel's own protocol first (NETIP for a netip
-camera, ONVIF for the others), and asks the other one for a part (image,
+A camera added over Dahua's own protocol (`dahua://`) is asked in that
+alone. For the others vigild speaks the channel's own protocol first (NETIP
+for a netip camera, ONVIF for the rest), and asks the other one for a part (image,
 encoding, OSD, light, params) the first does not offer — a NETIP camera with few
 configurations whose ONVIF has its picture settings — with the same user
 and password; `backend` says which answered for each part, and a write
@@ -3494,8 +3495,9 @@ moves), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure
 
 A camera on Dahua's own protocol (`dahua://`) is read and written over it
 (`backend` `dahua`): the picture, the encoding with the sub-stream's switch
-and the sound, the light, the parameters, regions of interest, and masks
-where it draws them as covers; its name, time and texts come over ONVIF. Its
+and the sound, the light, the parameters, regions of interest, masks where
+it draws them as covers, and its name, the time and texts on the picture. It is
+asked in that protocol alone, ONVIF on or not. Its
 picture has a profile for the day, the night and in general: the one in
 force now, by the camera's own clock, is shown and written. Its
 smart codecs are `h264+` and `h265+`; many such cameras take one only by a

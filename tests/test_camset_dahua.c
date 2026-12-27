@@ -31,7 +31,7 @@ static const char *const NAME[CS_DH_N] = {
     [CS_DH_COLOR] = "VideoColor", [CS_DH_SHARP] = "VideoInSharpness", [CS_DH_CONTROL] = "VideoImageControl",
     [CS_DH_DAYNIGHT] = "VideoInDayNight", [CS_DH_EXPOSURE] = "VideoInExposure", [CS_DH_BACKLIGHT] = "VideoInBacklight",
     [CS_DH_WB] = "VideoInWhiteBalance", [CS_DH_DENOISE] = "VideoInDenoise", [CS_DH_SCHEME] = "LightingScheme",
-    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget",
+    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget", [CS_DH_TITLE] = "ChannelTitle",
     [CS_DH_ROI] = "VideoEncodeROI", [CS_DH_MODE] = "VideoInMode", [CS_DH_STANDARD] = "VideoStandard",
 };
 
@@ -73,7 +73,7 @@ static void test_read(void)
     cs_set_t s;
     cs_dahua_t d = load("2840_ir_white");
     parse(&d, &c, &s);
-    CHECK(cs_parts_offered(&c) == (CS_PART_IMAGE | CS_PART_ENC | CS_PART_LIGHT | CS_PART_PARAM | CS_PART_MASKS | CS_PART_ROI),
+    CHECK(cs_parts_offered(&c) == CS_PARTS,
           "the parts: %x", cs_parts_offered(&c));
     CHECK(c.image.brightness.max == 100 && s.image.brightness == 50 && s.image.sharpness == 50 && !CS_OFFERED(c.image.hue),
           "the picture's numbers");
@@ -95,6 +95,9 @@ static void test_read(void)
     CHECK(b->enable == CS_EN_SET && b->n_res == 3 && s.stream[1].res.w == 704 && s.stream[1].res.h == 576 &&
               !strcmp(s.stream[1].res.name, "D1") && !s.stream[1].audio && b->codecs == 0xfu,
           "sub: no MJPEG, D1 by its word");
+    CHECK(c.osd.name_len == 63 && !strcmp(s.osd.name, "IPC") && s.osd.title.on && s.osd.title.pos == CS_POS_LL && s.osd.time.on &&
+              s.osd.time.pos == CS_POS_UR && c.osd.positions == 15 && c.texts.max == 2 && !s.texts.t[0].s[0],
+          "the name at the bottom left, the time at the top right: %d %d, texts %d", s.osd.title.pos, s.osd.time.pos, c.texts.max);
     CHECK(c.masks.max == 3 && s.masks.n == 0 && c.roi.max == 4 && s.roi.n == 0, "masks %d, regions %d", c.masks.max, c.roi.max);
     drop(&d);
 
@@ -261,6 +264,53 @@ static void test_write(void)
     drop(&d);
 }
 
+static const cJSON *box(const cs_dahua_t *d, int i)     /* text i's */
+{
+    return get(at(get(at(d->t[CS_DH_WIDGET], 0), "CustomTitle"), i), "Rect");
+}
+
+static void test_osd(void)
+{
+    cs_caps_t c, c2;
+    cs_set_t s, w, r, r2;
+    char why[160];
+    const char *n = "3120_ir_white";
+    cs_dahua_t d = load(n);
+    parse(&d, &c, &s);
+    CHECK(c.texts.max == 4 && c.texts.len == 45, "texts: %d of %d bytes", c.texts.max, c.texts.len);
+    w = s;
+    snprintf(w.osd.name, sizeof w.osd.name, "Gate");
+    CHECK(cs_dahua_apply(&d, 0, &g_tm, &c, &s, &w) == 1u << CS_DH_TITLE && !strcmp(get(at(d.t[CS_DH_TITLE], 0), "Name")->valuestring, "Gate"),
+          "a name: its own table");
+    w.osd.title.pos = CS_POS_UL;
+    w.osd.time.on = 0;
+    snprintf(w.texts.t[0].s, sizeof w.texts.t[0].s, "one");
+    w.texts.t[0].pos = CS_POS_UL;
+    snprintf(w.texts.t[1].s, sizeof w.texts.t[1].s, "two");
+    w.texts.t[1].pos = CS_POS_LR;
+    CHECK(cs_check(&c, &s, CS_PARTS, &w, why, sizeof why) == 0, "taken: %s", why);
+    cs_dahua_apply(&d, 0, &g_tm, &c, &s, &w);
+    parse(&d, &c2, &r);
+    CHECK(cs_diff(&c2, CS_PARTS, &s, &w, &r, why, sizeof why) == 0, "read back: %s", why);
+    const cJSON *t = get(get(at(d.t[CS_DH_WIDGET], 0), "ChannelTitle"), "Rect");
+    CHECK(at(t, 1)->valueint == 352 && at(box(&d, 0), 1)->valueint > at(t, 3)->valueint, "the text under the name, not over it");
+    /* the first one gone: the second is where it was */
+    w = r;
+    w.texts.t[0] = r.texts.t[1];
+    memset(&w.texts.t[1], 0, sizeof w.texts.t[1]);
+    cs_dahua_apply(&d, 0, &g_tm, &c2, &r, &w);
+    parse(&d, &c2, &r2);
+    CHECK(!strcmp(r2.texts.t[0].s, "two") && r2.texts.t[0].pos == CS_POS_LR && !r2.texts.t[1].s[0], "one left: %s", r2.texts.t[0].s);
+    drop(&d);
+    /* a camera that has only the name */
+    d = load(n);
+    cJSON_Delete(d.t[CS_DH_WIDGET]);
+    d.t[CS_DH_WIDGET] = NULL;
+    parse(&d, &c, &s);
+    CHECK(c.osd.name_len == 63 && !c.osd.name_switch && !c.texts.max, "no widgets: the name alone");
+    drop(&d);
+}
+
 static void test_detect(void)
 {
     cJSON *m = cJSON_Duplicate(at(get(get(get(g_doc, "2840_ir_white"), "tables"), "MotionDetect"), 0), 1);
@@ -342,6 +392,7 @@ int main(int argc, char **argv)
     if (g_doc) {
         test_read();
         test_write();
+        test_osd();
         test_detect();
         test_maint();
     }

@@ -532,7 +532,7 @@ const char *cs_xm_res_bit(int bit);
 /* The configuration tables read (camset_dahua.c has their names), each
  * whole as the camera gave it, NULL what it has not. */
 enum { CS_DH_COLOR, CS_DH_SHARP, CS_DH_CONTROL, CS_DH_DAYNIGHT, CS_DH_EXPOSURE, CS_DH_BACKLIGHT, CS_DH_WB, CS_DH_DENOISE,
-       CS_DH_SCHEME, CS_DH_LIGHT, CS_DH_ENCODE, CS_DH_SMART, CS_DH_WIDGET, CS_DH_ROI,
+       CS_DH_SCHEME, CS_DH_LIGHT, CS_DH_ENCODE, CS_DH_SMART, CS_DH_WIDGET, CS_DH_TITLE, CS_DH_ROI,
        CS_DH_MODE, CS_DH_STANDARD,      /* only read */
        CS_DH_N };
 typedef struct {

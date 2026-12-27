@@ -12,8 +12,7 @@
  * 2024, 3.120 of 2025 and 2026) answered them, and as Dahua's HTTP API
  * document names them.
  *
- * Not set here: the name, the time and the texts on the picture (ONVIF
- * does); the exposure's mode and times (numbers whose meaning no camera
+ * Not set here: the exposure's mode and times (numbers whose meaning no camera
  * said); privacy masks
  * where the camera has the PrivacyMasking service, whose masks were not
  * seen to cover anything: a mask that is only believed to cover is worse
@@ -36,7 +35,7 @@ static const char *const TABLE[CS_DH_N] = {
     [CS_DH_COLOR] = "VideoColor", [CS_DH_SHARP] = "VideoInSharpness", [CS_DH_CONTROL] = "VideoImageControl",
     [CS_DH_DAYNIGHT] = "VideoInDayNight", [CS_DH_EXPOSURE] = "VideoInExposure", [CS_DH_BACKLIGHT] = "VideoInBacklight",
     [CS_DH_WB] = "VideoInWhiteBalance", [CS_DH_DENOISE] = "VideoInDenoise", [CS_DH_SCHEME] = "LightingScheme",
-    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget",
+    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget", [CS_DH_TITLE] = "ChannelTitle",
     [CS_DH_ROI] = "VideoEncodeROI", [CS_DH_MODE] = "VideoInMode", [CS_DH_STANDARD] = "VideoStandard",
 };
 
@@ -346,6 +345,146 @@ static int areas_same(const cs_areas_t *a, const cs_areas_t *b)
     return 1;
 }
 
+/* ---- the name, the time and the texts on the picture ---- */
+
+/* Each is drawn in a box: its left and top edges in the corners as the
+ * cameras have them (further right one would be cut), a text's size. */
+enum { X_LEFT = 148, X_RIGHT = 5319, Y_TOP = 352, Y_LOW = 7511, BOX_W = 2610, BOX_H = 417, NEAR = 400 };
+#define TEXT_LEN 45                     /* the cameras' MaxSizeOfCustomOSDTitle */
+#define CORNERS  (1u << CS_POS_UL | 1u << CS_POS_UR | 1u << CS_POS_LL | 1u << CS_POS_LR)
+
+static int box_of(const cJSON *o, int r[4])
+{
+    for (int i = 0; i < 4; ++i) {
+        const cJSON *e = cJSON_GetArrayItem(item(o, "Rect"), i);
+        if (!cJSON_IsNumber(e)) return 0;
+        r[i] = e->valueint;
+    }
+    return 1;
+}
+static int drawn(const cJSON *o) { return truth(o, "EncodeBlend"); }
+
+/* The corner a box is in, up to two others between it and the edge. */
+static int corner_of(const int r[4])
+{
+    int right = abs(r[0] - X_RIGHT) <= NEAR || r[2] >= X_RIGHT + BOX_W - NEAR / 2, left = abs(r[0] - X_LEFT) <= NEAR;
+    int top = r[1] <= Y_TOP + 2 * BOX_H + NEAR, low = r[1] >= Y_LOW - 2 * BOX_H - NEAR;
+    if (!(left || right) || !(top || low)) return CS_POS_CUSTOM;
+    return top ? (left ? CS_POS_UL : CS_POS_UR) : left ? CS_POS_LL : CS_POS_LR;
+}
+
+static void osd_item(const cJSON *o, cs_osd_item_t *v)
+{
+    int r[4];
+    if (!box_of(o, r)) return;
+    v->on = drawn(o);
+    v->pos = corner_of(r);
+    v->x = to_ours(r[0]);
+    v->y = to_ours(r[1]);
+}
+
+/* `o` into a corner, clear of what else is drawn there. */
+static void to_corner(cJSON *widget, cJSON *o, int pos)
+{
+    cJSON *all[2 + 8], *e;
+    int n = 0;
+    all[n++] = item(widget, "ChannelTitle");
+    all[n++] = item(widget, "TimeTitle");
+    cJSON_ArrayForEach(e, item(widget, "CustomTitle"))
+        if (n < N(all)) all[n++] = e;
+    int low = pos == CS_POS_LL || pos == CS_POS_LR, x = pos == CS_POS_UR || pos == CS_POS_LR ? X_RIGHT : X_LEFT;
+    int y = low ? Y_LOW : Y_TOP;
+    for (int k = 0, moved = 1; moved && k < n; ++k) {
+        moved = 0;
+        for (int i = 0; i < n; ++i) {
+            int r[4];
+            if (all[i] == o || !drawn(all[i]) || !box_of(all[i], r)) continue;
+            if (r[0] < x + BOX_W && r[2] > x && r[1] < y + BOX_H && r[3] > y) {
+                y = low ? r[1] - BOX_H - 1 : r[3] + 1;
+                moved = 1;
+            }
+        }
+    }
+    if (y < 0 || y + BOX_H > COORD) y = low ? Y_LOW : Y_TOP;
+    int r[4] = { x, y, x + BOX_W, y + BOX_H };
+    put(o, "Rect", cJSON_CreateIntArray(r, 4));
+}
+
+/* The texts' entries, those with something in them first. Their number. */
+static int text_items(const cJSON *widget, cJSON *out[CS_TEXTS_MAX], int *used)
+{
+    int n = 0, r[4];
+    cJSON *e;
+    for (int k = 0; k < 2; ++k) {
+        cJSON_ArrayForEach(e, item(widget, "CustomTitle"))
+            if (n < CS_TEXTS_MAX && box_of(e, r) && (drawn(e) && str(e, "Text")[0]) == !k) out[n++] = e;
+        if (!k) *used = n;
+    }
+    return n;
+}
+
+static void parse_osd(const cs_dahua_t *d, int ch, cs_caps_t *c, cs_set_t *s)
+{
+    const cJSON *w = of_ch(d->t[CS_DH_WIDGET], ch), *t = of_ch(d->t[CS_DH_TITLE], ch);
+    int r[4], used = 0;
+    if (cJSON_IsString(item(t, "Name"))) {
+        c->osd.name_len = CS_NAME_MAX - 1;
+        snprintf(s->osd.name, sizeof s->osd.name, "%s", str(t, "Name"));
+    }
+    if (!box_of(item(w, "ChannelTitle"), r) || !box_of(item(w, "TimeTitle"), r)) return;
+    c->osd.name_switch = c->osd.time_switch = 1;
+    c->osd.positions = CORNERS;
+    osd_item(item(w, "ChannelTitle"), &s->osd.title);
+    osd_item(item(w, "TimeTitle"), &s->osd.time);
+    cJSON *e[CS_TEXTS_MAX];
+    c->texts.max = text_items(w, e, &used);
+    c->texts.len = TEXT_LEN;
+    c->texts.positions = CORNERS;
+    for (int i = 0; i < used; ++i) {
+        cs_osd_item_t v = { 0, 0, 0, 0 };
+        osd_item(e[i], &v);
+        snprintf(s->texts.t[i].s, sizeof s->texts.t[i].s, "%s", str(e[i], "Text"));
+        s->texts.t[i].pos = v.pos;
+    }
+}
+
+/* One of the two: 1 changed. */
+static int put_item(cJSON *widget, const char *key, const cs_osd_item_t *a, const cs_osd_item_t *b)
+{
+    cJSON *o = item(widget, key);
+    if (!o || (a->on == b->on && a->pos == b->pos)) return 0;
+    put_bool(o, "EncodeBlend", b->on);
+    put_bool(o, "PreviewBlend", b->on);
+    if (b->pos != a->pos && b->pos != CS_POS_CUSTOM) to_corner(widget, o, b->pos);
+    return 1;
+}
+
+static unsigned apply_osd(cs_dahua_t *d, int ch, const cs_caps_t *c, const cs_set_t *cur, const cs_set_t *w)
+{
+    cJSON *g = of_ch(d->t[CS_DH_WIDGET], ch), *t = of_ch(d->t[CS_DH_TITLE], ch), *e[CS_TEXTS_MAX];
+    unsigned did = 0;
+    int used = 0;
+    if (c->osd.name_len && strcmp(cur->osd.name, w->osd.name)) {
+        put_str(t, "Name", w->osd.name);
+        did |= 1u << CS_DH_TITLE;
+    }
+    if (!c->osd.positions) return did;
+    if (put_item(g, "ChannelTitle", &cur->osd.title, &w->osd.title)) did |= 1u << CS_DH_WIDGET;
+    if (put_item(g, "TimeTitle", &cur->osd.time, &w->osd.time)) did |= 1u << CS_DH_WIDGET;
+    int n = text_items(g, e, &used);
+    for (int i = 0; i < n; ++i) {
+        const char *a = cur->texts.t[i].s, *b = w->texts.t[i].s;
+        int from = cur->texts.t[i].pos, to = w->texts.t[i].pos;
+        if (!strcmp(a, b) && (!b[0] || from == to)) continue;
+        put_str(e[i], "Text", b);
+        put_bool(e[i], "EncodeBlend", b[0] != 0);
+        put_bool(e[i], "PreviewBlend", b[0] != 0);
+        if (b[0] && to != CS_POS_CUSTOM && (!a[0] || from != to)) to_corner(g, e[i], to);
+        did |= 1u << CS_DH_WIDGET;
+    }
+    return did;
+}
+
 /* ---- the whole ---- */
 
 void cs_dahua_parse(const cs_dahua_t *d, int ch, const struct tm *tm, cs_caps_t *c, cs_set_t *s)
@@ -423,6 +562,7 @@ void cs_dahua_parse(const cs_dahua_t *d, int ch, const struct tm *tm, cs_caps_t 
         sc->profiles[CS_CODEC_H264P] = sc->profiles[CS_CODEC_H264];
         if (cJSON_IsTrue(sm) && s->stream[i].codec >= 0) s->stream[i].codec = cs_codec_with(s->stream[i].codec, 1);
     }
+    parse_osd(d, ch, c, s);
     /* areas */
     const cJSON *e;
     if (d->covers > 0) {
@@ -563,6 +703,7 @@ unsigned cs_dahua_apply(cs_dahua_t *d, int ch, const struct tm *tm, const cs_cap
             put_str(o, "Profile", PROF[b->profile]), did |= bit;
     }
 
+    did |= apply_osd(d, ch, c, cur, w);
     if (c->masks.max > 0 && !areas_same(&cur->masks, &w->masks)) {
         int i = 0;
         cJSON *e;
@@ -849,4 +990,5 @@ done:
 }
 
 const cs_ops_t cs_dahua_ops = { "dahua", dfits, dread, NULL,
-                                CS_PART_IMAGE | CS_PART_ENC | CS_PART_LIGHT | CS_PART_PARAM | CS_PART_MASKS | CS_PART_ROI, dsave };
+                                CS_PART_IMAGE | CS_PART_ENC | CS_PART_LIGHT | CS_PART_PARAM | CS_PART_MASKS | CS_PART_ROI |
+                                    CS_PART_OSD | CS_PART_TEXTS, dsave };

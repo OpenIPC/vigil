@@ -2615,7 +2615,8 @@ what it lacks is not shown, a sub-page it offers nothing of says so, and
 what has no effect as the others stand (the warm light's times when it is
 not by time, the limits of a fixed shutter) is greyed. Light, most of
 Image, Maintenance and Info come over NETIP or, for a camera added over it,
-Dahua's own protocol (`docs/api.md`, Camera settings).
+Dahua's own protocol (`docs/api.md`, Camera settings). A camera added over
+that is asked in it alone.
 The camera is read when the window opens, when another is chosen and with
 Read again, under what was last read of it, which is shown at once and can be
 changed meanwhile (over NETIP all is asked at once, `netip_ctl_ask`: a camera
@@ -2638,8 +2639,8 @@ of the camera in the window's header; Events > Camera events'
 **Area** links (on Motion, Line crossing and Intrusion) open it for the
 camera chosen there. It is read from the camera
 (`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
-ONVIF's Analytics service for the others, a Dahua camera's motion over
-its own protocol, as `cameras[].events` says)
+ONVIF's Analytics service for the others, a camera added over Dahua's own protocol that
+alone (motion: its switch, sensitivity and area), as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
 made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per
