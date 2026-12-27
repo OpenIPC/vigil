@@ -420,9 +420,7 @@ static int onvif_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
     }
     disc_onvif_t es;
     disc_http_t r;
-    if (rc == 0 && disc_onvif_init(&es, ev, o.url[0] ? NULL : o.host, o.user, o.pass) == 0) {
-        es.clock_offset = o.dev.clock_offset;
-        es.stop = &g_quit;
+    if (rc == 0 && disc_onvif_sub(&es, &o.dev, ev, o.url[0] ? NULL : o.host) == 0) {
         if (disc_onvif_call(&es, NULL, NULL, "<tev:GetEventProperties/>", CALL_MS, &r, "GetEventProperties", err,
                             cap) == DISC_OK) {
             if (cio_onvif_topics(r.body, r.len, c) < 0) {

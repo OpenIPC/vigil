@@ -132,7 +132,7 @@ typedef struct {
     int  n, cur;                    /* ways found, the one used */
     struct {
         int  media2;
-        char xaddr[192];            /* the media service's */
+        char xaddr[224];            /* the media service's */
         char token[64];
     } way[2];
     char reach[64];                 /* the host it is reached at (where the device service was) */

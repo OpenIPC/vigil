@@ -712,30 +712,9 @@ static int call(disc_onvif_t *svc, const char *body, const char *what, disc_http
     return 0;
 }
 
-static int service_addr(const char *xml, size_t len, const char *cap_el, const char *ns, char *out, size_t cap)
-{
-    size_t c0, c1, after, from = 0;
-    out[0] = 0;
-    if (cap_el && disc_xml_elem(xml, len, cap_el, 0, NULL, &c0, &c1, NULL) == 0 &&
-        disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-        return 0;
-    while (disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
-        char n[96];
-        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", n, sizeof n, NULL) == 0 && !strcmp(n, ns) &&
-            disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-            return 0;
-        from = after;
-    }
-    out[0] = 0;
-    return -1;
-}
-
 static int sub(conn_t *c, disc_onvif_t *svc, const char *xaddr)
 {
-    if (disc_onvif_init(svc, xaddr, c->onvif_url[0] ? NULL : c->host, c->user, c->pass) < 0) return -1;
-    svc->clock_offset = c->dev.clock_offset;
-    svc->stop = c->quit;
-    return 0;
+    return disc_onvif_sub(svc, &c->dev, xaddr, c->onvif_url[0] ? NULL : c->host);
 }
 
 /* The device service, then the Media, Media2 and Imaging ones. 0, 1 none, -1. */
@@ -763,15 +742,15 @@ static int find(conn_t *c, char *err, size_t cap)
         int rc = call(&c->dev, "<tds:GetCapabilities><tds:Category>All</tds:Category></tds:GetCapabilities>",
                       "GetCapabilities", &r, e, sizeof e);
         if (rc == 0) {
-            service_addr(r.body, r.len, "Media", NS_MEDIA, media, sizeof media);
-            service_addr(r.body, r.len, "Imaging", NS_IMG, img, sizeof img);
+            disc_onvif_service(r.body, r.len, "Media", NS_MEDIA, media, sizeof media);
+            disc_onvif_service(r.body, r.len, "Imaging", NS_IMG, img, sizeof img);
             free(r.body);
         }
         if (rc != -1 && call(&c->dev, "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability>"
                                       "</tds:GetServices>", "GetServices", &r, e, sizeof e) == 0) {
-            if (!media[0]) service_addr(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
-            service_addr(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
-            if (!img[0]) service_addr(r.body, r.len, NULL, NS_IMG, img, sizeof img);
+            if (!media[0]) disc_onvif_service(r.body, r.len, NULL, NS_MEDIA, media, sizeof media);
+            disc_onvif_service(r.body, r.len, NULL, NS_MEDIA2, media2, sizeof media2);
+            if (!img[0]) disc_onvif_service(r.body, r.len, NULL, NS_IMG, img, sizeof img);
             free(r.body);
             rc = 0;
         }

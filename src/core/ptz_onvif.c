@@ -85,31 +85,11 @@ static void xml_escape(const char *s, char *out, size_t cap)
 
 /* ---- the wire (pure, tested) ----------------------------------------------------------- */
 
-/* The service at `ns` (GetServices), or the capability element `cap_el`'s
- * XAddr (GetCapabilities). */
-static int service_addr(const char *xml, size_t len, const char *cap_el, const char *ns, char *out, size_t cap)
-{
-    size_t c0, c1, after, from = 0;
-    out[0] = 0;
-    if (disc_xml_elem(xml, len, cap_el, 0, NULL, &c0, &c1, NULL) == 0 &&
-        disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-        return 0;
-    while (disc_xml_elem(xml, len, "Service", from, NULL, &c0, &c1, &after) == 0) {
-        char n[96];
-        if (disc_xml_text(xml + c0, c1 - c0, "Namespace", n, sizeof n, NULL) == 0 && !strcmp(n, ns) &&
-            disc_xml_text(xml + c0, c1 - c0, "XAddr", out, cap, NULL) == 0 && !strncasecmp(out, "http://", 7))
-            return 0;
-        from = after;
-    }
-    out[0] = 0;
-    return -1;
-}
-
 int ptz_onvif_services(const char *xml, size_t len, char *media, char *ptz, char *imaging, size_t cap)
 {
-    int m = service_addr(xml, len, "Media", NS_MEDIA, media, cap);
-    int p = service_addr(xml, len, "PTZ", NS_PTZ, ptz, cap);
-    int i = service_addr(xml, len, "Imaging", NS_IMG, imaging, cap);
+    int m = disc_onvif_service(xml, len, "Media", NS_MEDIA, media, cap);
+    int p = disc_onvif_service(xml, len, "PTZ", NS_PTZ, ptz, cap);
+    int i = disc_onvif_service(xml, len, "Imaging", NS_IMG, imaging, cap);
     return m == 0 && (p == 0 || i == 0) ? 0 : -1;
 }
 
@@ -239,10 +219,7 @@ static int call(onvif_ptz_t *o, disc_onvif_t *svc, const char *body, const char 
 /* The service at xaddr, as the device service is reached. */
 static int service(onvif_ptz_t *o, disc_onvif_t *svc, const char *xaddr)
 {
-    if (disc_onvif_init(svc, xaddr, o->onvif_url[0] ? NULL : o->host, o->user, o->pass) < 0) return -1;
-    svc->clock_offset = o->dev.clock_offset;
-    svc->stop = o->quit;
-    return 0;
+    return disc_onvif_sub(svc, &o->dev, xaddr, o->onvif_url[0] ? NULL : o->host);
 }
 
 /* The device service, and from it the Media, PTZ and Imaging ones. */

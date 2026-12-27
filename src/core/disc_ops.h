@@ -83,6 +83,12 @@ typedef struct {
 /* For the service at `xaddr` (http://host[:port]/path), reached at `ip`
  * when that is given and the address names another host. 0, or -1. */
 int disc_onvif_init(disc_onvif_t *o, const char *xaddr, const char *ip, const char *user, const char *pass);
+/* For another service of the device `dev` is the device service of, at the
+ * address the device gave for it: with dev's login, clock offset and stop,
+ * reached at `ip` as disc_onvif_init has it. An https:// address is
+ * reached over plain HTTP where `dev` was: some cameras (Dahua's, set to
+ * HTTPS) give only such ones and answer on both. 0, or -1. */
+int disc_onvif_sub(disc_onvif_t *o, const disc_onvif_t *dev, const char *xaddr, const char *ip);
 /* GetSystemDateAndTime: the offset WS-Security's Created needs. */
 void disc_onvif_clock(disc_onvif_t *o);
 /* The same with what the device says of its zone: `local_off` its local

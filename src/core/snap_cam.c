@@ -727,9 +727,7 @@ static snap_rc_t snapshot_uri(disc_onvif_t *dev, int channel, char *uri, size_t 
         if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
     if (mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0]) {
         /* reached where the device service was, whatever host it names */
-        if (disc_onvif_init(&m, xa, dev->host, dev->user, dev->pass) < 0) m = *dev;
-        m.clock_offset = dev->clock_offset;
-        m.stop = dev->stop;
+        if (disc_onvif_sub(&m, dev, xa, dev->host) < 0) m = *dev;
     }
     free(r.body);
     if (!mp) {
