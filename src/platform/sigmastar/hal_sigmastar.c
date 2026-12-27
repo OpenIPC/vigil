@@ -72,6 +72,7 @@
 #include "sstar_fb.h"
 #include "sstar_geom.h"
 #include "vg_thread.h"
+#include "vg_wait.h"
 
 /*
  * Channels: video layer 0 has 16 input ports (MI_DISP_INPUTPORT_MAX; the
@@ -2661,7 +2662,6 @@ int hal_alarm_out(int n, int on) { (void)n; (void)on; return -1; }
 #include <unistd.h>
 
 #include "mi_venc.h"
-#include "vg_wait.h"
 
 #define ZV          0               /* the encoder channel: vigild has no other */
 /* The pictures are the zero channel's composition of the UI's screen
