@@ -33,7 +33,7 @@ def run(vigild, data, tmp, procs):
     port = {k: free_port() for k in ("a", "b", "c", "api")}
     log = {k: os.path.join(tmp, "cam_%s.log" % k) for k in ("a", "b", "c")}
     for k, host, key, chans in (("a", "127.0.0.41", "2840_ir_white", 1), ("b", "127.0.0.42", "3120_white", 1),
-                                ("c", "127.0.0.43", "2840_ir_white", 2)):
+                                ("c", "127.0.0.43", "3120_ir_white", 2)):
         procs.append(subprocess.Popen([sys.executable, os.path.join(HERE, "dahua_server.py"), clip, "--host", host,
                                        "--port", str(port[k]), "--password", "pw", "--log", log[k], "--settings", key, "--channels", str(chans),
                                        "--clock-ahead", "8" if k == "b" else "0"],
@@ -102,6 +102,18 @@ def run(vigild, data, tmp, procs):
           main["Video"]["Width"] == 1280 and main["Video"]["BitRate"] == 2048 and sub["AudioEnable"] is True,
           "720P: the bitrate within that size's (%s)" % d.get("mismatch"))
     check(wait_for(lambda: len([x for x in lines(log["a"]) if x["what"] == "login" and x["ok"]]) >= n + 2, 10), "the streams connect again")
+
+    # ---- smart codecs: the camera that says so restarts, once it is read back
+    st, d = api.call("PUT", "/api/v1/channels/2/camera", {"encoding": {"main": {"codec": "h264+"}}})
+    s = sets("b")[-2:]
+    check(st == 200 and d.get("verified") is True and d.get("restarting") is True and val(d, "encoding", "main", "codec") == "h264+" and
+          [x["name"] for x in s] == ["Encode", "SmartEncode"] and s[1]["table"][0]["Enable"] is True and
+          len([x for x in lines(log["b"]) if x["what"] == "reboot"]) == 1, "CAM2: H.264+, and it restarts (%s)" % d.get("mismatch"))
+    st, d = api.call("PUT", "/api/v1/channels/3/camera", {"encoding": {"main": {"codec": "h265+"}}})
+    v = sets("c")[-1]
+    check(st == 200 and d.get("verified") is True and "restarting" not in d and v["name"] == "SmartEncode" and
+          v["table"][0]["Enable"] is True and v["table"][1]["Enable"] is False and
+          not [x for x in lines(log["c"]) if x["what"] == "reboot"], "CAM3: H.265+, no restart")
 
     # ---- masks
     st, d = api.call("PUT", "/api/v1/channels/1/camera", {"masks": {"areas": [{"x": 0.5, "y": 0.5, "width": 0.25, "height": 0.25}]}})

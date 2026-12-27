@@ -14,7 +14,7 @@
  *
  * Not set here: the name, the time and the texts on the picture (ONVIF
  * does); the exposure's mode and times (numbers whose meaning no camera
- * said); smart codecs (most take one only with a restart); privacy masks
+ * said); privacy masks
  * where the camera has the PrivacyMasking service, whose masks were not
  * seen to cover anything: a mask that is only believed to cover is worse
  * than none. */
@@ -36,7 +36,7 @@ static const char *const TABLE[CS_DH_N] = {
     [CS_DH_COLOR] = "VideoColor", [CS_DH_SHARP] = "VideoInSharpness", [CS_DH_CONTROL] = "VideoImageControl",
     [CS_DH_DAYNIGHT] = "VideoInDayNight", [CS_DH_EXPOSURE] = "VideoInExposure", [CS_DH_BACKLIGHT] = "VideoInBacklight",
     [CS_DH_WB] = "VideoInWhiteBalance", [CS_DH_DENOISE] = "VideoInDenoise", [CS_DH_SCHEME] = "LightingScheme",
-    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_WIDGET] = "VideoWidget",
+    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget",
     [CS_DH_ROI] = "VideoEncodeROI", [CS_DH_MODE] = "VideoInMode", [CS_DH_STANDARD] = "VideoStandard",
 };
 
@@ -208,7 +208,7 @@ typedef struct {
     const char *name;
     int w, h, h_ntsc;
 } size_name_t;
-static const size_name_t SIZE[] = {
+static const size_name_t SIZES[] = {
     { "3M", 2048, 1536, 0 }, { "1080P", 1920, 1080, 0 }, { "UXGA", 1600, 1200, 0 }, { "SXGA", 1280, 1024, 0 },
     { "1_3M", 1280, 960, 0 }, { "720P", 1280, 720, 0 }, { "XVGA", 1024, 768, 0 }, { "SVGA", 800, 600, 0 },
     { "D1", 704, 576, 480 }, { "VGA", 640, 480, 0 }, { "CIF", 352, 288, 240 }, { "QCIF", 176, 144, 120 },
@@ -221,16 +221,22 @@ static cs_res_t res_of(const char *word, int ntsc)
     int n = 0;
     if (sscanf(word, "%dx%d%n", &r.w, &r.h, &n) == 2 && !word[n] && r.w > 0 && r.h > 0) return r;
     r.w = r.h = 0;
-    for (int i = 0; i < N(SIZE); ++i)
-        if (!strcmp(word, SIZE[i].name)) {
-            r.w = SIZE[i].w;
-            r.h = ntsc && SIZE[i].h_ntsc ? SIZE[i].h_ntsc : SIZE[i].h;
+    for (int i = 0; i < N(SIZES); ++i)
+        if (!strcmp(word, SIZES[i].name)) {
+            r.w = SIZES[i].w;
+            r.h = ntsc && SIZES[i].h_ntsc ? SIZES[i].h_ntsc : SIZES[i].h;
         }
     snprintf(r.name, sizeof r.name, "%.15s", !strcmp(word, "1_3M") ? "1.3M" : word);
     return r;
 }
 
 static cJSON *stream_of(const cJSON *enc, int st) { return cJSON_GetArrayItem(item(enc, st ? "ExtraFormat" : "MainFormat"), 0); }
+/* The smart codec's switch of stream `st`; NULL the camera has none. */
+static cJSON *smart_of(cJSON *sm, int st)
+{
+    cJSON *v = st ? cJSON_GetArrayItem(item(sm, "Extra"), st - 1) : item(sm, "Enable");
+    return cJSON_IsBool(v) ? v : NULL;
+}
 static int ntsc_of(const cs_dahua_t *d)
 {
     const cJSON *t = d->t[CS_DH_STANDARD];
@@ -407,8 +413,16 @@ void cs_dahua_parse(const cs_dahua_t *d, int ch, const struct tm *tm, cs_caps_t 
     else if (!strcmp(str(o, "3DType"), "Manual")) x_num(c, s, CS_X_NR, item(o, "3DManulType"), "SnfLevel");
     /* encoding */
     const cJSON *enc = of_ch(d->t[CS_DH_ENCODE], ch), *ec = enc_caps_of(d->enc, ch);
-    for (int i = 0; i < CS_STREAMS; ++i)
-        parse_stream(stream_of(enc, i), stream_of(ec, i), i, ntsc_of(d), &c->stream[i], &s->stream[i]);
+    for (int i = 0; i < CS_STREAMS; ++i) {
+        cs_stream_caps_t *sc = &c->stream[i];
+        parse_stream(stream_of(enc, i), stream_of(ec, i), i, ntsc_of(d), sc, &s->stream[i]);
+        const cJSON *sm = smart_of(of_ch(d->t[CS_DH_SMART], ch), i);
+        if (!sc->present || !sm) continue;
+        if (sc->codecs & 1u << CS_CODEC_H264) sc->codecs |= 1u << CS_CODEC_H264P;
+        if (sc->codecs & 1u << CS_CODEC_H265) sc->codecs |= 1u << CS_CODEC_H265P;
+        sc->profiles[CS_CODEC_H264P] = sc->profiles[CS_CODEC_H264];
+        if (cJSON_IsTrue(sm) && s->stream[i].codec >= 0) s->stream[i].codec = cs_codec_with(s->stream[i].codec, 1);
+    }
     /* areas */
     const cJSON *e;
     if (d->covers > 0) {
@@ -529,8 +543,15 @@ unsigned cs_dahua_apply(cs_dahua_t *d, int ch, const struct tm *tm, const cs_cap
         unsigned bit = 1u << CS_DH_ENCODE;
         if (sc->enable == CS_EN_SET && b->on != a->on) put_bool(f, "VideoEnable", b->on), did |= bit;
         if (sc->audio && b->audio != a->audio) put_bool(f, "AudioEnable", b->audio), did |= bit;
-        if (b->codec != a->codec && (b->codec == CS_CODEC_H264 || b->codec == CS_CODEC_H265))
-            put_str(o, "Compression", b->codec == CS_CODEC_H264 ? "H.264" : "H.265"), did |= bit;
+        int base = cs_codec_base(b->codec), smart = cs_codec_smart(b->codec) > 0;
+        if (base != cs_codec_base(a->codec) && (base == CS_CODEC_H264 || base == CS_CODEC_H265))
+            put_str(o, "Compression", base == CS_CODEC_H264 ? "H.264" : "H.265"), did |= bit;
+        cJSON *sm = of_ch(d->t[CS_DH_SMART], ch), *sw = smart_of(sm, i);
+        if (sw && smart != (cs_codec_smart(a->codec) > 0)) {
+            if (i) cJSON_ReplaceItemInArray(item(sm, "Extra"), i - 1, cJSON_CreateBool(smart));
+            else put_bool(sm, "Enable", smart);
+            did |= 1u << CS_DH_SMART;
+        }
         if (b->res.w > 0 && (b->res.w != a->res.w || b->res.h != a->res.h))
             put_res(enc, enc_caps_of(d->enc, ch), i, &b->res, ntsc_of(d)), did |= bit;
         NUM(CS_DH_ENCODE, sc->fps, stream[i].fps, "FPS");
@@ -722,6 +743,25 @@ int cs_dahua_set(dahua_ctl_t *c, const char *name, const cJSON *table, char *err
     return rc;
 }
 
+int cs_dahua_smart_restarts(dahua_ctl_t *c)
+{
+    char e[160];
+    cJSON *r = dahua_ctl_rpc(c, "magicBox.getProductDefinition", NULL, 0, 5, NULL, e, sizeof e);
+    int yes = truth(item(item(r, "params"), "definition"), "SmartEncodeChangeNeedReboot");
+    cJSON_Delete(r);
+    return yes;
+}
+
+int cs_dahua_restart(dahua_ctl_t *c, char *err, size_t cap)
+{
+    int code = 0;
+    cJSON *r = dahua_ctl_rpc(c, "magicBox.reboot", NULL, 0, 10, &code, err, cap);
+    /* Gone before it answered: it is restarting. */
+    int rc = r || (!code && c->fd < 0) ? 0 : -1;
+    cJSON_Delete(r);
+    return rc;
+}
+
 static int dsave(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *base,
                  const cs_set_t *want, cs_caps_t *caps_out, cs_set_t *got, unsigned *back, char refused[][160], int max,
                  int *n_refused)
@@ -732,7 +772,7 @@ static int dsave(const cs_camera_t *cam, const volatile int *quit, unsigned part
     *back = 0;
     memset(&c, 0, sizeof c);
     c.fd = -1;
-    int bad = 0, sent = 0;
+    int bad = 0, sent = 0, restart = 0;
     cs_caps_t *caps = malloc(sizeof *caps);
     cs_set_t *now = malloc(sizeof *now), *w = malloc(sizeof *w);
     struct tm tm;
@@ -760,6 +800,8 @@ static int dsave(const cs_camera_t *cam, const volatile int *quit, unsigned part
         if (r < 0) {
             ++bad;
             cs_refuse(refused, max, n_refused, "%s: %s", TABLE[i], err);
+        } else if (i == CS_DH_SMART && (r > 0 || cs_dahua_smart_restarts(&c))) {
+            restart = 1;                        /* last, once it is read back */
         } else if (r > 0) {
             cs_refuse(refused, max, n_refused, "%s: in force once the camera restarts", TABLE[i]);
         }
@@ -792,6 +834,10 @@ static int dsave(const cs_camera_t *cam, const volatile int *quit, unsigned part
         *back = parts & cs_parts_offered(caps_out);
         if (bad || !cs_diff(caps_out, parts, base, want, got, NULL, 0)) break;
         for (int i = 0; !k && i < 5 && !*quit; ++i) usleep(100 * 1000);
+    }
+    if (restart && !*quit) {
+        if (c.fd >= 0 && cs_dahua_restart(&c, err, sizeof err) == 0) *back |= CS_RESTARTS;
+        else cs_refuse(refused, max, n_refused, "%s: in force once the camera restarts", TABLE[CS_DH_SMART]);
     }
 done:
     free(caps);

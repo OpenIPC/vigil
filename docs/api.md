@@ -3497,8 +3497,11 @@ A camera on Dahua's own protocol (`dahua://`) is read and written over it
 and the sound, the light, the parameters, regions of interest, and masks
 where it draws them as covers; its name, time and texts come over ONVIF. Its
 picture has a profile for the day, the night and in general: the one in
-force now, by the camera's own clock, is shown and written. Not set: the shutter, the smart codecs, and
-masks on newer cameras, which keep them in a service of their own.
+force now, by the camera's own clock, is shown and written. Its
+smart codecs are `h264+` and `h265+`; many such cameras take one only by a
+restart, which vigild then asks for: `restarting: true`. Not set: the
+shutter, and masks on newer cameras, which keep them in a service of their
+own.
 
 `masks` (privacy masks: covered in the camera, before it encodes), `roi`
 (regions of interest: encoded better than the rest, `level` the higher the

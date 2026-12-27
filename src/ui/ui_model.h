@@ -1667,6 +1667,7 @@ typedef struct {
     char         refused[UI_CS_REFUSED][160];
     int          verified;
     char         mismatch[256];
+    int          restarting;        /* the camera restarts to put it in force */
     unsigned     gen;               /* moves with every result */
 } ui_cs_t;
 

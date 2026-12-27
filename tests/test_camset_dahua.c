@@ -31,7 +31,7 @@ static const char *const NAME[CS_DH_N] = {
     [CS_DH_COLOR] = "VideoColor", [CS_DH_SHARP] = "VideoInSharpness", [CS_DH_CONTROL] = "VideoImageControl",
     [CS_DH_DAYNIGHT] = "VideoInDayNight", [CS_DH_EXPOSURE] = "VideoInExposure", [CS_DH_BACKLIGHT] = "VideoInBacklight",
     [CS_DH_WB] = "VideoInWhiteBalance", [CS_DH_DENOISE] = "VideoInDenoise", [CS_DH_SCHEME] = "LightingScheme",
-    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_WIDGET] = "VideoWidget",
+    [CS_DH_LIGHT] = "Lighting_V2", [CS_DH_ENCODE] = "Encode", [CS_DH_SMART] = "SmartEncode", [CS_DH_WIDGET] = "VideoWidget",
     [CS_DH_ROI] = "VideoEncodeROI", [CS_DH_MODE] = "VideoInMode", [CS_DH_STANDARD] = "VideoStandard",
 };
 
@@ -93,7 +93,7 @@ static void test_read(void)
           "main: %d sizes, %dx%d", m->n_res, s.stream[0].res.w, s.stream[0].res.h);
     CHECK(m->profiles[CS_CODEC_H264] == 3 && m->enable == CS_EN_FIXED && m->audio && s.stream[0].audio, "main: profiles, sound");
     CHECK(b->enable == CS_EN_SET && b->n_res == 3 && s.stream[1].res.w == 704 && s.stream[1].res.h == 576 &&
-              !strcmp(s.stream[1].res.name, "D1") && !s.stream[1].audio && b->codecs == (1u << CS_CODEC_H264 | 1u << CS_CODEC_H265),
+              !strcmp(s.stream[1].res.name, "D1") && !s.stream[1].audio && b->codecs == 0xfu,
           "sub: no MJPEG, D1 by its word");
     CHECK(c.masks.max == 3 && s.masks.n == 0 && c.roi.max == 4 && s.roi.n == 0, "masks %d, regions %d", c.masks.max, c.roi.max);
     drop(&d);
@@ -197,6 +197,24 @@ static void test_write(void)
     w.roi.n = 0;
     cs_dahua_apply(&d, 0, &g_tm, &c2, &r, &w);
     CHECK(cJSON_IsFalse(get(at(d.t[CS_DH_ROI], 0), "Main")), "... and off with the last");
+    drop(&d);
+
+    /* smart codecs: their own table, each stream's switch where it has one */
+    d = load("2840_ir_white");
+    parse(&d, &c, &s);
+    w = s;
+    w.stream[0].codec = CS_CODEC_H265P;
+    w.stream[1].codec = CS_CODEC_H264P;
+    CHECK(cs_dahua_apply(&d, 0, &g_tm, &c, &s, &w) == (1u << CS_DH_SMART | 1u << CS_DH_ENCODE), "smart codecs");
+    parse(&d, &c2, &r);
+    CHECK(r.stream[0].codec == CS_CODEC_H265P && r.stream[1].codec == CS_CODEC_H264P, "... read back %d %d", r.stream[0].codec,
+          r.stream[1].codec);
+    CHECK(cs_dahua_apply(&d, 0, &g_tm, &c2, &r, &s) == (1u << CS_DH_SMART | 1u << CS_DH_ENCODE) && !differs(&d, "2840_ir_white"),
+          "... and off again, all as it was");
+    drop(&d);
+    d = load(n);
+    parse(&d, &c, &s);
+    CHECK((c.stream[0].codecs & 1u << CS_CODEC_H265P) && !(c.stream[1].codecs & 1u << CS_CODEC_H265P), "no switch for its sub-stream");
     drop(&d);
 
     /* a resolution as each camera writes its own */

@@ -2693,6 +2693,7 @@ w	The camera refused the user or the password	La cámara rechazó el usuario o l
 u	The camera refused: 	La cámara rechazó: 	Камера отказала: 	摄像机拒绝： 
 w	The camera refused: {0}	La cámara rechazó: {0}	Камера отказала: {0}	摄像机拒绝：{0}
 uw	The camera restarts	La cámara se reinicia	Камера перезагружается	摄像机正在重启
+uw	The camera restarts now	La cámara se reinicia ahora	Камера перезагружается	摄像机正在重启
 uw	The camera sent no frame	La cámara no envió ningún fotograma	Камера не прислала ни одного кадра	摄像机未发送画面
 uw	The camera takes no more fields	La cámara no admite más zonas	Больше зон камера не принимает	摄像机无法接受更多字段
 uw	The camera takes no more lines	La cámara no admite más líneas	Больше линий камера не принимает	摄像机无法接受更多行
@@ -3190,11 +3191,13 @@ uw	Written	Escrito	Записано	已写入
 u	Written to %d camera and read back	Escrito en %d cámara y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %d cameras and read back	Escrito en %d cámaras y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %s and read back	Escrito en %s y releído	Записано в %s и проверено чтением	已写入%s并回读
+u	Written to %s: it restarts now	Escrito en %s: se reinicia ahora	Записано в %s: камера перезагружается	已写入%s：正在重启
 w	Written to CAM{0} and read back	Escrito en CAM{0} y releído	Записано в CAM{0} и проверено чтением	已写入CAM{0}并回读
 w	Written to {0}	Escrito en {0}	Записано в {0}	已写入{0}
 w	Written to {0} and read back	Escrito en {0} y releído	Записано в {0} и проверено чтением	已写入{0}并回读
 w	Written to {0} camera and read back	Escrito en {0} cámara y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
 w	Written to {0} cameras and read back	Escrito en {0} cámaras y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
+w	Written to {0}: it restarts now	Escrito en {0}: se reinicia ahora	Записано в {0}: камера перезагружается	已写入{0}：正在重启
 u	Wrong user or password	Usuario o contraseña incorrectos	Неверный пользователь или пароль	用户名或密码错误
 uw	XM's NETIP for CMS, VMS and XMEye (netip_server); 34567 is XM's. It also answers XM's search on UDP 34569.	NETIP de XM para CMS, VMS y XMEye (netip_server); el 34567 es el de XM. También responde a la búsqueda de XM en UDP 34569.	NETIP от XM для CMS, VMS и XMEye (netip_server); 34567 — порт XM. Также отвечает на поиск XM по UDP 34569.	供CMS、VMS和XMEye使用的XM NETIP(netip_server)；34567为XM端口。同时在UDP 34569上应答XM搜索。
 uw	XM's clients may change what their user's permissions allow: the channels' cameras and titles, the cameras' own settings, the clock, a reboot, groups and users. Off: they watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not trusted.	Los clientes de XM pueden cambiar lo que permitan los permisos de su usuario: las cámaras y títulos de los canales, los ajustes propios de las cámaras, el reloj, un reinicio, grupos y usuarios. Desactivado: ven, reproducen, hablan, mueven cámaras PTZ y reciben alarmas, y todo cambio se rechaza. El inicio de sesión de NETIP es un hash que cualquiera que vea uno puede repetir: desactívelo donde la LAN no sea de confianza.	Клиенты XM могут менять то, что разрешают права их пользователя: камеры и названия каналов, настройки самих камер, часы, группы и пользователей, а также перезагружать регистратор. Выкл.: доступны просмотр, воспроизведение, аудиосвязь, управление PTZ и получение тревог, а любое изменение отклоняется. При входе NETIP передаётся хеш, и перехвативший его может войти сам: выключите там, где локальной сети нельзя доверять.	XM客户端可更改其用户权限允许的内容：通道的摄像机和标题、摄像机自身设置、时钟、重启、用户组和用户。关：仅观看、回放、对讲、控制PTZ摄像机和接收报警，任何更改都被拒绝。NETIP登录使用哈希值，看到一次登录即可重放：在不可信的局域网中请关闭。

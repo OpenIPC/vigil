@@ -1021,6 +1021,7 @@ static int last_read(const cs_camera_t *cam, int ch, unsigned parts, cs_info_t *
     }
     out->written = 0;
     out->n_refused = 0;
+    out->restarting = 0;
     out->verified = -1;
     out->mismatch[0] = out->adjusted[0] = out->error[0] = 0;
     return 1;
@@ -1076,7 +1077,7 @@ again:
     }
     *out = *before;
     char refused[CS_REFUSED][160];
-    int n_refused = 0, tried = 0, failed = 0;
+    int n_refused = 0, tried = 0, failed = 0, restarts = 0;
     char first_err[160] = "";
     /* Each backend once, with every part that came from it. */
     for (int p = 0; p < CS_NPARTS; ++p) {
@@ -1094,7 +1095,8 @@ again:
             r = b->save(cam, &g_quit, mine, &before->set, w, gc, got, &have, refused, CS_REFUSED, &n_refused);
             for (int q = 0; q < CS_NPARTS; ++q)
                 if ((have & 1u << q) && !strcmp(before->backend[q], b->name)) take_part(out, q, gc, got, b->name);
-            back |= have;
+            back |= have & CS_PARTS;
+            if (have & CS_RESTARTS) restarts = 1;
         } else {
             r = b->write(cam, &g_quit, mine, &before->set, w, refused, CS_REFUSED, &n_refused);
         }
@@ -1147,6 +1149,8 @@ again:
         out->error[0] = 0;
     }
     out->written = written;
+    out->restarting = restarts;
+    if (restarts) vg_log("camera settings: CAM%d: the camera restarts to put them in force", ch + 1);
     snprintf(out->adjusted, sizeof out->adjusted, "%s", chk > 0 ? why : "");
     out->n_refused = n_refused < CS_REFUSED ? n_refused : CS_REFUSED;
     memcpy(out->refused, refused, sizeof out->refused);
@@ -1534,6 +1538,7 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
         for (int k = 0; k < i->n_refused && k < CS_REFUSED; ++k) cJSON_AddItemToArray(r, cJSON_CreateString(i->refused[k]));
         cJSON_AddBoolToObject(o, "verified", i->verified);
         cJSON_AddStringToObject(o, "mismatch", i->mismatch);
+        if (i->restarting) cJSON_AddBoolToObject(o, "restarting", 1);
         if (i->adjusted[0]) cJSON_AddStringToObject(o, "adjusted", i->adjusted);
     }
     return o;

@@ -174,21 +174,11 @@ static int d_update(const cs_camera_t *cam, const volatile int *quit, cm_update_
 
 /* ---- a reboot, its maker's settings ---- */
 
-static int restart(dahua_ctl_t *c, char *err, size_t cap)
-{
-    int code = 0;
-    cJSON *r = dahua_ctl_rpc(c, "magicBox.reboot", NULL, 0, 10, &code, err, cap);
-    /* Gone before it answered: it is restarting. */
-    int rc = r || (!code && c->fd < 0) ? 0 : -1;
-    cJSON_Delete(r);
-    return rc;
-}
-
 static int d_reboot(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
 {
     dahua_ctl_t c;
     int rc = login(&c, cam, quit, err, cap);
-    if (rc == 0) rc = restart(&c, err, cap);
+    if (rc == 0) rc = cs_dahua_restart(&c, err, cap);
     dahua_ctl_close(&c);
     return rc;
 }
@@ -235,7 +225,7 @@ static int d_defaults(const cs_camera_t *cam, const volatile int *quit, char *er
         if (now && (t = own_default(cJSON_Duplicate(now, 1), t, c.channel)) != NULL && !cJSON_Compare(t, now, 1)) {
             int k = cs_dahua_set(&c, T[i], t, e, sizeof e);
             if (k < 0 && !bad[0]) snprintf(bad, sizeof bad, "%s: %.120s", T[i], e);
-            again |= k > 0;
+            again |= k > 0 || (k == 0 && !strcmp(T[i], "SmartEncode") && cs_dahua_smart_restarts(&c));
         }
         cJSON_Delete(now);
         cJSON_Delete(t);
@@ -250,7 +240,7 @@ static int d_defaults(const cs_camera_t *cam, const volatile int *quit, char *er
         snprintf(err, cap, "%s", e);
         rc = -1;
     }
-    if (rc == 0 && again) rc = restart(&c, err, cap);
+    if (rc == 0 && again) rc = cs_dahua_restart(&c, err, cap);
     dahua_ctl_close(&c);
     return rc;
 }

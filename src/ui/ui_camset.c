@@ -493,7 +493,8 @@ static void result_of_write(int ch, const ui_cs_t *got)
     if (o < sizeof g.result - 1 && got->verified == 0 && got->mismatch[0])
         snprintf(g.result + o, sizeof g.result - o, _("%sIt reads back otherwise: %s"), o ? ". " : "", got->mismatch);
     g.result_bad = g.result[0] != 0;
-    if (!g.result[0]) ui_toast(UI_TOAST_OK, _("Written to %s and read back"), cam);
+    if (!g.result[0] && got->restarting) ui_toast(UI_TOAST_OK, _("Written to %s: it restarts now"), cam);
+    else if (!g.result[0]) ui_toast(UI_TOAST_OK, _("Written to %s and read back"), cam);
     else if (got->n_refused) ui_toast(UI_TOAST_WARN, _("%s refused part of it: %s"), cam, ui_tm(got->refused[0]));
     else ui_toast(UI_TOAST_WARN, _("%s answered, but reads back otherwise: %s"), cam, got->mismatch);
 }

@@ -401,22 +401,21 @@ static void show_all(void)
 
 static void show_state(void)
 {
-    int reading = 0, writing = 0, bad = 0, picked = 0;
+    int reading = 0, writing = 0, picked = 0;
     for (int i = 0; i < A->n; ++i) {
         const row_t *r = &A->r[i];
         reading += r->waiting == R_READ;
         writing += r->waiting == R_WRITE;
-        bad += r->bad > 0;
         for (int k = 0; k < 2 * COLS; ++k) picked |= r->pick[k / COLS][k % COLS] != NONE;
     }
     set_text(A->state, writing ? _("Writing to the cameras...") : reading ? _("Reading the cameras...") : "");
     if (writing || !picked) lv_obj_add_state(A->save, LV_STATE_DISABLED);
     else lv_obj_remove_state(A->save, LV_STATE_DISABLED);
-    /* what went wrong, a line per camera */
+    /* what went wrong, or is still to come, a line per camera */
     char t[1024] = "";
     size_t o = 0;
-    for (int i = 0; i < A->n && bad && o < sizeof t - 1; ++i)
-        if (A->r[i].bad > 0) {
+    for (int i = 0; i < A->n && o < sizeof t - 1; ++i)
+        if (A->r[i].bad && A->r[i].why[0]) {
             char cam[48];
             ui_chan_ref(A->r[i].ch, cam, sizeof cam);
             int w = snprintf(t + o, sizeof t - o, "%s%s: %s", o ? "\n" : "", cam, A->r[i].why);
@@ -562,6 +561,7 @@ static void written(row_t *r, const ui_cs_t *got)
     else if (got->verified == 0 && got->mismatch[0])
         snprintf(r->why, sizeof r->why, _("%sIt reads back otherwise: %s"), "", got->mismatch);
     if (r->why[0]) r->bad = 1;
+    else if (got->restarting) snprintf(r->why, sizeof r->why, "%s", _("The camera restarts now"));
     if (!ui_camset_failed(got))         /* what was chosen stays, to be tried again */
         for (int k = 0; k < 2 * COLS; ++k) r->pick[k / COLS][k % COLS] = NONE;
 }

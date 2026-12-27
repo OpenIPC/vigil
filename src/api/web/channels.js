@@ -1025,8 +1025,8 @@
       const wr = rows.some((r) => r.busy === 'write'), rd = rows.some((r) => r.busy === 'read');
       line.textContent = wr ? T('Writing to the cameras...') : rd ? T('Reading the cameras...') : '';
       save.disabled = saving || !rows.some((r) => changed(r) || waits(r));
-      const bad = rows.filter((r) => r.bad);
-      note.textContent = bad.map((r) => 'CAM' + r.n + ': ' + r.bad).join('\n');
+      const bad = rows.filter((r) => r.bad || r.note);
+      note.textContent = bad.map((r) => 'CAM' + r.n + ': ' + (r.bad || r.note)).join('\n');
       note.classList.toggle('hidden', !bad.length);
     }
     function draw() {
@@ -1057,7 +1057,7 @@
       unread.forEach((r) => { r.bad = T('Not written: its settings are not read yet'); });
       if (!list.length && !unread.length) return;
       saving = wrote = true;
-      list.forEach((r) => { r.busy = 'write'; r.wrote = true; r.bad = ''; r.ok = false; });
+      list.forEach((r) => { r.busy = 'write'; r.wrote = true; r.bad = r.note = ''; r.ok = false; });
       draw();
       // what was chosen goes out even when the window is closed meanwhile
       let i = 0;
@@ -1071,6 +1071,7 @@
         else if (d.state !== 'ready') r.bad = T('Not written: {0}', d.error || T('the camera refused'));
         else {
           r.bad = (d.refused || []).length ? T('The camera refused: {0}', d.refused.join('; ')) : d.verified === false && d.mismatch ? T('{0}It reads back otherwise: {1}', '', d.mismatch) : '';
+          r.note = d.restarting ? T('The camera restarts now') : '';
           r.pick = none();
           took(r, d);
         }
@@ -1515,7 +1516,8 @@
         const t = (ref.length ? T('The camera refused: {0}', ref.join('; ')) : '') +
           (got.verified === false && got.mismatch ? T('{0}It reads back otherwise: {1}', ref.length ? '. ' : '', got.mismatch) : '');
         showResult(t, !!t);
-        if (!t) VG.toast(T('Written to {0} and read back', who), 'ok');
+        if (!t && got.restarting) VG.toast(T('Written to {0}: it restarts now', who), 'ok');
+        else if (!t) VG.toast(T('Written to {0} and read back', who), 'ok');
         else if (ref.length) VG.toast(T('{0} refused part of it: {1}', who, ref[0]), 'warn');
         else VG.toast(T('{0} answered, but reads back otherwise: {1}', who, got.mismatch), 'warn');
       }

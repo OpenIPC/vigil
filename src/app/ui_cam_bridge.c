@@ -77,6 +77,7 @@ static void get_ui(int ch, ui_cs_t *o)
     memcpy(o->refused, i.refused, sizeof o->refused);
     o->verified = i.verified;
     memcpy(o->mismatch, i.mismatch, sizeof o->mismatch);
+    o->restarting = i.restarting;
     o->gen = i.gen;
 }
 

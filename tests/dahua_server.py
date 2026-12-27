@@ -349,7 +349,7 @@ class Settings:
             with self.lock:
                 was, self.tables[name] = self.tables[name], p["table"]
             log(what="set", name=name, changed=was != p["table"], table=p["table"])
-            return True, {"options": ["NeedReboot"] if name == "SmartEncode" else None}
+            return True, {"options": None}
         if method == "devVideoInput.factory.instance":
             return 2, None
         if method == "devVideoInput.getCapsEx":
@@ -362,6 +362,8 @@ class Settings:
             return (True, {"method": []}) if self.cam["PrivacyMasking"] else 268632064
         if method == "encode.getConfigCaps":
             return (True, self.caps(p["config"])) if isinstance(p.get("config"), list) else -1
+        if method == "magicBox.getProductDefinition":
+            return True, {"definition": {"SmartEncodeChangeNeedReboot": self.cam["SmartRestart"]}}
         if method == "magicBox.getSoftwareVersion":
             return True, {"version": {"Version": "3.120.0.0", "BuildDate": "2025-12-22"}}
         if method == "magicBox.getHardwareVersion":

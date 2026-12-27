@@ -301,6 +301,7 @@ typedef struct {
     char       refused[CS_REFUSED][160];
     int        verified;
     char       mismatch[256];
+    int        restarting;              /* the camera restarts to put it in force */
     char       adjusted[160];           /* what of a write cs_check changed, in words; "" nothing */
     unsigned   gen;                     /* moves with every result */
 } cs_info_t;
@@ -449,7 +450,9 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
  *          question takes long: on one connection, what `want` changes
  *          from `base` (as last read, however long ago) put into what the
  *          camera has now, and that read back into `caps` and `got`,
- *          *back the parts there (0: it could not be). Returns as write. */
+ *          *back the parts there (0: it could not be), with CS_RESTARTS
+ *          when the camera restarts now to put it in force. Returns as write. */
+#define CS_RESTARTS (1u << 31)
 typedef struct {
     const char *name;                   /* "netip", "dahua", "onvif": the API's "backend" */
     int (*fits)(const cs_camera_t *cam);
@@ -529,7 +532,7 @@ const char *cs_xm_res_bit(int bit);
 /* The configuration tables read (camset_dahua.c has their names), each
  * whole as the camera gave it, NULL what it has not. */
 enum { CS_DH_COLOR, CS_DH_SHARP, CS_DH_CONTROL, CS_DH_DAYNIGHT, CS_DH_EXPOSURE, CS_DH_BACKLIGHT, CS_DH_WB, CS_DH_DENOISE,
-       CS_DH_SCHEME, CS_DH_LIGHT, CS_DH_ENCODE, CS_DH_WIDGET, CS_DH_ROI,
+       CS_DH_SCHEME, CS_DH_LIGHT, CS_DH_ENCODE, CS_DH_SMART, CS_DH_WIDGET, CS_DH_ROI,
        CS_DH_MODE, CS_DH_STANDARD,      /* only read */
        CS_DH_N };
 typedef struct {
@@ -550,6 +553,11 @@ void cs_dahua_fit(cs_dahua_t *d, int ch, const struct cJSON *caps);
  * restarts, -1 with `err`. */
 struct dahua_ctl;
 int cs_dahua_set(struct dahua_ctl *c, const char *name, const struct cJSON *table, char *err, size_t cap);
+/* 1 the camera puts a smart codec in force only by a restart: it says so
+ * of itself. */
+int cs_dahua_smart_restarts(struct dahua_ctl *c);
+/* Restart it: 0, -1 with `err`. */
+int cs_dahua_restart(struct dahua_ctl *c, char *err, size_t cap);
 
 /* ---- ONVIF's wire (pure, for tests) -------------------------------------------------------------- */
 

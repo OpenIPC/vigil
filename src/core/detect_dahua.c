@@ -4,9 +4,11 @@
  * table), the rest (the motion region, lines, fields) over ONVIF, which
  * has no switch. A camera whose ONVIF does not answer still has the two. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "channel.h"
@@ -61,11 +63,77 @@ int det_dahua_apply(cJSON *m, const det_set_t *want)
     return did;
 }
 
+/* What ONVIF said last. It takes a camera a second or more, and a Save of
+ * the switch or the sensitivity reads three times (before, in the write,
+ * after) what it does not change there: the write takes the read just
+ * before it, and the read after it that one again. */
+#define LAST_S 15
+static pthread_mutex_t g_last_mu = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    int  ch, rc, again;                     /* ch 0: nothing; again: the next read may take it */
+    char host[sizeof ((cam_addr_t *)0)->host];
+    time_t at;
+    det_caps_t caps;
+    det_set_t  set;
+} g_last;
+
+static time_t mono(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec;
+}
+
+/* 1 it is there: *rc, *caps and *set as the read gave them. `again`: only
+ * where a write left it for the read after it. */
+static int last_get(const det_camera_t *cam, int ch, int again, int *rc, det_caps_t *caps, det_set_t *set)
+{
+    pthread_mutex_lock(&g_last_mu);
+    int ok = g_last.ch == ch + 1 && !strcmp(g_last.host, cam->addr.host) && mono() - g_last.at < LAST_S &&
+             (!again || g_last.again);
+    if (ok) {
+        *rc = g_last.rc;
+        *caps = g_last.caps;
+        *set = g_last.set;
+    }
+    if (again && g_last.ch == ch + 1) g_last.again = 0;
+    pthread_mutex_unlock(&g_last_mu);
+    return ok;
+}
+
+static void last_put(const det_camera_t *cam, int ch, int rc, const det_caps_t *caps, const det_set_t *set)
+{
+    pthread_mutex_lock(&g_last_mu);
+    g_last.ch = ch + 1;
+    g_last.rc = rc;
+    g_last.again = 0;
+    g_last.at = mono();
+    snprintf(g_last.host, sizeof g_last.host, "%s", cam->addr.host);
+    g_last.caps = *caps;
+    g_last.set = *set;
+    pthread_mutex_unlock(&g_last_mu);
+}
+
+/* After a write: `kept`, nothing of ONVIF's was changed. */
+static void last_mark(int ch, int kept)
+{
+    pthread_mutex_lock(&g_last_mu);
+    if (g_last.ch == ch + 1) {
+        if (kept) g_last.again = 1;
+        else g_last.ch = 0;
+    }
+    pthread_mutex_unlock(&g_last_mu);
+}
+
 static int dread(const det_camera_t *cam, int ch, const volatile int *quit, det_caps_t *caps, det_set_t *set, char *err,
                  size_t cap)
 {
     char e[160] = "", oe[160] = "";
-    int o = det_onvif_ops.read(cam, ch, quit, caps, set, oe, sizeof oe);
+    int o = 0;
+    if (!last_get(cam, ch, 1, &o, caps, set)) {
+        o = det_onvif_ops.read(cam, ch, quit, caps, set, oe, sizeof oe);
+        last_put(cam, ch, o, caps, set);
+    }
     if (o != 0) {
         memset(caps, 0, sizeof *caps);
         memset(set, 0, sizeof *set);
@@ -103,15 +171,18 @@ static int dwrite(const det_camera_t *cam, int ch, const volatile int *quit, con
     det_caps_t caps;
     det_set_t cur;
     char e[160];
-    int rc = 0;
-    if (det_onvif_ops.read(cam, ch, quit, &caps, &cur, e, sizeof e) == 0 && onvif_differs(&caps, want, &cur)) {
+    int rc = 0, had = 0;
+    if (!last_get(cam, ch, 0, &had, &caps, &cur)) had = det_onvif_ops.read(cam, ch, quit, &caps, &cur, e, sizeof e);
+    int more = had == 0 && onvif_differs(&caps, want, &cur);
+    last_mark(ch, !more);
+    if (more) {
         det_set_t o = *want;
         o.sens[0] = cur.sens[0];                /* below, with the switch */
         if ((rc = det_onvif_ops.write(cam, ch, quit, &o, err, cap)) != 0) return rc;
     }
     dahua_ctl_t c;
-    if (dahua_ctl_init(&c, &cam->addr, quit, err, cap) < 0) return -1;
     rc = -1;
+    if (dahua_ctl_init(&c, &cam->addr, quit, err, cap) < 0) return rc;
     cJSON *t = NULL;
     if (dahua_ctl_login(&c, NULL, NULL, err, cap) == 0 && (t = dahua_ctl_get_config(&c, "MotionDetect", err, cap)) != NULL) {
         rc = 0;
@@ -123,6 +194,7 @@ static int dwrite(const det_camera_t *cam, int ch, const volatile int *quit, con
     }
     cJSON_Delete(t);
     dahua_ctl_close(&c);
+    if (rc != 0) last_mark(ch, 0);
     return rc;
 }
 

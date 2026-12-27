@@ -2626,7 +2626,8 @@ editable while it is read. **Save** writes what the sub-page shown changed,
 without a question, and reads it back. The page stays as it was set, with
 the header saying it is being written, and can be changed meanwhile: that
 stays too, and a Save goes out after the one under way. It is made anew
-only when the camera answers something else than it shows. The toast says it was taken, or what the camera refused, or what reads back
+only when the camera answers something else than it shows. The toast says it was taken
+(and that the camera restarts, where a smart codec needs it), or what the camera refused, or what reads back
 otherwise, and a line over the settings keeps saying it. An encoding change
 makes the channel connect again, so the recording and the tiles take the
 new stream at once. Saving and a reboot need the cameras permission. A
