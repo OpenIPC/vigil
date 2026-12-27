@@ -28,7 +28,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TSV = os.path.join(ROOT, "i18n", "strings.tsv")
-LANGS = ["es", "ru", "zh"]
+LANGS = ["es", "pt", "ru", "zh"]
 C_ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "0": "\0"}
 
 

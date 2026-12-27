@@ -211,7 +211,8 @@ comments; options override the file.
   `sys.h` (a root prefix and replaceable actions), so `test_sys` runs it all
   on a fake system.
 - `i18n/strings.tsv` — the menus' languages (`docs/i18n.md`): every text
-  of the screen and the web in English, Spanish, Russian and Chinese; new
+  of the screen and the web in English, Spanish, Portuguese, Russian and
+  Chinese; new
   texts are marked `_("...")` in C and `T('...')` in the web's JavaScript,
   then `scripts/i18n.py update` and a translation in each column (ctest
   `i18n` fails without). Whole sentences, never words glued together.
