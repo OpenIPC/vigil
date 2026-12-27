@@ -494,8 +494,12 @@ table.wk th.on { color: var(--vg-color-accent); }
 .ipc .set .pane { grid-column: 2; grid-row: 2 / 4; }
 .ipc .set aside:nth-last-child(2) { grid-row: 2 / 4; }
 .ipc .live1 { padding: 0 10px 10px; background: var(--vg-color-panel); border-right: 1px solid var(--vg-color-line); min-width: 0; }
-.ipc .pic { position: relative; aspect-ratio: 16 / 9; background: #000; }
-.ipc .pic video, .ipc .pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.ipc .pic { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
+/* as its tile in Live (VG.aspectCam) */
+.ipc .pic video, .ipc .pic canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  transform: var(--arfix, translate(0px, 0px)); transform-origin: 0 0; }
+.ipc .pic.fill video, .ipc .pic.fill canvas { object-fit: fill; }
+.ipc .pic.cover video, .ipc .pic.cover canvas { object-fit: cover; }
 .ipc .pic video.hidden { display: none; }
 .ipc .pic .why { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px; }
 .ipc .pic .why.hidden { display: none; }

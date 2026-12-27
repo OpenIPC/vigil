@@ -37,6 +37,7 @@ import gzip
 import http.client as httpc
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -2013,6 +2014,13 @@ def ipc_settings(c):
     c.js(pick % ("Switching", "auto", "change"))
     check(c.wait("document.querySelector('.ipc .pic video').videoWidth > 0 || /cannot play/.test(document.querySelector('.ipc .pic .why').textContent)", 10),
           "browser: ... its sub-stream live (%s)" % c.js("document.querySelector('.ipc .pic .why').textContent"))
+    fits = "getComputedStyle(document.querySelector('.ipc .pic video')).objectFit"
+    check(c.wait(fits + " === 'fill'", 5), "browser: ... stretched over its box, as its tile in Live (%s)" % c.js(fits))
+    c.js("(() => { const s = JSON.parse(JSON.stringify(VG.status)); s.video_aspect = 'fit'; s.channels.forEach((x) => { x.aspect = [4, 3]; });"
+         " window.__st = VG.status; VG.status = s; VG.emit('status', s); })()")
+    ar = c.js("document.querySelector('.ipc .pic').style.getPropertyValue('--arfix')") or ""
+    check(re.search(r"scale\(0\.7[45]\d*, 1\)", ar) is not None, "browser: ... with Fit at the camera's shape (%s)" % ar)
+    c.js("VG.status = window.__st; VG.emit('status', VG.status)")
     check(c.wait("(() => { const p = document.querySelector('.ipc .pic').getBoundingClientRect(), a = document.querySelector('.ipc aside').getBoundingClientRect(),"
                  " n = document.querySelector('.ipc .pane').getBoundingClientRect(); return p.width > 200 && Math.abs(p.width / p.height - 16 / 9) < 0.05 &&"
                  " p.top >= a.top && p.right <= n.left; })()", 5), "browser: ... the camera's picture under the tabs")
@@ -2094,6 +2102,26 @@ def ipc_settings(c):
     c.js(btn % (".ipc", "Save"))
     check(c.wait(areas % ("roi", "roi") + " === '[[10,10,30,30,5]]'", 5), "browser: ... ROI: a region at level 5 (%s)" % c.js(areas % ("roi", "roi")))
     c.wait("!/Writing/.test(document.querySelector('.ipc .shead').textContent)", 5)
+    # A camera with no lines nor fields: left untouched, and with a switch
+    # turned and turned back, nothing is asked
+    c.js("window.__was = JSON.stringify(window.__det); delete window.__det.settings.lines; delete window.__det.settings.fields;"
+         " window.__det.settings.enabled = ['motion', 'human']; window.__det.editable.lines = window.__det.editable.fields = 0")
+    c.js(tab % "Detection")
+    kind = "document.querySelector('.ipc .ai-kinds input.switch')"
+    c.wait("!!" + kind, 10)
+    for turned in (0, 1):
+        if turned:
+            c.js("for (let i = 0; i < 2; ++i) { const s = %s; s.checked = !s.checked; s.dispatchEvent(new Event('change')); }" % kind)
+        c.js(tab % "ROI")
+        check(c.wait("/of 3/.test(%s) && !document.querySelector('.ask:not(.ipc)')" % text, 5),
+              "browser: ... Detection left %s: nothing asked" % ("with a switch turned back" if turned else "untouched"))
+        c.js(tab % "Detection")
+        c.wait("!!" + kind, 10)
+    c.js("%s.click()" % kind)
+    c.js(tab % "ROI")
+    check(c.wait("/Discard the changes/.test((document.querySelector('.ask:not(.ipc) h3') || {}).textContent)", 5), "browser: ... changed: asked")
+    c.js(btn % (".ask:not(.ipc)", "Discard"))
+    c.js("Object.assign(window.__det, JSON.parse(window.__was))")
     c.js(tab % "Maintenance")
     check(c.wait("/line 120/.test(%s) && !/line 70/.test(%s) && /1-50 of 120/.test(%s)" % (text, text, text), 5),
           "browser: ... Maintenance: the camera's log, a page of it")
