@@ -128,6 +128,18 @@ static void auth_param(const char *h, const char *key, char *out, size_t cap)
 
 /* ---- connection ---------------------------------------------------------- */
 
+/* A new connection starts without the last one's challenge: a camera may
+ * tie its nonce to the connection, and one (realm "HIipCamera") answers a
+ * stale nonce with 400, not with the 401 and new nonce that request()
+ * retries on: after its stream stalled once, every reconnect failed. */
+static void forget_challenge(rtsp_t *r)
+{
+    r->auth = 0;
+    r->nc = 0;
+    r->qop_auth = 0;
+    r->realm[0] = r->nonce[0] = r->opaque[0] = 0;
+}
+
 int rtsp_init(rtsp_t *r, const char *host, int port, const char *user, const char *pass, const char *path)
 {
     memset(r, 0, sizeof *r);
@@ -538,6 +550,7 @@ int rtsp_open(rtsp_t *r, int connect_ms)
     r->err[0] = 0;
     r->fail = SRC_FAIL_OTHER;
     r->handed_out = 0;
+    forget_challenge(r);
 
     if (tcp_connect(r, connect_ms) < 0) return -1;
 
@@ -716,6 +729,7 @@ int rtsp_open_backchannel(rtsp_t *r, int connect_ms, int setup, rtsp_backchannel
     r->err[0] = 0;
     r->fail = SRC_FAIL_OTHER;
     r->handed_out = 0;
+    forget_challenge(r);
     if (tcp_connect(r, connect_ms) < 0) return -1;
     char *h = malloc(HEAD), *b = malloc(BODY);
     int rc = -1;

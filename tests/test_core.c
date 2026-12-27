@@ -2863,6 +2863,66 @@ static void test_rtsp_request(void)
     rtsp_free(&r);
 }
 
+/* A camera that answers a stale Digest nonce with 400 (seen on one whose
+ * realm is "HIipCamera"): it gets two requests, the first answered with a
+ * new challenge, the second refused; both are kept for the checks. */
+static char g_stale_req[2][2048];
+
+static void *stale_nonce_cam(void *arg)
+{
+    int l = (int)(intptr_t)arg, fd = accept(l, NULL, NULL);
+    if (fd < 0) return NULL;
+    static const char *const reply[2] = {
+        "RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\n"
+        "WWW-Authenticate: Digest realm=\"HIipCamera\", nonce=\"fresh\"\r\n\r\n",
+        "RTSP/1.0 400 Bad Request\r\nCSeq: 2\r\n\r\n",
+    };
+    for (int i = 0; i < 2; ++i) {
+        size_t n = 0;
+        while (n + 1 < sizeof g_stale_req[i] && !strstr(g_stale_req[i], "\r\n\r\n")) {
+            ssize_t k = read(fd, g_stale_req[i] + n, sizeof g_stale_req[i] - 1 - n);
+            if (k <= 0) break;
+            n += (size_t)k;
+            g_stale_req[i][n] = 0;
+        }
+        if (write(fd, reply[i], strlen(reply[i])) < 0) break;
+    }
+    close(fd);
+    return NULL;
+}
+
+static void test_rtsp_reconnect_auth(void)
+{
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof a;
+    if (l < 0 || bind(l, (struct sockaddr *)&a, sizeof a) < 0 || listen(l, 1) < 0 ||
+        getsockname(l, (struct sockaddr *)&a, &al) < 0) {
+        fprintf(stderr, "rtsp reconnect test: no listener, skipped\n");
+        if (l >= 0) close(l);
+        return;
+    }
+    rtsp_t r;
+    CHECK(rtsp_init(&r, "127.0.0.1", ntohs(a.sin_port), "admin", "pw", "/onvif1") == 0, "rtsp_init");
+    /* What the last connection left: a Digest challenge with its nonce. */
+    r.auth = 2;
+    r.nc = 7;
+    snprintf(r.realm, sizeof r.realm, "HIipCamera");
+    snprintf(r.nonce, sizeof r.nonce, "stale");
+    memset(g_stale_req, 0, sizeof g_stale_req);
+    pthread_t t;
+    pthread_create(&t, NULL, stale_nonce_cam, (void *)(intptr_t)l);
+    CHECK(rtsp_open(&r, 2000) < 0, "the camera refused the DESCRIBE");
+    pthread_join(t, NULL);
+    close(l);
+    CHECK(strncmp(g_stale_req[0], "DESCRIBE ", 9) == 0 && !strstr(g_stale_req[0], "Authorization:"),
+          "a new connection asks without the old challenge:\n%s", g_stale_req[0]);
+    CHECK(strstr(g_stale_req[1], "nonce=\"fresh\"") && !strstr(g_stale_req[1], "stale"),
+          "then answers the camera's new nonce:\n%s", g_stale_req[1]);
+    rtsp_close(&r);
+    rtsp_free(&r);
+}
+
 /* ---- RTSP helpers ------------------------------------------------------------------- */
 
 static void test_rtsp_helpers(void)
@@ -11610,6 +11670,7 @@ int main(int argc, char **argv)
     test_depay();
     test_rtsp_read();
     test_rtsp_request();
+    test_rtsp_reconnect_auth();
     test_rtsp_helpers();
     test_capture_source();
     test_key_req();
