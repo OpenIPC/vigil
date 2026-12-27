@@ -747,7 +747,6 @@ typedef struct {
     vigil_config_t *cfg;
     disc_device_t *dev;
     int ndev;
-    const char *skip_ip;             /* the device being moved: its own address is fine */
 } used_ctx_t;
 
 static int arp_complete(const char *ip)
@@ -809,7 +808,6 @@ static int ip_used(const char *ip, void *u)
     used_ctx_t *c = u;
     uint32_t v;
     if (disc_ip_parse(ip, &v) < 0) return 1;
-    if (c->skip_ip && !strcmp(ip, c->skip_ip)) return 0;
     for (int i = 0; i < c->nf; ++i)
         if (c->f[i].addr == v) return 1;
     for (int i = 0; i < c->ndev; ++i)
@@ -912,18 +910,20 @@ static disc_rc_t set_ip_proto(const disc_device_t *d, unsigned proto, const char
 
 typedef struct {
     const char *mac, *ip;
+    int strict;                     /* another device answers there: only its MAC says it is this one */
     int found;
 } reprobe_t;
 
 static void reprobe_heard(const disc_device_t *d, void *u)
 {
     reprobe_t *r = u;
-    if (!strcmp(d->ip, r->ip) && (!r->mac[0] || !d->mac[0] || !strcmp(d->mac, r->mac))) r->found = 1;
+    int known = r->mac[0] && d->mac[0];
+    if (!strcmp(d->ip, r->ip) && (known ? !strcmp(d->mac, r->mac) : !r->strict)) r->found = 1;
 }
 
 /* Look for the device at its new address: unicast searches there and
  * broadcast ones (NETIP answers by broadcast), for up to REPROBE_S. */
-static int reprobe(const disc_device_t *d, const char *new_ip)
+static int reprobe(const disc_device_t *d, const char *new_ip, int strict)
 {
     scanner_t s;
     disc_scan_opts_t o;
@@ -933,7 +933,7 @@ static int reprobe(const disc_device_t *d, const char *new_ip)
     o.protos = d->protos ? d->protos : DISC_ALL;
     uint32_t nip;
     if (disc_ip_parse(new_ip, &nip) < 0 || scanner_open(&s, &o) < 0) return 0;
-    reprobe_t r = { .mac = d->mac, .ip = new_ip };
+    reprobe_t r = { .mac = d->mac, .ip = new_ip, .strict = strict };
     for (int t = 0; t < REPROBE_S && !r.found && !g_stop; ++t) {
         scanner_send(&s, nip);
         if (t % 3 == 0) scanner_send(&s, 0);
@@ -1013,7 +1013,8 @@ static void run_ip(job_args_t *a)
         }
         free(got);
     } else {
-        /* Given addresses: say if they look taken. */
+        /* Given addresses: any of them, also one a channel or another
+         * device has (a camera put in another's place takes its address). */
         for (int i = 0; i < n; ++i) {
             if (!devs[i].ip[0]) continue;
             pthread_mutex_lock(&g_lock);
@@ -1024,13 +1025,6 @@ static void run_ip(job_args_t *a)
                 r.rc = DISC_EINVAL;
                 r.done = 1;
                 snprintf(r.msg, sizeof r.msg, "not an IPv4 address");
-            } else if (strcmp(r.new_ip, devs[i].ip) != 0) {
-                uc->skip_ip = devs[i].ip;
-                if (ip_used(r.new_ip, uc)) {
-                    r.rc = DISC_EINVAL;
-                    r.done = 1;
-                    snprintf(r.msg, sizeof r.msg, "%s is in use", r.new_ip);
-                }
             }
             job_result(i, &r);
         }
@@ -1048,7 +1042,7 @@ static void run_ip(job_args_t *a)
             snprintf(r.msg, sizeof r.msg, "%s -> %s", r.ip, r.new_ip);
             job_result(i, &r);
         }
-        job_msg("plan for %d device%s", n, n == 1 ? "" : "s");
+        job_msg("addresses planned: %d", n);
         goto out;
     }
 
@@ -1065,6 +1059,11 @@ static void run_ip(job_args_t *a)
         job_progress(i * 100 / n);
         unsigned order[DISC_NPROTO];
         int np = proto_order(&devs[i], 0, order);
+        /* Something answers at the new address already: changed all the
+         * same, and said. (The loopback network always answers.) */
+        uint32_t v = 0;
+        int taken = strcmp(r.new_ip, r.ip) && disc_ip_parse(r.new_ip, &v) == 0 && v >> 24 != 127 &&
+                    probe_alive(r.new_ip);
         r.rc = DISC_EUNSUPPORTED;
         snprintf(r.msg, sizeof r.msg, "no protocol to change it with");
         for (int p = 0; p < np; ++p) {
@@ -1079,14 +1078,17 @@ static void run_ip(job_args_t *a)
              * been made all the same (a device that moves before it
              * answers; an answer lost). Where it answers says. */
             job_msg("looking for %s", r.new_ip);
-            if ((r.reprobed = reprobe(&devs[i], r.new_ip)) != 0) {
+            if ((r.reprobed = reprobe(&devs[i], r.new_ip, taken)) != 0) {
                 r.rc = DISC_OK;
                 snprintf(r.msg, sizeof r.msg, "changed (the request was not answered)");
             }
         } else if (r.rc == DISC_OK) {
             job_msg("looking for %s", r.new_ip);
-            r.reprobed = reprobe(&devs[i], r.new_ip);
-            if (!r.msg[0]) snprintf(r.msg, sizeof r.msg, r.reprobed ? "changed" : "changed; not seen at the new address yet");
+            r.reprobed = reprobe(&devs[i], r.new_ip, taken);
+            if (r.msg[0]) ;             /* the device's own words */
+            else if (taken) snprintf(r.msg, sizeof r.msg, "changed; another device answers there too");
+            else if (r.reprobed) snprintf(r.msg, sizeof r.msg, "changed");
+            else snprintf(r.msg, sizeof r.msg, "changed; not seen at the new address yet");
             ++ok;
         } else {
             ++failed;
@@ -1136,7 +1138,7 @@ static int put_addr(cJSON *cam, const cam_addr_t *a, int onvif)
     return rc ? -1 : 0;
 }
 
-char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name)
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync)
 {
     if (ch < 1 || ch > CHANNEL_MAX) return NULL;
     cJSON *arr = cameras && *cameras ? cJSON_Parse(cameras) : cJSON_CreateArray();
@@ -1157,6 +1159,10 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     }
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
+    /* A camera added has its clock set to the recorder's, unless told not
+     * to; a stream a server plays has none. */
+    if (time_sync && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
+        cJSON_AddStringToObject(cam, "time_sync", "on");
     /* XM's cameras give their sub-stream's size as their own snapshot
      * (seen on XM NVR-paired cameras in the field, and others may do the
      * same): the recorder's own picture (the main stream's) first, the
@@ -1388,7 +1394,7 @@ static int add_more(vigil_config_t *c, const disc_device_t *d, unsigned proto, i
         }
         char name[32];
         channel_name(d, NULL, &a, name, sizeof name);
-        char *t = disc_cameras_with(*cams, at, &a, name);
+        char *t = disc_cameras_with(*cams, at, &a, name, 1);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -1455,7 +1461,7 @@ static void run_assign(job_args_t *a)
     channel_name(&d, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
     /* Where its events are (onvif_port, onvif_path), while discovery knows. */
-    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, 1) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
@@ -1542,7 +1548,7 @@ static void run_autoadd(job_args_t *a)
             proto = r.proto;
             first = first_empty(c, 0);
             channel_name(d, NULL, &addr, name, sizeof name);
-            char *t = disc_cameras_with(cams, first, &addr, name);
+            char *t = disc_cameras_with(cams, first, &addr, name, 1);
             if (!t) {
                 wipe(&addr, sizeof addr);
                 r.rc = DISC_EPROTO;
@@ -1587,7 +1593,7 @@ static void run_autoadd(job_args_t *a)
             goto out;
         }
     }
-    job_msg("%d added", added);
+    job_msg("cameras added: %d", added);
 out:
     if (cams) wipe(cams, strlen(cams));
     free(cams);
@@ -2058,7 +2064,7 @@ static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr
         manual_onvif(m, &a);
         /* No name asked for: a NETIP channel shows the title it gives when
          * it connects, and asking each would hold the job a login apiece */
-        char *t = disc_cameras_with(*cams, at, &a, "");
+        char *t = disc_cameras_with(*cams, at, &a, "", m->time_sync);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -2111,7 +2117,7 @@ static void run_assign_manual(job_args_t *a)
     char name[32];
     channel_name(NULL, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
-    text = cams ? disc_cameras_with(cams, ch, &addr, name) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, a->manual.time_sync) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");

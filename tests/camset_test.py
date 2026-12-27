@@ -32,6 +32,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from netip_server import HDR, sofia
 from test_ports import free_port                  # noqa: E402  one registry for parallel ctest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,11 +104,30 @@ def stream_of(port, ch, secs, want):
     return last
 
 
+def xm_change(port, password, name, change):
+    """As another client of the camera: its configuration `name` read, changed and written."""
+    s = socket.create_connection(("127.0.0.1", port), 5)
+    sess = 0
+
+    def call(msgid, body):
+        b = json.dumps(body).encode() + b"\x0a\x00"
+        s.sendall(HDR.pack(0xFF, 0, sess, 0, msgid, len(b)) + b)
+        f = s.makefile("rb")
+        n = HDR.unpack(f.read(20))[5]
+        return json.loads(f.read(n).rstrip(b"\x00\x0a"))
+    r = call(1000, {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "PassWord": sofia(password), "UserName": "admin"})
+    sess = int(r["SessionID"], 16)
+    v = call(1042, {"Name": name, "SessionID": r["SessionID"]})[name]
+    change(v)
+    check(call(1040, {"Name": name, "SessionID": r["SessionID"], name: v})["Ret"] == 100, "another client changes %s" % name)
+    s.close()
+
+
 def main():
     vigild, clip, clip265, clip_d1 = sys.argv[1:5]
     tmp = tempfile.mkdtemp(prefix="vigil-camset-", dir=os.getcwd())
-    api_port, n1, n4, n5 = free_port(), free_port(), free_port(), free_port()
-    o2, o3 = free_port(), free_port()
+    api_port, n1, n4, n5, n6 = free_port(), free_port(), free_port(), free_port(), free_port()
+    o2, o3, o7 = free_port(), free_port(), free_port()
     shadow = os.path.join(tmp, "shadow")
     with open(shadow, "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
@@ -123,10 +143,13 @@ def main():
                 "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Bare\n    events: \"off\"\n"
                 "    onvif_url: \"http://127.0.0.1:9/onvif/device_service\"\n"
+                "  - url: \"netip://admin:cam@127.0.0.1:%d/?ch=0\"\n    name: Lights\n    events: \"off\"\n"
+                "  - url: \"rtsp://admin:onv@127.0.0.1:9/g\"\n    name: Coords\n    events: \"off\"\n"
+                "    onvif_url: \"http://127.0.0.1:%d/onvif/device_service\"\n"
                 "api:\n  listen: 127.0.0.1:%d\n  shadow: %s\n  users: %s\n"
                 "onvif_server:\n  enabled: false\nrtsp_server:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                % (n1, o2, o3, n4, o3, n5, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
-    nlog, olog = os.path.join(tmp, "netip.log"), [os.path.join(tmp, "onvif%d.log" % i) for i in (2, 3)]
+                % (n1, o2, o3, n4, o3, n5, n6, o7, api_port, json.dumps(shadow), json.dumps(os.path.join(tmp, "users.yaml"))))
+    nlog, olog = os.path.join(tmp, "netip.log"), [os.path.join(tmp, "onvif%d.log" % i) for i in (2, 3, 7)]
     netip = os.path.join(HERE, "netip_server.py")
     procs = [
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n1), "--password", "cam", "--camset-log", nlog,
@@ -136,14 +159,20 @@ def main():
                          stdout=open(os.path.join(tmp, "cam4.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, netip, clip, "--port", str(n5), "--password", "cam", "--camset", "none"],
                          stdout=open(os.path.join(tmp, "cam5.log"), "w"), stderr=subprocess.STDOUT),
+        subprocess.Popen([sys.executable, netip, clip, "--port", str(n6), "--password", "cam", "--camset-dual",
+                          "--camset-log", nlog + "6", "--update", "newer", "--defaults-restart"],
+                         stdout=open(os.path.join(tmp, "cam6.log"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o2),
                           "--password", "onv", "--log", olog[0]],
                          stdout=open(os.path.join(tmp, "onvif2.out"), "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o3),
                           "--password", "onv", "--log", olog[1], "--no-media2", "--stubborn"],
                          stdout=open(os.path.join(tmp, "onvif3.out"), "w"), stderr=subprocess.STDOUT),
+        subprocess.Popen([sys.executable, os.path.join(HERE, "fake_onvif_camset.py"), "--port", str(o7),
+                          "--password", "onv", "--log", olog[2], "--no-media2", "--osd-xy"],
+                         stdout=open(os.path.join(tmp, "onvif7.out"), "w"), stderr=subprocess.STDOUT),
     ]
-    for port in (n1, n4, n5, o2, o3):
+    for port in (n1, n4, n5, n6, o2, o3, o7):
         if not listening(port):
             for pr in procs:
                 pr.kill()
@@ -171,14 +200,19 @@ def main():
         check(live and live.get("codec") == "H.264", "CAM1 live: H.264 640x360 (%s)" % live)
         st, d = api(api_port, "GET", "/api/v1/channels/1/camera")
         check(st == 200 and d["state"] == "ready" and d.get("backend") == {"image": "netip", "encoding": "netip",
-                                                                         "osd": "netip"},
+                                                                         "osd": "netip", "light": "netip",
+                                                                         "params": "netip", "masks": "netip"},
               "CAM1: every part over NETIP (%s %s)" % (st, d.get("backend") if d else ""))
         img, enc, osd = d.get("image", {}), d.get("encoding", {}), d.get("osd", {})
         check(val(img, "brightness") == 50 and img["brightness"]["max"] == 100 and val(img, "sharpness") == 12 and
               img.get("day_night", {}).get("options") == ["auto", "day", "night"] and val(img, "mirror") is False and
               val(img, "wdr") is False and val(img, "wdr_level") == 50, "CAM1 image: %s" % json.dumps(img)[:300])
         m = enc.get("main", {})
-        check(val(m, "codec") == "h264" and m["codec"]["options"] == ["h264", "h265"] and
+        check(val(m, "codec") == "h264" and m["codec"]["options"] == ["h264", "h264+", "h265", "h265+", "h265++"] and
+              val(m, "enabled") is True and m["enabled"].get("fixed") is True and val(m, "audio") is False and
+              enc["sub"]["codec"]["options"] == ["h264", "h264+", "h265", "h265+"] and
+              "fixed" not in enc["sub"]["enabled"] and m["fps"]["max"] == 25 and enc.get("vbr", {}).get("fps") == 25 and
+              enc["sub"]["resolution"].get("with_main", {}).get("704x576") == ["352x288"] and
               val(m, "resolution") == "1920x1080" and m["resolution"]["options"] == ["704x576", "1280x720", "1920x1080"]
               and val(m, "bitrate") == 4096 and val(m, "bitrate_mode") == "vbr" and val(m, "gop") == 2 and
               m["gop"]["unit"] == "s" and "profile" not in m and val(enc, "sub", "resolution") == "704x576",
@@ -226,14 +260,165 @@ def main():
               "Simplify.Encode alone, the sub-stream and the GOP as they were")
         live = stream_of(api_port, 1, 20, lambda c: c.get("live") and c.get("codec") == "H.265")
         check(live and live.get("codec") == "H.265", "CAM1's session took the H.265 stream (%s)" % live)
+        # The smart mode, the sub-stream's sound and more pictures than the power has.
+        n_sets = len(jlines(nlog))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
+                    {"encoding": {"main": {"codec": "h265++"}, "sub": {"audio": True, "fps": 25}}})
+        sets = jlines(nlog)[n_sets:]
+        check(st == 200 and d.get("verified") is True and val(d, "encoding", "main", "codec") == "h265++" and
+              val(d, "encoding", "sub", "fps") == 15 and "sub frame rate 15" in d.get("adjusted", "") and val(d, "encoding", "sub", "audio") is True and
+              [x["name"] for x in sets] == ["Simplify.Encode", "AVEnc.SmartH264V2"] and
+              sets[1]["value"][0]["Smart264V2"][0]["SmartH264"] is True and
+              sets[1]["value"][0]["Smart264PlusV2"][0]["SmartH264Plus"] == 1,
+              "CAM1: H.265++, the sub's sound on, its rate held to the camera's power (%s)" % (json.dumps(d)[:300] if d else st))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera", {"encoding": {"main": {"enabled": False}}})
+        check(st == 200 and val(d, "encoding", "main", "enabled") is True and d.get("written") in ([], None),
+              "CAM1's main stream stays on: nothing written (%s)" % (json.dumps(d.get("written")) if d else st))
         st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
                     {"encoding": {"main": {"codec": "h264", "resolution": "704x576"}}})
+        check(val(d, "encoding", "sub", "resolution") == "352x288", "a D1 main stream: the sub-stream CIF")
         check(st == 200 and d.get("verified") is True and val(d, "encoding", "main", "resolution") == "704x576",
               "CAM1: H.264 D1 (%s)" % (d.get("mismatch") if d else st))
         live = stream_of(api_port, 1, 20, lambda c: c.get("live") and c.get("width") == 704 and c.get("codec") == "H.264")
         check(live and live.get("width") == 704 and live.get("height") == 576, "... and the session took 704x576 (%s)" % live)
         with open(vlog) as f:
             check("encoding changed: connecting again" in f.read(), "vigild connected again for it")
+
+        # The light and the parameters.
+        lt, pr = d.get("light", {}), d.get("params", {})
+        check(val(lt, "white_light") == "auto" and lt["white_light"]["options"] == ["auto", "on", "timer", "off"] and
+              val(lt, "white_light_from") == "18:00" and val(lt, "white_light_brightness") == 50 and
+              val(lt, "backlight") == "off" and val(lt, "over_exposure_guard") is False and
+              val(lt, "day_night_threshold") == 30, "CAM1 light: %s" % json.dumps(lt)[:400])
+        check(val(pr, "exposure") == 0 and pr["exposure"]["options"][:3] == [0, 20000, 8333] and
+              pr["exposure"]["options"][-1] == 100 and val(pr, "exposure_max") == 65536 and
+              65536 in pr["exposure_max"]["options"] and val(pr, "slow_shutter") == "low" and
+              val(pr, "auto_gain") is True and val(pr, "style") == "style1" and "corridor" not in pr and
+              val(pr, "low_light") is True and val(pr, "defog_level") == 50,
+              "CAM1 params: %s" % json.dumps(pr)[:400])
+        n_sets = len(jlines(nlog))
+        st, d = api(api_port, "PUT", "/api/v1/channels/1/camera",
+                    {"light": {"white_light": "timer", "white_light_from": "19:30", "backlight": "auto"},
+                     "params": {"exposure": 8333, "gain": 70, "auto_gain": False, "defog": True}})
+        check(st == 200 and d.get("verified") is True and sorted(d.get("written", [])) == ["light", "params"] and
+              val(d, "light", "white_light_from") == "19:30" and val(d, "params", "exposure") == 8333,
+              "CAM1: light and params written and read back (%s)" % (json.dumps(d)[:300] if d else st))
+        sets = jlines(nlog)[n_sets:]
+        check([x["name"] for x in sets] == ["Camera.Param", "Camera.WhiteLight", "Camera.ClearFog"],
+              "each object once: %s" % [x["name"] for x in sets])
+        if len(sets) == 3:
+            p, w = sets[0]["value"][0], sets[1]["value"]
+            check(p["ExposureParam"] == {"LeastTime": "0x00000064", "Level": 2, "MostTime": "0x00010000"} and
+                  p["GainParam"] == {"AutoGain": 0, "Gain": 70} and p["BLCMode"] == "0x00000002" and p["DncThr"] == 30,
+                  "Camera.Param: Level 2, gain 70 by hand, backlight auto: %s" % p)
+            check(w["WorkMode"] == "Timing" and w["WorkPeriod"] == {"EHour": 6, "EMinute": 0, "Enable": 1, "SHour": 19,
+                                                                    "SMinute": 30} and w["Brightness"] == 50,
+                  "Camera.WhiteLight: the timer from 19:30: %s" % w)
+
+        # Both lights: the day/night mode says which is lit.
+        st, d = api(api_port, "GET", "/api/v1/channels/6/camera")
+        check(st == 200 and val(d, "image", "day_night") == "smart" and d["image"]["day_night"]["options"] ==
+              ["auto", "day", "night", "smart", "white", "ir", "plate"] and "white_light" not in d["light"] and
+              val(d, "light", "white_light_seconds") == 60, "CAM6: both lights, smart (%s)" % json.dumps(d)[:200])
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"image": {"day_night": "ir"}})
+        sets = jlines(nlog + "6")
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] == ["Camera.Param",
+              "Camera.WhiteLight"] and sets[0]["value"][0]["DayNightColor"] == "0x00000005" and
+              sets[1]["value"]["WorkMode"] == "Close", "CAM6: infrared only, the white light closed (%s)" %
+              [x["name"] for x in sets])
+
+        # When it switches, its loudspeaker, the corridor mode, the special night mode.
+        lt, pr = d.get("light", {}), d.get("params", {})
+        check(val(lt, "day_night_switch") == "auto" and lt["day_night_switch"]["options"] == ["auto", "day", "night", "timer"] and
+              val(lt, "day_from") == "07:00" and val(lt, "day_to") == "00:00" and val(lt, "day_night_sensitivity") == 3 and
+              val(lt, "special_night") is False and val(pr, "speaker_volume") == 60 and val(pr, "corridor") == "off" and
+              pr["corridor"]["options"] == ["off", "corridor1", "mirrored", "corridor2"], "CAM6: %s" % json.dumps(lt)[:400])
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {
+            "light": {"day_night_switch": "timer", "day_from": "06:30", "day_night_sensitivity": 5, "special_night": True},
+            "params": {"corridor": "corridor2", "speaker_volume": 35}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] ==
+              ["Camera.ParamEx", "Camera.SpecialNight", "fVideo.Volume"], "CAM6: written, read back (%s)" % [x["name"] for x in sets])
+        if len(sets) == 3:
+            x = sets[0]["value"][0]
+            check(x["DayNightSwitch"] == {"KeepDayPeriod": "0 06:30:00-24:00:00", "SwitchMode": 3} and
+                  x["AutomaticAdjustment"] == 5 and x["CorridorMode"] == 3 and sets[1]["value"] == {"enable": True} and
+                  sets[2]["value"][0] == {"AudioMode": "Single", "LeftVolume": 35, "RightVolume": 35},
+                  "CAM6: the day until midnight, both sides of the sound: %s" % json.dumps([y["value"] for y in sets])[:400])
+
+        # Changed elsewhere since it was read: a write over that read (the
+        # page's) changes its own setting only, and asks for no abilities.
+        xm_change(n6, "cam", "Camera.ParamEx", lambda v: v[0].update(CorridorMode=1))
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera?cached=1", {"light": {"day_night_sensitivity": 2}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and len(sets) == 1 and sets[0]["value"][0]["CorridorMode"] == 1 and
+              sets[0]["value"][0]["AutomaticAdjustment"] == 2 and val(d["light"], "day_night_sensitivity") == 2 and
+              val(d["params"], "speaker_volume") == 35 and d.get("encoding"),
+              "CAM6: over what was read, another's change kept (%s)" % [x["value"] for x in sets][:1])
+
+        # Privacy masks and the region of interest: whole lists.
+        mk, ro = d.get("masks", {}), d.get("roi", {})
+        check(mk.get("max") == 4 and mk.get("areas") == [] and ro.get("max") == 3 and ro.get("level") == {"min": 0, "max": 5},
+              "CAM6: four masks of the eight it lists, three regions: %s %s" % (mk, ro))
+        n_sets = len(jlines(nlog + "6"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera?cached=1", {
+            "masks": {"areas": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4}, {"x": 0.995, "y": 0, "width": 0.002, "height": 0.5}]},
+            "roi": {"areas": [{"x": 0.5, "y": 0.5, "width": 0.25, "height": 0.25, "level": 4}]}})
+        sets = jlines(nlog + "6")[n_sets:]
+        check(st == 200 and d.get("verified") is True and [x["name"] for x in sets] == ["AVEnc.VideoWidget", "AVEnc.ROI"] and
+              len(d["masks"]["areas"]) == 2 and d["roi"]["areas"][0]["level"] == 4 and d["masks"]["areas"][1]["width"] >= 0.0099,
+              "CAM6: masks and region written, read back (%s %s)" % (st, json.dumps(d)[:300] if d else ""))
+        if len(sets) == 2:
+            cv, r = sets[0]["value"][0]["Covers"], sets[1]["value"][0]["ROIList"]
+            check(cv[0]["RelativePos"] == [819, 1638, 3277, 4915] and [x["EncodeBlend"] for x in cv] == [True, True] + [False] * 6 and
+                  cv[0]["BackColor"] == "0x80000000" and r[0]["Enable"] is True and r[0]["Level"] == 4 and r[1]["Enable"] is False,
+                  "CAM6: what it got: %s %s" % (json.dumps(cv[:2]), json.dumps(r[:2])))
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"masks": {"areas": [{"x": 0, "y": 0, "width": 1, "height": 1}] * 5}})
+        check(st == 400 and "at most 4" in d.get("error", ""), "five masks of four: 400 (%s)" % d)
+        st, d = api(api_port, "PUT", "/api/v1/channels/6/camera", {"masks": {"areas": []}})
+        check(st == 200 and d.get("verified") is True and d["masks"]["areas"] == [] and len(d["roi"]["areas"]) == 1, "none again, the region kept")
+
+        # What it is, its log, updates, a reboot, its defaults.
+        base = "/api/v1/channels/6/camera/"
+        st, d = api(api_port, "GET", base + "info")
+        check(st == 200 and d.get("model") == "IPC_TEST_G6S" and d.get("hardware") == "TEST_HW" and
+              d.get("firmware") == "V1.00.T01" and d.get("built") == "2026-05-25 14:45:45" and
+              d.get("run_minutes") == 9842 and d.get("ip") == "192.0.2.10" and d.get("mac") == "02:00:5e:00:53:01" and
+              len(d.get("time", "")) == 19, "CAM6 info: %s" % d)
+        st, d = api(api_port, "GET", base + "log")
+        lines = (d or {}).get("lines", [])
+        check(st == 200 and len(lines) >= 250 and lines[0]["text"] == "\u043a\u0430\u043c\u0435\u0440\u0430ok" and
+              lines[0]["time"] > lines[-1]["time"], "CAM6 log: today's, the newest first (%d, %s)" % (len(lines), lines[:1]))
+        st, d = api(api_port, "GET", base + "log?days=7")
+        check(st == 200 and len(d["lines"]) == 300, "a week of it: all 300 (%s)" % (len(d["lines"]) if st == 200 else d))
+        check(api(api_port, "GET", base + "log?days=0")[0] == 400, "days=0: 400")
+        st, d = api(api_port, "GET", base + "update")
+        check(st == 200 and d.get("newer") is True and d.get("version") == "V1.00.T02" and d.get("size") == 8388608,
+              "CAM6: a newer firmware (%s)" % d)
+        st, d = api(api_port, "GET", "/api/v1/channels/1/camera/update")
+        check(st == 200 and d.get("newer") is False, "CAM1: none (%s)" % d)
+        check(api(api_port, "GET", base + "reboot")[0] == 405 and api(api_port, "POST", base + "reboot")[0] == 200,
+              "a reboot: POST only")
+        with open(os.path.join(tmp, "cam6.log")) as f:
+            check("machine: Reboot" in f.read(), "the camera got it")
+        check(api(api_port, "GET", base + "defaults")[0] == 405, "its defaults: POST only")
+        st, d = api(api_port, "POST", base + "defaults")
+        check(st == 200 and d.get("restored") is True, "CAM6: its defaults (%s %s)" % (st, d))
+        with open(os.path.join(tmp, "cam6.log")) as f:
+            t = f.read()
+            asked = [json.loads(x.split("defaults: ")[1]) for x in t.splitlines() if "defaults: " in x]
+            check(len(asked) == 1 and asked[0].get("NetCommon") is False and asked[0].get("Account") is False and
+                  asked[0].get("CameraPARAM") is True and t.count("machine: Reboot") == 2,
+                  "its address and users left out, restarted as it asked (%s)" % asked)
+        st, d = api(api_port, "GET", "/api/v1/channels/6/camera")
+        check(st == 200 and val(d, "image", "day_night") == "smart" and d["roi"]["areas"] == [], "and read as they are now")
+        check(api(api_port, "POST", "/api/v1/channels/2/camera/defaults")[0] == 502, "CAM2, no NETIP: 502")
+        st, d = api(api_port, "GET", "/api/v1/channels/2/camera/info")
+        check(st == 502 and "NETIP only" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
+        check(api(api_port, "GET", "/api/v1/channels/30/camera/info")[0] == 404 and
+              api(api_port, "GET", base + "nothing")[0] == 404, "no camera there, no such page: 404")
 
         # Bad values: nothing sent.
         n_sets = len(jlines(nlog))
@@ -242,6 +427,10 @@ def main():
                           ({"image": {"day_night": "dusk"}}, "a mode that is not one"),
                           ({"osd": {"name": "x" * 40}}, "a name too long"),
                           ({"osd": {"time_position": "custom"}}, "custom chosen"),
+                          ({"params": {"exposure": 777}}, "a shutter time it lacks"),
+                          ({"params": {"style": "red"}}, "a style that is not one"),
+                          ({"light": {"white_light_to": "25:00"}}, "a time that is not one"),
+                          ({"light": {"gain": 5}}, "a setting of another part"),
                           ({"audio": {}}, "a part that is not one")):
             st, d = api(api_port, "PUT", "/api/v1/channels/1/camera", body)
             check(st == 400, "%s: 400 (%s)" % (why, d.get("error") if d else st))
@@ -308,6 +497,31 @@ def main():
               [x["op"] for x in jlines(olog[0])][-1] == "CreateOSD", "the time shown again: CreateOSD, bottom left "
               "(%s %s %s)" % (st, d.get("mismatch") if d else "", [x["op"] for x in jlines(olog[0])][-2:]))
 
+        # Texts of its own on the picture.
+        tx = d.get("texts", {})
+        check(tx.get("max") == 2 and tx.get("lines") == [] and "top_left" in tx.get("positions", []), "CAM2: two lines, none yet (%s)" % tx)
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [
+            {"text": "Dock <3>", "position": "top_left"}, {"text": "Gate 2", "position": "bottom_right"}]}})
+        ops = [x["op"] for x in jlines(olog[0])[n2:]]
+        check(st == 200 and d.get("verified") is True and ops == ["CreateOSD", "CreateOSD"] and
+              [x["text"] for x in d["texts"]["lines"]] == ["Dock <3>", "Gate 2"] and val(d, "osd", "name") == "Yard & gate",
+              "CAM2: two lines made, the name as it was (%s %s)" % (ops, d.get("texts") if d else st))
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [{"text": "Gate 2", "position": "bottom_right"}]}})
+        ops = [x["op"] for x in jlines(olog[0])[n2:]]
+        check(st == 200 and d.get("verified") is True and [x["text"] for x in d["texts"]["lines"]] == ["Gate 2"] and "DeleteOSD" in ops,
+              "CAM2: one of them gone (%s %s)" % (ops, d.get("texts") if d else st))
+        check(ops == ["DeleteOSD"], "CAM2: the one left is not written over the one gone (%s)" % ops)
+        # The name is the camera's first text: hidden, the other would be read as it, and be hidden next.
+        n2 = len(jlines(olog[0]))
+        st, d = api(api_port, "PUT", "/api/v1/channels/2/camera", {"osd": {"name_shown": False}})
+        check(not jlines(olog[0])[n2:], "CAM2: the name is not hidden while there is another text (%s)" % st)
+        st, d = api(api_port, "GET", "/api/v1/channels/2/camera")
+        check(st == 200 and val(d, "osd", "name") == "Yard & gate" and [x["text"] for x in d["texts"]["lines"]] == ["Gate 2"] and
+              "name_shown" not in d["osd"], "CAM2: both as they were (%s %s)" % (d.get("osd"), d.get("texts")))
+        check(api(api_port, "PUT", "/api/v1/channels/2/camera", {"texts": {"lines": [{"text": "x"}] * 3}})[0] == 400, "three of two: 400")
+
         # ---- CAM3: Media only, a camera that keeps its values ----
         st, d = api(api_port, "GET", "/api/v1/channels/3/camera")
         m = (d or {}).get("encoding", {}).get("main", {})
@@ -321,9 +535,23 @@ def main():
         ops = [x["op"] for x in jlines(olog[1])]
         check(ops == ["SetImagingSettings", "SetVideoEncoderConfiguration"], "it was sent both: %s" % ops)
 
+        # ---- CAM7: its OSDs placed by coordinates alone ----
+        st, d = api(api_port, "GET", "/api/v1/channels/7/camera")
+        check(st == 200 and val(d, "osd", "name_position") == "bottom_left" and val(d, "osd", "time_position") == "top_right" and
+              d["osd"]["name_position"]["options"] == ["top_left", "top_right", "bottom_left", "bottom_right"] and
+              d["texts"]["max"] == 1 and len(d["texts"]["positions"]) == 4, "CAM7: the corners told from coordinates (%s)" % d.get("osd"))
+        st, d = api(api_port, "PUT", "/api/v1/channels/7/camera", {"osd": {"time_position": "bottom_right", "name_position": "top_left"},
+                                                                  "texts": {"lines": [{"text": "Warehouse entrance 2", "position": "top_right"}]}})
+        ops = jlines(olog[2])
+        xy = [tuple(round(float(v), 2) for v in x["osd"]["xy"]) for x in ops if x.get("osd")]
+        check(st == 200 and d.get("verified") is True and d.get("refused") == [] and [x["op"] for x in ops] == ["SetOSD", "SetOSD", "CreateOSD"] and
+              sorted(xy) == [(-0.96, 0.91), (0.3, -0.83), (0.3, 0.91)] and val(d, "osd", "time_position") == "bottom_right" and
+              d["texts"]["lines"] == [{"text": "Warehouse entrance 2", "position": "top_right"}],
+              "CAM7: a corner written as coordinates, read back as a corner (%s %s)" % (xy, d.get("mismatch") if d else st))
+
         # ---- CAM4: NETIP's encoding, ONVIF's picture and OSD ----
         st, d = api(api_port, "GET", "/api/v1/channels/4/camera")
-        check(st == 200 and d.get("backend") == {"image": "onvif", "encoding": "netip", "osd": "onvif"},
+        check(st == 200 and d.get("backend") == {"image": "onvif", "encoding": "netip", "osd": "onvif", "texts": "onvif"},
               "CAM4: the encoding over NETIP, the rest over ONVIF (%s)" % (d.get("backend") if d else st))
         n3 = len(jlines(olog[1]))
         st, d = api(api_port, "PUT", "/api/v1/channels/4/camera",

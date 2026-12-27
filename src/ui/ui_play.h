@@ -220,5 +220,8 @@ void ui_play_track_draw(lv_layer_t *layer, int x0, int x1, int y0, int y1, long 
 
 /* The live view puts its tiles back (the playback page closed). */
 void ui_live_tiles_again(void);
+/* The video in `tiles` (channel i's in tiles[i]) instead of the live view's,
+ * for a page that shows some of it, until ui_live_tiles_again. */
+void ui_live_tiles_lend(const ui_rect_t *tiles, int n);
 
 #endif /* UI_PLAY_H */

@@ -761,10 +761,10 @@ static const schema_field_t camera_fields[] = {
               "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
               "refuses is asked again an hour later." },
     { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
-      .label = "Set its clock",
+      .label = "Time sync",
       .help = "on: the camera's clock is set to the recorder's (its local time) when it connects and twice "
-              "a day, for the time it draws on the picture and keeps in its own recordings; where its "
-              "protocol can (a dahua camera). off: its clock is left alone." },
+              "a day, for the time it draws on the picture and keeps in its own recordings. off: its clock is "
+              "left alone." },
     { .key = "rec_id", INT(config_camera_t, rec_id), .def_int = 0, .min = 0, .max = CHANNEL_MAX, .live = 1,
       .internal = 1,
       .label = "Recording number",
@@ -834,6 +834,10 @@ static const schema_field_t mode_fields[] = {
       .label = "Playback",
       .help = "Cameras Playback plays at once from their main streams (Operation > Mode). Applied by a "
               "reboot." },
+    { .key = "cams_mb", INT(config_mode_t, cams_mb), .def_int = 0, .min = 0, .max = 4096, .internal = 1,
+      .label = "The cameras' extra video memory",
+      .help = "Video memory, MB, the cameras needed beyond the mode's own when it was applied. "
+              "Set by applying a mode, not by hand." },
 };
 
 static const schema_field_t snapshot_fields[] = {
@@ -1741,7 +1745,8 @@ static const schema_field_t zero_fields[] = {
     { .key = "size", STR(config_zero_t, size), .def_str = "auto", .check = check_zero_size, .live = 1,
       .label = "Size",
       .help = "The stream's picture: auto, the screen's shape at the largest size the platform encodes "
-              "it (720x400 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's." },
+              "it, at most 1280x720 on a recorder with 256 MB of memory or less; or WxH, at most the "
+              "platform's." },
     { .key = "fps", INT(config_zero_t, fps), .def_int = 10, .min = 1, .max = 30, .live = 1,
       .label = "Pictures a second" },
     { .key = "kbps", INT(config_zero_t, kbps), .def_int = 1024, .min = 64, .max = 8192, .live = 1,

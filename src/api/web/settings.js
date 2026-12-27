@@ -129,7 +129,25 @@
     return { el, get: () => el.value, set: (x) => { el.value = x; } };
   }
 
+  // A password's field with an eye in it that shows what is typed; not over
+  // *** (one kept on the recorder, which does not tell it).
+  function secret(el, onshow) {
+    const eye = h('button.eye', { type: 'button' });
+    const draw = () => {
+      const on = el.type === 'text';
+      eye.textContent = '';
+      eye.appendChild(icon(on ? 'eye-off' : 'eye'));
+      eye.title = on ? T('Hide') : T('Show');
+      eye.classList.toggle('hidden', el.value === '***');
+    };
+    eye.onclick = () => { el.type = el.type === 'text' ? 'password' : 'text'; draw(); if (onshow) onshow(el.type === 'text'); };
+    el.addEventListener('input', draw);
+    draw();
+    return h('span.pw', el, eye);
+  }
+
   function row(label, ctl, help, path) {
+    if (ctl && ctl.type === 'password') ctl = secret(ctl);
     const err = h('div.err.hidden');
     const r = h('div.row', { dataset: { path: path || '' } }, h('label', label),
       h('div.ctl', ctl, help ? h('div.help', help) : null, err));
@@ -333,7 +351,7 @@
   // A sub-page: its screen, id, title, permission, page, order, icon.
   const S = (group, id, t, perm, render, order, ic) => VG.subpage({ group, id, title: t, perm, render, order, icon: ic });
   // For the pages in their own files (alarm.js, storage.js, network.js, ...).
-  VG.set = { DAYS, DAY_NAMES, EVS, KINDS, OFF, S, chanPick, chanTicks, channelList, chansSet, chansText, choice, fmtTime, gb, kv, objForm, row, saveBar, sectionPage, sections, serviceAction, showErrors, title };
+  VG.set = { DAYS, DAY_NAMES, EVS, KINDS, OFF, S, chanPick, chanTicks, channelList, chansSet, chansText, choice, fmtTime, gb, kv, objForm, row, saveBar, secret, sectionPage, sections, serviceAction, showErrors, title };
 
   // ---- the list ---------------------------------------------------------------------------
   // Each screen's sub-pages in the screen's order, with its names and

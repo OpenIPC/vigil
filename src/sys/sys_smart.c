@@ -302,6 +302,12 @@ static int critical_index(uint8_t id)
     return -1;
 }
 
+/* The rates: scores of a drive's own making that swing with use (a
+ * Seagate's raw value is no error count, and its read error rate may stand
+ * at the threshold for years on a good disk). No verdict of vigil's: a
+ * drive that takes one for a failure says so itself (its SMART status). */
+static int rate_attr(uint8_t id) { return id == 1 || id == 7 || id == 13 || id == 195; }
+
 /* An SSD's life left, by a normalised value. */
 static int wear_attr(uint8_t id) { return id == 231 || id == 233 || id == 202 || id == 177; }
 
@@ -354,7 +360,7 @@ void smart_evaluate(smart_info_t *s)
         a->critical = ci >= 0;
         /* A threshold of 0 never fails; FEh/FFh are "always failing" and
          * "always passing" placeholders some drives use. */
-        int has_thr = s->has_thresh && a->thresh > 0 && a->thresh < 0xfe;
+        int has_thr = s->has_thresh && a->thresh > 0 && a->thresh < 0xfe && !rate_attr(a->id);
         if (has_thr && a->value <= a->thresh) {
             a->level = SMART_FAIL;
             snprintf(a->note, sizeof a->note, "At or below its threshold (%u <= %u)%s", a->value, a->thresh,

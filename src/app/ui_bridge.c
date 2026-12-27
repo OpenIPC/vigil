@@ -147,6 +147,8 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->sub_codec, sizeof st->sub_codec, "%s", cs.streams[1].codec == VG_CODEC_NONE ? "" : vg_codec_name(cs.streams[1].codec));
     st->no_decoder = cs.no_decoder;
     st->main_capped = cs.main_capped;
+    st->main_refused = cs.main_refused;
+    st->slow_link = cs.slow_link;
     st->signal = cs.signal;
     snprintf(st->sig_label, sizeof st->sig_label, "%s", cs.signal_label);
     st->sig_seq = cs.signal_seq;
@@ -725,6 +727,7 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     snprintf(m->sub_path, sizeof m->sub_path, "%s", u->sub_path);
     m->stored = u->stored;
     snprintf(m->transport, sizeof m->transport, "%s", u->transport);
+    m->time_sync = u->time_sync;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)

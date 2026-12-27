@@ -1603,7 +1603,8 @@ static cJSON *fmt_list(uint32_t bits)
 static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t *c, const chmode_row_t *cur,
                      const char *res_q, const char *disp_q, int play_q)
 {
-    const hal_mem_budget_t *mb = hal_mem_budget();
+    hal_mem_budget_t most;
+    const hal_mem_budget_t *mb = mgmt_mode_mem_budget(b, hal_mem_budget(), &most);
     if (!mb || b->analog_inputs) return;
     cJSON *o = cJSON_AddObjectToObject(d, "nvr");
     const char *disp_now = c->mode.display[0] ? c->mode.display : "live";
@@ -1646,7 +1647,7 @@ static void mode_nvr(cJSON *d, const hal_mode_budget_t *b, const vigil_config_t 
         cJSON_AddItemToArray(a, x);
     }
     nvr_res_t r = nvr_res_parse(res_q && *res_q ? res_q : c->mode.max_res);
-    if (r == NVR_RES_NONE && nc) r = cls[nc - 1];
+    if (r == NVR_RES_NONE) r = nvr_res_default(mb);
     int dp = nvr_disp_parse(disp_q && *disp_q ? disp_q : disp_now);
     if (dp < 0) dp = HAL_DISP_LIVE;
     cJSON_AddStringToObject(o, "table_max_res", nvr_res_key(r));
@@ -1782,6 +1783,25 @@ static int mode_get(struct mg_connection *conn)
         if (room) cJSON_AddStringToObject(z, "why", zwhy);
     }
     {
+        /* An NVR split by its table: what the mode, the stream and the
+         * connected cameras need against the split in force. */
+        const hal_mem_budget_t *mb = hal_mem_budget();
+        unsigned cams = mgmt_mode_cams_mb(b, mb, &cur, c->mode.max_res, c->mode.display, c->mode.play_n);
+        mgmt_mode_need_t need;
+        if (mgmt_mode_need(b, mb, &cur, &c->mode, zon ? &zw : NULL, cams, &need) == 0) {
+            cJSON *x = cJSON_AddObjectToObject(d, "video_memory");
+            cJSON_AddNumberToObject(x, "needed_mb", need.need_mb);
+            cJSON_AddNumberToObject(x, "set_mb", need.now_mb);
+            cJSON_AddNumberToObject(x, "cameras_mb", cams);
+            cJSON_AddBoolToObject(x, "short", need.is_short);
+            if (need.helps) {
+                cJSON *n = cJSON_AddObjectToObject(x, "split_needed");
+                cJSON_AddNumberToObject(n, "media_mb", need.mmz_mb);
+                cJSON_AddNumberToObject(n, "linux_mb", need.os_mb);
+            }
+        }
+    }
+    {
         const struct mg_request_info *ri = mg_get_request_info(conn);
         char rq[8] = "", dq[8] = "", pq[8] = "";
         if (ri && ri->query_string) {
@@ -1806,7 +1826,11 @@ static int mode_get(struct mg_connection *conn)
             cJSON_AddBoolToObject(m, "zero_stream", fits);
             if (!fits) cJSON_AddStringToObject(m, "zero_stream_why", zwhy);
         }
-        if (b->split && chmode_split_zero(b, &rows[i], total, zon ? &zw : NULL, &mmz, &lin) == 0) {
+        if (b->split && mgmt_mode_split(b, hal_mem_budget(), &rows[i], c->mode.max_res, c->mode.display, c->mode.play_n,
+                                        total, zon ? &zw : NULL,
+                                        mgmt_mode_cams_mb(b, hal_mem_budget(), &rows[i], c->mode.max_res, c->mode.display,
+                                                          c->mode.play_n),
+                                        &mmz, &lin, NULL) == 0) {
             cJSON_AddNumberToObject(m, "media_mb", mmz);
             cJSON_AddNumberToObject(m, "linux_mb", lin);
             /* The mode in force applied again would change the split. */
@@ -1922,7 +1946,10 @@ static int mode_put(struct mg_connection *conn)
     char err[240] = "";
     chmode_plan_t plan;
     unsigned mmz = 0, os = 0;
-    int rc = mgmt_mode_preview(b, &row, &plan, &mmz, &os, err, sizeof err);
+    hal_mem_budget_t most;
+    const hal_mem_budget_t *mb = mgmt_mode_mem_budget(b, hal_mem_budget(), &most);
+    int rc = mgmt_mode_preview_nvr(b, mb, &row, has_res ? res : NULL, has_disp ? disp : NULL, play, &plan, &mmz, &os, err,
+                                   sizeof err);
     if (rc != MGMT_OK) return answer(conn, rc, "id", err);
     vigil_config_t *c = malloc(sizeof *c);
     if (!c) return send_error(conn, 500, "out of memory", NULL);
@@ -1950,7 +1977,6 @@ static int mode_put(struct mg_connection *conn)
     free(c);
     if (mmz) cJSON_AddNumberToObject(d, "media_mb", mmz);
     if (os) cJSON_AddNumberToObject(d, "linux_mb", os);
-    const hal_mem_budget_t *mb = hal_mem_budget();
     if (mb && !row.analog) {
         vigil_config_t *cc = malloc(sizeof *cc);
         if (cc) {

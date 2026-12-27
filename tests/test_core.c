@@ -101,6 +101,7 @@
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
+#include "link_late.h"
 #include "lldp.h"
 #include "hook_tmpl.h"
 #include "snap_cam.h"
@@ -3157,6 +3158,58 @@ static int count_files(const char *dir)
     return n;
 }
 
+/* A camera's link told from how its pictures come (link_late.h). */
+static int late_run(link_late_t *l, int64_t *t, uint64_t *pts, int secs, int stall_every, int stamped, int fps)
+{
+    int slow = 0, step = 1000 / fps;
+    int64_t held = 0;
+    for (int64_t e = *t + secs * 1000; *t < e; *t += step, *pts += (uint64_t)step * 1000) {
+        /* a stall of 1.5 s: what was sent meanwhile comes in one go after it */
+        int64_t in = stall_every ? *t / 1000 % stall_every * 1000 + *t % 1000 : 5000;
+        held = in < 1500 ? *t - in + 1500 : *t;
+        link_late_push(l, stamped ? *pts : (uint64_t)held * 1000, held);
+        slow |= link_late_slow(l, held);
+    }
+    return slow;
+}
+
+static void test_link_late(void)
+{
+    for (int stamped = 0; stamped < 2; ++stamped) {
+        const char *w = stamped ? "the camera's stamps" : "stamped as they come";
+        link_late_t l = { 0 };
+        int64_t t = 100000;
+        uint64_t pts = 7000000;
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 25), "%s: a good link", w);
+        CHECK(!late_run(&l, &t, &pts, 90, 100, stamped, 25), "%s: one stall is not a slow link", w);
+        CHECK(late_run(&l, &t, &pts, 60, 10, stamped, 25), "%s: a stall every 10 s is", w);
+        late_run(&l, &t, &pts, 40, 0, stamped, 25);
+        CHECK(link_late_slow(&l, t), "%s: still said 40 s after", w);
+        late_run(&l, &t, &pts, 30, 0, stamped, 25);
+        CHECK(!link_late_slow(&l, t), "%s: not a minute after", w);
+        memset(&l, 0, sizeof l);
+        CHECK(!late_run(&l, &t, &pts, 120, 0, stamped, 1), "%s: one picture a second is no gap", w);
+        memset(&l, 0, sizeof l);
+        int slow = 0;
+        for (int k = 0; k < 60; ++k, t += 2000, pts += 2000000) {
+            link_late_push(&l, stamped ? pts : (uint64_t)t * 1000, t);
+            slow |= link_late_slow(&l, t);
+        }
+        CHECK(!slow, "%s: nor one in two seconds, from its first", w);
+    }
+    /* A clock a little fast, and one set back and forth: no delay. */
+    link_late_t l = { 0 };
+    int slow = 0;
+    for (int64_t t = 0; t < 3600000; t += 40) {
+        uint64_t pts = (uint64_t)(100000000 + t * 1004);
+        if (t > 1200000) pts -= 60000000;
+        if (t > 2400000) pts += 3600000000ull;
+        link_late_push(&l, pts, t);
+        slow |= link_late_slow(&l, t);
+    }
+    CHECK(!slow, "a camera's clock 0.4 %% fast, set back a minute, forward an hour");
+}
+
 static void test_seg_writer(void)
 {
     char dir[] = "/tmp/vigil-test-XXXXXX";
@@ -4980,6 +5033,7 @@ const hal_caps_t *hal_caps(void) { return &g_fake_caps; }
 
 static pthread_mutex_t g_dec_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_dec_slots;                     /* decoders the fake platform has */
+static unsigned g_dec_room_w;               /* no memory for a wider stream (0: for any) */
 static int g_dec_open[CHANNEL_MAX];         /* channel holds one */
 static int g_dec_opens[CHANNEL_MAX], g_dec_fails[CHANNEL_MAX], g_dec_sent[CHANNEL_MAX];
 /* How decoders start: the first AU after each open not a keyframe (never
@@ -5006,7 +5060,7 @@ int hal_dec_open(int ch, vg_codec_t c, const vg_stream_info_t *si)
     pthread_mutex_lock(&g_dec_lock);
     int used = 0;
     for (int i = 0; i < CHANNEL_MAX; ++i) used += g_dec_open[i] && i != ch;
-    int ok = used < g_dec_slots;
+    int ok = used < g_dec_slots && (!g_dec_room_w || si->width <= g_dec_room_w);
     g_dec_open[ch] = ok;
     ++*(ok ? &g_dec_opens[ch] : &g_dec_fails[ch]);
     g_dec_first[ch] = ok;
@@ -5440,7 +5494,9 @@ static void test_channel_decode(void)
     int has = dec_count(g_dec_open, 0) ? 0 : 1, other = 1 - has;
     CHECK(dec_count(g_dec_open, has) && dec_count(g_dec_sent, has) > 0, "one channel decodes");
     CHECK(!dec_count(g_dec_open, other) && dec_count(g_dec_fails, other) > 0, "the other has no decoder");
+    /* Said a moment after the decoder refused. */
     channel_status_t st;
+    WAIT_FOR((channels_status(other, &st), st.no_decoder), 2000);
     channels_status(other, &st);
     CHECK(st.no_decoder && !st.decoding, "its status says no decoder");
     channels_status(has, &st);
@@ -5498,14 +5554,78 @@ static void test_channel_dec_refused(void)
           st.decoding);
     CHECK(!dec_count(g_dec_open, 0), "the refusing decoder is closed");
     /* Several keyframes later (the clip's GOP is shorter than this), still
-     * one open: it waits for the retry rather than reopening at each. */
+     * one open of each stream (the sub-stream's in the main one's place): it
+     * waits for the retry rather than reopening at each. */
     usleep(3000 * 1000);
-    CHECK(dec_count(g_dec_opens, 0) - opens0 == 1, "opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
+    CHECK(dec_count(g_dec_opens, 0) - opens0 <= 2, "each stream opened once in 3 s (%d)", dec_count(g_dec_opens, 0) - opens0);
     channels_stop();
     cam_stop();
     pthread_mutex_lock(&g_dec_lock);
     g_dec_refuse[0] = 0;
     pthread_mutex_unlock(&g_dec_lock);
+    g_fake_caps.dec_shown_only = 0;
+    g_dec_slots = 0;
+}
+
+/* No memory for the main stream's decoder: its camera's sub-stream is
+ * shown full screen, not "no decoder", and the main stream comes back once
+ * a decoder is given back with room for it, or the tile changes; not tried
+ * at every keyframe, as each try takes the picture down. */
+static int view_is(int ch, const char *view, unsigned w);
+static void test_channel_main_refused(void)
+{
+    int port = cam_start("majestic_1080p.h265", "testsrc_640x360.h264");
+    if (!port) return;
+    char url[64];
+    snprintf(url, sizeof url, "netip://127.0.0.1:%d/?ch=0&stream=main", port);
+    g_fake_caps.dec_shown_only = 1;
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_slots = 2;
+    g_dec_room_w = 640;
+    int fails0 = g_dec_fails[0];
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_screen(1280, 720);
+    vg_rect_t full[CHANNEL_MAX] = { { 0, 40, 1280, 600 } }, wide[CHANNEL_MAX] = { { 0, 0, 1280, 720 } };
+    channels_config_t cc = { .cams = { CAM(url) }, .n = 1, .seg_secs = 60 };
+    CHECK(channels_start(&cc, full) == 0, "start");
+    channel_status_t st = { 0 };
+    WAIT_FOR((channels_status(0, &st), st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(!st.main_refused, "not said in the first moment");
+    WAIT_FOR((channels_status(0, &st), st.main_refused && st.decoding && !strcmp(st.view, "sub")), 8000);
+    CHECK(st.main_refused && st.decoding && !strcmp(st.view, "sub") && !st.no_decoder && st.status == CH_LIVE,
+          "the sub-stream shown (refused %d, decoding %d, view '%s', no decoder %d)", st.main_refused, st.decoding,
+          st.view, st.no_decoder);
+    CHECK(st.streams[0].width == 1920 && st.streams[0].refs > 0 && st.streams[1].width == 640,
+          "both streams' sizes and references known (%u, %u refs)", st.streams[0].width, st.streams[0].refs);
+    int fails = dec_count(g_dec_fails, 0);
+    usleep(2500 * 1000);
+    CHECK(dec_count(g_dec_fails, 0) == fails && fails - fails0 <= 2, "not tried again with nothing freed (%d, %d)",
+          fails - fails0, dec_count(g_dec_fails, 0) - fails);
+
+    /* memory given back elsewhere */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_decoder_freed();
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    channels_status(0, &st);
+    CHECK(view_is(0, "main", 1920) && !st.main_refused, "a decoder freed: the main stream (view '%s')", st.view);
+
+    /* another tile: tried at once, and again the sub-stream without room */
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 640;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_reconnect(0, 1);
+    WAIT_FOR((channels_status(0, &st), st.main_refused && !strcmp(st.view, "sub")), 10000);
+    pthread_mutex_lock(&g_dec_lock);
+    g_dec_room_w = 0;
+    pthread_mutex_unlock(&g_dec_lock);
+    channels_set_tiles(wide);
+    WAIT_FOR(view_is(0, "main", 1920), 8000);
+    CHECK(view_is(0, "main", 1920), "another tile: the main stream");
+    channels_stop();
+    cam_stop();
+    channels_set_screen(0, 0);
     g_fake_caps.dec_shown_only = 0;
     g_dec_slots = 0;
 }
@@ -6519,6 +6639,89 @@ static void test_netip_ctl(void)
     CHECK(!doc && c.fd < 0, "a length past the answer's limit: refused (%s)", err);
     cJSON_Delete(doc);
     close(sv[1]);
+}
+
+/* Many questions at once, against a camera of the test's own: `mode` 0
+ * answers in order but never "B" and refuses "C" without its name, 1 takes
+ * only the first of what it reads at once, 2 closes at "B". */
+typedef struct {
+    int fd, mode, asked;
+} ask_cam_t;
+
+static void *ask_cam(void *arg)
+{
+    ask_cam_t *a = arg;
+    static uint8_t m[4096], in[8192];
+    for (;;) {
+        ssize_t n = recv(a->fd, in, sizeof in, 0);
+        if (n <= 0) break;
+        for (size_t o = 0; o + NETIP_HDR_LEN <= (size_t)n;) {
+            netip_hdr_t h;
+            if (netip_hdr_get(in + o, &h) < 0 || o + NETIP_HDR_LEN + h.len > (size_t)n) break;
+            const char *b = (const char *)in + o + NETIP_HDR_LEN, *nm = strstr(b, "\"Name\":\"");
+            char name = nm ? nm[8] : '?', out[160];
+            o += NETIP_HDR_LEN + h.len;
+            ++a->asked;
+            if (name == 'B' && a->mode == 2) goto end;
+            if (name == 'B' && !a->mode) continue;
+            if (name == 'C') snprintf(out, sizeof out, "{\"Ret\":607}\n");
+            else snprintf(out, sizeof out, "{\"Name\":\"%c\",\"Ret\":100,\"%c\":{\"id\":%d}}\n", name, name, h.msgid);
+            size_t len = netip_msg(m, h.msgid + 1, 0, 0, out, (uint32_t)strlen(out));
+            if (send(a->fd, m, len, MSG_NOSIGNAL) != (ssize_t)len) goto end;
+            if (a->mode == 1) break;
+        }
+        usleep(20000);                  /* what is asked meanwhile comes in one read */
+    }
+end:
+    shutdown(a->fd, SHUT_RDWR);
+    return NULL;
+}
+
+static void test_netip_ask(void)
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return;
+        netip_ctl_t c;
+        char err[128] = "";
+        CHECK(netip_ctl_init(&c, CAM("netip://admin:@cam/"), NULL, err, sizeof err) == 0, "init: %s", err);
+        c.fd = sv[0];
+        ask_cam_t cam = { .fd = sv[1], .mode = mode };
+        pthread_t t;
+        if (pthread_create(&t, NULL, ask_cam, &cam)) return;
+        netip_ask_t q[] = { { .id = 1042, .name = "A" }, { .id = 1360, .name = "C" }, { .id = 1360, .name = "B" },
+                            { .id = 1360, .name = "D" }, { .id = 1042, .name = "E" } };
+        int rc = netip_ctl_ask(&c, q, 5, err, sizeof err);
+        CHECK(rc == 0, "asked together (%d): %s", mode, err);
+        for (int i = 0; i < 5; ++i) {
+            const cJSON *id = cJSON_GetObjectItemCaseSensitive(q[i].v, "id");
+            CHECK(!q[i].v || (q[i].got == NETIP_ASK_GOT && id && id->valueint == q[i].id), "%s is its own answer (%d)",
+                  q[i].name, mode);
+        }
+        if (mode == 0) {
+            CHECK(q[0].v && q[3].v && q[4].v, "answered: three values");
+            CHECK(q[2].got == NETIP_ASK_SILENT && !q[2].v, "one never answered is told so, not waited 4 s for (%d)", q[2].got);
+            CHECK(q[1].got == NETIP_ASK_GOT && q[1].ret == 607, "a refusal without a name is the right one's (%d, %d)",
+                  q[1].got, q[1].ret);
+            CHECK(c.fd >= 0, "still connected");
+            /* The one never answered, alone: known in two rounds. */
+            netip_ask_t b[] = { { .id = 1360, .name = "B" } };
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            CHECK(netip_ctl_ask(&c, b, 1, err, sizeof err) == 0 && b[0].got == NETIP_ASK_SILENT, "alone: told so too (%d)",
+                  b[0].got);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            CHECK(t1.tv_sec - t0.tv_sec < 3, "... without the 4 s an answer may take");
+        } else {
+            CHECK(q[0].got == NETIP_ASK_GOT && q[4].got == NETIP_ASK_NOT && c.fd < 0,
+                  "one that does not take them together (%d): the rest to be asked by themselves", mode);
+            for (int i = 0; i < 5; ++i) CHECK(q[i].got != NETIP_ASK_SILENT, "nothing said of %s (%d)", q[i].name, mode);
+        }
+        for (int i = 0; i < 5; ++i) cJSON_Delete(q[i].v);
+        netip_ctl_close(&c);
+        pthread_join(t, NULL);
+        close(sv[1]);
+    }
 }
 
 static void test_netip_server_proto(void)
@@ -11361,6 +11564,7 @@ int main(int argc, char **argv)
     test_secret_cipher(keydir);
     test_random_pool(keydir);
     test_export_pieces();
+    test_link_late();
     test_sps();
     test_h264_streams();
     test_h264_frame_num_gap();
@@ -11412,6 +11616,7 @@ int main(int argc, char **argv)
     test_capture_signal();
     test_channel_decode();
     test_channel_dec_refused();
+    test_channel_main_refused();
     test_channel_kick_while_opening();
     test_sub_url();
     test_channel_substream();
@@ -11423,6 +11628,7 @@ int main(int argc, char **argv)
     test_netip_server_proto();
     test_onvif_channel_profiles();
     test_netip_ctl();
+    test_netip_ask();
     test_channel_stream_states();
     test_camera_slots();
     test_fail_kinds();

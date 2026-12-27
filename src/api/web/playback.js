@@ -780,7 +780,7 @@
     const noFocus = { mousedown: (e) => e.preventDefault() };
     const ib = (ic, title, fn) => h('button.ib', { type: 'button', title, on: { ...noFocus, click: fn } }, icon(ic));
     const dd = (title, fn) => h('button.dd', { type: 'button', title, 'aria-haspopup': 'true', on: { ...noFocus, click: (e) => fn(e.currentTarget) } });
-    const chBtns = list.map((c) => h('button', { type: 'button', title: 'CAM' + c.camera + (c.name ? ' ' + c.name : ''), 'aria-pressed': 'false',
+    const chBtns = list.map((c) => h('button', { type: 'button', title: VG.chanName(c.camera, c.name), 'aria-pressed': 'false',
       disabled: c.status === 'empty', on: { ...noFocus, click: () => toggleCam(c.camera) } }, String(c.camera)));
     const calMon = h('span'), calDays = h('div.days');
     const turn = (d) => { month.setMonth(month.getMonth() + d); loadDays(); };
@@ -806,7 +806,10 @@
     const hours = h('div.hours'), bar = h('div.pb-bar'), tl = h('div.tl', hours, bar);
     const cursor = h('div.cursor'), dragL = h('div.pbdrag.hidden', h('span'));
     const sep = () => h('span.sep');
-    const page = h('div.pb',
+    // opened from a search's result: Back to it, and which page that is
+    const crumb = VG.from ? h('h1', VG.from.crumbs.concat(T('Playback')).flatMap((c, i) => (i ? [icon('next')] : []).concat(h('span', { title: c }, c)))) : null;
+    const page = h('div.pb' + (VG.from ? '.from' : ''),
+      VG.from ? h('div.shead', h('a.back', { href: VG.from.hash }, icon('back'), T('Back')), crumb) : null,
       h('div.viewwrap', viewEl, note),
       h('div.side', cal, h('div.cardroom', card), h('span.lbl', T('Channel:')), h('div.chpick', chBtns)),
       h('div.ctl', playBtn, ib('stop', T('Stop'), () => doStop()), revBtn,

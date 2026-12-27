@@ -69,7 +69,6 @@ u	%.1f looks a second (at most %.0f; none while nothing moves)	%.1f análisis po
 u	%.48s, generation %u (applied %u)	%.48s, generación %u (aplicada %u)	%.48s, поколение %u (применено %u)	%.48s，第%u代（已应用%u）
 u	%.48s: %llu MB free of %llu MB	%.48s: %llu MB libres de %llu MB	%.48s: свободно %llu МБ из %llu МБ	%.48s：%llu MB可用，共%llu MB
 u	%.60s: not mounted	%.60s: no montado	%.60s: не смонтирован	%.60s：未挂载
-u	%d  this camera	%d  esta cámara	%d  эта камера	%d  本机摄像机
 u	%d GB	%d GB	%d ГБ	%d GB
 u	%d GB, %d %s	%d GB, %d %s	%d ГБ, %d %s	%d GB, %d %s
 u	%d KB/s	%d KB/s	%d КБ/с	%d KB/s
@@ -78,14 +77,16 @@ u	%d added	%d añadidas	Добавлено: %d	已添加%d个
 u	%d added, %d not: %s	%d añadidas, %d no: %s	Добавлено: %d, не добавлено: %d — %s	已添加%d个，%d个未添加：%s
 u	%d alarm acknowledged	%d alarma confirmada	Подтверждено тревог: %d	已确认%d条报警
 u	%d alarms acknowledged	%d alarmas confirmadas	Подтверждено тревог: %d	已确认%d条报警
+u	%d camera did not take all of it	%d cámara no lo aceptó todo	Приняли не всё, камер: %d	%d 台摄像机未全部接受
 u	%d cameras	%d cámaras	Камер: %d	%d台摄像机
+u	%d cameras did not take all of it	%d cámaras no lo aceptaron todo	Приняли не всё, камер: %d	%d 台摄像机未全部接受
 u	%d channel in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	%d canal en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: %d. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	%d个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 u	%d channels cleared	%d canales vaciados	Очищено каналов: %d	已清除%d个通道
 u	%d channels in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	%d canales en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: %d. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	%d个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 u	%d checked	Marcados: %d	Отмечено: %d	已勾选%d个
 u	%d configured, %d live	%d configuradas, %d en vivo	Настроено: %d, онлайн: %d	已配置%d个，在线%d个
-u	%d device get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.	%d dispositivo recibe direcciones consecutivas desde la dirección inicial; las que están en uso se omiten. Primero Vista previa y después Aplicar.	Устройств: %d — они получат адреса подряд, начиная с начального; занятые пропускаются. Сначала «Предпросмотр», затем «Применить».	从起始地址起为%d台设备依次分配地址；已占用的地址会跳过。先预览，再应用。
-u	%d devices get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.	%d dispositivos reciben direcciones consecutivas desde la dirección inicial; las que están en uso se omiten. Primero Vista previa y después Aplicar.	Устройств: %d — они получат адреса подряд, начиная с начального; занятые пропускаются. Сначала «Предпросмотр», затем «Применить».	从起始地址起为%d台设备依次分配地址；已占用的地址会跳过。先预览，再应用。
+u	%d device, one address after another; addresses in use are skipped	%d dispositivo, direcciones consecutivas; las que están en uso se omiten	Устройств: %d, адреса подряд; занятые пропускаются	%d台设备，依次分配地址；跳过已占用的地址
+u	%d devices, one address after another; addresses in use are skipped	%d dispositivos, direcciones consecutivas; las que están en uso se omiten	Устройств: %d, адреса подряд; занятые пропускаются	%d台设备，依次分配地址；跳过已占用的地址
 u	%d disks: %s, and no copy: one disk failing loses all its video.	%d discos: %s, y sin copia: si falla un disco se pierde todo su vídeo.	Дисков: %d, %s, без копии: при отказе одного диска теряется всё видео массива.	%d块硬盘：%s，无副本：一块硬盘损坏将丢失其全部录像。
 u	%d disks: %s; recording goes on while %d of them fail.	%d discos: %s; la grabación sigue aunque fallen %d de ellos.	Дисков: %d, %s; запись продолжается при отказе дисков: %d.	%d块硬盘：%s；%d块损坏时仍可继续录像。
 u	%d disks: %s; recording goes on while %d of them fails.	%d discos: %s; la grabación sigue aunque falle %d de ellos.	Дисков: %d, %s; запись продолжается при отказе дисков: %d.	%d块硬盘：%s；%d块损坏时仍可继续录像。
@@ -105,8 +106,8 @@ u	%d kbit/s	%d kbit/s	%d кбит/с	%d kbit/s
 u	%d listed, %d to acknowledge%s	%d en lista, %d por confirmar%s	В списке: %d, не подтверждено: %d%s	列出%d条，%d条待确认%s
 u	%d min	%d min	%d мин	%d分钟
 u	%d ms	%d ms	%d мс	%d 毫秒
-u	%d new device, %d empty channels: added in address order, with this user and password.	%d dispositivo nuevo, %d canales vacíos: se añaden por orden de dirección, con este usuario y contraseña.	Новых устройств: %d, пустых каналов: %d; добавление по порядку адресов с этим пользователем и паролем.	%d台新设备，%d个空通道：按地址顺序添加，使用此用户名和密码。
-u	%d new devices, %d empty channels: added in address order, with this user and password.	%d dispositivos nuevos, %d canales vacíos: se añaden por orden de dirección, con este usuario y contraseña.	Новых устройств: %d, пустых каналов: %d; добавление по порядку адресов с этим пользователем и паролем.	%d台新设备，%d个空通道：按地址顺序添加，使用此用户名和密码。
+u	%d new device, %d empty channels	%d dispositivo nuevo, %d canales vacíos	Новых устройств: %d, пустых каналов: %d	%d台新设备，%d个空通道
+u	%d new devices, %d empty channels	%d dispositivos nuevos, %d canales vacíos	Новых устройств: %d, пустых каналов: %d	%d台新设备，%d个空通道
 u	%d of %d	%d de %d	%d из %d	%d / %d
 u	%d of %d chosen, about %s	%d de %d elegidos, unos %s	Выбрано %d из %d, около %s	已选%d / %d，约%s
 u	%d of %d file written, %s	%d de %d archivo escrito, %s	Записано файлов: %d из %d, %s	已写入%d / %d个文件，%s
@@ -127,6 +128,7 @@ u	%d windows  (%s)	%d ventanas  (%s)	Окон: %d  (%s)	%d个窗口  (%s)
 u	%d windows at most	%d ventanas como máximo	Не больше окон: %d	最多 %d 个窗口
 u	%d x %d, %d Hz	%d x %d, %d Hz	%d x %d, %d Гц	%d x %d, %d Hz
 u	%d, %d new	%d, %d nuevos	%d, новых: %d	%d个，%d个新
+u	%d-%d of %d	%d-%d de %d	%d–%d из %d	%d-%d / %d
 u	%d.%02d ms	%d.%02d ms	%d.%02d мс	%d.%02d 毫秒
 u	%d.%d %%  (%d of %d)	%d.%d %%  (%d de %d)	%d.%d %%  (%d из %d)	%d.%d %%  (%d / %d)
 u	%d.%d MB/s	%d.%d MB/s	%d.%d МБ/с	%d.%d MB/s
@@ -161,11 +163,10 @@ u	%s All protocols	%s Todos los protocolos	%s Все протоколы	%s 所�
 u	%s Mbit/s	%s Mbit/s	%s Мбит/с	%s Mbit/s
 u	%s Mbit/s  (main %s, sub %s)	%s Mbit/s  (principal %s, sub %s)	%s Мбит/с  (осн. %s, доп. %s)	%s Mbit/s  （主 %s，子 %s）
 u	%s added to channel %d	%s añadido al canal %d	%s добавлено на канал %d	%s已添加到通道%d
-u	%s already has these %s settings	%s ya tiene estos ajustes de %s	У %s эти настройки уже заданы: %s	%s已是这些%s设置
+u	%s already has these settings	%s ya tiene estos ajustes	У %s уже такие настройки	%s已是这些设置
 u	%s and %s cannot both be on port %d	%s y %s no pueden estar ambos en el puerto %d	%s и %s не могут оба использовать порт %d	%s和%s不能同时使用端口%d
 u	%s answered, but reads back otherwise: %s	%s respondió, pero la lectura da otra cosa: %s	%s ответила, но прочитанные значения отличаются: %s	%s已应答，但回读结果不同：%s
 u	%s back	%s guardados	записи за %s	可回放%s
-u	%s camera settings	%s: ajustes de la cámara	%s: настройки камеры	%s摄像机设置
 u	%s cameras do not report animals	Las cámaras %s no informan de animales	Камеры %s не сообщают о животных	%s摄像机不上报动物
 u	%s copied to every day	%s copiado a todos los días	%s скопировано на все дни	%s已复制到每一天
 u	%s free, about %s needed%s	%s libres, se necesitan unos %s%s	Свободно %s, требуется около %s%s	%s可用，约需%s%s
@@ -195,12 +196,12 @@ u	%s scan of %s started	Examen %s de %s iniciado	Запущена проверк
 u	%s self-test of %s started: the disk keeps working meanwhile	Autotest %s de %s iniciado: el disco sigue funcionando mientras tanto	Запущен самотест (%s) диска %s: диск при этом продолжает работать	%s自检已开始：%s，硬盘期间照常工作
 u	%s takes %d disks or more: %d ticked.	%s requiere %d discos o más: %d marcados.	Для %s нужно не менее %d дисков, отмечено: %d.	%s至少需要%d块硬盘：已勾选%d块。
 u	%s unmounted: safe to remove	%s desmontado: se puede retirar	%s размонтирован: можно извлекать	%s已卸载：可安全移除
-u	%s%d  %.24s (replace)	%s%d  %.24s (sustituir)	%s%d  %.24s (заменить)	%s%d  %.24s（替换）
-u	%s%d  empty	%s%d  vacío	%s%d  пусто	%s%d  空
 u	%s%d missing	%s%d ausentes	%s%d отсутствует	%s%d缺失
 u	%s%d more	%s%d más	%sещё %d	另有%s%d个
 u	%s%s  (%s, %s free)%s	%s%s  (%s, %s libres)%s	%s%s  (%s, свободно %s)%s	%s%s  (%s，可用%s)%s
+u	%s%s  empty	%s%s  vacío	%s%s  пусто	%s%s  空
 u	%s%s is the plate model set in use%s.%s%s%s	%s%s es el conjunto de modelos de matrículas en uso%s.%s%s%s	%s%s — используемый комплект моделей распознавания номеров%s.%s%s%s	%s%s是当前使用的车牌模型集%s。%s%s%s
+u	%s%s%s%.24s (replace)	%s%s%s%.24s (sustituir)	%s%s%s%.24s (заменить)	%s%s%s%.24s（替换）
 u	%s%s%s%s, %s. Everything on it is erased: its partitions, files and recordings. Recording onto it pauses while it is formatted. It cannot be undone.	%s%s%s%s, %s. Se borra todo su contenido: particiones, archivos y grabaciones. La grabación en él se pausa mientras se formatea. No se puede deshacer.	%s%s%s%s, %s. Всё на нём будет стёрто: разделы, файлы и записи. На время форматирования запись на него приостановится. Отменить это нельзя.	%s%s%s%s，%s。其上所有内容将被擦除：分区、文件和录像。格式化期间暂停录制到该盘。此操作无法撤销。
 u	%s%sno recording	%s%ssin grabación	%s%sнет записи	%s%s未录像
 u	%s's events are every camera's now; Save writes them	Los eventos de %s son ahora los de todas las cámaras; Guardar los escribe	События %s теперь общие для всех камер; «Сохранить» запишет их	%s的事件现为所有摄像机共用；保存后写入
@@ -245,6 +246,8 @@ u	%sSATA %s (the drive: up to %s)	%sSATA %s (la unidad: hasta %s)	%sSATA %s (н�
 u	%sSATA, up to %s	%sSATA, hasta %s	%sSATA, до %s	%sSATA，最高%s
 u	%u KB/s	%u KB/s	%u КБ/с	%u KB/s
 u	%u MB	%u MB	%u МБ	%u MB
+u	%u MB of video memory needed, %u MB is the most here: large cameras may show their sub-stream.	Se necesitan %u MB de memoria de vídeo y aquí %u MB es el máximo: las cámaras grandes pueden mostrar su subflujo.	Нужно %u МБ видеопамяти, здесь максимум %u МБ: большие камеры могут показываться доп. потоком.	需要 %u MB 视频内存，本机最多 %u MB：大分辨率摄像机可能显示子码流。
+u	%u MB of video memory needed, %u MB set. Applying again sets %u MB and %u MB for Linux.	Se necesitan %u MB de memoria de vídeo, hay %u MB. Al aplicar de nuevo serán %u MB, y %u MB para Linux.	Нужно %u МБ видеопамяти, задано %u МБ. Повторное применение задаст %u МБ и %u МБ для Linux.	需要 %u MB 视频内存，当前为 %u MB。重新应用将设为 %u MB，Linux 为 %u MB。
 u	%u kbit/s	%u kbit/s	%u кбит/с	%u kbit/s
 u	%u line crossing in that time, by the hour of the day	%u cruce de línea en ese tiempo, por hora del día	Пересечений линии за это время: %u, по часам суток	该时段内越界%u次，按一天中的小时统计
 u	%u line crossings in that time, by the hour of the day	%u cruces de línea en ese tiempo, por hora del día	Пересечений линии за это время: %u, по часам суток	该时段内越界%u次，按一天中的小时统计
@@ -273,7 +276,6 @@ u	, %d shown	, %d mostrados	, показано %d	，显示%d个
 w	, Linux gets {0} MB and the video {1} MB of the memory,	, Linux recibe {0} MB y el vídeo {1} MB de la memoria,	, Linux получает {0} МБ, видео — {1} МБ памяти,	，Linux分得{0} MB内存，视频分得{1} MB，
 w	, VLAN {0}	, VLAN {0}	, VLAN {0}	，VLAN {0}
 uw	, an area	, un área	, зона	，一个区域
-uw	, and its stream connects again	, y su flujo se vuelve a conectar	, и её поток переподключится	，其码流重新连接
 uw	, but it is not installed	, pero no está instalado	, но он не установлен	，但未安装
 w	, failed	, falló	, ошибка	，失败
 uw	, loaded	, cargado	, загружено	，已加载
@@ -308,13 +310,14 @@ uw	1 to 4094	de 1 a 4094	от 1 до 4094	1 至 4094
 uw	1 to 4094: the tag the switch sends on this port.	De 1 a 4094: la etiqueta que el switch envía por este puerto.	От 1 до 4094: метка, с которой коммутатор шлёт кадры в этот порт.	1 至 4094：交换机在此端口上使用的标签。
 uw	1 to 63 letters, digits and '-', not starting or ending with '-'	De 1 a 63 letras, dígitos y '-', sin empezar ni terminar con '-'	от 1 до 63 букв, цифр и «-», без «-» в начале и конце	1到63个字母、数字和'-'，不能以'-'开头或结尾
 u	1.5 Gb/s	1.5 Gb/s	1.5 Гбит/с	1.5 Gb/s
+u	1/%d s	1/%d s	1/%d с	1/%d 秒
+w	1/{0} s	1/{0} s	1/{0} с	1/{0} 秒
 w	10 cameras (2+8)	10 cámaras (2+8)	10 камер (2+8)	10台摄像机（2+8）
 u	10 minutes	10 minutos	10 минут	10分钟
 uw	10m	10 min	10 мин	10分钟
 w	12 hours	12 horas	12 часов	12小时
 uw	12-hour (AM/PM)	12 horas (AM/PM)	12-часовой (AM/PM)	12小时制（上午/下午）
 uw	15 minutes	15 minutos	15 минут	15分钟
-uw	192.168.1.10 or a host name	192.168.1.10 o un nombre de host	192.168.1.10 или имя хоста	192.168.1.10或主机名
 uw	1h	1 h	1 ч	1小时
 u	1st	primer	первое	第一个
 w	24 hours	24 horas	24 часа	24小时
@@ -385,7 +388,6 @@ uw	A netip camera's AI detections with their pictures (the whole frame and the p
 uw	A new start this soon after the actions ran runs none.	Un nuevo inicio tan pronto tras ejecutarse las acciones no ejecuta ninguna.	Новое срабатывание в течение этого времени после выполнения действий их не запускает.	动作执行后不久又开始的报警不再执行动作。
 uw	A new user	Un usuario nuevo	Новый пользователь	新用户
 u	A partition of 	Una partición de 	Раздел на 	分区属于 
-uw	A path (/stream1) or a whole rtsp:// URL for each stream.	Una ruta (/stream1) o una URL rtsp:// completa para cada flujo.	Путь (/stream1) или полный URL rtsp:// для каждого потока.	每个码流填一个路径（/stream1）或完整的rtsp:// URL。
 uw	A picture of the camera as the alarm starts (snapshot.*), named after it; the alarm's mail attaches it when it is taken by then.	Una imagen de la cámara al empezar la alarma (snapshot.*), con su nombre; el correo de la alarma la adjunta si para entonces ya está tomada.	Снимок камеры в начале тревоги (snapshot.*), в имени файла — тревога; прикрепляется к письму о тревоге, если к его отправке уже сделан.	报警开始时的摄像机图片（snapshot.*），以报警命名；若届时已抓取，则作为报警邮件附件。
 uw	A picture of the camera as the alarm starts, sent with it as multipart/form-data: the body as the field event, the JPEG as the file snapshot (post and put; the recorder's own alarms, which have no camera, go without).	Una imagen de la cámara al empezar la alarma, enviada con ella como multipart/form-data: el cuerpo como campo event, el JPEG como archivo snapshot (post y put; las alarmas propias del grabador, sin cámara, van sin ella).	Снимок камеры в начале тревоги, отправляемый вместе с ней как multipart/form-data: тело в поле event, JPEG файлом snapshot (post и put; тревоги самого регистратора, у которых нет камеры, идут без него).	报警开始时的摄像机图片，以multipart/form-data随请求发送：正文为字段event，JPEG为文件snapshot（post和put；录像机自身报警没有摄像机，不附图片）。
 uw	A picture of the camera as the alarm starts, with the alarm as its caption (the recorder's own alarms, which have no camera, go as text).	Una imagen de la cámara al empezar la alarma, con la alarma como pie (las alarmas propias del grabador, sin cámara, van como texto).	Снимок камеры в начале тревоги с текстом тревоги в подписи (тревоги самого регистратора, у которых нет камеры, идут текстом).	报警开始时的摄像机图片，以报警内容作为说明文字（录像机自身报警没有摄像机，以文字发送）。
@@ -401,7 +403,6 @@ uw	A request that takes longer is given up (and tried once more).	Una solicitud 
 uw	A rule's tour shows each of its cameras full screen this long.	La ronda de una regla muestra cada una de sus cámaras a pantalla completa durante este tiempo.	Сколько времени обход по правилу показывает каждую камеру на весь экран.	规则轮巡中每台摄像机全屏显示的时长。
 uw	A scan of another disk is under way (below): one scan at a time.	Hay un examen de otro disco en curso (abajo): un examen cada vez.	Идёт проверка другого диска (ниже): одновременно только одна.	另一块硬盘正在扫描（见下）：同一时间只能扫描一块。
 uw	A size smaller in small tiles.	Un tamaño menor en las celdas pequeñas.	В маленьких ячейках — на размер меньше.	小画面中字号小一号。
-uw	A stream an RTMP server plays: /live/cam1 (a token after ?); no login. 1935.	Un flujo que reproduce un servidor RTMP: /live/cam1 (un token tras ?); sin inicio de sesión. 1935.	Поток, который отдаёт RTMP-сервер: /live/cam1 (токен после ?); без учётных данных. Порт 1935.	供RTMP服务器播放的流：/live/cam1（?后带令牌）；无需登录。端口1935。
 w	A surface scan of {0} is under way ({1}%): Disk Maintenance.	Hay un examen de superficie de {0} en curso ({1}%): Mantenimiento de discos.	Идёт проверка поверхности {0} ({1}%): Сервис дисков.	{0}正在进行表面扫描（{1}%）：硬盘维护。
 uw	A template with the same placeholders, put in JSON-escaped (inside a JSON string). Empty: the alarm as JSON, {"type": "alarm", "state", "id", "event", "label", "camera", "name", "time", "detail", "device"}. Sent as application/json when it starts with { or [, else as text/plain.	Una plantilla con los mismos marcadores, insertados con escape JSON (dentro de una cadena JSON). Vacío: la alarma como JSON, {"type": "alarm", "state", "id", "event", "label", "camera", "name", "time", "detail", "device"}. Se envía como application/json si empieza por { o [, si no como text/plain.	Шаблон с теми же подстановками, их значения экранируются для JSON (внутри строки JSON). Пусто: тревога в виде JSON, {"type": "alarm", "state", "id", "event", "label", "camera", "name", "time", "detail", "device"}. Отправляется как application/json, если начинается с { или [, иначе как text/plain.	带相同占位符的模板，占位内容按JSON转义填入（在JSON字符串内）。留空：以JSON发送报警，{"type": "alarm", "state", "id", "event", "label", "camera", "name", "time", "detail", "device"}。以{或[开头时按application/json发送，否则按text/plain。
 uw	A thin line around each tile of the live view. Off: the pictures touch.	Una línea fina alrededor de cada celda de la vista en vivo. No: las imágenes se tocan.	Тонкая линия вокруг каждой ячейки онлайн-просмотра. Выкл.: изображения вплотную.	实时预览各画面周围的细线。关：画面相接。
@@ -482,7 +483,6 @@ uw	Addresses, separated by commas. Empty: smtp.to.	Direcciones, separadas por co
 w	After	Después	После	之后
 u	After\nBefore\nAround	Después\nAntes\nAlrededor	После\nДо\nВокруг	之后\n之前\n前后
 w	After Save the new one has to be kept within 15 s, or the old one comes back by itself.	Tras Guardar hay que conservar la nueva en 15 s, o la anterior vuelve sola.	После сохранения новое разрешение нужно подтвердить в течение 15 с, иначе вернётся прежнее.	保存后须在15秒内确认保留新设置，否则自动恢复旧设置。
-uw	After a change the recorder connects to the camera again and records the new stream.	Tras un cambio, el grabador vuelve a conectarse a la cámara y graba el nuevo flujo.	После изменения регистратор снова подключается к камере и записывает новый поток.	更改后录像机重新连接摄像机并录制新码流。
 uw	After it ends (s)	Tras su fin (s)	После окончания (с)	结束后（秒）
 uw	After the actions ran, a new start within this runs none (a flapping event does not spam); it is still listed.	Tras ejecutarse las acciones, un nuevo inicio en este tiempo no ejecuta ninguna (un evento intermitente no envía en masa); sigue apareciendo en la lista.	После выполнения действий новое срабатывание в течение этого времени не запускает их (часто повторяющееся событие не вызывает поток уведомлений); в список оно всё равно попадает.	动作执行后，在此时间内再次开始不再执行动作（避免抖动事件反复触发）；事件仍会列出。
 uw	After the alarm started; 0: until it is acknowledged (or ends, unless latched).	Tras empezar la alarma; 0: hasta confirmarla (o terminar, si no está enclavada).	Считая от начала тревоги; 0: до подтверждения (или до окончания, если без фиксации).	从报警开始起计；0：直到确认为止（或报警结束，锁存报警除外）。
@@ -515,6 +515,7 @@ u	All\nErrors\nWarnings and worse\nNotices and worse\nInfo and worse	Todo\nError
 u	All\nNot added\nAdded	Todos\nNo añadidos\nAñadidos	Все\nНе добавленные\nДобавленные	全部\n未添加\n已添加
 u	All actions	Todas las acciones	Все действия	所有动作
 w	All cameras	Todas las cámaras	Все камеры	所有摄像机
+uw	All channels	Todos los canales	Все каналы	所有通道
 uw	All events	Todos los eventos	Все события	所有事件
 uw	All protocols	Todos los protocolos	Все протоколы	所有协议
 w	All protocols ▾	Todos los protocolos ▾	Все протоколы ▾	所有协议 ▾
@@ -562,6 +563,7 @@ uw	Announce this recorder to the switches it is plugged into (LLDP, IEEE 802.1AB
 uw	Anonymous	Anónimo	Анонимно	匿名
 u	Another face	Otro rostro	Другое лицо	另一张人脸
 u	Another search or change is running	Hay otra búsqueda o cambio en curso	Уже идёт другой поиск или изменение	另一个搜索或更改正在进行
+uw	Anti-flicker	Antiparpadeo	Антимерцание	抗闪烁
 w	Any level	Cualquier nivel	Любой уровень	任意级别
 uw	Anywhere	Cualquier sitio	Везде	任意位置
 uw	Anywhere (one camera to draw)	Todo (dibujar: una cámara)	Везде (рисовать: одна камера)	任意位置（绘制需选一台）
@@ -619,22 +621,23 @@ uw	Authentication	Autenticación	Аутентификация	认证
 uw	Authentication error	Error de autenticación	Ошибка входа	认证错误
 uw	Auto	Auto	Авто	自动
 u	Auto\nDHIP\nDVRIP	Auto\nDHIP\nDVRIP	Авто\nDHIP\nDVRIP	自动\nDHIP\nDVRIP
-u	Auto\nONVIF\nNETIP\nmajestic\nOff	Auto\nONVIF\nNETIP\nmajestic\nNo	Авто\nONVIF\nNETIP\nmajestic\nВыкл.	自动\nONVIF\nNETIP\nmajestic\n关
 u	Auto (%s)	Auto (%s)	Авто (%s)	自动（%s）
 u	Auto (%s) 	Auto (%s) 	Авто (%s) 	自动（%s） 
 w	Auto (by preference)	Auto (por preferencia)	Авто (по приоритету)	自动（按优先级）
 u	Auto (by preference)\nNETIP\nDHIP (Dahua)\nONVIF	Auto (por preferencia)\nNETIP\nDHIP (Dahua)\nONVIF	Авто (по приоритету)\nNETIP\nDHIP (Dahua)\nONVIF	自动（按优先级）\nNETIP\nDHIP (Dahua)\nONVIF
 w	Auto ({0})	Auto ({0})	Авто ({0})	自动（{0}）
 uw	Auto add all	Añadir todo auto	Автодобав. все	全部自动添加
+uw	Auto gain (AGC)	Ganancia auto (AGC)	Автоусиление (AGC)	自动增益 (AGC)
+uw	Auto iris	Iris auto	Автодиафрагма	自动光圈
 u	Auto 	Auto 	Авто 	自动 
 u	Auto: recorded by the schedule's Record week; Manual: all the time; Stop: never. The sub stream is recorded beside the main one, into chunks of its own: for playback over slow links and many cameras at once, and kept longer where Disk Quota says so. Snapshot On: pictures by the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its own for the camera added later.	Auto: graba según la semana Grabación del horario; Manual: todo el tiempo; Detener: nunca. El subflujo se graba junto al principal, en fragmentos propios: para reproducir por enlaces lentos y muchas cámaras a la vez, y se conserva más donde lo indica la cuota de disco. Captura Sí: imágenes según la semana Captura del horario. Todos define cada canal; un canal sin cámara conserva lo suyo para la que se añada después.	Авто: запись по недельному расписанию «Запись»; Вручную: постоянно; Стоп: никогда. Доп. поток записывается параллельно с основным, в собственные фрагменты: для воспроизведения по медленным линиям связи и многих камер сразу; хранится дольше, если так задано в «Квота диска». Снимки «Вкл.»: снимки по недельному расписанию «Снимки». «Все» задаёт настройку для всех каналов; канал без камеры хранит свою для камеры, добавленной позже.	自动：按计划的录像周表录制；手动：一直录制；停止：从不录制。子码流与主码流同时录制，单独存为录像块：用于慢速链路回放和多路同时回放，并可按硬盘配额保留更久。抓图开：按计划的抓图周表抓图。“全部”设置所有通道；未接摄像机的通道保留自身设置，供以后添加的摄像机使用。
 w	Auto: recorded by the schedule's Record week; Manual: all the time; Stop: never. The sub stream is recorded beside the main one, into chunks of its own: for playback over slow links, and kept longer where a disk quota says so. Snapshot On: pictures by the schedule's Snapshot week. All sets every channel; a channel without a camera keeps its own for the camera added later.	Auto: graba según la semana Grabación del horario; Manual: todo el tiempo; Detener: nunca. El subflujo se graba junto al principal, en fragmentos propios: para reproducir por enlaces lentos, y se conserva más donde lo indica una cuota de disco. Captura Sí: imágenes según la semana Captura del horario. Todos define cada canal; un canal sin cámara conserva lo suyo para la que se añada después.	Авто: запись по недельному расписанию «Запись»; Вручную: постоянно; Стоп: никогда. Доп. поток записывается параллельно с основным, в собственные фрагменты: для воспроизведения по медленным линиям связи; хранится дольше, если так задано в квоте диска. Снимки «Вкл.»: снимки по недельному расписанию «Снимки». «Все» задаёт настройку для всех каналов; канал без камеры хранит свою для камеры, добавленной позже.	自动：按计划的录像周表录制；手动：一直录制；停止：从不录制。子码流与主码流同时录制，单独存为录像块：用于慢速链路回放，并可按硬盘配额保留更久。抓图开：按计划的抓图周表抓图。“全部”设置所有通道；未接摄像机的通道保留自身设置，供以后添加的摄像机使用。
-uw	Auto: the camera switches its IR-cut filter by the light.	Auto: la cámara cambia su filtro IR según la luz.	Авто: камера переключает ИК-фильтр по освещённости.	自动：摄像机根据光线切换IR-cut滤光片。
 w	Auto: the monitor did not say its own, so the board's default.	Auto: el monitor no indicó el suyo, así que el predeterminado de la placa.	Авто: монитор не сообщил своё разрешение, используется разрешение платы по умолчанию.	自动：显示器未给出首选值，使用主板默认值。
 w	Auto: the monitor's own.	Auto: el propio del monitor.	Авто: значение самого монитора.	自动：显示器首选值。
 uw	Automatic	Automático	Автоматически	自动
 uw	Automatically adds an alias for cameras in a different subnet.	Añade automáticamente un alias para cámaras de otra subred.	Автоматически добавляет псевдоним для камер из другой подсети.	自动为其他子网的摄像机添加别名。
 uw	B to A	B a A	От B до A	B到A
+uw	B/W	B/N	Ч/Б	黑白
 uw	BACKUP	RESPALDO	АРХИВИРОВАНИЕ	备份
 uw	Back	Atrás	Назад	返回
 u	Back to %s	Volver a %s	Назад к %s	返回%s
@@ -647,6 +650,8 @@ u	Backing up %s %s to %s	Respaldando %s %s en %s	Архивирование %s %
 u	Backing up a range from here	Respaldando un rango desde aquí	Архивирование интервала с этой страницы	从此处开始备份时段
 w	Backing up a range from here: Backup > Jobs	Respaldando un rango desde aquí: Respaldo > Tareas	Архивирование интервала начато: Архивирование > Задания	从此处开始备份时段：备份 > 任务
 w	Backing up {0} {1} to {2}	Respaldando {0} {1} en {2}	Архивирование {0} {1} в {2}	正在将{0} {1}备份到{2}
+uw	Backlight	Contraluz	Встречный свет	背光
+uw	Backlight mode	Modo contraluz	Компенсация (BLC)	背光模式
 uw	Backup	Respaldo	Архивирование	备份
 u	Backup %d to %s queued	Respaldo %d en %s: en cola	Архивирование %d в %s: в очереди	备份%d到%s已排队
 u	Backup %u cancelled	Respaldo %u cancelado	Архивирование %u отменено	备份%u已取消
@@ -667,10 +672,12 @@ uw	Be an ONVIF device for video management software and other recorders: a profi
 uw	Bearer	Bearer	Bearer	Bearer
 w	Before	Antes	До	之前
 uw	Before an event (s)	Antes de un evento (s)	До события (с)	事件前（秒）
+uw	Best	Máximo	Максимальный	最高
 uw	Between an event's pictures.	Entre las imágenes de un evento.	Между снимками события.	同一事件各图片之间的间隔。
 uw	Bit rate, kbit/s	Tasa de bits, kbit/s	Битрейт, кбит/с	码率，kbit/s
 uw	Bitrate	Tasa de bits	Битрейт	码率
 uw	Bitrate mode	Modo de tasa de bits	Режим битрейта	码率类型
+uw	Bitrate, kbit/s	Tasa, kbit/s	Битрейт, кбит/с	码率，kbit/s
 w	Block	Bloque	Блок	块
 uw	Block length (min)	Duración de bloque (min)	Длина блока (мин)	分段时长（分）
 uw	Block size	Tamaño de bloque	Размер блока	块大小
@@ -691,16 +698,19 @@ uw	Bottom-center	Abajo-centro	Снизу по центру	底部居中
 uw	Bottom-left	Abajo-izquierda	Снизу слева	左下
 uw	Bottom-right	Abajo-derecha	Снизу справа	右下
 uw	Box	Recuadro	Рамка	方框
-uw	Bright and dark parts both visible (a window behind a person).	Partes claras y oscuras visibles a la vez (una ventana detrás de una persona).	Видны и яркие, и тёмные участки (например, человек на фоне окна).	亮部和暗部同时可见（如人背后有窗户）。
 uw	Brightness	Brillo	Яркость	亮度
 uw	Browser windows showing the live view at once; one more is told the recorder is busy. 0: no video in browsers (the zero channel still shows the screen).	Ventanas de navegador que muestran la vista en vivo a la vez; a una más se le indica que el grabador está ocupado. 0: sin vídeo en navegadores (el canal cero sigue mostrando la pantalla).	Сколько окон браузера одновременно показывают онлайн-просмотр; следующему сообщается, что регистратор занят. 0: без видео в браузерах (нулевой канал всё равно показывает экран).	同时显示实时预览的浏览器窗口数上限；超出时提示录像机繁忙。0：浏览器中不显示视频（零通道仍显示本机屏幕）。
 uw	Browsers with live video, at most	Navegadores con vídeo en vivo, máx.	Браузеров с онлайн-видео, макс.	浏览器实时视频上限
+uw	Build date	Fecha de compilación	Дата сборки	编译日期
 uw	Built	Compilado	Собрано	构建时间
 u	Busy	Ocupado	Занят	繁忙
 uw	Buzzer	Zumbador	Зуммер	蜂鸣器
 uw	Buzzer GPIO	GPIO del zumbador	GPIO зуммера	蜂鸣器GPIO
 uw	Buzzer active low	Zumbador activo a nivel bajo	Зуммер: активный уровень низкий	蜂鸣器低电平有效
 uw	Buzzer at most (s)	Zumbador como máximo (s)	Зуммер не более (с)	蜂鸣器最长时间（秒）
+uw	By day	De día	Днём	白天
+uw	By night	De noche	Ночью	夜间
+uw	By time	Por horario	По времени	按时间
 u	CAM%d has no talk%s%s	CAM%d no tiene intercom%s%s	CAM%d не поддерживает аудиосвязь%s%s	CAM%d不支持对讲%s%s
 u	CAM%d%s: %d file	CAM%d%s: %d archivo	CAM%d%s: файлов: %d	CAM%d%s：%d个文件
 u	CAM%d%s: %d files	CAM%d%s: %d archivos	CAM%d%s: файлов: %d	CAM%d%s：%d个文件
@@ -708,6 +718,7 @@ u	CAM%d's main stream alone: double-click or Back for the %d cameras	Solo el flu
 u	CAM%d's stream	Flujo de CAM%d	Поток CAM%d	CAM%d的码流
 u	CAM%d: %d bytes at most (a letter past ASCII is 2 or 3)	CAM%d: %d bytes como máximo (una letra fuera de ASCII ocupa 2 o 3)	CAM%d: не более %d байт (буква вне ASCII — 2 или 3)	CAM%d：最多%d字节（非ASCII字符占2或3字节）
 u	CAM%d: live again	CAM%d: en vivo otra vez	CAM%d: снова онлайн	CAM%d：已恢复实时
+u	CAM%d: not enough video memory for its main stream, the sub-stream is shown	CAM%d: falta memoria de vídeo para su flujo principal, se muestra el subflujo	CAM%d: не хватает видеопамяти для основного потока, показан доп. поток	CAM%d：视频内存不足以显示主码流，正在显示子码流
 u	CAM%d: nothing recorded today	CAM%d: nada grabado hoy	CAM%d: сегодня ничего не записано	CAM%d：今天没有录像
 u	CAM%d: quick playback did not start	CAM%d: la reproducción rápida no arrancó	CAM%d: быстрое воспроизведение не запустилось	CAM%d：即时回放未能启动
 u	CAM%d: talk ended: %s	CAM%d: intercom terminado: %s	CAM%d: аудиосвязь завершена: %s	CAM%d：对讲结束：%s
@@ -719,7 +730,6 @@ uw	CAMn the rule is for; 0: every camera (a camera's own rule comes first). The 
 uw	CAMn: the camera's channel.	CAMn: el canal de la cámara.	CAMn: канал камеры.	CAMn：摄像机通道。
 w	CAM{0} answered, but reads back otherwise: {1}	CAM{0} respondió, pero la lectura da otra cosa: {1}	CAM{0} ответила, но прочитанные значения отличаются: {1}	CAM{0}已应答，但回读结果不同：{1}
 w	CAM{0} becomes CAM{1}	CAM{0} pasa a ser CAM{1}	CAM{0} становится CAM{1}	CAM{0}变为CAM{1}
-w	CAM{0} camera settings	Ajustes de cámara de CAM{0}	Настройки камеры CAM{0}	CAM{0}摄像机设置
 uw	CAM{0} is in two windows	CAM{0} está en dos ventanas	CAM{0} в двух окнах	CAM{0} 在两个窗口中
 w	CAM{0} moved to {1}	CAM{0} movida a {1}	CAM{0} перемещена на {1}	CAM{0}已移到{1}
 w	CAM{0} snapshot ({1})	Captura de CAM{0} ({1})	Снимок CAM{0} ({1})	CAM{0}抓图（{1}）
@@ -756,14 +766,14 @@ w	Calendar	Calendario	Календарь	日历
 uw	Camera	Cámara	Камера	摄像机
 uw	Camera DSCP	DSCP de cámaras	DSCP камер	摄像机DSCP
 uw	Camera events	Eventos de cámara	События камер	摄像机事件
+uw	Camera log	Registro de la cámara	Журнал камеры	摄像机日志
 uw	Camera name background	Fondo del nombre de cámara	Фон названия камеры	通道名背景
 uw	Camera name size	Tamaño del nombre de cámara	Размер названия камеры	通道名字号
 uw	Camera names	Nombres de cámaras	Названия камер	通道名称
 uw	Camera offline	Cámara sin conexión	Камера не в сети	摄像机离线
 uw	Camera search	Búsqueda de cámaras	Поиск камер	搜索摄像机
-uw	Camera settings	Ajustes de cámara	Настройки камеры	摄像机设置
-w	Camera settings of CAM{0}	Ajustes de cámara de CAM{0}	Настройки камеры CAM{0}	CAM{0}的摄像机设置
 uw	Camera streams to browsers, at most	Flujos de cámara a navegadores, máx.	Потоков камер в браузеры, макс.	浏览器摄像机码流上限
+uw	Camera time	Hora de la cámara	Время камеры	摄像机时间
 uw	Camera's alarm output	Salida de alarma de la cámara	Тревожный выход камеры	摄像机报警输出
 u	Camera's out %s	Salida %s de cámara	Выход камеры %s	摄像机输出%s
 w	Camera's out {0}	Salida {0} de cámara	Выход камеры {0}	摄像机输出{0}
@@ -787,6 +797,7 @@ u	Cannot unmount it	No se puede desmontar	Размонтировать не уд
 w	Cannot unmount it: {0}	No se puede desmontar: {0}	Размонтировать не удаётся: {0}	无法卸载：{0}
 uw	Capacity	Capacidad	Ёмкость	容量
 uw	Capture	Captura	Захват	抓取
+uw	Center	Centro	Центр	中心
 uw	Change	Cambiar	Изменить	更改
 uw	Change IP...	Cambiar IP...	Сменить IP...	修改IP...
 u	Change IP: %s	Cambiar IP: %s	Сменить IP: %s	修改IP：%s
@@ -836,6 +847,7 @@ uw	Check the certificate	Verificar el certificado	Проверять серти�
 uw	Check the devices to add first	Primero marque los dispositivos a añadir	Сначала отметьте устройства для добавления	请先勾选要添加的设备
 w	Check the file	Revise el archivo	Проверьте файл	请检查文件
 uw	Check the values	Revise los valores	Проверьте значения	请检查数值
+uw	Check updates	Buscar actualización	Проверить обновления	检查更新
 w	Check {0}	Comprobar {0}	Проверить {0}	检查{0}
 uw	Checked	Comprobado	Проверено	已校验
 u	Checked %s: %d build(s) for %s.	Comprobado %s: %d compilación(es) para %s.	Проверено %s: сборок: %d для %s.	%s检查：%d个版本适用于%s。
@@ -929,7 +941,10 @@ uw	Copy the day to all days	Copiar el día a todos los días	Копироват�
 uw	Copy to	Destino	Куда	复制到
 u	Copy to every day	Copiar a todos los días	Копировать на все дни	复制到每一天
 uw	Copy to...	Copiar a...	Копировать в...	复制到...
+uw	Corridor 1	Pasillo 1	Коридор 1	走廊 1
+uw	Corridor 2	Pasillo 2	Коридор 2	走廊 2
 uw	Corridor 9:16	Pasillo 9:16	Коридор 9:16	走廊 9:16
+uw	Corridor mode	Modo pasillo	Режим коридора	走廊模式
 u	Could not go back to %s	No se pudo volver a %s	Не удалось вернуться к %s	无法退回到%s
 w	Could not go back: {0}	No se pudo volver: {0}	Не удалось вернуться: {0}	无法退回：{0}
 uw	Countries	Países	Страны	国家/地区
@@ -957,7 +972,6 @@ w	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua 
 w	Dahua RTSP	Dahua RTSP	Dahua RTSP	Dahua RTSP
 uw	Dahua transport	Transporte Dahua	Протокол Dahua	Dahua传输方式
 uw	Dahua's own protocol	Protocolo propio de Dahua	Собственный протокол Dahua	Dahua私有协议
-uw	Dahua's own protocol: login, events, PTZ over DHIP or DVRIP; video over DVRIP on this port.	Protocolo propio de Dahua: inicio de sesión, eventos, PTZ por DHIP o DVRIP; vídeo por DVRIP en este puerto.	Собственный протокол Dahua: вход, события, PTZ по DHIP или DVRIP; видео по DVRIP на этом порту.	Dahua私有协议：登录、事件、PTZ走DHIP或DVRIP；视频走本端口上的DVRIP。
 uw	Dahua's protocol	Protocolo de Dahua	Протокол Dahua	Dahua协议
 uw	Dahua: how its login and calls (events, PTZ, the clock, its settings) go. auto: DHIP, the newer JSON framing, on port 5000 or the camera's port when the device answers it, else DVRIP; dvrip; dhip. The video is DVRIP's in each case.	Dahua: cómo van su inicio de sesión y llamadas (eventos, PTZ, reloj, ajustes). auto: DHIP, el formato JSON más nuevo, en el puerto 5000 o el de la cámara si el dispositivo responde, si no DVRIP; dvrip; dhip. El vídeo es el de DVRIP en todos los casos.	Dahua: как выполняются вход и команды (события, PTZ, часы, настройки). auto: DHIP, более новый формат на JSON, на порту 5000 или порту камеры, если устройство отвечает, иначе DVRIP; dvrip; dhip. Видео в любом случае по DVRIP.	Dahua：其登录和调用（事件、PTZ、时钟、设置）的方式。auto：设备有应答时用DHIP（较新的JSON封装，端口5000或摄像机端口），否则用DVRIP；dvrip；dhip。视频均走DVRIP。
 uw	Daily	Diario	Ежедневно	每天
@@ -967,11 +981,11 @@ uw	Date and time	Fecha y hora	Дата и время	日期与时间
 uw	Date format	Formato de fecha	Формат даты	日期格式
 uw	Day	Día	День	日
 u	Day %s	Día %s	День %s	白天%s
-uw	Day (colour)	Día (color)	День (цветной)	白天（彩色）
 uw	Day and night	Día y noche	День и ночь	日夜
+uw	Day from	Día desde	День с	白天开始
 uw	Day summary	Resumen del día	Сводка за день	当日摘要
+uw	Day until	Día hasta	День до	白天结束
 w	Day {0}	Día {0}	День {0}	白天{0}
-uw	Day, night and orientation	Día, noche y orientación	День, ночь и ориентация	日夜与方向
 uw	Day/night	Día/noche	День/ночь	日夜切换
 u	Daylight saving time	Horario de verano	Летнее время	夏令时
 uw	December	Diciembre	Декабрь	十二月
@@ -980,9 +994,13 @@ uw	Decoders	Decodificadores	Декодеры	解码器
 uw	Decoding	Decodificación	Декодирование	解码
 w	Decrease	Reducir	Уменьшить	减少
 uw	Default	Predeterminado	По умолчанию	默认
+uw	Defaults restored	Valores restaurados	Настройки сброшены	已恢复默认设置
+uw	Defog	Antiniebla	Антитуман	去雾
+uw	Defog level	Nivel antiniebla	Уровень антитумана	去雾强度
 uw	Delete	Eliminar	Удалить	删除
 u	Delete %s? Everything on it is lost, its recordings too; %s become free disks.	¿Eliminar %s? Se pierde todo su contenido, también las grabaciones; %s quedan como discos libres.	Удалить %s? Всё на нём будет потеряно, записи тоже; %s станут свободными дисками.	删除%s？其上所有内容都将丢失，包括录像；%s变为空闲硬盘。
 w	Delete CAM{0}	Eliminar CAM{0}	Удалить CAM{0}	删除CAM{0}
+uw	Delete all	Borrar todo	Удалить все	全部删除
 u	Delete preset %s?	¿Eliminar preajuste %s?	Удалить предустановку %s?	删除预置点%s？
 u	Delete the camera of channel %d? It is removed at once.	¿Eliminar la cámara del canal %d? Se quita de inmediato.	Удалить камеру канала %d? Она будет удалена сразу.	删除通道%d的摄像机？将立即移除。
 w	Delete the camera of channel {0}? It is removed at once.	¿Eliminar la cámara del canal {0}? Se quita de inmediato.	Удалить камеру канала {0}? Она будет удалена сразу.	删除通道{0}的摄像机？将立即移除。
@@ -995,7 +1013,7 @@ u	Deleting %s	Eliminando %s	Удаление %s	正在删除%s
 w	Deleting {0}	Eliminando {0}	Удаление {0}	正在删除{0}
 uw	Depth	Retención	Глубина	可存时长
 uw	Detail	Detalle	Подробности	详情
-u	Details	Detalles	Сведения	详情
+uw	Details	Detalles	Сведения	详情
 uw	Detection	Detección	Обнаружение	侦测
 u	Detection engine: %d %% used	Motor de detección: %d %% usado	Движок обнаружения: занято %d %%	侦测引擎：已用%d %%
 w	Detection engine: {0} % used	Motor de detección: {0} % usado	Движок обнаружения: занято {0} %	侦测引擎：已用{0} %
@@ -1003,6 +1021,7 @@ u	Detection on up to %d camera, each every %.1f s.	Detección en hasta %d cámar
 u	Detection on up to %d cameras, each every %.1f s.	Detección en hasta %d cámaras, cada una cada %.1f s.	Обнаружение на камерах: до %d, каждая раз в %.1f с.	最多对%d台摄像机侦测，每台每%.1f秒一次。
 w	Detection on up to {0} camera, each every {1} s.	Detección en hasta {0} cámara, cada una cada {1} s.	Обнаружение на камерах: до {0}, каждая раз в {1} с.	最多对{0}台摄像机侦测，每台每{1}秒一次。
 w	Detection on up to {0} cameras, each every {1} s.	Detección en hasta {0} cámaras, cada una cada {1} s.	Обнаружение на камерах: до {0}, каждая раз в {1} с.	最多对{0}台摄像机侦测，每台每{1}秒一次。
+uw	Detects	Detecta	Обнаруживает	检测内容
 uw	Device	Dispositivo	Устройство	设备
 uw	Device channel	Canal del disp.	Канал устройства	设备通道
 uw	Device name	Nombre del dispositivo	Имя устройства	设备名称
@@ -1017,8 +1036,8 @@ uw	Directory	Directorio	Папка	目录
 uw	Directory on the disk	Directorio en el disco	Папка на диске	硬盘上的目录
 uw	Disabled	Desactivado	Отключено	已禁用
 uw	Discard	Descartar	Отбросить	放弃
-uw	Discard the changes and read the camera again?	¿Descartar los cambios y leer la cámara otra vez?	Сбросить изменения и снова прочитать настройки камеры?	放弃更改并重新读取摄像机？
 uw	Discard the changes on this page?	¿Descartar los cambios de esta página?	Сбросить изменения на этой странице?	放弃本页的更改？
+w	Discard the changes?	¿Descartar los cambios?	Отменить изменения?	放弃更改？
 uw	Disk	Disco	Диск	硬盘
 uw	Disk Groups	Grupos de discos	Группы дисков	盘组
 uw	Disk Maintenance	Mantenim. de discos	Сервис дисков	硬盘维护
@@ -1048,14 +1067,15 @@ w	Downloads go to {0} ({1}), {2} free.	Las descargas van a {0} ({1}), {2} libres
 uw	Drag a box round the thing on the picture	Dibuje un recuadro alrededor del objeto en la imagen	Обведите предмет рамкой на изображении	在画面上拖框圈住目标物
 u	Drag a channel onto another to trade places, or click one and then the other.%s	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.%s	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.%s	将通道拖到另一通道上互换位置，或先后点击两个。%s
 w	Drag a channel onto another to trade places, or click one and then the other.{0}	Arrastre un canal sobre otro para intercambiarlos, o haga clic en uno y luego en el otro.{0}	Перетащите канал на другой, чтобы поменять местами, или щёлкните один, затем другой.{0}	将通道拖到另一通道上互换位置，或先后点击两个。{0}
-uw	Drag a corner to move it, the field to move it whole; a click in a field picks it.	Arrastre una esquina para moverla, o la zona para moverla entera; un clic en una zona la selecciona.	Тяните угол, чтобы переместить его, зону — чтобы переместить целиком; щелчок в зоне выбирает её.	拖顶点移动顶点，拖区域整体移动；点击区域内部即选中。
+uw	Drag a field or its corners; click one to pick it.	Arrastre una zona o sus esquinas; clic para elegirla.	Тяните зону или её углы; щелчок выбирает зону.	拖动区域或其角点；点击可选中。
+uw	Drag a line or its ends; click one to pick it.	Arrastre una línea o sus extremos; clic para elegirla.	Тяните линию или её концы; щелчок выбирает линию.	拖动线或其端点；点击可选中。
 uw	Drag a shape onto the screen, or click it. Drag a window to move it, its corner to size it.	Arrastre una forma a la pantalla o haga clic en ella. Arrastre una ventana para moverla y su esquina para cambiar el tamaño.	Перетащите форму на экран или щёлкните её. Окно перетаскивается мышью, размер меняется за угол.	将形状拖到屏幕上，或点击它。拖动窗口可移动，拖动其角可调整大小。
-uw	Drag across the cells: from a cell not watched, the cells passed are watched; from a watched one, they are not.	Arrastre sobre las celdas: desde una no vigilada, las que pase se vigilan; desde una vigilada, dejan de vigilarse.	Проведите по клеткам: если начать с неотслеживаемой, пройденные станут отслеживаемыми; если с отслеживаемой — неотслеживаемыми.	拖过单元格：从未监控格开始，经过的格设为监控；从监控格开始则取消。
 uw	Drag across the picture from A to B.	Arrastre sobre la imagen de A a B.	Проведите по изображению от A до B.	在画面上从A拖到B。
 uw	Drag across the picture to draw the area	Arrastre sobre la imagen para dibujar el área	Проведите по изображению, чтобы нарисовать зону	在画面上拖动绘制区域
 uw	Drag across the picture: a person counts by where their feet are, a vehicle by its middle.	Arrastre sobre la imagen: una persona cuenta por donde están sus pies, un vehículo por su centro.	Проведите по изображению: человек учитывается по положению ног, транспорт — по середине.	在画面上拖动：人按脚的位置判定，车辆按中心判定。
 uw	Drag across the picture: only the events whose detections were in the box are listed.	Arrastre sobre la imagen: solo se listan los eventos cuyas detecciones estaban en el recuadro.	Проведите по изображению: в списке будут только события, объекты которых были в рамке.	在画面上拖动：仅列出检测目标位于框内的事件。
-uw	Drag an end to move it, the line to move it whole; a click on a line picks it.	Arrastre un extremo para moverlo, o la línea para moverla entera; un clic en una línea la selecciona.	Тяните конец, чтобы переместить его, линию — чтобы переместить целиком; щелчок по линии выбирает её.	拖端点移动端点，拖线整体移动；点击线即选中。
+uw	Drag over the picture to add an area; drag one to move it, its corner to size it.	Arrastre sobre la imagen para añadir un área; arrástrela para moverla, su esquina para cambiar el tamaño.	Проведите по картинке, чтобы добавить область; тяните её, чтобы сдвинуть, за угол - изменить размер.	在画面上拖动可添加区域；拖动区域可移动，拖动其角可调整大小。
+uw	Drag over the picture to mark or clear cells.	Arrastre sobre la imagen para marcar o borrar celdas.	Проведите по картинке, чтобы отметить или снять клетки.	在画面上拖动以标记或清除格子。
 uw	Draw	Dibujar	Рисовать	绘制
 uw	Draw on the picture	Dibuje en la imagen	Нарисовать на кадре	在画面上绘制
 uw	Driver	Controlador	Драйвер	驱动
@@ -1084,7 +1104,7 @@ u	Empty: unchanged.	Vacío: sin cambios.	Пусто: без изменений.	
 uw	Enable	Activar	Вкл.	启用
 w	Enable CAM{0}	Activar CAM{0}	Включить CAM{0}	启用CAM{0}
 uw	Enabled	Activado	Включено	已启用
-uw	Encoding	Codificación	Кодирование	编码
+uw	Encode	Codificación	Кодирование	编码
 uw	Encryption	Cifrado	Шифрование	加密
 w	End	Fin	Конец	结束
 w	End LBA	LBA final	Конечный LBA	结束LBA
@@ -1097,11 +1117,14 @@ u	Engine: %d %% used now; the settings ask for up to %d %% (less while nothing m
 w	Engine: {0} % used now. The settings ask for up to {1} %: each camera gets its share, fewer looks than set.	Motor: {0} % usado ahora. Los ajustes piden hasta {1} %: cada cámara recibe su parte, con menos análisis de los definidos.	Движок: сейчас занято {0} %. Настройки требуют до {1} %: каждая камера получает свою долю, проверок меньше заданного.	引擎：当前已用{0} %。设置最多需要{1} %：每台摄像机按份额分配，分析次数少于设定。
 w	Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more camera at Normal.	Motor: {0} % usado ahora; los ajustes piden hasta {1} % (menos si nada se mueve). Margen: {2} cámara más en Normal.	Движок: сейчас занято {0} %; настройки требуют до {1} % (меньше, пока ничего не движется). Запас: ещё камер с частотой «Обычная»: {2}.	引擎：当前已用{0} %；设置最多需要{1} %（无移动时更少）。按“普通”还可增加{2}台摄像机。
 w	Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more cameras at Normal.	Motor: {0} % usado ahora; los ajustes piden hasta {1} % (menos si nada se mueve). Margen: {2} cámaras más en Normal.	Движок: сейчас занято {0} %; настройки требуют до {1} % (меньше, пока ничего не движется). Запас: ещё камер с частотой «Обычная»: {2}.	引擎：当前已用{0} %；设置最多需要{1} %（无移动时更少）。按“普通”还可增加{2}台摄像机。
+uw	Enhancement	Mejora	Улучшение	增强
 w	Enlarge (main stream)	Ampliar (flujo principal)	Увеличить (осн. поток)	放大（主码流）
 uw	Enrolment code	Código de registro	Код регистрации	注册码
 u	Enter	Intro	Enter	回车
 u	Enter   Space	Intro   Espacio	Enter   Пробел	回车   空格
 u	Enter in a text field	Intro en un campo de texto	Enter в текстовом поле	在文本框中按回车
+u	Enter the time as %s	Escriba la hora como %s	Введите время в виде %s	请按 %s 的格式输入时间
+w	Enter the time as {0}	Escriba la hora como {0}	Введите время в виде {0}	请按 {0} 的格式输入时间
 uw	Erase	Borrar	Стереть	擦除
 uw	Erase and test	Borrar y probar	Стереть и проверить	擦除并测试
 w	Erase this disk and test it?	¿Borrar este disco y probarlo?	Стереть этот диск и проверить?	擦除此硬盘并测试？
@@ -1151,6 +1174,9 @@ w	Export: HTTP {0}	Exportación: HTTP {0}	Экспорт: HTTP {0}	导出：HTTP
 w	Export: {0}	Exportación: {0}	Экспорт: {0}	导出：{0}
 u	Exporting to %s ...	Exportando a %s ...	Экспорт в %s ...	正在导出到%s ...
 w	Exporting…	Exportando…	Экспорт…	正在导出…
+uw	Exposure	Exposición	Экспозиция	曝光
+uw	Exposure level	Nivel de exposición	Уровень экспозиции	曝光等级
+uw	Exposure sensitivity	Sensibilidad	Скорость AE	曝光灵敏度
 u	Extended	Extendido	Расширенный	扩展
 uw	Extended (captive)	Extendido (cautivo)	Расширенный (монопольный)	扩展（独占）
 u	Extended test (%d min)	Prueba extendida (%d min)	Расширенный тест (%d мин)	扩展测试（%d分）
@@ -1230,8 +1256,6 @@ uw	Fragmented MP4	MP4 fragmentado	Фрагментированный MP4	分片M
 u	Fragmented MP4\nMP4 (index first)	MP4 fragmentado\nMP4 (índice al inicio)	Фрагментированный MP4\nMP4 (индекс в начале)	分片MP4\nMP4（索引在前）
 uw	Frame	Fotograma	Кадр	帧
 uw	Frame rate	Fps	Частота кадров	帧率
-uw	Frames a second.	Fotogramas por segundo.	Кадров в секунду.	每秒帧数。
-uw	Frames between keyframes.	Fotogramas entre fotogramas clave.	Кадров между ключевыми кадрами.	关键帧之间的帧数。
 uw	Freedns	Freedns	Freedns	FreeDNS
 uw	Fri	Vie	Пт	周五
 uw	Friday	Viernes	Пятница	星期五
@@ -1243,7 +1267,9 @@ uw	Full screen	Pantalla completa	Полный экран	全屏
 uw	Full screen for (s)	Pantalla completa durante (s)	Полный экран на (с)	全屏时长（秒）
 w	Full size	Tamaño completo	Полный размер	原始大小
 uw	GB/day	GB/día	ГБ/сутки	GB/天
-u	GOP	GOP	GOP	GOP
+uw	GOP, frames	GOP, fotogramas	GOP, кадров	GOP，帧
+uw	GOP, s	GOP, s	GOP, с	GOP，秒
+uw	Gain	Ganancia	Усиление	增益
 w	Gaps kept	Huecos conservados	Пропуски оставить	保留空档
 u	Gaps kept\nGaps removed\nA file per span	Huecos conservados\nHuecos quitados\nUn archivo por tramo	Пропуски оставить\nПропуски убрать\nФайл на интервал	保留空档\n去除空档\n每个时段一个文件
 w	Gaps removed	Huecos quitados	Пропуски убраны	去除空档
@@ -1257,6 +1283,7 @@ uw	GetNetworkInterfaces: no interface token	GetNetworkInterfaces: sin token de i
 uw	GetProfiles: no media profile	GetProfiles: sin perfil multimedia	GetProfiles: нет медиапрофиля	GetProfiles：无媒体配置文件
 uw	GetSnapshotUri gave no http address	GetSnapshotUri no dio dirección http	GetSnapshotUri не вернул http-адрес	GetSnapshotUri未给出http地址
 uw	GetStreamUri: no rtsp:// URI	GetStreamUri: sin URI rtsp://	GetStreamUri: нет URI rtsp://	GetStreamUri：无rtsp:// URI
+uw	GetSystemDateAndTime: no time in the answer	GetSystemDateAndTime: la respuesta no trae la hora	GetSystemDateAndTime: в ответе нет времени	GetSystemDateAndTime：应答中没有时间
 uw	Getting the camera's picture...	Obteniendo la imagen de la cámara...	Получение изображения камеры...	正在获取摄像机画面...
 uw	Getting the firmware	Obteniendo el firmware	Получение прошивки	正在获取固件
 uw	Getting the picture...	Obteniendo la imagen...	Получение изображения...	正在获取画面...
@@ -1303,15 +1330,17 @@ w	Half size	Mitad de tamaño	Половинный размер	半尺寸
 uw	Hard disk (speed not given)	Disco duro (velocidad no indicada)	Жёсткий диск (скорость не указана)	机械硬盘（未给出转速）
 u	Hard disk, %d rpm	Disco duro, %d rpm	Жёсткий диск, %d об/мин	机械硬盘，%d rpm
 w	Hard disk, {0} rpm	Disco duro, {0} rpm	Жёсткий диск, {0} об/мин	机械硬盘，{0} rpm
+uw	Hardware	Hardware	Оборудование	硬件
 uw	Health	Salud	Состояние	健康状态
 u	Heap free %llu / %s	Heap libre %llu / %s	Свободно в куче %llu / %s	空闲堆内存%llu / %s
 uw	Heartbeat (s)	Latido (s)	Heartbeat (с)	心跳（秒）
 uw	Heatmap	Mapa de calor	Тепловая карта	热力图
 uw	Help train the cameras' models	Ayude a entrenar los modelos de las cámaras	Помочь обучать модели камер	帮助训练摄像机模型
 uw	Here	Aquí	Здесь	此处
+w	Hide	Ocultar	Скрыть	隐藏
 uw	High	Alto	Высокий	高
 w	High (8/s)	Alta (8/s)	Высокая (8/с)	高（8/秒）
-uw	Higher is better; with a variable bitrate.	Cuanto más alto, mejor; con tasa de bits variable.	Чем выше, тем лучше; при переменном битрейте.	越高越好；用于变码率。
+uw	Highlight suppression	Supresión de luces	Подавление засветки	强光抑制
 uw	Hikvision	Hikvision	Hikvision	Hikvision
 uw	Hls	Hls	Hls	HLS
 uw	Hlss	Hlss	Hlss	HLSS
@@ -1350,9 +1379,13 @@ uw	IP address conflict	Conflicto de dirección IP	Конфликт IP-адрес
 uw	IP aliases	Alias de IP	IP-псевдонимы	IP别名
 uw	IP cameras	Cámaras IP	IP-камеры	IP摄像机
 uw	IP class	Clase IP	Класс IP	IP优先级
+uw	IPC Settings	Ajustes IPC	Настройки IPC	IPC设置
+w	IPC Settings of CAM{0}	Ajustes IPC de CAM{0}	Настройки IPC: CAM{0}	CAM{0}的IPC设置
 uw	IPv4 address and port of its web server, or just the port. Empty: off. A change moves it at once (Network -> Ports); a port that is taken is refused.	Dirección IPv4 y puerto de su servidor web, o solo el puerto. Vacío: desactivado. Un cambio lo traslada de inmediato (Red -> Puertos); un puerto ocupado se rechaza.	Адрес IPv4 и порт его веб-сервера или только порт. Пусто: выкл. Изменение применяется сразу (Сеть -> Порты); занятый порт отклоняется.	其Web服务器的IPv4地址和端口，或仅端口。留空：关闭。更改立即生效（网络 -> 端口）；已被占用的端口会被拒绝。
 uw	IPv4 address and port of the HTTP API, or just the port. Empty: no API. A change moves it at once (Network -> Ports); a port that is taken is refused.	Dirección IPv4 y puerto de la API HTTP, o solo el puerto. Vacío: sin API. Un cambio la traslada de inmediato (Red -> Puertos); un puerto ocupado se rechaza.	Адрес IPv4 и порт HTTP API или только порт. Пусто: без API. Изменение применяется сразу (Сеть -> Порты); занятый порт отклоняется.	HTTP API的IPv4地址和端口，或仅端口。留空：无API。更改立即生效（网络 -> 端口）；已被占用的端口会被拒绝。
 uw	IPv4 addresses searched by unicast as well, separated by commas: cameras on a routed subnet, which searches by broadcast do not reach.	Direcciones IPv4 en las que también se busca por unicast, separadas por comas: cámaras en una subred enrutada, a la que no llegan las búsquedas por difusión.	Адреса IPv4, опрашиваемые также по unicast, через запятую: камеры в маршрутизируемой подсети, до которой не доходят широковещательные запросы.	同时以单播搜索的IPv4地址，以逗号分隔：位于路由子网、广播搜索无法到达的摄像机。
+uw	IR-cut filter	Filtro IR	ИК-фильтр	红外滤光片
+uw	IR-cut reversed	Filtro IR invertido	ИК-фильтр наоборот	滤光片反向
 u	ISAPI	ISAPI	ISAPI	ISAPI
 uw	Image	Imagen	Изображение	图像
 uw	Import	Importar	Импорт	导入
@@ -1382,7 +1415,10 @@ u	Included, protected by a password\nLeft out	Incluidas, protegidas por contrase
 u	Included: the cameras', the services', the users' and root's, sealed with the password below; the import asks for it. Left out: they are entered again after an import.	Incluidas: las de las cámaras, servicios, usuarios y root, selladas con la contraseña de abajo; al importar se pide. Omitidas: se vuelven a introducir tras importar.	Включены: камер, служб, пользователей и root, зашифрованы паролем ниже; импорт его запросит. Не включены: после импорта вводятся заново.	包含：摄像机、服务、用户和root的密码，用下面的密码加密；导入时需要输入。不包含：导入后重新输入。
 w	Increase	Aumentar	Увеличить	增加
 uw	Index save interval (s)	Intervalo de guardado del índice (s)	Интервал сохранения индекса (с)	索引保存间隔（秒）
+uw	Indoor	Interior	Помещение	室内
+uw	Info	Información	Сведения	信息
 w	Info and worse	Información y peores	Информация и выше	信息及以上
+uw	Infrared	Infrarrojo	ИК	红外
 uw	Installed	Instalado	Установлено	已安装
 w	Installed: {0} (Use, below).	Instalado: {0} (Usar, abajo).	Установлено: {0} (Использовать, ниже).	已安装：{0}（见下方“使用”）。
 uw	Interface	Interfaz	Интерфейс	接口
@@ -1471,23 +1507,26 @@ uw	Layout	Disposición	Раскладка	布局
 uw	Least	Mín.	Мин.	最少
 uw	Left	Izquierda	Слева	左
 u	Left Right   Shift	Izq. Der.   Shift	Влево Вправо   Shift	左 右   Shift
-uw	Left and right swapped.	Izquierda y derecha intercambiadas.	Левый и правый поменяны местами.	左右互换。
 uw	Left margin (%)	Margen izquierdo (%)	Отступ слева (%)	左边距（%）
 w	Left out	Omitidas	Не включать	不包含
 w	Left out: the cameras' and users' passwords must be typed again after an import.	Omitidas: las contraseñas de cámaras y usuarios deben escribirse otra vez tras importar.	Не включены: пароли камер и пользователей после импорта нужно ввести заново.	不包含：导入后须重新输入摄像机和用户的密码。
 uw	Legend	Leyenda	Легенда	图例
 w	Length	Duración	Длина	时长
+uw	Lens correction	Corrección de lente	Коррекция объектива	镜头校正
 u	Letters, digits, '.', '_' and '-'; not root.	Letras, dígitos, '.', '_' y '-'; no root.	Буквы, цифры, «.», «_» и «-»; не root.	字母、数字、'.'、'_'和'-'；不能为root。
 uw	Letters, digits, - and _.	Letras, dígitos, - y _.	Буквы, цифры, - и _.	字母、数字、-和_。
 uw	Letters, digits, - and _; unique.	Letras, dígitos, - y _; único.	Буквы, цифры, - и _; уникальное.	字母、数字、-和_；不可重复。
 uw	Level	Nivel	Уровень	级别
 uw	Licence plates	Matrículas	Номера авто	车牌
 uw	Licence plates that raise the alarm "plate" (Listed plate) when a camera reads one, separated by commas: "A123BC77, K777OO". Case, spaces and the Latin and Cyrillic look-alikes do not count; ? stands for any one character, * alone for every plate. Empty: none.	Matrículas que activan la alarma "plate" (matrícula en lista) cuando una cámara lee una, separadas por comas: "A123BC77, K777OO". No cuentan mayúsculas, espacios ni los caracteres latinos y cirílicos parecidos; ? representa un carácter cualquiera, * solo, todas las matrículas. Vacío: ninguna.	Номера, при чтении которых камерой срабатывает тревога «plate» (номер из списка), через запятую: "A123BC77, K777OO". Регистр, пробелы и похожие латинские и кириллические буквы не различаются; ? — любой один символ, один * — любой номер. Пусто: нет.	摄像机识别到时触发报警"plate"（名单车牌）的车牌，以逗号分隔："A123BC77, K777OO"。大小写、空格及拉丁与西里尔形近字母不区分；?代表任一字符，单独的*代表所有车牌。留空：无。
+uw	Light	Luz	Свет	灯光
 uw	Limits on what channels keep, each shared by its channels; a channel in none is limited only by the disk. An entry of an older file, {camera: N, ...}, is read as a quota of that channel alone, named CAMN.	Límites a lo que conservan los canales, cada uno compartido por sus canales; un canal que no está en ninguno solo está limitado por el disco. Una entrada de un archivo antiguo, {camera: N, ...}, se lee como una cuota solo de ese canal, llamada CAMN.	Ограничения на хранение записей, каждое общее для своих каналов; канал вне квот ограничен только диском. Запись из старого файла, {camera: N, ...}, читается как квота только этого канала с именем CAMN.	通道保留量的限制，各由所含通道共享；不属于任何配额的通道仅受硬盘限制。旧版文件中的条目{camera: N, ...}视为仅含该通道的配额，名为CAMN。
 w	Line	Línea	Линия	线
+u	Line %d	Línea %d	Строка %d	第%d行
 uw	Line crossed	Línea cruzada	Линия пересечена	已越线
 uw	Line crossing	Cruce de línea	Пересечение линии	越界侦测
 uw	Line crossings by the hour of the day	Cruces de línea por hora del día	Пересечения линии по часам суток	按一天中小时统计的越界次数
+w	Line {0}	Línea {0}	Строка {0}	第{0}行
 uw	Lines	Líneas	Линии	线
 uw	Lines and fields	Líneas y zonas	Линии и зоны	线与区域
 uw	Lines between tiles	Líneas entre celdas	Линии между ячейками	画面间分隔线
@@ -1534,6 +1573,7 @@ uw	Loitering (recorder)	Merodeo (grabador)	Праздношатание (NVR)	�
 uw	Loitering: area	Merodeo: área	Праздношатание: зона	徘徊：区域
 uw	Loitering: time	Merodeo: tiempo	Праздношатание: время	徘徊：时间
 uw	Loitering: who	Merodeo: quién	Праздношатание: кто	徘徊：对象
+uw	Longest	Máxima	Макс. выдержка	最长
 uw	Longest fragment (s)	Fragmento más largo (s)	Макс. фрагмент (с)	最长分片（秒）
 u	Looking up the recordings	Buscando las grabaciones	Поиск записей	正在查找录像
 w	Looking up the recordings...	Buscando las grabaciones...	Поиск записей...	正在查找录像...
@@ -1546,8 +1586,10 @@ uw	Low	Bajo	Низкий	低
 u	Low\nNormal\nHigh	Bajo\nNormal\nAlto	Низкий\nОбычный\nВысокий	低\n普通\n高
 w	Low (1/s)	Bajo (1/s)	Низкая (1/с)	低（1/秒）
 u	Low (1/s)\nNormal (4/s)\nHigh (8/s)	Bajo (1/s)\nNormal (4/s)\nAlto (8/s)	Низкая (1/с)\nОбычная (4/с)\nВысокая (8/с)	低（1/秒）\n普通（4/秒）\n高（8/秒）
+uw	Low light mode	Modo poca luz	Режим слабого света	低照度模式
 u	Lower its resolution below to show the main stream: 	Baje su resolución abajo para mostrar el flujo principal: 	Уменьшите разрешение ниже, чтобы показывать основной поток: 	在下方调低其分辨率以显示主码流： 
 w	Lower its resolution below to show the main stream: {0}.	Baje su resolución abajo para mostrar el flujo principal: {0}.	Уменьшите разрешение ниже, чтобы показывать основной поток: {0}.	在下方调低其分辨率以显示主码流：{0}。
+uw	Lowest	Mínimo	Минимальный	最低
 uw	MAC address	Dirección MAC	MAC-адрес	MAC地址
 uw	MANAGEMENT	GESTIÓN	НАСТРОЙКИ	管理
 uw	MB	MB	МБ	MB
@@ -1563,7 +1605,6 @@ uw	Mail them	Enviar por correo	Отправлять по почте	发邮件
 uw	Mails go through Network > SMTP and posts to Network > Alarm center; each rule says whether it sends them.	Los correos van por Red > SMTP y los envíos a Red > Centro de alarmas; cada regla indica si los envía.	Письма отправляются через «Сеть > SMTP», сообщения — в «Сеть > Центр тревог»; отправка включается в каждом правиле.	邮件经网络 > SMTP发送，推送到网络 > 报警中心；各规则决定是否发送。
 uw	Main	Principal	Основной	主
 u	Main\nSub	Principal\nSub	Основной\nДоп.	主\n子
-uw	Main and sub-stream over NETIP (sub-stream: stream=extra).	Flujo principal y subflujo por NETIP (subflujo: stream=extra).	Основной и доп. потоки по NETIP (доп. поток: stream=extra).	经NETIP的主、子码流（子码流：stream=extra）。
 uw	Main menu	Menú principal	Главное меню	主菜单
 uw	Main res	Res. principal	Разреш. осн.	主分辨率
 uw	Main stream	Flujo principal	Основной поток	主码流
@@ -1605,9 +1646,10 @@ u	Menus only (Operation > Mode): no camera is decoded for this screen; the web a
 uw	Menus only here; cameras on the web and the app.	Aquí solo menús; las cámaras, en la web y la app.	Здесь только меню; камеры — в веб-интерфейсе и приложении.	本机仅菜单；摄像机在网页和App上查看。
 uw	Message	Mensaje	Сообщение	消息
 uw	Message on screen	Mensaje en pantalla	Сообщение на экране	屏幕消息
+uw	Metering	Medición	Замер	测光
 uw	Method	Método	Метод	方法
 uw	Mirror	Espejo	Отражение	镜像
-uw	Mirrored and flipped at once: the camera turns its picture, it does not do one alone.	Espejo y volteo a la vez: la cámara gira la imagen, no hace uno solo.	Отражение и переворот вместе: камера поворачивает изображение, по отдельности она этого не делает.	同时镜像和翻转：摄像机整体旋转画面，不能单独做其中一种。
+uw	Mirrored	Espejo	Зеркально	镜像
 uw	Mo	Lu	Пн	一
 uw	Mode	Modo	Режим	模式
 uw	Mode: Record: new video goes to the disk of its group with the most room, and when all of the group's disks are full its oldest video is overwritten. Read only: its recordings are played back, nothing is written. Not used: nothing is recorded onto it. A disk is known by its filesystem's ID wherever it is plugged in; which channels record onto which disks: Disk Groups. Capacity, of one recorded onto: the most its recordings may take there. Health: the disk's SMART, in Disk Maintenance.	Modo: Grabar: el vídeo nuevo va al disco de su grupo con más espacio, y cuando todos los discos del grupo están llenos se sobrescribe el vídeo más antiguo. Solo lectura: sus grabaciones se reproducen, no se escribe nada. Sin uso: no se graba nada en él. Un disco se reconoce por el ID de su sistema de archivos donde se conecte; qué canales graban en qué discos: Grupos de discos. Capacidad, de uno en el que se graba: lo máximo que sus grabaciones pueden ocupar en él. Estado: el SMART del disco, en Mantenimiento de discos.	Режим: «Запись» — новое видео пишется на диск группы с наибольшим свободным местом, а когда все диски группы заполнены, перезаписывается самое старое её видео. «Только чтение» — записи воспроизводятся, ничего не пишется. «Не используется» — на него не пишется. Диск узнаётся по ID файловой системы, куда бы его ни подключили; какие каналы пишут на какие диски — «Группы дисков». Ёмкость диска для записи: сколько максимум могут занимать записи. Состояние: SMART диска, в «Сервис дисков».	模式：录像：新视频写入组内剩余空间最多的硬盘，组内硬盘全满时覆盖最早的视频。只读：可回放其录像，不写入任何内容。不使用：不录制到该盘。硬盘按其文件系统ID识别，接在何处均可。哪些通道录到哪些硬盘：见盘组。录像盘的容量：其录像最多可占用的空间。健康状态：硬盘SMART，见硬盘维护。
@@ -1618,6 +1660,7 @@ uw	Modem	Módem	Модем	调制解调器
 uw	ModifyPassword refused (Ret {0})	ModifyPassword rechazado (Ret {0})	отказ на ModifyPassword (Ret {0})	ModifyPassword被拒绝（Ret {0}）
 uw	Mon	Lun	Пн	周一
 uw	Monday	Lunes	Понедельник	星期一
+uw	Mood light	Luz ambiental	Декоративный	彩灯
 w	More	Más	Ещё	更多
 uw	More IPv4 addresses for an interface, beside its own (static or DHCP): vigild adds them with ip addr, labelled <interface>:vg, and puts them back when the interface loses them (a restart, a DHCP renewal).	Más direcciones IPv4 para una interfaz, además de la propia (fija o DHCP): vigild las añade con ip addr, etiquetadas <interfaz>:vg, y las repone cuando la interfaz las pierde (un reinicio, una renovación DHCP).	Дополнительные адреса IPv4 интерфейса помимо его собственного (статического или DHCP): vigild добавляет их через ip addr с меткой <interface>:vg и возвращает, когда интерфейс их теряет (перезапуск, продление аренды DHCP).	在接口自身地址（静态或DHCP）之外添加更多IPv4地址：vigild用ip addr添加，标签为<interface>:vg，接口丢失时（重启、DHCP续租）重新添加。
 uw	More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Más opciones del cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Другие параметры клиента camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	camex客户端的更多选项：--mtu=N、--transport=tcp、--keepalive=S、--server-timeout=S、--network-selector=WORD、--create-network、--web-port=N、--bind-dev=IFACE、--verbose。
@@ -1642,6 +1685,7 @@ u	Moving right	Moviendo a la derecha	Движение вправо	向右转动
 u	Moving up	Moviendo arriba	Движение вверх	向上转动
 u	Moving up left	Moviendo arriba a la izquierda	Движение вверх влево	向左上转动
 u	Moving up right	Moviendo arriba a la derecha	Движение вверх вправо	向右上转动
+uw	Music light	Luz musical	В такт музыке	音频灯
 w	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)
 u	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\nRTMPS server\nHLS stream (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nRTSP genérico\nServidor RTMP\nServidor RTMPS\nFlujo HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nОбычный RTSP\nСервер RTMP\nСервер RTMPS\nПоток HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\n通用RTSP\nRTMP服务器\nRTMPS服务器\nHLS流（.m3u8）
 uw	NETIP server	Servidor NETIP	Сервер NETIP	NETIP服务器
@@ -1668,6 +1712,7 @@ uw	Netip	Netip	Netip	NETIP
 uw	Netmask	Máscara de red	Маска подсети	子网掩码
 uw	Network	Red	Сеть	网络
 uw	Network Storage	Almac. de red	Сетевые диски	网络存储
+uw	Network and time	Red y hora	Сеть и время	网络与时间
 uw	Network cable unplugged	Cable de red desconectado	Сетевой кабель отключён	网线已断开
 uw	Network interfaces to search for cameras on, separated by commas. Empty: every IPv4 interface.	Interfaces de red en las que buscar cámaras, separadas por comas. Vacío: todas las interfaces IPv4.	Сетевые интерфейсы для поиска камер через запятую. Пусто: все интерфейсы IPv4.	搜索摄像机所用的网络接口，以逗号分隔。留空：所有IPv4接口。
 uw	Network name	Nombre de red	Имя сети	网络名称
@@ -1694,7 +1739,9 @@ u	New preset	Nuevo preajuste	Новая предустановка	新预置点
 uw	New quota	Nueva cuota	Новая квота	新配额
 uw	New view...	Nueva vista...	Новый вид...	新建视图...
 w	New webhook	Nuevo webhook	Новый webhook	新Webhook
-u	Newer	Más nuevo	Новее	较新
+uw	Newer	Más nuevo	Новее	较新
+u	Newer firmware: %s	Firmware más nuevo: %s	Новая прошивка: %s	新固件：%s
+w	Newer firmware: {0}	Firmware más nuevo: {0}	Новая прошивка: {0}	新固件：{0}
 u	Newer vigil	vigil más nuevo	Новее vigil	较新的vigil
 w	Next cameras	Cámaras siguientes	След. камеры	后续摄像机
 u	Next field	Campo siguiente	След. поле	下一字段
@@ -1702,8 +1749,8 @@ w	Next month	Mes siguiente	Следующий месяц	下个月
 u	Next, previous item	Elemento siguiente, anterior	Следующий, предыдущий элемент	下一项、上一项
 w	Next: the recording or event after	Siguiente: la grabación o evento posterior	Следующая запись или событие	下一个：之后的录像或事件
 uw	Nfs	Nfs	Nfs	NFS
+uw	Night	Noche	Ночь	夜间
 u	Night %s	Noche %s	Ночь %s	夜间%s
-uw	Night (black and white)	Noche (blanco y negro)	Ночь (чёрно-белый)	夜间（黑白）
 w	Night {0}	Noche {0}	Ночь {0}	夜间{0}
 u	Nightly	Diaria	Ночные сборки	每日构建
 w	Nightly: {0}	Diaria: {0}	Ночная: {0}	每日构建：{0}
@@ -1740,6 +1787,7 @@ u	No camera to take a snapshot of	No hay cámara de la que tomar una captura	Н�
 w	No camera yet	Aún sin cámara	Камер пока нет	尚无摄像机
 uw	No camera yet: add one under Camera.	Aún no hay cámara: añada una en Cámara.	Камер пока нет: добавьте в разделе «Камера».	尚无摄像机：请在“摄像机”中添加。
 u	No cameras	Sin cámaras	Нет камер	无摄像机
+uw	No cameras yet	Aún no hay cámaras	Камер пока нет	还没有摄像机
 u	No decoder	Sin decodificador	Нет декодера	无解码器
 u	No decoder free	Ningún decodificador libre	Нет свободного декодера	无空闲解码器
 w	No decoder yet.	Aún no hay decodificador.	Декодера пока нет.	尚无解码器。
@@ -1751,6 +1799,7 @@ uw	No disk: plug in a USB disk, or connect a SATA one.	Sin disco: conecte un dis
 uw	No disk: what is set to it is not recorded	Sin disco: no se graba lo asignado a él	Нет диска: то, что назначено на него, не записывается	无硬盘：设置到它的内容不录制
 uw	No empty channel	Ningún canal vacío	Нет пустого канала	无空通道
 u	No entries match.	Ninguna entrada coincide.	Нет подходящих записей.	无匹配条目。
+uw	No entries.	Sin entradas.	Записей нет.	没有条目。
 uw	No events in that time.	No hay eventos en ese tiempo.	За это время событий нет.	该时段内无事件。
 wk	No face embedding model on this recorder	Este grabador no tiene modelo de rasgos faciales	На этом регистраторе нет модели для поиска по лицу	本录像机无人脸特征模型
 uw	No face kept in that time.	No se guardó ningún rostro en ese tiempo.	За это время лиц не сохранено.	该时段内未保留人脸。
@@ -1814,6 +1863,7 @@ u	No talk: %s	Sin intercom: %s	Нет аудиосвязи: %s	无法对讲：%s
 uw	No target picture	Sin imagen de destino	Нет целевого изображения	无目标图片
 w	No temperature sensor	Sin sensor de temperatura	Нет датчика температуры	无温度传感器
 w	No title to set	No hay título que definir	Нечего задавать в названии	没有可设置的标题
+uw	No update found	No hay actualización	Обновлений не найдено	未发现更新
 uw	No users yet: only the system account logs in.	Aún no hay usuarios: solo inicia sesión la cuenta del sistema.	Пользователей пока нет: входит только системная учётная запись.	尚无用户：仅系统账户可登录。
 uw	No video	Sin vídeo	Нет видео	无视频
 w	No video connection	Sin conexión de vídeo	Нет видеосоединения	无视频连接
@@ -1827,6 +1877,7 @@ uw	No wireless interface and no USB Wi-Fi adapter this firmware has a driver for
 uw	No wireless interface yet: Save sets wlandev to the profile above, loads the driver the firmware's way and joins the network; the firmware starts it by itself at every boot from then on.	Aún no hay interfaz inalámbrica: Guardar pone wlandev en el perfil de arriba, carga el controlador al modo del firmware y se une a la red; desde entonces el firmware la inicia solo en cada arranque.	Беспроводного интерфейса пока нет: «Сохранить» запишет в wlandev профиль, указанный выше, загрузит драйвер так же, как это делает прошивка, и подключится к сети; далее прошивка будет запускать интерфейс сама при каждой загрузке.	尚无无线接口：保存将把wlandev设为上述配置文件，按固件方式加载驱动并加入网络；此后固件每次开机自动启动。
 uw	Nobody and nothing seen that day.	Ese día no se vio a nadie ni nada.	За этот день никого и ничего не обнаружено.	当天未发现任何人或物。
 uw	Noip	Noip	Noip	No-IP
+uw	Noise reduction	Reducción de ruido	Шумоподавление	降噪
 uw	None	Ninguno	Нет	无
 uw	None in the log	Ninguno en el registro	В журнале нет	日志中无
 uw	None of the devices found is on a channel.	Ninguno de los dispositivos encontrados está en un canal.	Ни одно из найденных устройств не назначено на канал.	发现的设备均不在通道上。
@@ -1897,7 +1948,6 @@ u	Not started: %s	No iniciado: %s	Не запущено: %s	未启动：%s
 w	Not started: vigild does not manage this system	No iniciado: vigild no gestiona este sistema	Не запущено: vigild не управляет этой системой	未启动：vigild不管理本系统
 w	Not started: {0}	No iniciado: {0}	Не запущено: {0}	未启动：{0}
 uw	Not supported	No admitido	Не поддерживается	不支持
-uw	Not supported by this camera	Esta cámara no lo admite	Камера не поддерживает	该摄像机不支持
 u	Not supported by this camera (it says so%s%s)	Esta cámara no lo admite (así lo indica%s%s)	Камера не поддерживает (так она сообщает%s%s)	该摄像机不支持（其返回如此%s%s）
 w	Not supported by this camera (it says so{0})	Esta cámara no lo admite (así lo indica{0})	Камера не поддерживает (так она сообщает{0})	该摄像机不支持（其返回如此{0}）
 u	Not taken over: %s	No asumido: %s	Не принято: %s	未接管：%s
@@ -1909,9 +1959,10 @@ uw	Not used: every camera, a DVR board's own inputs too, is recorded into the po
 uw	Not verified	Sin verificar	Не проверено	未验证
 uw	Not verified: this mode fits what the recorder's chips are rated for, but has not been run on such a board yet.	Sin verificar: este modo cabe en lo que admiten los chips del grabador, pero aún no se ha probado en una placa así.	Не проверено: режим укладывается в паспортные возможности микросхем регистратора, но на такой плате ещё не запускался.	未验证：该模式在录像机芯片的额定能力内，但尚未在此类主板上实际运行。
 u	Not written: %s	No escrito: %s	Не записано: %s	未写入：%s
+uw	Not written: its settings are not read yet	No escrito: aún no se han leído sus ajustes	Не записано: настройки ещё не прочитаны	未写入：设置尚未读取
 w	Not written: {0}	No escrito: {0}	Не записано: {0}	未写入：{0}
 uw	Nothing before this day	Nada antes de este día	До этого дня ничего нет	此日之前无内容
-w	Nothing changed	Nada cambiado	Ничего не изменено	无任何更改
+uw	Nothing changed	Nada cambiado	Ничего не изменено	无任何更改
 w	Nothing here	Nada aquí	Здесь ничего нет	此处无内容
 u	Nothing here yet: add one with "Add".	Aún no hay nada: añada uno con "Añadir".	Здесь пока ничего нет: нажмите «Добавить».	此处尚无内容：用“添加”添加。
 uw	Nothing here, no zero channel; use the web and the app.	Aquí nada, sin canal cero; use la web y la app.	Экран пуст, нулевого канала нет; используйте веб и приложение.	此处无内容，无零通道；请使用网页和App。
@@ -1964,11 +2015,16 @@ uw	Off: web.listen is empty (System -> Zero channel).	No: web.listen está vací
 uw	Offered	Ofrecido	Предлагается	可提供
 uw	Offline	Sin conexión	Не в сети	离线
 u	Offline: 	Sin conexión: 	Не в сети: 	离线： 
+w	Older	Más antiguo	Старее	较旧
 u	Older 	Más antiguo 	Старее 	更早 
 uw	On	Sí	Вкл.	开
 uw	On GitHub	En GitHub	На GitHub	在GitHub上
+uw	On from	Encendida desde	Включать с	开启时间
+uw	On motion	Con movimiento	При движении	移动时
+uw	On the picture	En la imagen	На картинке	画面上
 u	On the picture: hold to move, wheel to zoom.	En la imagen: mantener para mover, rueda para zoom.	На изображении: удерживайте кнопку для поворота камеры, колесо — зум.	在画面上：按住移动，滚轮变倍。
 u	On the picture: the wheel zooms.	En la imagen: la rueda hace zoom.	На изображении: колесо — зум.	在画面上：滚轮变倍。
+uw	On until	Encendida hasta	Выключать в	关闭时间
 uw	On-screen UI	Interfaz en pantalla	Экранный интерфейс	屏幕界面
 w	One camera	Una cámara	Одна камера	单台摄像机
 uw	One class at least: to report none, switch the kind off	Al menos una clase: para no informar ninguna, desactive el tipo	Хотя бы один класс: чтобы не сообщать ни о каком, выключите тип	至少保留一个类别：若不上报任何类别，请关闭该类型
@@ -1984,13 +2040,16 @@ uw	Operation log	Registro de operaciones	Журнал действий	操作日
 uw	Options	Opciones	Параметры	选项
 w	Or	O	Или	或
 uw	Order	Orden	Порядок	顺序
+uw	Orientation	Orientación	Ориентация	方向
 uw	Other	Otro	Другое	其他
 uw	Other alarm	Otra alarma	Другая тревога	其他报警
 uw	Other channels recorded the same way, separated by commas ("1,3").	Otros canales grabados igual, separados por comas ("1,3").	Другие каналы, записываемые так же, через запятую ("1,3").	以相同方式录制的其他通道，以逗号分隔（“1,3”）。
+uw	Outdoor	Exterior	Улица	室外
 uw	Outline	Contorno	Обводка	描边
 uw	Outline: a thin dark edge around the text, readable on any picture. None: the text alone. Box: on a dark box.	Contorno: un borde oscuro fino alrededor del texto, legible sobre cualquier imagen. Ninguno: solo el texto. Recuadro: sobre un recuadro oscuro.	Обводка: тонкий тёмный контур вокруг текста, текст читается на любом изображении. Нет: только текст. Рамка: на тёмной подложке.	描边：文字周围的细暗边，任何画面上都清晰。无：仅文字。底框：置于深色底框上。
 uw	Output	Salida	Выход	输出
 uw	Output resolution	Resolución de salida	Разрешение выхода	输出分辨率
+uw	Overexposure guard	Antisobreexposición	Защита от пересвета	防过曝
 uw	Overwrite	Sobrescribir	Перезаписывать	循环覆盖
 u	Overwrite\nStop	Sobrescribir\nDetener	Перезаписывать\nСтоп	循环覆盖\n停止
 u	Overwrite: the oldest recordings, whichever camera made them, make room. Stop: nothing is deleted; recording stops with the event "REC disk full" until there is room again.	Sobrescribir: las grabaciones más antiguas, sean de la cámara que sean, dejan sitio. Detener: no se borra nada; la grabación se para con el evento "REC disk full" hasta que haya sitio.	Перезаписывать: место освобождается за счёт самых старых записей, с какой бы камеры они ни были. Стоп: ничего не удаляется; запись останавливается с событием «REC диск заполнен», пока не появится место.	循环覆盖：不论来自哪台摄像机，最早的录像让出空间。停止：不删除任何内容；录像停止并产生事件“录像盘满”，直到重新有空间。
@@ -2087,6 +2146,7 @@ w	Previous cameras	Cámaras anteriores	Пред. камеры	前面的摄像机
 w	Previous month	Mes anterior	Предыдущий месяц	上个月
 u	Previous, next page	Página anterior, siguiente	Предыдущая, следующая страница	上一页、下一页
 w	Previous: the recording or event before	Anterior: la grabación o evento previo	Предыдущая запись или событие	上一个：之前的录像或事件
+uw	Privacy masks	Máscaras	Маски	隐私遮挡
 uw	Profile	Perfil	Профиль	配置文件
 uw	Protocol	Protocolo	Протокол	协议
 uw	Protocol order	Orden de protocolos	Порядок протоколов	协议顺序
@@ -2120,6 +2180,7 @@ uw	REC icon	Icono REC	Значок REC	REC图标
 uw	REC in the status icons' corner of each tile while its channel records.	REC en la esquina de los iconos de estado de cada celda mientras su canal graba.	REC в углу значков состояния каждой ячейки, пока её канал записывается.	通道录像时，在其画面状态图标角显示REC。
 uw	REC on	REC activado	REC вкл.	录像开启
 uw	RESET to the factory defaults: every camera, user, password and setting is erased	RESTABLECER valores de fábrica: se borran todas las cámaras, usuarios, contraseñas y ajustes	СБРОС к заводским настройкам: все камеры, пользователи, пароли и настройки стираются	恢复出厂默认：清除所有摄像机、用户、密码和设置
+uw	ROI	ROI	ROI	ROI
 uw	RPC2_Login: no challenge	RPC2_Login: sin desafío	RPC2_Login: нет challenge	RPC2_Login：无质询
 u	RTMP	RTMP	RTMP	RTMP
 uw	RTMP push	Envío RTMP	RTMP push	RTMP推流
@@ -2129,8 +2190,6 @@ w	RTMPS server	Servidor RTMPS	Сервер RTMPS	RTMPS服务器
 uw	RTSP and RTMP: the sub-stream's path and query, used in multi-window views (the main stream full screen and for recording). Empty: none, the main stream everywhere. NETIP, Dahua and Hikvision take their channel's sub-stream themselves.	RTSP y RTMP: la ruta y la consulta del subflujo, usado en vistas de varias ventanas (el flujo principal a pantalla completa y para grabar). Vacío: ninguno, el principal en todas partes. NETIP, Dahua y Hikvision toman solos el subflujo de su canal.	RTSP и RTMP: путь и запрос доп. потока, который используется в многооконных раскладках (основной поток — на весь экран и для записи). Пусто: нет, везде основной поток. NETIP, Dahua и Hikvision сами берут доп. поток своего канала.	RTSP和RTMP：子码流的路径和查询串，用于多画面视图（主码流用于全屏和录像）。留空：无子码流，处处用主码流。NETIP、Dahua和Hikvision自行取其通道的子码流。
 u	RTSP needs its login on (rtsp_server.auth)	RTSP requiere su inicio de sesión activado (rtsp_server.auth)	Для RTSP нужно включить авторизацию (rtsp_server.auth)	RTSP需开启登录（rtsp_server.auth）
 uw	RTSP path	Ruta RTSP	Путь RTSP	RTSP路径
-uw	RTSP port; /Streaming/Channels/N01 and N02, events, PTZ and pictures over ISAPI on port 80.	Puerto RTSP; /Streaming/Channels/N01 y N02, eventos, PTZ e imágenes por ISAPI en el puerto 80.	Порт RTSP; /Streaming/Channels/N01 и N02, события, PTZ и снимки по ISAPI на порту 80.	RTSP端口；/Streaming/Channels/N01和N02，事件、PTZ和图片经端口80的ISAPI。
-uw	RTSP port; main and sub-stream: /cam/realmonitor?channel=N&subtype=0 and 1.	Puerto RTSP; flujo principal y subflujo: /cam/realmonitor?channel=N&subtype=0 y 1.	Порт RTSP; основной и доп. потоки: /cam/realmonitor?channel=N&subtype=0 и 1.	RTSP端口；主、子码流：/cam/realmonitor?channel=N&subtype=0和1。
 uw	RTSP server	Servidor RTSP	Сервер RTSP	RTSP服务器
 uw	RTSP sub-stream path	Ruta RTSP del subflujo	Путь доп. потока RTSP	RTSP子码流路径
 uw	RTSP: the main stream's path and query on the camera, /stream1, /cam/realmonitor?channel=1&subtype=0; empty: /. RTMP: the application and the stream on the server, /live/cam1 (a query after it, ?token=..., goes with the stream). HLS: the playlist's, /stream/index.m3u8; its small size is the sub-stream.	RTSP: ruta y consulta del flujo principal en la cámara, /stream1, /cam/realmonitor?channel=1&subtype=0; vacío: /. RTMP: la aplicación y el flujo en el servidor, /live/cam1 (una consulta detrás, ?token=..., va con el flujo). HLS: la de la lista, /stream/index.m3u8; su tamaño pequeño es el subflujo.	RTSP: путь и запрос основного потока на камере, /stream1, /cam/realmonitor?channel=1&subtype=0; пусто: /. RTMP: приложение и поток на сервере, /live/cam1 (запрос после него, ?token=..., передаётся вместе с потоком). HLS: путь плейлиста, /stream/index.m3u8; его вариант меньшего разрешения — доп. поток.	RTSP：摄像机上主码流的路径和查询串，/stream1、/cam/realmonitor?channel=1&subtype=0；留空：/。RTMP：服务器上的应用和流，/live/cam1（其后的查询串?token=...随流一起）。HLS：播放列表的路径，/stream/index.m3u8；其小尺寸即子码流。
@@ -2144,21 +2203,22 @@ u	Read %s	Leídos %s	Чтение %s	读取%s
 u	Read SMART	Leer SMART	Прочитать SMART	读取SMART
 uw	Read again	Leer otra vez	Прочитать снова	重新读取
 uw	Read back and compare (a second pass, twice the time)	Releer y comparar (segunda pasada, doble tiempo)	Прочитать и сравнить (второй проход, вдвое дольше)	回读比对（第二遍，耗时加倍）
-u	Read from the camera over %s	Leído de la cámara por %s	Прочитано с камеры по %s	经%s从摄像机读取
-w	Read from the camera over {0}	Leído de la cámara por {0}	Прочитано с камеры по {0}	经{0}从摄像机读取
 uw	Read from the disk	Leído del disco	Прочитано с диска	从硬盘读取
 uw	Read only	Solo lectura	Только чтение	只读
 w	Read {0}	Leídos {0}	Чтение {0}	读取{0}
 uw	Read-only	Solo lectura	Только чтение	只读
 uw	Read: every block is read (no cache) and timed.	Lectura: se lee cada bloque (sin caché) y se cronometra.	Чтение: каждый блок читается (без кэша) с замером времени.	读取：逐块读取（不经缓存）并计时。
-w	Reading the camera...	Leyendo la cámara...	Чтение камеры...	正在读取摄像机...
+uw	Reading the camera...	Leyendo la cámara...	Чтение камеры...	正在读取摄像机...
 u	Reading the cameras' titles...	Leyendo los títulos de las cámaras...	Чтение названий камер...	正在读取摄像机标题...
+uw	Reading the cameras...	Leyendo las cámaras...	Чтение камер...	正在读取摄像机...
 uw	Reading...	Leyendo...	Чтение...	读取中...
 w	Reading…	Leyendo…	Чтение…	读取中…
 uw	Reads the drive could not correct	Lecturas que el disco no pudo corregir	Ошибки чтения, которые диск не смог исправить	硬盘无法纠正的读取
 uw	Ready to upgrade	Listo para actualizar	Готово к обновлению	可以升级
 uw	Reboot	Reiniciar	Перезагрузить	重启
 w	Reboot now	Reiniciar ahora	Перезагрузить сейчас	立即重启
+u	Reboot the camera %s?	¿Reiniciar la cámara %s?	Перезагрузить камеру %s?	重启摄像机%s？
+w	Reboot the camera {0}?	¿Reiniciar la cámara {0}?	Перезагрузить камеру {0}?	重启摄像机{0}？
 w	Reboot the recorder?	¿Reiniciar el grabador?	Перезагрузить регистратор?	重启录像机？
 u	Reboot the recorder? Recording stops until it is back up.	¿Reiniciar el grabador? La grabación se detiene hasta que vuelva.	Перезагрузить регистратор? Запись остановится, пока он снова не запустится.	重启录像机？恢复运行前停止录像。
 u	Rebooting: recording stops cleanly first	Reiniciando: antes la grabación se detiene correctamente	Перезагрузка: сначала запись корректно останавливается	正在重启：先正常停止录像
@@ -2231,6 +2291,7 @@ u	Rename preset %s	Renombrar preajuste %s	Переименовать преду�
 uw	Reorder	Reordenar	Порядок	重新排序
 uw	Reorder channels	Reordenar canales	Изменить порядок каналов	通道重新排序
 u	Repeat it	Repítala	Повторите	重复设置
+uw	Repeat, s	Repetir, s	Повтор, с	重复（秒）
 w	Repeats within	Repeticiones en	Повторы за	重复间隔
 uw	Replace	Sustituir	Заменить	替换
 w	Replace a disk of {0}	Sustituir un disco de {0}	Заменить диск массива {0}	更换{0}的一块硬盘
@@ -2259,6 +2320,10 @@ w	Resolution {0}	Resolución {0}	Разрешение {0}	分辨率{0}
 w	Resolution {0} kept	Resolución {0} conservada	Разрешение {0} оставлено	已保留分辨率{0}
 u	Resolution: auto (%s)	Resolución: auto (%s)	Разрешение: авто (%s)	分辨率：自动（%s）
 uw	Restart on the new firmware	Reiniciar con el nuevo firmware	Перезапуск на новой прошивке	重启进入新固件
+uw	Restore	Restaurar	Сбросить	恢复
+uw	Restore defaults	Restaurar valores	Сброс настроек	恢复默认设置
+u	Restore the default settings of %s? Its address and password stay.	¿Restaurar los ajustes de fábrica de %s? Su dirección y contraseña no cambian.	Сбросить настройки %s к заводским? Адрес и пароль останутся.	恢复%s的默认设置？其地址和密码保留。
+w	Restore the default settings of {0}? Its address and password stay.	¿Restaurar los ajustes de fábrica de {0}? Su dirección y contraseña no cambian.	Сбросить настройки {0} к заводским? Адрес и пароль останутся.	恢复{0}的默认设置？其地址和密码保留。
 uw	Result	Resultado	Результат	结果
 uw	Results	Resultados	Результаты	结果
 u	Results: %d segment, about %s	Resultados: %d segmento, unos %s	Результаты: сегментов: %d, около %s	结果：%d段，约%s
@@ -2277,6 +2342,7 @@ uw	Rows as the camera's events can come.	Filas según los eventos que puede envi
 uw	Rtmp	Rtmp	Rtmp	RTMP
 uw	Rtmps	Rtmps	Rtmps	RTMPS
 uw	Rtsp	Rtsp	Rtsp	RTSP
+uw	Run time	Tiempo en marcha	Время работы	运行时间
 uw	Running now	En ejecución	Сейчас установлена	正在运行
 u	Running, %d%% left	En curso, queda %d%%	Выполняется, осталось %d%%	运行中，剩余%d%%
 w	Running, {0}% left	En curso, queda {0}%	Выполняется, осталось {0}%	运行中，剩余{0}%
@@ -2347,7 +2413,6 @@ uw	Search on interfaces	Buscar en interfaces	Искать на интерфей�
 uw	Search settings	Ajustes de búsqueda	Настройки поиска	搜索设置
 w	Searching... {0}	Buscando... {0}	Поиск... {0}	搜索中... {0}
 uw	Seconds between announcements. Neighbours keep this recorder for 4 times as long; when LLDP is turned off they are told to forget it at once.	Segundos entre anuncios. Los vecinos conservan este grabador 4 veces ese tiempo; al desactivar LLDP se les indica que lo olviden de inmediato.	Интервал между объявлениями в секундах. Соседи хранят сведения о регистраторе в 4 раза дольше; при отключении LLDP им сообщается, что эти сведения нужно сразу удалить.	通告间隔秒数。邻居设备将本录像机保留4倍于此的时间；关闭LLDP时会通知它们立即删除。
-uw	Seconds between keyframes.	Segundos entre fotogramas clave.	Интервал между ключевыми кадрами в секундах.	关键帧间隔秒数。
 uw	Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. A person or vehicle standing still counts only its first 10 s there.	Segundos que hubo algo en cada parte de la imagen, como muestra el calor una cámara térmica: azul oscuro nada, naranja lo máximo. Una persona o vehículo inmóvil cuenta solo sus primeros 10 s allí.	Сколько секунд в каждой части кадра что-то находилось, как тепло на тепловизоре: тёмно-синий — нисколько, оранжевый — больше всего. Неподвижный человек или транспорт учитывается там только первые 10 с.	画面各部分有目标停留的秒数，像热像仪显示热量一样：深蓝表示无，橙色表示最多。静止不动的人或车辆在该处只计最初10秒。
 uw	Sectors moved to spares: the surface is wearing	Sectores pasados a la reserva: la superficie se desgasta	Секторы заменены резервными: поверхность изнашивается	扇区已替换为备用扇区：盘面正在老化
 uw	Sectors the drive's own scan could not read	Sectores que el propio examen del disco no pudo leer	Секторы, не прочитанные самопроверкой диска	硬盘自检无法读取的扇区
@@ -2371,6 +2436,7 @@ uw	Sensitivity	Sensibilidad	Чувствит.	灵敏度
 u	Sent	Enviado	Отправлено	已发送
 uw	September	Septiembre	Сентябрь	九月
 uw	Serial	Núm. de serie	Серийный №	序列号
+uw	Serial no.	N.º de serie	Серийный №	序列号
 uw	Server	Servidor	Сервер	服务器
 uw	Server / share	Servidor / recurso	Сервер / ресурс	服务器/共享
 uw	Server key	Clave del servidor	Ключ сервера	服务器密钥
@@ -2379,7 +2445,6 @@ w	Server: {0}	Servidor: {0}	Сервер: {0}	服务器：{0}
 uw	Servers	Servidores	Серверы	服务器
 uw	Set	Definir	Задать	设置
 u	Set at once, written to the RTC. With NTP on, the next synchronisation corrects it.	Se aplica de inmediato y se escribe en el RTC. Con NTP activado, la próxima sincronización lo corrige.	Устанавливается сразу и записывается в RTC. Если NTP включён, следующая синхронизация поправит время.	立即设置并写入RTC。NTP开启时，下次同步会校正时间。
-uw	Set its clock	Ajustar su reloj	Уст. время	设置其时钟
 uw	Set password	Definir contraseña	Задать пароль	设置密码
 u	Set password: %d device	Definir contraseña: %d dispositivo	Задать пароль (устройств: %d)	设置密码：%d台设备
 u	Set password: %d devices	Definir contraseña: %d dispositivos	Задать пароль (устройств: %d)	设置密码：%d台设备
@@ -2400,6 +2465,7 @@ u	Short	Corta	Короткий	短
 uw	Short (captive)	Corta (cautiva)	Короткий (монопольный)	短时(独占)
 u	Short test (%d min)	Prueba corta (%d min)	Короткий тест (%d мин)	快速检测(%d分钟)
 w	Short test ({0} min)	Prueba corta ({0} min)	Короткий тест ({0} мин)	简短测试（{0} 分钟）
+uw	Shortest	Mínima	Мин. выдержка	最短
 uw	Show	Mostrar	Показать	显示
 uw	Show full screen	Ver pant. completa	На весь экран	全屏显示
 uw	Shown	Visible	Показано	已显示
@@ -2412,6 +2478,7 @@ uw	Shrinks the picture on the TV output by this much from every edge, black arou
 w	Shut down the recorder?	¿Apagar el grabador?	Выключить регистратор?	关闭录像机？
 u	Shut the recorder down? Recording stops until it is switched on again.	¿Apagar el grabador? La grabación se detiene hasta que se vuelva a encender.	Выключить регистратор? Запись остановится до следующего включения.	关闭录像机？重新开机前停止录像。
 uw	Shutdown	Apagar	Выключить	关机
+uw	Shutter	Obturador	Выдержка	快门
 u	Shutting down: recording stops cleanly first	Apagando: primero se detiene la grabación correctamente	Выключение: сначала корректно остановится запись	正在关机：先正常停止录像
 uw	Signal	Señal	Сигнал	信号
 u	Signal not saved	Señal no guardada	Сигнал не сохранён	信号未保存
@@ -2419,14 +2486,20 @@ w	Signal not saved: {0}	Señal no guardada: {0}	Сигнал не сохранё
 w	Silence	Silenciar	Отключить звук	消音
 uw	Silent	Silencioso	Без звука	静音
 uw	Since	Desde	С	开始于
+uw	Siren	Sirena	Сирена	警报器
 uw	Size	Tamaño	Размер	大小
 uw	Size limit (GB)	Límite de tamaño (GB)	Лимит размера (ГБ)	大小限制(GB)
 u	Size limit: %s	Límite de tamaño: %s	Лимит размера: %s	大小限制：%s
 w	Size limit: {0}	Límite de tamaño: {0}	Лимит размера: {0}	大小限制：{0}
 w	Size: auto	Tamaño: auto	Размер: авто	大小：自动
 u	Size: auto\nUp to 512 MB\nUp to 1 GB\nUp to 2 GB	Tamaño: auto\nHasta 512 MB\nHasta 1 GB\nHasta 2 GB	Размер: авто\nДо 512 МБ\nДо 1 ГБ\nДо 2 ГБ	大小：自动\n最大512MB\n最大1GB\n最大2GB
+w	Slow camera link	Enlace lento con la cámara	Медленная связь с камерой	摄像机连接慢
+w	Slow connection to this browser	Conexión lenta con este navegador	Медленная связь с этим браузером	到此浏览器的连接慢
+uw	Slow shutter	Obturador lento	Медленный затвор	慢快门
 w	Slower	Más lento	Медленнее	减速
 uw	Small	Pequeño	Мелкий	小
+uw	Smart Alert	Alerta inteligente	Умная тревога	智能警报
+uw	Smart light	Luz inteligente	Умный свет	智能补光
 uw	Smb	Smb	Smb	Smb
 uw	Snapshot	Captura	Снимок	抓图
 w	Snapshot (a JPEG from the camera, or the recorder's picture)	Captura (un JPEG de la cámara o la imagen del grabador)	Снимок (JPEG с камеры или изображение регистратора)	抓图（摄像机的JPEG，或录像机的画面）
@@ -2454,11 +2527,14 @@ uw	Sounding for a second	Sonando durante un segundo	Звучит одну сек
 uw	Source	Origen	Откуда	来源
 u	Space   + -   , .	Espacio   + -   , .	Пробел   + -   , .	空格   + -   , .
 uw	Space (MB)	Espacio (MB)	Объём (МБ)	空间(MB)
+uw	Speaker volume	Volumen del altavoz	Громкость динамика	扬声器音量
+uw	Special night mode	Modo nocturno especial	Особый ночной режим	专用夜间模式
 uw	Speed	Velocidad	Скорость	速度
 u	Split	División	Раскладка	分屏
 uw	Split views of your own, in the live view's Split menu after the ready ones (Display > Views).	Divisiones propias, en el menú División de la vista en vivo tras las predefinidas (Pantalla > Vistas).	Свои раскладки, в меню «Раскладка» после готовых (Экран > Виды).	自定义分屏，在实时画面的分屏菜单中位于预设之后（显示 > 视图）。
 w	Split ▸	División ▸	Раскладка ▸	分屏 ▸
 u	Split: 1, 4, 8, 9, 16 windows	División: 1, 4, 8, 9, 16 ventanas	Раскладка: 1, 4, 8, 9, 16 окон	分屏：1、4、8、9、16画面
+uw	Stabilization	Estabilización	Стабилизация	防抖
 uw	Standard	Estándar	Стандартный	标准
 u	Standard\nBright\nSoft\nVivid	Estándar\nBrillante\nSuave\nVívido	Стандартный\nЯркий\nМягкий\nНасыщенный	标准\n明亮\n柔和\n鲜艳
 w	Standard (RFC 4594)	Estándar (RFC 4594)	Стандартный (RFC 4594)	标准(RFC 4594)
@@ -2478,6 +2554,7 @@ uw	Status icons	Iconos de estado	Значки состояния	状态图标
 uw	Status icons background	Fondo de iconos de estado	Фон значков состояния	状态图标背景
 uw	Stay	Permanencia	Пребывание	停留
 uw	Staying at least (s)	Permanencia mínima (s)	Находится не менее (с)	停留至少(秒)
+uw	Stays on, s	Encendida, s	Горит, с	亮灯时长，秒
 uw	Still pictures of the cameras: taken from the live view, the API, and on camera events.	Imágenes fijas de las cámaras: tomadas de la vista en vivo, la API y en los eventos de cámara.	Снимки камер: из онлайн-просмотра, через API и по событиям камер.	摄像机的静态图片：取自实时预览、API以及摄像机事件。
 w	Still reading the camera	Aún leyendo la cámara	Камера ещё читается	仍在读取摄像机
 u	Still reading the day	Aún leyendo el día	День ещё читается	仍在读取当天数据
@@ -2500,6 +2577,9 @@ u	Stream: the camera's stream on the screen (main, or sub in a small tile); stat
 uw	Stretch	Estirar	Растянуть	拉伸
 uw	Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).	Estirar (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda, sea cual sea su forma. Ajustar: la imagen de cada cámara mantiene su forma en su celda y a pantalla completa, con barras negras donde las formas difieren; un subflujo se muestra con la forma de su flujo principal. Rellenar: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (arriba y abajo en una cámara 4:3 en una celda 16:9).	Растянуть (по умолчанию, как показывают регистраторы): всё изображение заполняет ячейку при любых пропорциях. Вписать: изображение каждой камеры сохраняет пропорции в ячейке и на весь экран, с чёрными полосами там, где пропорции различаются; доп. поток показывается в пропорциях основного. Заполнить: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (верх и низ камеры 4:3 в ячейке 16:9).	拉伸（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口。适应：每个摄像机画面在窗口和全屏中保持原比例，比例不同处显示黑边；子码流按主码流比例显示。填充：画面保持比例并铺满整个窗口，超出部分裁掉（如16:9窗口中4:3摄像机的上下部分）。
 uw	Stretch to the tile	Estirar a la celda	Растянуть по ячейке	拉伸填满画面
+uw	Style	Estilo	Стиль	风格
+uw	Style 1	Estilo 1	Стиль 1	风格1
+uw	Style 2	Estilo 2	Стиль 2	风格2
 uw	Su	Do	Вс	日
 uw	Sub	Sub	Доп.	子码流
 uw	Sub res	Res. sub	Разр. доп.	子码流分辨率
@@ -2516,6 +2596,9 @@ uw	Sun	Dom	Вс	周日
 uw	Sunday	Domingo	Воскресенье	星期日
 w	Sure? This cannot be undone.	¿Seguro? No se puede deshacer.	Вы уверены? Это нельзя отменить.	确定吗？此操作无法撤销。
 uw	Surface scan	Examen de superficie	Проверка поверхности	表面扫描
+uw	Switching	Cambio	Переключение	切换
+uw	Switching sensitivity	Sensibilidad de cambio	Чувствит. переключения	切换灵敏度
+uw	Switching threshold	Umbral de cambio	Порог переключения	切换阈值
 uw	Sync now	Sincronizar ahora	Синхронизир.	立即同步
 uw	Synchronise with NTP	Sincronizar con NTP	Синхронизировать по NTP	与NTP同步
 w	Syslog	Syslog	Syslog	Syslog
@@ -2587,7 +2670,7 @@ uw	The board's hardware watchdog, fed while vigild is healthy (docs/management.m
 w	The boot loader is not touched.	El cargador de arranque no se toca.	Загрузчик не затрагивается.	不改动引导程序。
 u	The boot loader is not touched. From a computer: the web interface, on the same page.	El cargador de arranque no se toca. Desde un ordenador: la interfaz web, en la misma página.	Загрузчик не затрагивается. С компьютера: веб-интерфейс, та же страница.	不改动引导程序。从电脑升级：网页界面的同一页面。
 w	The browser gives the microphone only to a secure page: this one is {0}. Open the recorder over https, or as http://localhost (an SSH tunnel), to talk.	El navegador solo da acceso al micrófono a una página segura: esta es {0}. Abra el grabador por https, o como http://localhost (un túnel SSH), para hablar.	Браузер разрешает микрофон только защищённой странице, а эта — {0}. Для аудиосвязи откройте регистратор по https или как http://localhost (туннель SSH).	浏览器只向安全页面开放麦克风：本页面为{0}。请通过https或http://localhost（SSH隧道）打开录像机进行对讲。
-u	The camera cannot be read: 	No se puede leer la cámara: 	Не удалось прочитать настройки камеры: 	无法读取摄像机： 
+u	The camera cannot be read: %s	No se puede leer la cámara: %s	Не удалось прочитать настройки камеры: %s	无法读取摄像机：%s
 w	The camera cannot be read: {0}	No se puede leer la cámara: {0}	Не удалось прочитать настройки камеры: {0}	无法读取摄像机：{0}
 u	The camera could not be asked what it reports (%s): rows as its protocol can send them.	No se pudo preguntar a la cámara de qué informa (%s): las filas son las que su protocolo puede enviar.	Не удалось узнать у камеры, о чём она сообщает (%s): строки — всё, что может передать её протокол.	无法查询摄像机上报内容(%s)：按其协议可发送的项目列出。
 w	The camera could not be asked what it reports ({0}): rows as its protocol can send them.	No se pudo preguntar a la cámara de qué informa ({0}): las filas son las que su protocolo puede enviar.	Не удалось узнать у камеры, о чём она сообщает ({0}): строки — всё, что может передать её протокол.	无法查询摄像机上报内容({0})：按其协议可发送的项目列出。
@@ -2595,18 +2678,15 @@ u	The camera could not be read.	No se pudo leer la cámara.	Не удалось 
 w	The camera could not be read.{0}	No se pudo leer la cámara.{0}	Не удалось прочитать настройки камеры.{0}	无法读取摄像机。{0}
 uw	The camera full screen for a while (Actions), then the view before; not while a menu is open.	La cámara a pantalla completa un rato (Acciones) y luego la vista anterior; no mientras haya un menú abierto.	Камера временно выводится на весь экран («Действия»), затем возвращается прежняя раскладка; при открытом меню не действует.	摄像机全屏显示一段时间（动作），然后返回之前画面；菜单打开时不执行。
 uw	The camera full screen on the live view for alarm_actions.popup_secs, then the view before; not while a menu is open.	La cámara a pantalla completa en la vista en vivo durante alarm_actions.popup_secs y luego la vista anterior; no mientras haya un menú abierto.	Камера выводится на весь экран онлайн-просмотра на alarm_actions.popup_secs, затем возвращается прежняя раскладка; при открытом меню не действует.	摄像机在实时预览中全屏显示alarm_actions.popup_secs秒，然后返回之前画面；菜单打开时不执行。
-u	The camera has no settings vigil can set: 	La cámara no tiene ajustes que vigil pueda cambiar: 	У камеры нет настроек, которые vigil может изменить: 	摄像机没有vigil可设置的项目： 
+u	The camera has no settings vigil can set: %s	La cámara no tiene ajustes que vigil pueda cambiar: %s	У камеры нет настроек, которые vigil может менять: %s	摄像机没有vigil可设置的项：%s
 w	The camera has no settings vigil can set: {0}	La cámara no tiene ajustes que vigil pueda cambiar: {0}	У камеры нет настроек, которые vigil может изменить: {0}	摄像机没有vigil可设置的项目：{0}
 uw	The camera is busy: try again	La cámara está ocupada: inténtelo de nuevo	Камера занята: повторите	摄像机忙：请重试
-u	The camera offers no %s settings over NETIP or ONVIF.	La cámara no ofrece ajustes de %s por NETIP ni ONVIF.	Камера не предоставляет настройки %s по NETIP или ONVIF.	摄像机不通过NETIP或ONVIF提供%s设置。
-w	The camera offers no OSD settings over NETIP or ONVIF.	La cámara no ofrece ajustes de OSD por NETIP ni ONVIF.	Камера не предоставляет настройки OSD по NETIP или ONVIF.	摄像机不通过NETIP或ONVIF提供OSD设置。
-w	The camera offers no encoding settings over NETIP or ONVIF.	La cámara no ofrece ajustes de codificación por NETIP ni ONVIF.	Камера не предоставляет настройки кодирования по NETIP или ONVIF.	摄像机不通过NETIP或ONVIF提供编码设置。
-w	The camera offers no picture settings over NETIP or ONVIF.	La cámara no ofrece ajustes de imagen por NETIP ni ONVIF.	Камера не предоставляет настройки изображения по NETIP или ONVIF.	摄像机不通过NETIP或ONVIF提供图像设置。
 uw	The camera records while the alarm lasts and a while after (Actions), whatever its Record schedule says; not when its Record Mode is Stop.	La cámara graba mientras dura la alarma y un rato después (Acciones), diga lo que diga su horario de Grabación; no si su Modo de grabación es Detener.	Камера записывается, пока длится тревога, и ещё некоторое время («Действия») независимо от расписания записи; кроме режима записи «Стоп».	摄像机在报警持续期间及之后一段时间（动作）录像，不受录像计划限制；录像模式为“停止”时除外。
 uw	The camera records while the alarm lasts and alarm_actions.record_post s after, whatever its Record week says (unless its Record Mode is stop); hours that record anyway are not changed.	La cámara graba mientras dura la alarma y alarm_actions.record_post s después, diga lo que diga su semana de Grabación (salvo que su Modo de grabación sea detener); las horas que graban de todos modos no cambian.	Камера записывается, пока длится тревога, и ещё alarm_actions.record_post с после неё независимо от недели «Запись» (если режим записи не stop); часы, в которые запись идёт и так, не меняются.	摄像机在报警持续期间及之后alarm_actions.record_post秒录像，不受录像周计划限制（录像模式为stop时除外）；本来就录像的时段不变。
 w	The camera refused the user or the password	La cámara rechazó el usuario o la contraseña	Камера отклонила имя пользователя или пароль	摄像机拒绝了用户名或密码
 u	The camera refused: 	La cámara rechazó: 	Камера отказала: 	摄像机拒绝： 
 w	The camera refused: {0}	La cámara rechazó: {0}	Камера отказала: {0}	摄像机拒绝：{0}
+uw	The camera restarts	La cámara se reinicia	Камера перезагружается	摄像机正在重启
 uw	The camera sent no frame	La cámara no envió ningún fotograma	Камера не прислала ни одного кадра	摄像机未发送画面
 uw	The camera takes no more fields	La cámara no admite más zonas	Больше зон камера не принимает	摄像机无法接受更多字段
 uw	The camera takes no more lines	La cámara no admite más líneas	Больше линий камера не принимает	摄像机无法接受更多行
@@ -2617,8 +2697,8 @@ uw	The camera's own alarm outputs (relays) switched on the same way, over its pr
 w	The camera's own alarm outputs (relays), switched over its protocol the same way: 1.{0}	Las salidas de alarma propias de la cámara (relés), activadas mediante su protocolo del mismo modo: 1.{0}	Собственные тревожные выходы (реле) камеры, переключаемые по её протоколу так же: 1.{0}	摄像机自身的报警输出（继电器），通过其协议以同样方式开关：1.{0}
 u	The camera's position now, named:	La posición actual de la cámara, llamada:	Имя для текущего положения камеры:	摄像机当前位置，命名为：
 uw	The camera's sound (G.711, AAC or Opus, from its main stream): auto takes it when the camera sends some, for the recordings, the HDMI output and vigild's RTSP and NETIP servers; off leaves it out. A change reconnects the camera's main stream.	El sonido de la cámara (G.711, AAC u Opus, de su flujo principal): auto lo toma cuando la cámara envía alguno, para las grabaciones, la salida HDMI y los servidores RTSP y NETIP de vigild; off lo omite. Un cambio reconecta el flujo principal de la cámara.	Звук камеры (G.711, AAC или Opus из основного потока): auto берёт его, если камера его передаёт, для записей, выхода HDMI и серверов RTSP и NETIP vigild; off отключает. Изменение переподключает основной поток камеры.	摄像机的声音（来自主码流的G.711、AAC或Opus）：auto在摄像机发送声音时接收，用于录像、HDMI输出及vigild的RTSP和NETIP服务器；off不接收。更改会使摄像机主码流重新连接。
-uw	The cameras detect on their own chips; the recorder only sets them and takes their events. Save writes to the camera (after asking) and reads it back.	Las cámaras detectan con sus propios chips; el grabador solo las configura y recibe sus eventos. Guardar escribe en la cámara (tras preguntar) y vuelve a leerlo.	Камеры выполняют обнаружение на собственных процессорах; регистратор только настраивает их и принимает события. «Сохранить» записывает настройки в камеру (после подтверждения) и считывает их обратно.	摄像机在自身芯片上做侦测；录像机只负责设置并接收事件。保存时（经确认后）写入摄像机并回读。
 uw	The cameras over Xiongmai's NETIP (DVRIP), for XM's clients (docs/api.md, NETIP server).	Las cámaras mediante NETIP (DVRIP) de Xiongmai, para clientes de XM (docs/api.md, NETIP server).	Камеры по протоколу NETIP (DVRIP) от Xiongmai, для клиентов XM (docs/api.md, NETIP server).	通过雄迈NETIP(DVRIP)提供摄像机，供XM客户端使用（docs/api.md，NETIP server）。
+uw	The cameras' extra video memory	Memoria de vídeo adicional de las cámaras	Дополнительная видеопамять для камер	摄像机额外的视频内存
 uw	The cameras' streams pushed to RTMP servers (docs/rtmp.md): YouTube, Twitch, Facebook, a media server; connected again when the connection is lost.	Los flujos de las cámaras enviados a servidores RTMP (docs/rtmp.md): YouTube, Twitch, Facebook, un servidor multimedia; se reconectan cuando se pierde la conexión.	Потоки камер, транслируемые на серверы RTMP (docs/rtmp.md): YouTube, Twitch, Facebook, медиасервер; при обрыве связи подключение восстанавливается.	将摄像机码流推送到RTMP服务器（docs/rtmp.md）：YouTube、Twitch、Facebook、媒体服务器；连接断开后自动重连。
 uw	The cameras' streams to YouTube, Twitch or a media server, as the cameras send them. Each takes the upload's bandwidth of its stream.	Los flujos de las cámaras a YouTube, Twitch o un servidor multimedia, tal como los envían las cámaras. Cada uno consume el ancho de banda de subida de su flujo.	Потоки камер на YouTube, Twitch или медиасервер в том виде, в каком их передают камеры. Каждый занимает исходящий канал в объёме своего потока.	将摄像机码流原样推送到YouTube、Twitch或媒体服务器。每路占用其码流大小的上行带宽。
 uw	The cameras' streams to other clients (a VMS, VLC, another recorder) at rtsp://<this recorder>/ch1/main and /ch1/sub, as the cameras send them, and their recordings at /ch1/main?start=<time> (docs/rtsp.md).	Los flujos de las cámaras para otros clientes (un VMS, VLC, otro grabador) en rtsp://<this recorder>/ch1/main y /ch1/sub, tal como los envían las cámaras, y sus grabaciones en /ch1/main?start=<time> (docs/rtsp.md).	Потоки камер для других клиентов (VMS, VLC, другой регистратор) по rtsp://<адрес регистратора>/ch1/main и /ch1/sub в том виде, в каком их передают камеры, и их записи по /ch1/main?start=<time> (docs/rtsp.md).	将摄像机码流原样提供给其他客户端（VMS、VLC、其他录像机）：rtsp://<this recorder>/ch1/main和/ch1/sub，录像位于/ch1/main?start=<time>（docs/rtsp.md）。
@@ -2747,7 +2827,6 @@ u	The results were lost: another search or job started. Check the cameras.	Se pe
 uw	The row's kind of event: continuous (always), motion, alarm (its alarm input, an alarm rule's record action), ai (a person, a vehicle, a line crossed, ...), pos (none reported yet). Empty: an older file's entry, C continuous and M motion, AI and alarms.	El tipo de evento de la fila: continuous (siempre), motion, alarm (su entrada de alarma, la acción de grabar de una regla de alarma), ai (una persona, un vehículo, una línea cruzada, ...), pos (aún no se informa ninguno). Vacío: la entrada de un archivo antiguo, C continuo y M movimiento, IA y alarmas.	Вид события строки: continuous (всегда), motion, alarm (тревожный вход камеры, действие записи в правиле тревоги), ai (человек, транспорт, пересечённая линия, ...), pos (пока не сообщается). Пусто: запись из старого файла, C — непрерывно, M — движение, AI и тревоги.	本行的事件类型：continuous（始终）、motion、alarm（其报警输入、报警规则的录像动作）、ai（人员、车辆、越界...）、pos（暂无上报）。留空：旧文件的条目，C连续、M移动侦测、AI和报警。
 uw	The same for their recorded sub-streams (Record Mode).	Lo mismo para sus subflujos grabados (Modo grabación).	То же для записываемых доп. потоков (Режим записи).	同上，针对其录制的子码流（录像模式）。
 uw	The same for their recorded sub-streams (cameras[].record_sub) together. 0: no limit.	Lo mismo para sus subflujos grabados (cameras[].record_sub) en conjunto. 0: sin límite.	То же для записываемых доп. потоков (cameras[].record_sub) вместе. 0: без ограничения.	同上，针对其录制的子码流(cameras[].record_sub)总和。0：不限制。
-uw	The same over TLS, the server's certificate checked. 443.	Lo mismo sobre TLS, comprobando el certificado del servidor. 443.	То же по TLS с проверкой сертификата сервера. 443.	同上但经TLS，并校验服务器证书。443。
 uw	The scan stops after the block under way	El examen se detiene tras el bloque en curso	Проверка остановится после текущего блока	扫描在当前块完成后停止
 uw	The screen as a video stream (docs/web.md, Zero channel; docs/rtsp.md, ch0).	La pantalla como flujo de vídeo (docs/web.md, Zero channel; docs/rtsp.md, ch0).	Экран как видеопоток (docs/web.md, Zero channel; docs/rtsp.md, ch0).	将屏幕作为视频流（docs/web.md，Zero channel；docs/rtsp.md，ch0）。
 uw	The screen as the monitor shows it, the cameras' tiles and the UI over them, encoded by the recorder's own video encoder: rtsp://<this recorder>/ch0, and the Console page plays it instead of the pictures it puts together itself. Never recorded. On a DVR it takes encoder time and media memory from the analog inputs (Operation -> Mode). Only where the platform encodes its screen: its output read back (HiSilicon), or composed on the CPU as for the Console (SigmaStar; docs/api.md, Zero channel).	La pantalla tal como la muestra el monitor, las celdas de las cámaras y la interfaz encima, codificada por el propio codificador de vídeo del grabador: rtsp://<this recorder>/ch0, y la página Consola la reproduce en lugar de las imágenes que compone ella misma. Nunca se graba. En un DVR resta tiempo de codificador y memoria multimedia a las entradas analógicas (Operación -> Modo). Solo donde la plataforma codifica su pantalla: leyendo su salida (HiSilicon), o compuesta en la CPU como para la Consola (SigmaStar; docs/api.md, Zero channel).	Экран, как на мониторе: ячейки камер и интерфейс поверх, закодированные собственным видеокодером регистратора: rtsp://<адрес регистратора>/ch0, и страница «Консоль» воспроизводит его вместо картинок, собираемых ею самой. Никогда не записывается. На DVR отнимает время кодера и медиапамять у аналоговых входов (Управление -> Режим). Только там, где платформа кодирует свой экран: выход считывается обратно (HiSilicon) или собирается на CPU, как для «Консоли» (SigmaStar; docs/api.md, Zero channel).	将显示器上看到的屏幕画面（摄像机画面及叠加的界面）由录像机自身视频编码器编码：rtsp://<this recorder>/ch0，控制台页面将播放它，而不再自行拼合画面。从不录像。在DVR上会占用模拟输入的编码时间和媒体内存（操作 -> 模式）。仅限平台能对屏幕编码时：回读其输出(HiSilicon)，或如控制台那样由CPU合成（SigmaStar；docs/api.md，Zero channel）。
@@ -2767,9 +2846,7 @@ w	The software H.265 decoder did not start.	El decodificador H.265 por software 
 w	The software H.265 decoder failed in this browser: H.264 sub-streams where there are	El decodificador H.265 por software falló en este navegador: subflujos H.264 donde los haya	Сбой программного декодера H.265 в этом браузере: используются доп. потоки H.264, где они есть	本浏览器中H.265软件解码器出错：有H.264子码流时使用子码流
 w	The software H.265 decoder stopped ({0}).	El decodificador H.265 por software se detuvo ({0}).	Программный декодер H.265 остановился ({0}).	H.265软件解码器已停止({0})。
 uw	The stream's name on the server, its stream key: whoever has it can stream there. Shown as ***; sent back as *** it is kept. Sealed in this file (docs/security.md).	El nombre del flujo en el servidor, su clave de transmisión: quien la tenga puede transmitir allí. Se muestra como ***; si se devuelve como *** se conserva. Sellada en este archivo (docs/security.md).	Имя потока на сервере, ключ потока: любой, у кого он есть, может вести туда трансляцию. Показывается как ***; если вернуть ***, значение сохранится. В этом файле зашифровано (docs/security.md).	服务器上的流名称，即推流密钥：拿到的人即可向其推流。显示为***；以***提交时保留原值。在本文件中加密保存（docs/security.md）。
-uw	The stream's picture: auto, the screen's shape at the largest size the platform encodes it (720x400 for a 16:9 screen on hi3520dv200), or WxH, at most the platform's.	La imagen del flujo: auto, la forma de la pantalla en el mayor tamaño que la plataforma la codifica (720x400 para una pantalla 16:9 en hi3520dv200), o WxH, como máximo el de la plataforma.	Размер изображения потока: auto — пропорции экрана в наибольшем размере, который кодирует платформа (720x400 для экрана 16:9 на hi3520dv200), или ШxВ, не больше предела платформы.	流画面：auto为屏幕比例下平台可编码的最大尺寸（hi3520dv200上16:9屏幕为720x400），或WxH，不超过平台上限。
-uw	The stream's whole address. Experimental.	La dirección completa del flujo. Experimental.	Полный адрес потока. Экспериментально.	流的完整地址。实验功能。
-uw	The streams are asked from the camera (GetProfiles, GetStreamUri).	Los flujos se piden a la cámara (GetProfiles, GetStreamUri).	Потоки запрашиваются у камеры (GetProfiles, GetStreamUri).	码流地址向摄像机查询（GetProfiles、GetStreamUri）。
+uw	The stream's picture: auto, the screen's shape at the largest size the platform encodes it, at most 1280x720 on a recorder with 256 MB of memory or less; or WxH, at most the platform's.	La imagen del flujo: auto, la forma de la pantalla al mayor tamaño que codifica la plataforma, como máximo 1280x720 en un grabador con 256 MB de memoria o menos; o AnchoxAlto, como máximo el de la plataforma.	Размер картинки потока: auto — пропорции экрана, наибольший размер, который кодирует платформа, но не более 1280x720 на регистраторе с памятью 256 МБ и меньше; или ШxВ, не более предела платформы.	码流的画面大小：auto 为屏幕比例下平台可编码的最大尺寸，内存为 256 MB 或以下的录像机最大 1280x720；或 宽x高，不超过平台上限。
 uw	The switch arms the event's actions: on, it does what Actions says in its Schedule's hours; off, it is only shown on its tile and listed in Live alarms. What the camera itself detects, and where, is set in its camera settings' Detection (Area); Listed plate is a plate of Actions' list, read by the camera or the recorder.	El interruptor arma las acciones del evento: activado, hace lo que indica Acciones en las horas de su Horario; desactivado, solo se muestra en su celda y se lista en Alarmas activas. Qué detecta la propia cámara, y dónde, se define en Detección (Área) de sus ajustes de cámara; Matrícula listada es una matrícula de la lista de Acciones, leída por la cámara o el grabador.	Переключатель включает действия события: вкл. — в часы расписания выполняется то, что задано в «Действиях»; выкл. — событие только показывается на ячейке и в списке текущих тревог. Что и где обнаруживает сама камера, задаётся в её настройках, «Обнаружение» («Зона»); «Номер из списка» — номер из списка в «Действиях», прочитанный камерой или регистратором.	开关用于启用事件动作：开启时在其计划时段内执行“动作”中的设置；关闭时仅在画面上显示并列入实时报警。摄像机自身侦测什么、在哪里侦测，在其摄像机设置的“侦测（区域）”中设置；“名单车牌”是指摄像机或录像机识别到“动作”名单中的车牌。
 uw	The switch turns the recorder's own detection of that kind on for this camera: it looks at the camera on its own engine and reports what it finds as the camera's events, recorded, searched and shown like the camera's own. Off, it does not look for it. Switching a kind on makes the camera looked at (Normal); the last one off stops it. The engine is shared: when the cameras ask for more than it has, each gets its share.	El interruptor activa en esta cámara la detección de ese tipo por el propio grabador: mira la cámara con su motor e informa de lo que encuentra como eventos de la cámara, grabados, buscados y mostrados como los de la cámara. Desactivado, no lo busca. Activar un tipo hace que la cámara se mire (Normal); desactivar el último lo detiene. El motor es compartido: cuando las cámaras piden más de lo que tiene, cada una recibe su parte.	Переключатель включает для этой камеры собственное обнаружение регистратора этого вида: регистратор проверяет кадры камеры своим движком и сообщает о найденном как о событиях камеры; они записываются, ищутся и показываются так же, как её собственные. Выкл. — такие объекты не ищутся. Включение вида запускает проверку кадров камеры («Обычный»); выключение последнего останавливает её. Движок общий: если камерам нужно больше, чем он может, каждая получает свою долю.	开关为本摄像机打开录像机自身的该类侦测：录像机用自身引擎分析该摄像机，发现结果作为摄像机事件上报，像摄像机自身事件一样录像、搜索和显示。关闭时不查找。打开一类会开始分析该摄像机（正常）；关闭最后一类则停止。引擎为共享：需求超过能力时，各摄像机按份额分配。
 u	The system account (root) always logs in to the HTTP API with every permission, and so does 'admin' until a user of that name exists. The on-screen UI does not ask for a login yet; these accounts are enforced on the HTTP API.	La cuenta del sistema (root) siempre puede iniciar sesión en la API HTTP con todos los permisos, y también 'admin' hasta que exista un usuario con ese nombre. La interfaz en pantalla aún no pide inicio de sesión; estas cuentas se aplican en la API HTTP.	Системная учётная запись (root) всегда входит в HTTP API со всеми правами, как и «admin», пока нет пользователя с таким именем. Экранный интерфейс пока не запрашивает вход; эти учётные записи действуют в HTTP API.	系统账户(root)登录HTTP API始终拥有全部权限，在名为'admin'的用户创建之前'admin'也如此。屏幕界面暂不要求登录；这些账户在HTTP API上强制生效。
@@ -2823,6 +2900,7 @@ u	This build has no recording settings.	Esta compilación no tiene ajustes de gr
 u	This camera has no PTZ%s%s	Esta cámara no tiene PTZ%s%s	У камеры нет PTZ%s%s	本摄像机没有PTZ%s%s
 u	This camera has no detection settings vigil can set.	Esta cámara no tiene ajustes de detección que vigil pueda cambiar.	У камеры нет настроек обнаружения, доступных vigil.	本摄像机没有vigil可设置的侦测项。
 w	This camera has no detection settings vigil can set.{0}	Esta cámara no tiene ajustes de detección que vigil pueda cambiar.{0}	У камеры нет настроек обнаружения, доступных vigil.{0}	本摄像机没有vigil可设置的侦测项。{0}
+uw	This camera has none of these settings.	Esta cámara no tiene estos ajustes.	У этой камеры нет таких настроек.	此摄像机没有这些设置。
 w	This camera says it has {0}.	Esta cámara indica que tiene {0}.	По данным самой камеры их {0}.	该摄像机称其有{0}个。
 u	This channel has no camera detection.	Este canal no tiene detección de cámara.	На этом канале нет обнаружения камерой.	本通道没有摄像机侦测。
 u	This face's picture is gone	La imagen de este rostro ya no existe	Изображения этого лица уже нет	该人脸图片已删除
@@ -2858,6 +2936,7 @@ uw	Tiles	Celdas	Ячейки	画面
 uw	Time	Hora	Время	时间
 u	Time\nSize	Tiempo\nTamaño	Время\nРазмер	时间\n大小
 uw	Time format	Formato de hora	Формат времени	时间格式
+uw	Time sync	Sincr. hora	Синхр. времени	时间同步
 uw	Time zone	Zona horaria	Часовой пояс	时区
 u	Time zone not saved: %s	Zona horaria no guardada: %s	Часовой пояс не сохранён: %s	时区未保存：%s
 uw	Timeout (s)	Espera máx. (s)	Тайм-аут (с)	超时(秒)
@@ -2867,7 +2946,9 @@ u	Titles written to %d camera	Títulos escritos en %d cámara	Названия �
 u	Titles written to %d cameras	Títulos escritos en %d cámaras	Названия записаны, камер: %d	标题已写入%d台摄像机
 uw	Tls	Tls	Tls	Tls
 uw	To	Hasta	По	到
+uw	To all	A todas	Всем	全部设为
 w	Today	Hoy	Сегодня	今天
+u	Today\n3 days\n7 days\n30 days	Hoy\n3 días\n7 días\n30 días	Сегодня\n3 дня\n7 дней\n30 дней	今天\n3天\n7天\n30天
 u	Today\nLast 24 hours\nLast 7 days\nAll\nFrom ... to ...	Hoy\nÚltimas 24 horas\nÚltimos 7 días\nTodo\nDe ... a ...	Сегодня\nПоследние 24 часа\nПоследние 7 дней\nВсё\nС ... по ...	今天\n最近24小时\n最近7天\n全部\n从...到...
 u	Today\nYesterday\nChosen day	Hoy\nAyer\nDía elegido	Сегодня\nВчера\nВыбранный день	今天\n昨天\n指定日期
 u	Today\nYesterday\nLast 7 days\nCustom	Hoy\nAyer\nÚltimos 7 días\nPersonalizado	Сегодня\nВчера\nПоследние 7 дней\nСвой период	今天\n昨天\n最近7天\n自定义
@@ -2892,6 +2973,7 @@ u	Tour %s	Ronda %s	Обход %s	轮巡%s
 uw	Tour cameras	Cámaras en ronda	Обход камер	轮巡摄像机
 w	Tour {0}	Ronda {0}	Обход {0}	轮巡{0}
 uw	Tour: each camera for (s)	Ronda: cada cámara (s)	Обход: время на камеру (с)	轮巡：每台摄像机停留(秒)
+uw	Traces	Trazos	Траектории	轨迹
 uw	Training samples	Muestras de entrenamiento	Обучающие примеры	训练样本
 uw	Transport	Transporte	Протокол входа	传输方式
 u	Tried on the picture as you move them; saved when this panel closes. 50: the camera format's own.	Se prueban en la imagen al moverlos; se guardan al cerrar este panel. 50: el valor propio del formato de la cámara.	Применяются к изображению сразу при изменении; сохраняются при закрытии панели. 50: значение, заданное форматом камеры.	调节时直接在画面上预览；关闭本面板时保存。50：摄像机格式的默认值。
@@ -2954,7 +3036,6 @@ uw	Upgrade...	Actualizar...	Обновить...	升级...
 u	Upgrading...	Actualizando...	Обновление...	升级中...
 uw	Upload snapshots	Subir capturas	Выгружать снимки	上传抓图
 uw	Upload video	Subir vídeo	Выгружать видео	上传录像
-uw	Upside down.	Boca abajo.	Вверх ногами.	上下颠倒。
 u	Uptime	Tiempo activo	Время работы	运行时间
 uw	Use	Usar	Использовать	使用
 uw	Use this profile	Usar este perfil	Использовать профиль	使用此配置
@@ -2993,6 +3074,7 @@ uw	Video loss	Pérdida de vídeo	Потеря видео	视频丢失
 uw	Video memory	Memoria de vídeo	Видеопамять	视频内存
 u	Video memory for the analytics: %u MB of %u MB held now (detection %u, plates %u, faces %u, face search %u MB). Operation > Mode trades channels and picture size for more.	Memoria de vídeo para la analítica: ahora %u MB ocupados de %u MB (detección %u, matrículas %u, rostros %u, búsqueda de rostros %u MB). Operación > Modo cambia canales y tamaño de imagen por más.	Видеопамять под аналитику: сейчас занято %u МБ из %u МБ (обнаружение %u, номера %u, лица %u, поиск лиц %u МБ). Больше памяти можно освободить в Управление > Режим за счёт числа каналов и размера изображения.	分析功能占用视频内存：当前占用%u MB，共%u MB（侦测%u、车牌%u、人脸%u、人脸搜索%u MB）。“操作 > 模式”可用通道数和画面尺寸换取更多内存。
 w	Video memory for the analytics: {0} MB of {1} MB held now (detection {2}, plates {3}, faces {4}, face search {5} MB). Operation > Mode trades channels and picture size for more.	Memoria de vídeo para la analítica: ahora {0} MB ocupados de {1} MB (detección {2}, matrículas {3}, rostros {4}, búsqueda de rostros {5} MB). Operación > Modo cambia canales y tamaño de imagen por más.	Видеопамять под аналитику: сейчас занято {0} МБ из {1} МБ (обнаружение {2}, номера {3}, лица {4}, поиск лиц {5} МБ). Больше памяти можно освободить в Управление > Режим за счёт числа каналов и размера изображения.	分析功能占用视频内存：当前占用{0} MB，共{1} MB（侦测{2}、车牌{3}、人脸{4}、人脸搜索{5} MB）。“操作 > 模式”可用通道数和画面尺寸换取更多内存。
+uw	Video memory, MB, the cameras needed beyond the mode's own when it was applied. Set by applying a mode, not by hand.	Memoria de vídeo, MB, que las cámaras necesitaban además de la del modo cuando se aplicó. La fija la aplicación de un modo, no se edita a mano.	Видеопамять, МБ, которая понадобилась камерам сверх режима при его применении. Задаётся применением режима, не вручную.	应用模式时摄像机超出模式本身所需的视频内存（MB）。由应用模式设置，不要手动修改。
 uw	Video stream	Flujo de vídeo	Видеопоток	视频流
 w	Video {0}	Vídeo {0}	Видео {0}	视频{0}
 uw	Video: channels	Vídeo: canales	Видео: каналы	录像：通道
@@ -3004,9 +3086,8 @@ uw	View, search and play back smart events.	Ver, buscar y reproducir eventos int
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
 uw	Views	Vistas	Виды	视图
 uw	Volume	Volumen	Громкость	音量
-u	WDR	WDR	WDR	WDR
-uw	WHAT IT DETECTS	QUÉ DETECTA	ЧТО ОБНАРУЖИВАЕТ	侦测内容
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
+uw	Warm Light	Luz cálida	Тёплый свет	白光
 uw	Warning	Aviso	Предупреждение	警告
 w	Warnings and worse	Avisos y peores	Предупреждения и хуже	警告及更严重
 uw	Was at its threshold once (worst {0})	Estuvo una vez en su umbral (peor: {0})	Однажды достигал порога (худшее значение: {0})	达到过阈值（最差{0}）
@@ -3036,7 +3117,6 @@ uw	What is watched: people, vehicles, or both.	Qué se vigila: personas, vehícu
 uw	What it does	Qué hace	Что делает	功能
 uw	What loitering is looked for: people, vehicles or both (empty: both).	Qué merodeo se busca: personas, vehículos o ambos (vacío: ambos).	Чьё праздношатание отслеживается: люди, транспорт или и то и другое (пусто: и то и другое).	徘徊侦测对象：人员、车辆或两者（留空：两者）。
 uw	What the Split menu calls it; unique.	Su nombre en el menú División; único.	Название в меню «Раскладка»; не повторяется.	在分屏菜单中的名称；不可重复。
-uw	What the camera writes on its picture (the recordings too).	Lo que la cámara escribe en su imagen (también en las grabaciones).	Что камера накладывает на изображение (в том числе в записях).	摄像机叠加在画面上的内容（录像中也有）。
 uw	What the live view shows, saved by the on-screen UI a few seconds after the user changes it (and when vigild stops), so that a restart comes back to it. Through the API it applies at once.	Lo que muestra la vista en vivo, guardado por la interfaz en pantalla unos segundos después de que el usuario lo cambie (y al detenerse vigild), para que un reinicio lo recupere. Mediante la API se aplica de inmediato.	Что показывает онлайн-просмотр; сохраняется экранным интерфейсом через несколько секунд после изменения пользователем (и при остановке vigild), чтобы восстановиться после перезапуска. Через API применяется сразу.	实时预览显示的内容，由屏幕界面在用户更改几秒后（及vigild停止时）保存，重启后恢复。通过API设置立即生效。
 w	What the timeline shows	Lo que muestra la línea de tiempo	Что показывает шкала времени	时间轴显示内容
 u	What the user may do: Account > Groups.	Lo que puede hacer el usuario: Cuenta > Grupos.	Что может пользователь: Учётная запись > Группы.	用户可做的操作：账户 > 用户组。
@@ -3066,11 +3146,11 @@ uw	Which protocol a camera found is added with, and named by (vendor, model), wh
 w	Which way from this picture	En qué sentido desde esta imagen	Направление поиска от этого кадра	从此画面向哪个方向
 uw	While the alarm lasts, at most the time set in Actions.	Mientras dura la alarma, como máximo el tiempo definido en Acciones.	Пока длится тревога, но не дольше времени, заданного в «Действиях».	报警持续期间，最长为“动作”中设置的时间。
 uw	While the channel records.	Mientras el canal graba.	Пока канал записывает.	通道录像期间。
+uw	White balance	Balance de blancos	Баланс белого	白平衡
 uw	Who	Quién	Кто	操作者
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
-uw	Wide dynamic range	Amplio rango dinámico	Широкий динамич. диапазон (WDR)	宽动态
 uw	Window's camera	Cámara de la ventana	Камера окна	窗口的摄像机
 uw	Windows	Ventanas	Окна	窗口
 uw	With a disk: the pool's directory under its mount point.	Con un disco: el directorio del pool bajo su punto de montaje.	С диском: папка пула под его точкой монтирования.	有disk时：录像池在其挂载点下的目录。
@@ -3079,6 +3159,7 @@ uw	With block time: a segment ends at the first keyframe this long after it bega
 uw	With buzzer_gpio: the buzzer sounds when the GPIO is low.	Con buzzer_gpio: el zumbador suena cuando el GPIO está en nivel bajo.	С buzzer_gpio: зуммер звучит при низком уровне GPIO.	使用buzzer_gpio时：GPIO为低电平时蜂鸣器鸣响。
 uw	With its prefix: 192.168.1.250/24.	Con su prefijo: 192.168.1.250/24.	С префиксом: 192.168.1.250/24.	带前缀长度：192.168.1.250/24。
 uw	With out_gpios: an output is on when its GPIO is low.	Con out_gpios: una salida está activada cuando su GPIO está en nivel bajo.	С out_gpios: выход включён при низком уровне его GPIO.	使用out_gpios时：GPIO为低电平时输出接通。
+uw	With the infrared light	Con la luz infrarroja	Вместе с ИК	随红外灯
 uw	With type custom: events, the API's event WebSocket, the alarm center's POSTs and mails (curl 8.9 or later marks those).	Con tipo personalizado: eventos, el WebSocket de eventos de la API, los POST y correos a la central de alarmas (curl 8.9 o posterior los marca).	При типе custom: события, WebSocket событий API, POST в центр тревог и письма (curl 8.9 и новее помечает их).	类型为custom时：事件、API的事件WebSocket、报警中心的POST和邮件（curl 8.9及以上版本才会标记这些）。
 uw	With type custom: the HTTP API, the web pages and logins, the ONVIF service and its WS-Discovery, the RTSP server's requests, the NETIP server's requests and search answers, DDNS, camera searches.	Con tipo personalizado: la API HTTP, las páginas web y los inicios de sesión, el servicio ONVIF y su WS-Discovery, las peticiones del servidor RTSP, las peticiones y respuestas de búsqueda del servidor NETIP, DDNS, búsquedas de cámaras.	При типе custom: HTTP API, веб-страницы и вход в систему, служба ONVIF и её WS-Discovery, запросы к серверу RTSP, запросы к серверу NETIP и ответы на поиск, DDNS, поиск камер.	类型为custom时：HTTP API、网页与登录、ONVIF服务及其WS-Discovery、RTSP服务器请求、NETIP服务器请求与搜索应答、DDNS、摄像机搜索。
 uw	With type custom: the zero channel's picture (web.listen's WebSocket), the RTSP and NETIP servers' video.	Con tipo personalizado: la imagen del canal cero (el WebSocket de web.listen), el vídeo de los servidores RTSP y NETIP.	При типе custom: изображение нулевого канала (WebSocket web.listen), видео серверов RTSP и NETIP.	类型为custom时：零通道画面（web.listen的WebSocket）、RTSP和NETIP服务器的视频。
@@ -3091,20 +3172,21 @@ uw	Worst	Peor	Худш.	最差值
 uw	Write	Escribir	Запись	写入
 w	Write (erases the disk)	Escribir (borra el disco)	Запись (стирает диск)	写入（擦除硬盘）
 uw	Write it to the flash	Escribir en la flash	Записать во флеш	写入闪存
-u	Write these %s settings to %s? The camera's own settings change%s.	¿Escribir estos ajustes de %s en %s? Cambian los propios ajustes de la cámara%s.	Записать эти настройки (%s) в %s? Меняются собственные настройки камеры%s.	将这些%s设置写入%s？摄像机自身设置会改变%s。
-u	Write these detection settings to %s? The camera's own settings change: what it detects, where, how sensitive.	¿Escribir estos ajustes de detección en %s? Cambian los propios ajustes de la cámara: qué detecta, dónde y con qué sensibilidad.	Записать эти настройки обнаружения в %s? Меняются собственные настройки камеры: что, где и с какой чувствительностью она обнаруживает.	将这些侦测设置写入%s？摄像机自身设置会改变：侦测内容、区域和灵敏度。
-w	Write these detection settings to CAM{0}? The camera's own settings change: what it detects, where, how sensitive.	¿Escribir estos ajustes de detección en CAM{0}? Cambian los propios ajustes de la cámara: qué detecta, dónde y con qué sensibilidad.	Записать эти настройки обнаружения в CAM{0}? Меняются собственные настройки камеры: что, где и с какой чувствительностью она обнаруживает.	将这些侦测设置写入CAM{0}？摄像机自身设置会改变：侦测内容、区域和灵敏度。
-w	Write these {0} settings to CAM{1}? The camera's own settings change{2}.	¿Escribir estos ajustes de {0} en CAM{1}? Cambian los propios ajustes de la cámara{2}.	Записать эти настройки ({0}) в CAM{1}? Меняются собственные настройки камеры{2}.	将这些{0}设置写入CAM{1}？摄像机自身设置会改变{2}。
-uw	Write to the camera	Escribir en la cámara	Записать в камеру	写入摄像机
 uw	Write, as Victoria's: a pattern is written over every block and each write timed (the map shows the writes); with Read back and compare, a second pass reads every block back. EVERYTHING ON THE DISK IS ERASED.	Escritura, como la de Victoria: se escribe un patrón en cada bloque y se cronometra cada escritura (el mapa muestra las escrituras); con Releer y comparar, una segunda pasada relee cada bloque. SE BORRA TODO LO QUE HAY EN EL DISCO.	Запись, как в Victoria: в каждый блок записывается шаблон, время каждой записи замеряется (карта показывает записи); с «Прочитать и сравнить» второй проход читает и сверяет каждый блок. ВСЁ НА ДИСКЕ СТИРАЕТСЯ.	写入（同Victoria）：向每个块写入测试图案并计时每次写入（图中显示写入情况）；启用“回读比较”时再遍历回读每个块。硬盘上的所有数据将被擦除。
 u	Writing %s	Escribiendo %s	Запись %s	正在写入%s
 uw	Writing the pattern	Escribiendo el patrón	Запись шаблона	正在写入图案
+uw	Writing to the camera...	Escribiendo en la cámara...	Запись в камеру...	正在写入摄像机...
+uw	Writing to the cameras...	Escribiendo en las cámaras...	Запись в камеры...	正在写入摄像机...
 w	Writing {0}	Escribiendo {0}	Запись {0}	正在写入{0}
 uw	Written	Escrito	Записано	已写入
+u	Written to %d camera and read back	Escrito en %d cámara y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
+u	Written to %d cameras and read back	Escrito en %d cámaras y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %s and read back	Escrito en %s y releído	Записано в %s и проверено чтением	已写入%s并回读
 w	Written to CAM{0} and read back	Escrito en CAM{0} y releído	Записано в CAM{0} и проверено чтением	已写入CAM{0}并回读
 w	Written to {0}	Escrito en {0}	Записано в {0}	已写入{0}
 w	Written to {0} and read back	Escrito en {0} y releído	Записано в {0} и проверено чтением	已写入{0}并回读
+w	Written to {0} camera and read back	Escrito en {0} cámara y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
+w	Written to {0} cameras and read back	Escrito en {0} cámaras y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
 u	Wrong user or password	Usuario o contraseña incorrectos	Неверный пользователь или пароль	用户名或密码错误
 uw	XM's NETIP for CMS, VMS and XMEye (netip_server); 34567 is XM's. It also answers XM's search on UDP 34569.	NETIP de XM para CMS, VMS y XMEye (netip_server); el 34567 es el de XM. También responde a la búsqueda de XM en UDP 34569.	NETIP от XM для CMS, VMS и XMEye (netip_server); 34567 — порт XM. Также отвечает на поиск XM по UDP 34569.	供CMS、VMS和XMEye使用的XM NETIP(netip_server)；34567为XM端口。同时在UDP 34569上应答XM搜索。
 uw	XM's clients may change what their user's permissions allow: the channels' cameras and titles, the cameras' own settings, the clock, a reboot, groups and users. Off: they watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not trusted.	Los clientes de XM pueden cambiar lo que permitan los permisos de su usuario: las cámaras y títulos de los canales, los ajustes propios de las cámaras, el reloj, un reinicio, grupos y usuarios. Desactivado: ven, reproducen, hablan, mueven cámaras PTZ y reciben alarmas, y todo cambio se rechaza. El inicio de sesión de NETIP es un hash que cualquiera que vea uno puede repetir: desactívelo donde la LAN no sea de confianza.	Клиенты XM могут менять то, что разрешают права их пользователя: камеры и названия каналов, настройки самих камер, часы, группы и пользователей, а также перезагружать регистратор. Выкл.: доступны просмотр, воспроизведение, аудиосвязь, управление PTZ и получение тревог, а любое изменение отклоняется. При входе NETIP передаётся хеш, и перехвативший его может войти сам: выключите там, где локальной сети нельзя доверять.	XM客户端可更改其用户权限允许的内容：通道的摄像机和标题、摄像机自身设置、时钟、重启、用户组和用户。关：仅观看、回放、对讲、控制PTZ摄像机和接收报警，任何更改都被拒绝。NETIP登录使用哈希值，看到一次登录即可重放：在不可信的局域网中请关闭。
@@ -3151,6 +3233,7 @@ uw	a firmware upgrade (sysupgrade) is under way	hay una actualización de firmwa
 uw	a firmware upgrade is under way	hay una actualización de firmware en curso	идёт обновление прошивки	正在进行固件升级
 uw	a frame of {0} bytes is more than RTMP carries	un fotograma de {0} bytes supera lo que admite RTMP	кадр в {0} байт больше, чем допускает RTMP	{0}字节的帧超出RTMP的上限
 uw	a host name or address, nothing else	un nombre de host o una dirección, nada más	имя хоста или адрес, ничего больше	只填主机名或地址
+uw	a list of at most {0}	una lista de {0} como máximo	список не длиннее {0}	最多{0}项的列表
 uw	a list of at most {0} [x, y]	una lista de {0} [x, y] como máximo	список не более чем из {0} точек [x, y]	最多{0}个[x, y]的列表
 uw	a list of cameras (1..36), or "all"	una lista de cámaras (1..36), o "all"	список камер (1..36) или «all»	摄像机列表(1..36)，或"all"
 uw	a list of channels, not a stream: take one address out of it	una lista de canales, no un flujo: quite de ella una dirección	список каналов, а не поток: возьмите из него один адрес	应为通道列表而非码流：请去掉其中一个地址
@@ -3171,6 +3254,8 @@ w	a network of that name exists	ya hay una red con ese nombre	сеть с так
 u	a new user needs a password	un usuario nuevo necesita una contraseña	новому пользователю нужен пароль	新用户需要密码
 w	a newer build is out.	hay disponible una compilación más reciente.	вышла более новая сборка.	有更新的版本发布。
 w	a newer discovery job took this one's place; its results are gone	una búsqueda más reciente ocupó su lugar; sus resultados se perdieron	запущен более новый поиск; результатов этого больше нет	已被较新的搜索取代，结果已不存在
+uw	a number in 0..1	un número de 0 a 1	число от 0 до 1	0到1的数字
+uw	a number in {0}..{1}	un número de {0} a {1}	число от {0} до {1}	{0}到{1}的数字
 uw	a parameter set of {0} bytes	un conjunto de parámetros de {0} bytes	набор параметров в {0} байт	{0}字节的参数集
 uw	a playback of {0} main streams sets it	lo determina la reproducción de {0} flujos principales	определяется воспроизведением основных потоков: {0}	由{0}路主码流的回放决定
 uw	a playlist too long	lista de reproducción demasiado larga	слишком длинный плейлист	播放列表过长
@@ -3200,7 +3285,8 @@ uw	active (cooldown)	activa (en pausa)	активна (пауза)	进行中（�
 uw	active now	activa ahora	активна	进行中
 uw	active, acknowledged	activa, confirmada	активна, подтверждена	进行中，已确认
 uw	active, not armed	activa, no armada	активна, не на охране	进行中，未布防
-uw	advanced. Auto: over the protocol it is connected with. ONVIF for an RTSP camera whose events come over ONVIF; majestic for an OpenIPC camera's own feed; Off silences the camera.	avanzado. Auto: por el protocolo con el que está conectada. ONVIF para una cámara RTSP cuyos eventos llegan por ONVIF; majestic para el canal propio de una cámara OpenIPC; Desactivado silencia la cámara.	дополнительно. Auto: по протоколу подключения. ONVIF — для RTSP-камеры, события которой идут по ONVIF; majestic — для собственных событий камеры OpenIPC; Off — события камеры не принимаются.	高级。自动：按所连接的协议。RTSP摄像机的事件经ONVIF上报时选ONVIF；OpenIPC摄像机自身接口选majestic；关：屏蔽该摄像机。
+uwk	adding {0}.{1}.{2}.{3} to channel {4}	añadiendo {0}.{1}.{2}.{3} al canal {4}	добавление {0}.{1}.{2}.{3} на канал {4}	正在将{0}.{1}.{2}.{3}添加到通道{4}
+uw	addresses planned	direcciones previstas	адресов в плане	计划的地址
 u	after %d min without use	tras %d min sin uso	через %d мин бездействия	%d分钟无操作后
 u	again in %d s: %s	de nuevo en %d s: %s	снова через %d с: %s	%d秒后重试：%s
 w	again in {0} s:	de nuevo en {0} s:	снова через {0} с:	{0}秒后重试：
@@ -3209,6 +3295,7 @@ u	alarm in	entrada de alarma	тревожный вход	报警输入
 uw	alarm log only	solo registro de alarmas	только журнал тревог	仅记录报警日志
 uw	alarm output	salida de alarma	тревожный выход	报警输出
 uw	alarm outputs {0}..{1}, separated by commas	salidas de alarma {0}..{1}, separadas por comas	тревожные выходы {0}..{1} через запятую	报警输出{0}..{1}，以逗号分隔
+uw	alarm: an object	alarm: un objeto	alarm: объект	alarm：一个对象
 uw	alarm_actions.out_gpios has no output {0}	alarm_actions.out_gpios no tiene la salida {0}	в alarm_actions.out_gpios нет выхода {0}	alarm_actions.out_gpios中没有输出{0}
 uw	all	todos	все	全部
 uw	already on channel {0}	ya está en el canal {0}	уже на канале {0}	已在通道{0}上
@@ -3242,9 +3329,11 @@ uw	any part; Latin or Cyrillic letters; ? any one character	cualquier parte; let
 uw	anyone	cualquiera	кто угодно	任何人
 u	applied	aplicado	применено	已应用
 uw	applying the mode again (Operation -> Mode) sets {0} MB of video memory and {1} MB for Linux	aplicar de nuevo el modo (Operación -> Modo) asigna {0} MB de memoria de vídeo y {1} MB a Linux	повторное применение режима (Управление -> Режим) выделит {0} МБ видеопамяти и {1} МБ для Linux	重新应用模式（操作 -> 模式）会分配{0} MB视频内存和{1} MB给Linux
+uw	area {0} is outside the picture	el área {0} está fuera de la imagen	область {0} за пределами картинки	区域{0}在画面之外
 uw	around the event	alrededor del evento	вокруг события	事件前后
 uw	around the plate	alrededor de la matrícula	вокруг номера	车牌周围
 u	asked again	preguntado de nuevo	запрошено снова	已再次请求
+uw	asking for the channel's name	preguntando el nombre del canal	запрос названия канала	正在查询通道名称
 u	at	a las	в	于
 uw	at least one window	al menos una ventana	хотя бы одно окно	至少一个窗口
 uw	at most {0} bytes	{0} bytes como máximo	не более {0} байт	最多{0}字节
@@ -3280,6 +3369,7 @@ w	camera	cámara	камера	摄像机
 uw	camera and a box inside the picture needed	se necesitan la cámara y un recuadro dentro de la imagen	нужны камера и рамка внутри изображения	需要摄像机和画面内的框
 uw	camera's output	salida de la cámara	выход камеры	摄像机输出
 uw	camera: the camera's sound, as AAC (a camera's AAC as it is; G.711 or Opus encoded to AAC 48 kHz), silence while it has none; silent: silence, for services that want a sound track; off: no sound track.	camera: el sonido de la cámara, como AAC (el AAC de la cámara tal cual; G.711 u Opus codificados a AAC 48 kHz), silencio mientras no lo haya; silent: silencio, para servicios que quieren pista de sonido; off: sin pista de sonido.	camera: звук камеры в AAC (AAC камеры как есть; G.711 или Opus перекодируются в AAC 48 кГц), тишина, пока его нет; silent: тишина для служб, требующих звуковую дорожку; off: без звуковой дорожки.	camera：摄像机声音，编码为AAC（摄像机的AAC原样；G.711或Opus转为AAC 48kHz），无声音时静音；silent：静音，用于要求带音轨的服务；off：无音轨。
+uw	cameras added	cámaras añadidas	камер добавлено	已添加摄像机
 uw	cameras are {0} to {1}	las cámaras van de {0} a {1}	камеры от {0} до {1}	摄像机编号为 {0} 到 {1}
 uw	camex ended (exit status {0})	camex terminó (código de salida {0})	camex завершился (код выхода {0})	camex已结束（退出码{0}）
 uw	cancelled	cancelado	отменено	已取消
@@ -3326,6 +3416,9 @@ uw	cannot write the upload	no se puede escribir el archivo subido	не удаё�
 uw	cannot write to /tmp	no se puede escribir en /tmp	не удаётся писать в /tmp	无法写入/tmp
 uw	changed	cambiado	изменено	已更改
 uw	changed (the request was not answered)	cambiado (la petición no se respondió)	изменено (запрос остался без ответа)	已更改（请求未得到应答）
+uw	changed; another device answers there too	cambiado; allí responde también otro dispositivo	изменено; по этому адресу отвечает и другое устройство	已更改；该地址另有设备应答
+uw	changed; not seen at the new address yet	cambiado; aún no se ve en la nueva dirección	изменено; по новому адресу пока не отвечает	已更改；在新地址尚未发现
+uwk	channel {0}	canal {0}	канал {0}	通道{0}
 uw	channel {0} has a camera	el canal {0} tiene cámara	на канале {0} уже есть камера	通道{0}已有摄像机
 uw	channel {0} has no camera	el canal {0} no tiene cámara	на канале {0} нет камеры	通道{0}没有摄像机
 uw	channel {0} or {1} is a local input, which stays where the mode puts it	el canal {0} o {1} es una entrada local, que se queda donde la pone el modo	канал {0} или {1} — локальный вход, его место задаётся режимом	通道{0}或{1}是本地输入，其位置由模式决定
@@ -3394,7 +3487,6 @@ uw	empty	vacío	пусто	空
 u	enabled	activado	включено	已启用
 uw	enabled: a list of kinds	enabled: una lista de tipos	enabled: список видов	enabled：类型列表
 uw	enabled: not a kind of detection	enabled: no es un tipo de detección	enabled: не вид обнаружения	enabled：不是侦测类型
-u	encoding	codificación	кодирование	编码
 uw	encoding: "main" and "sub" objects	codificación: objetos "main" y "sub"	encoding: объекты «main» и «sub»	encoding："main"和"sub"对象
 uw	end	fin	конец	结束
 uw	ended	terminado	завершено	已结束
@@ -3426,6 +3518,7 @@ uw	first sync	primera sincronización	первая синхронизация	�
 uw	fix it before exporting the accounts	corríjalo antes de exportar las cuentas	исправьте до экспорта учётных записей	请先修复再导出账户
 uw	focus and iris are not driven over ISAPI here	aquí el enfoque y el iris no se controlan por ISAPI	управление фокусом и диафрагмой по ISAPI здесь не поддерживается	此处不支持经ISAPI控制聚焦和光圈
 u	for %s	para %s	для %s	适用于%s
+uw	for cameras that speak NETIP only, so far	por ahora, solo para cámaras con NETIP	пока только для камер с NETIP	目前仅支持使用NETIP的摄像机
 w	for {0}	para {0}	для {0}	适用于{0}
 uw	format it first if that array is no longer wanted	formatéelo antes si ya no quiere esa matriz	сначала отформатируйте, если этот массив больше не нужен	若不再需要该阵列，请先格式化
 uw	frag or faststart	frag o faststart	frag или faststart	frag或faststart
@@ -3452,7 +3545,6 @@ uw	http:// or https:// (over http:// a token or password travels in the clear: o
 uw	https: the server's certificate is checked against the firmware's CA bundle. Off for a server of your own with a self-signed one.	https: el certificado del servidor se comprueba con el paquete de CA del firmware. Desactívelo para un servidor propio con certificado autofirmado.	https: сертификат сервера проверяется по набору CA прошивки. Выключите для своего сервера с самоподписанным.	https：按固件的CA证书包校验服务器证书。使用自签名证书的自建服务器请关闭。
 u	human	persona	человек	人形
 uw	illegal request	petición no permitida	недопустимый запрос	非法请求
-u	image	imagen	изображение	镜像
 u	in the last %d minutes	en los últimos %d minutos	за последние %d минут	最近%d分钟内
 u	in use	en uso	используется	使用中
 uw	inactive	inactivo	неактивен	未激活
@@ -3475,6 +3567,7 @@ uw	its JPEG is one the screen cannot decode	su JPEG es uno que la pantalla no pu
 uw	its MAC address cannot be read	no se puede leer su dirección MAC	не удаётся прочитать MAC-адрес	无法读取其MAC地址
 uw	its array is what is mounted (Storage > RAID)	lo montado es su matriz (Almacenamiento > RAID)	монтируется его массив (Хранилище > RAID)	挂载的是其所在阵列（存储 > RAID）
 uw	its camera's settings cannot be read now	los ajustes de su cámara no se pueden leer ahora	настройки камеры сейчас не читаются	当前无法读取其摄像机设置
+uw	its channel {0}	su canal {0}	его канал {0}	其通道{0}
 uw	its data would be lost	se perderían sus datos	данные на нём были бы потеряны	其数据将丢失
 uw	its disks	sus discos	его диски	其硬盘
 uw	its events come from no protocol vigil can ask	sus eventos no llegan por ningún protocolo que vigil pueda consultar	события приходят по протоколу, который vigil не умеет запрашивать	其事件不是来自vigil可查询的协议
@@ -3482,7 +3575,6 @@ uw	its segments are not a transport stream	sus segmentos no son un flujo de tran
 u	its settings could not be read	no se pudieron leer sus ajustes	не удалось прочитать его настройки	无法读取其设置
 u	its title cannot be set	no se puede definir su título	его название нельзя задать	无法设置其标题
 w	kbit/s	kbit/s	кбит/с	kbit/s
-uw	kbit/s; with a variable bitrate, its most.	kbit/s; con tasa de bits variable, el máximo.	кбит/с; при переменном битрейте — максимум.	kbit/s；可变码率时为上限。
 uw	keep it or go back first	consérvelo o vuelva atrás primero	сначала оставьте его или вернитесь назад	请先保留或返回
 uw	keep, remove or split	keep, remove o split	keep, remove или split	keep、remove或split
 uw	kept (cameras, users, recordings)	se conservan (cámaras, usuarios, grabaciones)	сохраняются (камеры, пользователи, записи)	保留（摄像机、用户、录像）
@@ -3506,13 +3598,13 @@ w	live, {0} kbit/s	en vivo, {0} kbit/s	онлайн, {0} кбит/с	实时，{0
 uw	live: cameras and menus; menus: menus only; none: nothing, no zero channel. Applied by a reboot.	live: cámaras y menús; menus: solo menús; none: nada, sin canal cero. Se aplica con un reinicio.	live: камеры и меню; menus: только меню; none: ничего, без нулевого канала. Применяется после перезагрузки.	live：摄像机和菜单；menus：仅菜单；none：不显示，无零通道。重启后生效。
 w	log in first	inicie sesión primero	сначала войдите	请先登录
 uw	logged in, but the file was not written	sesión iniciada, pero el archivo no se escribió	вход выполнен, но файл не записан	已登录，但文件未写入
-uw	login and calls; video over DVRIP	inicio de sesión y llamadas; vídeo por DVRIP	вход и команды; видео по DVRIP	登录和调用；视频走DVRIP
 uw	login refused (Ret {0})	inicio de sesión rechazado (Ret {0})	вход отклонён (Ret {0})	登录被拒绝（Ret {0}）
 uw	login refused ({0})	inicio de sesión rechazado ({0})	вход отклонён ({0})	登录被拒绝（{0}）
 u	loitering	merodeo	праздношатание	徘徊
 uw	look again	mire otra vez	проверьте снова	请重新查看
 w	looking closer at {0} change...	examinando de cerca {0} cambio...	уточнение изменений: {0}...	正在仔细查看{0}处变化...
 w	looking closer at {0} changes...	examinando de cerca {0} cambios...	уточнение изменений: {0}...	正在仔细查看{0}处变化...
+uwk	looking for {0}.{1}.{2}.{3}	buscando {0}.{1}.{2}.{3}	поиск {0}.{1}.{2}.{3}	正在查找{0}.{1}.{2}.{3}
 uw	looking up the recordings	buscando las grabaciones	поиск записей	正在查找录像
 uw	main	principal	основной	主码流
 uw	main + sub	principal + sub	осн. + доп.	主+子码流
@@ -3584,6 +3676,7 @@ u	no UTC control	sin control UTC	нет управления UTC	无UTC控制
 w	no UTC control on this channel (not an analog input, or no chip for it)	este canal no tiene control UTC (no es una entrada analógica o no hay chip para ello)	на этом канале нет управления UTC (это не аналоговый вход или нет нужной микросхемы)	此通道没有 UTC 控制（不是模拟输入，或没有相应芯片）
 u	no Wi-Fi adapter	no hay adaptador Wi-Fi	нет адаптера Wi-Fi	无Wi-Fi网卡
 uw	no address to probe	no hay dirección que sondear	нет адреса для пробы	没有可探测的地址
+uw	no address to try	no hay dirección que probar	нет адреса для подключения	没有可尝试的地址
 uw	no analog inputs here	aquí no hay entradas analógicas	аналоговых входов здесь нет	此处无模拟输入
 w	no answer	sin respuesta	нет ответа	无应答
 uw	no answer from the NTP servers	sin respuesta de los servidores NTP	серверы NTP не отвечают	NTP服务器无应答
@@ -3630,6 +3723,7 @@ uw	no free md device	no hay dispositivo md libre	нет свободного у�
 uw	no greeting from an FTP server	sin saludo de un servidor FTP	нет приветствия FTP-сервера	未收到FTP服务器问候
 uw	no host name to update	no hay nombre de host que actualizar	нет имени хоста для обновления	没有要更新的主机名
 w	no interface to announce on	no hay interfaz en la que anunciar	нет интерфейса для отправки объявлений	没有可通告的接口
+uw	no interface to search on	no hay interfaz donde buscar	нет интерфейса для поиска	没有可用于搜索的接口
 uw	no lease	sin concesión	нет аренды	无租约
 w	no likeness kept of that face (no face embedding model then)	no se guardó el parecido de ese rostro (entonces no había modelo de rostros)	для этого лица нет данных сходства (тогда не было модели лиц)	该人脸没有保存相似度数据（当时没有人脸模型）
 uw	no limit	sin límite	без ограничения	不限制
@@ -3687,6 +3781,7 @@ uw	no sound from the talker for {0} s	sin sonido del interlocutor durante {0} s	
 uw	no sound output on this board	esta placa no tiene salida de sonido	на этой плате нет звукового выхода	本主板无声音输出
 uw	no spaces or control characters	sin espacios ni caracteres de control	без пробелов и управляющих символов	不能含空格或控制字符
 uw	no spaces or control characters (write a space as %{0})	sin espacios ni caracteres de control (escriba un espacio como %{0})	без пробелов и управляющих символов (пробел записывается как %{0})	不能有空格或控制字符（空格写作%{0}）
+uw	no start address	falta la dirección inicial	нет начального адреса	没有起始地址
 uw	no stream yet	aún no hay flujo	потока пока нет	尚无码流
 uw	no stream: the address needs an application and a stream (rtmp://host/live/name)	sin flujo: la dirección necesita una aplicación y un flujo (rtmp://host/live/name)	нет потока: в адресе нужны приложение и поток (rtmp://host/live/name)	无码流：地址需要包含应用和流名（rtmp://host/live/name）
 w	no such alarm waiting to be acknowledged	no hay tal alarma por confirmar	нет такой тревоги, ожидающей подтверждения	没有这个待确认的报警
@@ -3727,6 +3822,7 @@ uw	not a JPEG this decodes (a baseline JPEG)	no es un JPEG que se pueda decodifi
 uw	not a NETIP camera	no es una cámara NETIP	не камера NETIP	不是NETIP摄像机
 uw	not a POSIX time zone string (e.g. CET-1CEST,M3.5.0,M10.5.0/3)	no es una cadena de zona horaria POSIX (p. ej. CET-1CEST,M3.5.0,M10.5.0/3)	не строка часового пояса POSIX (напр. CET-1CEST,M3.5.0,M10.5.0/3)	不是POSIX时区字符串（如CET-1CEST,M3.5.0,M10.5.0/3）
 uw	not a build id	no es un identificador de compilación	это не идентификатор сборки	不是构建标识
+uw	not a choice the camera offers	no es una opción de la cámara	камера не предлагает такого значения	摄像机不提供此选项
 uw	not a disk	no es un disco	не диск	不是硬盘
 uw	not a disk's name (uuid:, label:, dev:)	no es un nombre de disco (uuid:, label:, dev:)	это не имя диска (uuid:, label:, dev:)	不是硬盘名称（uuid:、label:、dev:）
 uw	not a host name	no es un nombre de host	не имя хоста	不是主机名
@@ -3734,7 +3830,7 @@ uw	not a level this system makes	un nivel que este sistema no crea	эта сис
 uw	not a netmask (255.255.255.0, ...)	no es una máscara de red (255.255.255.0, ...)	это не маска подсети (255.255.255.0, ...)	不是子网掩码（255.255.255.0 等）
 uw	not a network camera	no es una cámara de red	не сетевая камера	不是网络摄像机
 u	not a new order of the channels	no es un orden nuevo de los canales	некорректный новый порядок каналов	不是通道的新排列
-uw	not a part of the camera's settings (image, encoding, osd)	no es una parte de los ajustes de la cámara (image, encoding, osd)	это не раздел настроек камеры (image, encoding, osd)	不是摄像机设置的组成部分（image、encoding、osd）
+uw	not a part of the camera's settings (image, encoding, osd, light, params, masks, roi, texts)	no es una parte de los ajustes de la cámara (image, encoding, osd, light, params, masks, roi, texts)	не раздел настроек камеры (image, encoding, osd, light, params, masks, roi, texts)	不是摄像机设置的部分（image、encoding、osd、light、params、masks、roi、texts）
 uw	not a password hash	no es un hash de contraseña	не хеш пароля	不是密码哈希
 uw	not a plausible date	no es una fecha verosímil	неправдоподобная дата	日期不合理
 uw	not a port	no es un puerto	не порт	不是端口号
@@ -3743,6 +3839,7 @@ uw	not a sealed value	no es un valor sellado	не зашифрованное з�
 uw	not a snapshot's name	no es el nombre de una captura	не имя снимка	不是抓图名称
 w	not a system vigild manages	vigild no administra este sistema	vigild не управляет этой системой	vigild 不管理此系统
 uw	not a tar archive (a header's checksum is wrong)	no es un archivo tar (la suma de comprobación de una cabecera es errónea)	не tar-архив (неверная контрольная сумма заголовка)	不是tar归档（文件头校验和错误）
+uw	not a time the camera offers	no es un tiempo que ofrezca la cámara	камера не предлагает такого времени	摄像机不提供此时间
 uw	not a usable address	no es una dirección utilizable	непригодный адрес	地址不可用
 uw	not a usable camera address	no es una dirección de cámara utilizable	непригодный адрес камеры	摄像机地址不可用
 uw	not a ustar archive	no es un archivo ustar	не архив ustar	不是ustar归档
@@ -3806,11 +3903,10 @@ u	nothing recorded	nada grabado	ничего не записано	无录像内�
 uw	nothing recorded then	entonces no se grabó nada	тогда ничего не записано	当时无录像
 uw	nothing to rebuild from	no hay desde qué reconstruir	восстанавливать не из чего	没有可用于重建的数据
 uw	nothing to upload yet	aún no hay nada que subir	пока нечего выгружать	暂无可上传内容
-uw	nothing to write: image, encoding or osd	nada que escribir: imagen, codificación u OSD	нечего записывать: image, encoding или osd	没有可写入的内容：image、encoding或osd
+uw	nothing to write: image, encoding, osd, light, params, masks, roi or texts	nada que escribir: image, encoding, osd, light, params, masks, roi o texts	нечего записывать: image, encoding, osd, light, params, masks, roi или texts	没有要写入的内容：image、encoding、osd、light、params、masks、roi或texts
 uw	nothing was done to it	no se le hizo nada	с ним ничего не сделано	未对其做任何操作
 uw	nowhere to keep it	no hay dónde guardarlo	хранить негде	没有存放位置
 u	of	de	месяца	/
-uw	of an NVR or DVR; empty: all of a NETIP or ONVIF device's	de un NVR o DVR; vacío: todos los de un dispositivo NETIP u ONVIF	для NVR или DVR; пусто: все каналы устройства NETIP или ONVIF	NVR或DVR的；留空：NETIP或ONVIF设备的全部
 w	of {0}	de {0}	из {0}	共{0}
 uw	off	desactivado	выкл.	关
 uw	off (record.images_pct 0)	desactivado (record.images_pct 0)	выкл. (record.images_pct 0)	关（record.images_pct为0）
@@ -3819,14 +3915,13 @@ uw	off: netip_server.enabled is off	desactivado: netip_server.enabled está en o
 w	off: nothing is announced	desactivado: no se anuncia nada	выкл.: объявления не отправляются	关：不通告任何内容
 uw	off: onvif_server.enabled is off	desactivado: onvif_server.enabled está en off	выключен: onvif_server.enabled = off	已关闭：onvif_server.enabled为off
 uw	off: rtsp_server.enabled is off	desactivado: rtsp_server.enabled está en off	выключен: rtsp_server.enabled = off	已关闭：rtsp_server.enabled为off
-uw	off: the camera stays on its channel, not connected	desactivado: la cámara se queda en su canal, sin conectar	выкл.: камера остаётся на канале, не подключена	关：摄像机保留在通道上，但不连接
 uw	off; daily at the time below; weekly on the day below at that time. The recordings are closed and the disks synced first. Held while a firmware upgrade, a format, a surface scan, a video backup or an unconfirmed network change is under way (up to 2 hours, then skipped).	off: desactivado; daily: diario a la hora de abajo; weekly: semanal el día de abajo a esa hora. Antes se cierran las grabaciones y se sincronizan los discos. Se aplaza mientras hay en curso una actualización de firmware, un formateo, un examen de superficie, un respaldo de vídeo o un cambio de red sin confirmar (hasta 2 horas; después se omite).	off; daily — ежедневно в указанное ниже время; weekly — еженедельно в указанный день и время. Сначала закрываются записи и данные сбрасываются на диски. Откладывается, пока идут обновление прошивки, форматирование, проверка поверхности, архивирование видео или не подтверждено изменение сети (до 2 часов, затем пропускается).	off；daily：每天下面指定时间；weekly：每周下面指定日的该时间。先关闭录像并同步硬盘。固件升级、格式化、表面扫描、录像备份或未确认的网络更改进行时推迟（最多2小时，之后跳过）。
 u	office	oficina	офис	办公室
 uw	offline	sin conexión	не в сети	离线
 uw	ok	correcto	ок	正常
 uw	on	activado	вкл.	开
 uw	on: pictures are taken by the schedule's Snapshot week (a channel without one: none); off: none by the schedule. An older file's snapshot_on_event on becomes a Snapshot week of motion, AI and alarm events all week.	activado: las imágenes se toman según la semana de Captura del horario (un canal sin ella: ninguna); desactivado: ninguna por horario. El snapshot_on_event activado de un archivo antiguo se convierte en una semana de Captura de eventos de movimiento, IA y alarma toda la semana.	on: снимки по неделе «Снимки» из расписания (канал без неё: нет); off: по расписанию не делаются. Включённый snapshot_on_event из старого файла становится неделей «Снимки» с событиями движения, ИИ и тревоги на всю неделю.	开：按抓图周计划抓图（无计划的通道：不抓）；关：不按计划抓图。旧文件中开启的snapshot_on_event变为全周移动侦测、AI和报警事件的抓图周计划。
-uw	on: the camera's clock is set to the recorder's (its local time) when it connects and twice a day, for the time it draws on the picture and keeps in its own recordings; where its protocol can (a dahua camera). off: its clock is left alone.	activado: el reloj de la cámara se ajusta al del grabador (su hora local) al conectarse y dos veces al día, para la hora que dibuja en la imagen y conserva en sus propias grabaciones; donde su protocolo lo permite (una cámara dahua). desactivado: su reloj no se toca.	on: часы камеры устанавливаются по часам регистратора (местному времени) при подключении и дважды в сутки — для времени на изображении и в собственных записях камеры; если протокол это поддерживает (камера dahua). off: часы камеры не меняются.	开：摄像机连接时及每天两次将其时钟设为录像机时间（本地时间），用于它叠加在画面上和自身录像中的时间；仅限协议支持时（dahua摄像机）。关：不改动其时钟。
+uw	on: the camera's clock is set to the recorder's (its local time) when it connects and twice a day, for the time it draws on the picture and keeps in its own recordings. off: its clock is left alone.	activado: el reloj de la cámara se ajusta al del grabador (su hora local) al conectarse y dos veces al día, para la hora que dibuja en la imagen y conserva en sus propias grabaciones. desactivado: su reloj no se toca.	on: часы камеры устанавливаются по часам регистратора (местному времени) при подключении и дважды в сутки — для времени на изображении и в собственных записях камеры. off: часы камеры не меняются.	开：摄像机连接时及每天两次将其时钟设为录像机时间（本地时间），用于它叠加在画面上和自身录像中的时间。关：不改动其时钟。
 uw	one address	una dirección	один адрес	一个地址
 u	one is under way	ya hay uno en curso	уже идёт	有一项正在进行
 uw	one new ONVIF camera at a time (it is asked for its streams)	una sola cámara ONVIF nueva a la vez (se le piden sus flujos)	по одной новой камере ONVIF за раз (у неё запрашивают потоки)	一次只能添加一台新的ONVIF摄像机（需向其查询码流）
@@ -3911,6 +4006,7 @@ w	s	s	с	秒
 w	saved	guardado	сохранено	已保存
 uw	saved, but the reboot was refused	guardado, pero se rechazó el reinicio	сохранено, но в перезагрузке отказано	已保存，但重启被拒绝
 w	saves it; vigild does not reboot this system, so restart vigild for the new channels.	lo guarda; vigild no reinicia este sistema, así que reinicie vigild para los nuevos canales.	сохраняет; vigild не перезагружает эту систему, поэтому для появления новых каналов перезапустите vigild.	保存它；vigild不会重启本系统，请重启vigild使新通道生效。
+uw	saving channel {0}	guardando el canal {0}	сохранение канала {0}	正在保存通道{0}
 uw	scan failed	la búsqueda falló	сбой поиска	扫描失败
 uw	scanning	examinando	проверка	扫描中
 uw	schedule	horario	расписание	计划
@@ -3918,6 +4014,7 @@ uw	schedule off	horario desactivado	вне расписания	计划关闭
 uw	scheduled reboot held	reinicio programado aplazado	плановая перезагрузка отложена	定时重启已推迟
 uw	scheduled reboot skipped	reinicio programado omitido	плановая перезагрузка пропущена	定时重启已跳过
 uw	sealed with another key, or for another setting	sellado con otra clave, o para otro ajuste	зашифровано другим ключом или для другой настройки	用其他密钥加密，或属于其他设置项
+uwk	searching	buscando	поиск	正在搜索
 w	searching... {0} %	buscando... {0} %	поиск... {0} %	搜索中... {0} %
 uw	send failed	falló el envío	ошибка отправки	发送失败
 uw	sensitivity: a kind and 0..100	sensibilidad: un tipo y 0..100	sensitivity: вид и 0..100	sensitivity：类型和0..100
@@ -3928,7 +4025,7 @@ u	serial unknown	núm. de serie desconocido	серийный номер неиз
 uw	set	definido	задан	已设置
 w	set (kept unless changed)	definida (se conserva si no se cambia)	задан (сохранится, если не изменить)	已设置（不修改则保留）
 uw	set alarm_actions.out_gpios	defina alarm_actions.out_gpios	задайте alarm_actions.out_gpios	请设置alarm_actions.out_gpios
-uw	set in the camera	definido en la cámara	задано в камере	在摄像机中设置
+w	set in the camera	definido en la cámara	задано в камере	在摄像机中设置
 uw	set it again, or log in once to the web page, the API or the UI	defínala otra vez, o inicie sesión una vez en la web, la API o la interfaz	задайте его снова или войдите один раз на веб-страницу, в API или интерфейс	请重新设置，或在网页、API或界面登录一次
 uw	set it through vigil, or log in once to the web page, the API or the UI	defínala con vigil, o inicie sesión una vez en la web, la API o la interfaz	задайте его через vigil или войдите один раз на веб-страницу, в API или интерфейс	请通过vigil设置，或在网页、API或界面登录一次
 uw	set on the camera; its channel's password not saved here: change it there	definida en la cámara; la contraseña de su canal no se guardó aquí: cámbiela allí	задан на камере; пароль канала здесь не сохранён: измените его там	已在摄像机上设置；其通道密码未在此保存：请在通道中修改
@@ -3954,6 +4051,7 @@ w	stopped at {0} %; {1} changes found.	detenido en el {0} %; se encontraron {1} 
 uw	stream: main, sub or auto	flujo: main, sub o auto	stream: main, sub или auto	stream：main、sub或auto
 uw	stretch (the default, as recorders show it): the whole picture fills its tile or the full screen, whatever its shape, no bars. fit: each picture keeps its shape, with black bars where the shapes differ; a sub-stream (704x576, 800x448, ...) is shown at its main stream's shape. fill: the picture keeps its shape and covers the whole tile, what overflows cut off (a 4:3 camera in a 16:9 tile loses a strip at the top and at the bottom). The web interface's Live and Playback follow it.	stretch (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda o la pantalla completa, sea cual sea su forma, sin barras. fit: cada imagen mantiene su forma, con barras negras donde las formas difieren; un subflujo (704x576, 800x448, ...) se muestra con la forma de su flujo principal. fill: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (una cámara 4:3 en una celda 16:9 pierde una franja arriba y abajo). Vista en vivo y Reproducción de la interfaz web lo siguen.	stretch (по умолчанию, как у регистраторов): всё изображение заполняет ячейку или полный экран при любых пропорциях, без полос. fit: каждое изображение сохраняет пропорции, с чёрными полосами там, где они различаются; доп. поток (704x576, 800x448, ...) показывается в пропорциях основного. fill: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (камера 4:3 в ячейке 16:9 теряет полосу сверху и снизу). Так же ведут себя «Онлайн» и «Воспроизведение» в веб-интерфейсе.	stretch（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口或全屏，无黑边。fit：画面保持原比例，比例不同处显示黑边；子码流（704x576、800x448...）按主码流比例显示。fill：画面保持比例并铺满整个窗口，超出部分裁掉（16:9窗口中的4:3摄像机上下各裁一条）。Web界面的实时预览和回放同样遵循。
 uw	sub	sub	доп.	子
+uw	sub stream	subflujo	доп. поток	子码流
 uw	system	sistema	система	系统
 uw	sysupgrade (pid {0}) is still running	sysupgrade (pid {0}) sigue en marcha	sysupgrade (pid {0}) ещё выполняется	sysupgrade（pid {0}）仍在运行
 uw	sysupgrade is already running (pid {0})	sysupgrade ya está en marcha (pid {0})	sysupgrade уже выполняется (pid {0})	sysupgrade已在运行（pid {0}）
@@ -3992,6 +4090,8 @@ w	the buzzer is being tested	se está probando el zumbador	зуммер сейч
 uw	the camera	la cámara	камера	摄像机
 uw	the camera answers none of its image, encoding or OSD settings over NETIP	la cámara no responde a ninguno de sus ajustes de imagen, codificación u OSD por NETIP	камера не отвечает ни на одну настройку изображения, кодирования или OSD по NETIP	摄像机经NETIP对其图像、编码或OSD设置均无应答
 uw	the camera cannot do that	la cámara no puede hacer eso	камера это не поддерживает	摄像机无法执行该操作
+uw	the camera cannot look for updates	la cámara no puede buscar actualizaciones	камера не умеет проверять обновления	摄像机无法检查更新
+uw	the camera cannot restore its defaults	la cámara no puede restaurar sus valores	камера не умеет сбрасывать настройки	摄像机无法恢复默认设置
 uw	the camera closed the back channel	la cámara cerró el canal de retorno	камера закрыла обратный канал	摄像机关闭了回传通道
 uw	the camera closed the connection	la cámara cerró la conexión	камера закрыла соединение	摄像机关闭了连接
 uw	the camera closed the talk connection	la cámara cerró la conexión del intercom	камера закрыла соединение аудиосвязи	摄像机关闭了对讲连接
@@ -4008,10 +4108,12 @@ uw	the camera has no channel {0} now	la cámara ya no tiene el canal {0}	у ка
 uw	the camera has no detection settings over NETIP (no Detect configuration)	la cámara no tiene ajustes de detección por NETIP (no hay configuración Detect)	у камеры нет настроек обнаружения по NETIP (нет конфигурации Detect)	摄像机经NETIP无侦测设置（无Detect配置）
 uw	the camera has no host	la cámara no tiene host	у камеры нет хоста	摄像机没有主机地址
 uw	the camera has no media service	la cámara no tiene servicio multimedia	у камеры нет медиаслужбы	摄像机无媒体服务
+uw	the camera has no such sound	la cámara no tiene ese sonido	у камеры нет такого звука	摄像机没有该声音
 uw	the camera has {0} rules for lines and fields together	la cámara tiene {0} reglas para líneas y zonas en total	у камеры {0} правил на линии и зоны вместе	摄像机的线和区域共有{0}条规则
 uw	the camera is talking with another client (Ret 503)	la cámara está hablando con otro cliente (Ret 503)	камера уже ведёт аудиосвязь с другим клиентом (Ret 503)	摄像机正在与其他客户端对讲(Ret 503)
 uw	the camera lists no media profile	la cámara no lista ningún perfil multimedia	камера не вернула ни одного медиапрофиля	摄像机未列出媒体配置文件
 uw	the camera refused	la cámara rechazó	камера отказала	摄像机拒绝
+uw	the camera refused (Ret {0})	la cámara lo rechazó (Ret {0})	камера отказала (Ret {0})	摄像机拒绝（Ret {0}）
 uw	the camera refused Alarm.AlarmOut (Ret {0})	la cámara rechazó Alarm.AlarmOut (Ret {0})	камера отклонила Alarm.AlarmOut (Ret {0})	摄像机拒绝了Alarm.AlarmOut（Ret {0}）
 uw	the camera refused the settings	la cámara rechazó los ajustes	камера отклонила настройки	摄像机拒绝了设置
 uw	the camera refused the snapshot (Ret {0})	la cámara rechazó la instantánea (Ret {0})	камера отклонила запрос снимка (Ret {0})	摄像机拒绝了抓图（Ret {0}）
@@ -4019,6 +4121,7 @@ uw	the camera refused the user or the password (HTTP {0})	la cámara rechazó el
 w	the camera refused: {0}	la cámara rechazó: {0}	камера отказала: {0}	摄像机拒绝：{0}
 uw	the camera says it has no talk (SystemFunction)	la cámara indica que no tiene intercom (SystemFunction)	камера сообщает, что аудиосвязи у неё нет (SystemFunction)	摄像机称其不支持对讲(SystemFunction)
 uw	the camera sent what is not NETIP	la cámara envió algo que no es NETIP	ответ камеры — не NETIP	摄像机发送的不是NETIP数据
+uw	the camera takes at most {0}	la cámara admite {0} como máximo	камера принимает не больше {0}	摄像机最多接受{0}个
 uw	the camera takes {0} lines and fields together	la cámara admite {0} líneas y zonas en total	камера принимает не более {0} линий и зон вместе	摄像机的线和区域最多共{0}个
 uw	the camera turns its picture 180 degrees only: mirror and flip together	la cámara solo gira su imagen 180 grados: espejo y volteo juntos	камера поворачивает изображение только на 180 градусов: отражение и переворот вместе	摄像机画面只能旋转180度：镜像和翻转需同时设置
 uw	the camera's JPEG is broken ({0} bytes)	el JPEG de la cámara está dañado ({0} bytes)	JPEG камеры повреждён ({0} байт)	摄像机的JPEG已损坏（{0}字节）
@@ -4102,6 +4205,7 @@ uw	the mount options are too long	las opciones de montaje son demasiado largas	�
 uw	the name	el nombre	имя	名称
 u	the name is taken	el nombre está en uso	имя занято	名称已被占用
 uw	the name is too long	el nombre es demasiado largo	слишком длинное имя	名称过长
+uw	the name stays while there are other texts	el nombre se queda mientras haya otros textos	имя остаётся, пока есть другие тексты	有其他文字时名称保留
 uw	the network takes the stream too slowly (nothing went out for {0} s)	la red acepta el flujo demasiado despacio (no salió nada en {0} s)	сеть принимает поток слишком медленно (за {0} с ничего не отправлено)	网络接收码流太慢（{0}秒没有发出任何数据）
 u	the network's secret name	el nombre secreto de la red	секретное имя сети	网络的保密名称
 uw	the new ONVIF camera on channel {0}	la nueva cámara ONVIF en el canal {0}	новая ONVIF-камера на канале {0}	通道{0}上的新ONVIF摄像机
@@ -4161,7 +4265,6 @@ u	the settings were changed elsewhere meanwhile	los ajustes se cambiaron en otro
 uw	the settings were not saved (nothing changed)	los ajustes no se guardaron (nada cambió)	настройки не сохранены (ничего не изменилось)	设置未保存（没有任何更改）
 uw	the settings: an object	los ajustes: un objeto	настройки: объект	设置：对象
 uw	the snapshot is larger than {0} MB	la instantánea supera los {0} MB	снимок больше {0} МБ	抓图超过{0} MB
-uw	the stored one; clear it to type another	la guardada; bórrela para escribir otra	сохранённый; очистите, чтобы ввести другой	已存储的值；清除后可另行输入
 uw	the stored password is too long for this form	la contraseña guardada es demasiado larga para este formulario	сохранённый пароль слишком длинный для этой формы	已存密码对本表单过长
 uw	the stream connection was not answered	la conexión del flujo no obtuvo respuesta	нет ответа на запрос соединения для потока	码流连接未得到应答
 uw	the stream ended	el flujo terminó	поток закончился	码流已结束
@@ -4172,6 +4275,7 @@ uw	the stream's parameter sets do not parse	los conjuntos de parámetros del flu
 uw	the stream's size {0}x{1} or rate {2}	el tamaño del flujo {0}x{1} o la frecuencia {2}	размер потока {0}x{1} или частота {2}	码流尺寸{0}x{1}或帧率{2}
 uw	the stream's video is not H.264 or H.265	el vídeo del flujo no es H.264 ni H.265	видео потока — не H.264 и не H.265	码流视频不是H.264或H.265
 u	the target	el destino	цель	目标
+uw	the time zone is too long	la zona horaria es demasiado larga	часовой пояс слишком длинный	时区过长
 uw	the transport is auto, dvrip or dhip	el transporte es auto, dvrip o dhip	протокол Dahua — auto, dvrip или dhip	传输方式为auto、dvrip或dhip
 u	the two passwords differ	las dos contraseñas no coinciden	пароли не совпадают	两次输入的密码不一致
 u	the upgrade did not start	la actualización no se inició	обновление не началось	升级未开始
@@ -4324,8 +4428,8 @@ uw	watchdog: fed again	watchdog: alimentado de nuevo	сторожевой тай
 uw	weekly: the day of the week.	semanal: el día de la semana.	weekly: день недели.	weekly：星期几。
 uw	what was written at LBA {0} reads back different	lo escrito en el LBA {0} se lee distinto	записанное на LBA {0} читается иначе	LBA {0}处写入的数据读回不一致
 uw	whether it took is not known, log in to see	no se sabe si se aplicó: inicie sesión para verlo	неизвестно, применилось ли: войдите, чтобы проверить	是否生效未知，请登录查看
-uw	while a field is drawn	mientras se dibuja una zona	пока рисуется зона	绘制区域时
-uw	while a line is drawn	mientras se dibuja una línea	пока рисуется линия	绘制线时
+w	while a field is drawn	mientras se dibuja una zona	пока рисуется зона	绘制区域时
+w	while a line is drawn	mientras se dibuja una línea	пока рисуется линия	绘制线时
 uw	window {0} is outside the screen or too small	la ventana {0} está fuera de la pantalla o es muy pequeña	окно {0} выходит за экран или слишком мало	窗口 {0} 超出屏幕或过小
 uw	windows {0} and {1} overlap	las ventanas {0} y {1} se solapan	окна {0} и {1} перекрываются	窗口 {0} 与 {1} 重叠
 uw	wlandev names this profile: the firmware starts the modem at boot.	wlandev nombra este perfil: el firmware inicia el módem al arrancar.	в wlandev указан этот профиль: прошивка запускает модем при загрузке.	wlandev指向此配置：固件在启动时启动调制解调器。
@@ -4340,7 +4444,6 @@ uw	yes	sí	да	是
 uw	your directory	su directorio	ваша папка	您的目录
 w	youtube	youtube	youtube	youtube
 w	{0}   {1}   in {2}	{0}   {1}   en {2}	{0}   {1}   в {2}	{0}   {1}   位于{2}
-w	{0}  this camera	{0}  esta cámara	{0}  эта камера	{0}  本机摄像机
 w	{0} / {1} live	{0} / {1} en vivo	в сети: {0} / {1}	{0} / {1} 在线
 w	{0} A size smaller in small tiles.	{0} Un tamaño menor en celdas pequeñas.	{0} В мелких ячейках на размер меньше.	{0}小画面中缩小一号。
 w	{0} B	{0} B	{0} Б	{0} B
@@ -4351,6 +4454,9 @@ w	{0} KB	{0} KB	{0} КБ	{0} KB
 w	{0} MB	{0} MB	{0} МБ	{0} MB
 uw	{0} MB of RAM leaves Linux too little for it	{0} MB de RAM dejan muy poco a Linux para ello	при {0} МБ ОЗУ для Linux остаётся слишком мало	{0} MB内存留给Linux的太少
 uw	{0} MB of memory left	quedan {0} MB de memoria	осталось {0} МБ памяти	剩余{0} MB内存
+w	{0} MB of video memory needed, {1} MB is the most here: large cameras may show their sub-stream.	Se necesitan {0} MB de memoria de vídeo y aquí {1} MB es el máximo: las cámaras grandes pueden mostrar su subflujo.	Нужно {0} МБ видеопамяти, здесь максимум {1} МБ: большие камеры могут показываться доп. потоком.	需要 {0} MB 视频内存，本机最多 {1} MB：大分辨率摄像机可能显示子码流。
+w	{0} MB of video memory needed, {1} MB set. Applying again sets {2} MB and {3} MB for Linux.	Se necesitan {0} MB de memoria de vídeo, hay {1} MB. Al aplicar de nuevo serán {2} MB, y {3} MB para Linux.	Нужно {0} МБ видеопамяти, задано {1} МБ. Повторное применение задаст {2} МБ и {3} МБ для Linux.	需要 {0} MB 视频内存，当前为 {1} MB。重新应用将设为 {2} MB，Linux 为 {3} MB。
+uw	{0} MB of video memory needed, {1} MB there is	Se necesitan {0} MB de memoria de vídeo, hay {1} MB	Нужно {0} МБ видеопамяти, есть {1} МБ	需要 {0} MB 视频内存，现有 {1} MB
 w	{0} MB/s	{0} MB/s	{0} МБ/с	{0} MB/s
 w	{0} Mbit/s	{0} Mbit/s	{0} Мбит/с	{0} Mbit/s
 w	{0} active	{0} activas	Активно: {0}	{0}项活动
@@ -4358,16 +4464,19 @@ w	{0} added	{0} añadidas	Добавлено: {0}	已添加{0}个
 w	{0} alarm acknowledged	{0} alarma confirmada	Подтверждено тревог: {0}	已确认{0}条报警
 w	{0} alarms acknowledged	{0} alarmas confirmadas	Подтверждено тревог: {0}	已确认{0}条报警
 uw	{0} aliases at most	{0} alias como máximo	не более {0} IP-псевдонимов	最多{0}个别名
-w	{0} already has these {1} settings	{0} ya tiene estos ajustes de {1}	У {0} уже такие настройки ({1})	{0}已是这些{1}设置
+w	{0} already has these settings	{0} ya tiene estos ajustes	У {0} уже такие настройки	{0}已是这些设置
 w	{0} and {1}	{0} y {1}	{0} и {1}	{0}和{1}
 w	{0} and {1} cannot both be on port {2}	{0} y {1} no pueden estar ambos en el puerto {2}	{0} и {1} не могут оба использовать порт {2}	{0}和{1}不能同时使用端口{2}
 w	{0} answered, but reads back otherwise: {1}	{0} respondió, pero la lectura da otra cosa: {1}	{0}: при чтении вернулись другие значения: {1}	{0}已应答，但回读结果不同：{1}
 w	{0} build(s) for {1}.	{0} compilación(es) para {1}.	Сборок для {1}: {0}.	{1}有{0}个构建。
+w	{0} camera did not take all of it	{0} cámara no lo aceptó todo	Приняли не всё, камер: {0}	{0} 台摄像机未全部接受
 uw	{0} camera(s) failed	{0} cámara(s) fallaron	камер с ошибкой: {0}	{0}台摄像机失败
 w	{0} cameras	{0} cámaras	Камер: {0}	{0}台摄像机
+w	{0} cameras did not take all of it	{0} cámaras no lo aceptaron todo	Приняли не всё, камер: {0}	{0} 台摄像机未全部接受
 w	{0} cameras do not report animals	Las cámaras {0} no informan de animales	Камеры {0} не сообщают о животных	{0}摄像机不上报动物
 w	{0} cannot run here: {1}	{0} no puede ejecutarse aquí: {1}	{0} здесь не запустится: {1}	{0}无法在此运行：{1}
 w	{0} change found, surest first.	{0} cambio encontrado, los más seguros primero.	Найдено изменений: {0}, самые вероятные первыми.	发现{0}处变化，最确定的在前。
+uw	{0} changed, {1} failed	{0} cambiadas, {1} con error	изменено: {0}, ошибок: {1}	已更改{0}个，失败{1}个
 w	{0} changes found, surest first.	{0} cambios encontrados, los más seguros primero.	Найдено изменений: {0}, самые вероятные первыми.	发现{0}处变化，最确定的在前。
 w	{0} channel in a new place: Apply saves the order. Clients that ask for a channel by number (RTSP, ONVIF, CMS) then get its new camera.	{0} canal en nuevo lugar: Aplicar guarda el orden. Los clientes que piden un canal por número (RTSP, ONVIF, CMS) recibirán entonces su nueva cámara.	Каналов на новом месте: {0}. «Применить» сохранит порядок. Клиенты, запрашивающие канал по номеру (RTSP, ONVIF, CMS), получат его новую камеру.	{0}个通道换了位置：应用即保存顺序。按通道号请求的客户端（RTSP、ONVIF、CMS）将得到新的摄像机。
 w	{0} channels	{0} canales	Каналов: {0}	{0}个通道
@@ -4379,12 +4488,13 @@ w	{0} channels: {1}.	{0} canales: {1}.	Каналов: {0}: {1}.	{0}个通道：
 w	{0} checked	{0} marcados	Отмечено: {0}	已勾选{0}个
 w	{0} copied to every day	{0} copiado a todos los días	{0} скопировано на все дни	{0}已复制到每一天
 w	{0} could not be read	{0} no se pudieron leer	не удалось прочитать: {0}	{0}个无法读取
+w	{0} d {1} h	{0} d {1} h	{0} д {1} ч	{0} 天 {1} 小时
 w	{0} d {1} h {2} min	{0} d {1} h {2} min	{0} д {1} ч {2} мин	{0} 天 {1} 小时 {2} 分钟
 w	{0} day	{0} día	{0} дн.	{0}天
 w	{0} days	{0} días	{0} дн.	{0}天
 uw	{0} decoders at once (a split of all {1} and the channels analysed), the decoder driver takes {2}	{0} decodificadores a la vez (una división de las {1} y los canales analizados), el controlador admite {2}	одновременно нужно декодеров: {0} (раскладка на все {1} и анализируемые каналы), драйвер допускает {2}	同时需要{0}个解码器（全部{1}路分屏及分析的通道），驱动最多支持{2}个
-w	{0} device get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.	{0} dispositivo recibe direcciones consecutivas desde la dirección inicial; las que están en uso se omiten. Primero Vista previa y después Aplicar.	Устройств: {0} — они получат адреса подряд, начиная с начального; занятые пропускаются. Сначала «Предпросмотр», затем «Применить».	从起始地址起为{0}台设备依次分配地址；已占用的地址会跳过。先预览，再应用。
-w	{0} devices get addresses one after another from the start address; addresses in use are skipped. Preview first, then Apply.	{0} dispositivos reciben direcciones consecutivas desde la dirección inicial; las que están en uso se omiten. Primero Vista previa y después Aplicar.	Устройств: {0} — они получат адреса подряд, начиная с начального; занятые пропускаются. Сначала «Предпросмотр», затем «Применить».	从起始地址起为{0}台设备依次分配地址；已占用的地址会跳过。先预览，再应用。
+w	{0} device, one address after another; addresses in use are skipped	{0} dispositivo, direcciones consecutivas; las que están en uso se omiten	Устройств: {0}, адреса подряд; занятые пропускаются	{0}台设备，依次分配地址；跳过已占用的地址
+w	{0} devices, one address after another; addresses in use are skipped	{0} dispositivos, direcciones consecutivas; las que están en uso se omiten	Устройств: {0}, адреса подряд; занятые пропускаются	{0}台设备，依次分配地址；跳过已占用的地址
 w	{0} disks: {1}, and no copy: one disk failing loses all its video.	{0} discos: {1}, y sin copia: si falla un disco se pierde todo su vídeo.	Дисков: {0}, {1}, без копии: отказ одного диска — потеря всего его видео.	{0}块硬盘：{1}，无副本：一块硬盘损坏将丢失其全部录像。
 w	{0} disks: {1}; recording goes on while one disk of each pair fails.	{0} discos: {1}; la grabación sigue aunque falle un disco de cada par.	Дисков: {0}, {1}; запись продолжается при отказе по одному диску в каждой паре.	{0}块硬盘：{1}；每对中各坏一块时仍可继续录像。
 w	{0} disks: {1}; recording goes on while one of them fails.	{0} discos: {1}; la grabación sigue aunque falle uno de ellos.	Дисков: {0}, {1}; запись продолжается при отказе одного из них.	{0}块硬盘：{1}；任意一块损坏时仍可继续录像。
@@ -4428,8 +4538,8 @@ w	{0} min left	quedan {0} min	осталось {0} мин	剩余{0}分钟
 w	{0} min {1} s	{0} min {1} s	{0} мин {1} с	{0}分{1}秒
 w	{0} missing	{0} ausentes	Не хватает: {0}	缺少{0}个
 w	{0} ms	{0} ms	{0} мс	{0} 毫秒
-w	{0} new device, {1} empty channels: added in address order, with this user and password.	{0} dispositivo nuevo, {1} canales vacíos: se añaden por orden de dirección, con este usuario y contraseña.	Новых устройств: {0}, пустых каналов: {1}; добавление по порядку адресов с этим пользователем и паролем.	{0}台新设备，{1}个空通道：按地址顺序添加，使用此用户名和密码。
-w	{0} new devices, {1} empty channels: added in address order, with this user and password.	{0} dispositivos nuevos, {1} canales vacíos: se añaden por orden de dirección, con este usuario y contraseña.	Новых устройств: {0}, пустых каналов: {1}; добавление по порядку адресов с этим пользователем и паролем.	{0}台新设备，{1}个空通道：按地址顺序添加，使用此用户名和密码。
+w	{0} new device, {1} empty channels	{0} dispositivo nuevo, {1} canales vacíos	Новых устройств: {0}, пустых каналов: {1}	{0}台新设备，{1}个空通道
+w	{0} new devices, {1} empty channels	{0} dispositivos nuevos, {1} canales vacíos	Новых устройств: {0}, пустых каналов: {1}	{0}台新设备，{1}个空通道
 uw	{0} of the driver's {1} decoders	{0} de los {1} decodificadores del controlador	декодеров драйвера занято {0} из {1}	驱动的{1}个解码器已用{0}个
 w	{0} of {1}	{0} de {1}	{0} из {1}	{0} / {1}
 uw	{0} of {1} bytes taken, {2} more needed	{0} de {1} bytes ocupados, se necesitan {2} más	занято {0} из {1} байт, нужно ещё {2}	已用{0}/{1}字节，还需{2}字节
@@ -4464,6 +4574,7 @@ uw	{0} writes failed	{0} escrituras fallaron	ошибок записи: {0}	{0}�
 uw	{0}% of its life left	queda el {0}% de su vida útil	осталось {0}% ресурса	剩余可用{0}%
 w	{0}, in {1}	{0}, en {1}	{0}, в {1}	{0}，位于{1}
 w	{0}, sound: {1}   Sent {2} in {3} min	{0}, sonido: {1}   Enviados {2} en {3} min	{0}, звук: {1}   Отправлено {2} за {3} мин	{0}，声音：{1}   {2}已发送，用时{3}分钟
+w	{0}-{1} of {2}	{0}-{1} de {2}	{0}–{1} из {2}	{0}-{1} / {2}
 w	{0}: no longer recorded onto	{0}: ya no se graba en él	{0}: запись на него прекращена	{0}：不再用于录像
 w	{0}: started (it uses the saved settings)	{0}: iniciada (usa los ajustes guardados)	{0}: запущено (с сохранёнными настройками)	{0}：已启动（使用已保存的设置）
 w	{0}: {1} going in	{0}: {1} entrando	{0}: вставляется {1}	{0}：{1}写入中
@@ -4480,12 +4591,9 @@ w	{0}no sound: too many listening	{0}sin sonido: demasiados oyentes	{0}нет з
 w	{0}sound ended	{0}sonido terminado	{0}звук закончился	{0}声音已结束
 w	{0}this browser cannot play its sound ({1})	{0}este navegador no puede reproducir su sonido ({1})	{0}браузер не может воспроизвести её звук ({1})	{0}本浏览器无法播放其声音({1})
 uw	{0}x{1} is larger than the screen ({2}x{3})	{0}x{1} es mayor que la pantalla ({2}x{3})	{0}x{1} больше экрана ({2}x{3})	{0}x{1}大于屏幕（{2}x{3}）
-w	— keyframes only (slow link)	— solo fotogramas clave (enlace lento)	— только ключевые кадры (медленная связь)	— 仅关键帧（链路慢）
 w	‹ Another face	‹ Otro rostro	‹ Другое лицо	‹ 另一张人脸
-w	↻  Writing to the camera, then reading it back...	↻  Escribiendo en la cámara y releyendo...	↻  Запись в камеру и проверка чтением...	↻  正在写入摄像机，然后回读...
 w	≥ 500 ms	≥ 500 ms	≥ 500 мс	≥ 500 ms
 w	⚠  Another recorder's disk ({0}): its recordings are played back, nothing is recorded onto it.	⚠  Disco de otro grabador ({0}): sus grabaciones se reproducen, no se graba nada en él.	⚠  Диск другого регистратора ({0}): записи воспроизводятся, на него ничего не пишется.	⚠  另一台录像机的硬盘({0})：可回放其录像，但不向其录像。
-w	⚠ Changing a camera's settings needs the cameras permission.	⚠ Cambiar los ajustes de una cámara requiere el permiso cameras.	⚠ Для изменения настроек камеры нужно право «Камеры».	⚠ 更改摄像机设置需要摄像机权限。
 w	⚠ Changing what alarms do needs the system permission.	⚠ Cambiar lo que hacen las alarmas requiere el permiso system.	⚠ Для изменения действий тревог нужно право «Система».	⚠ 更改报警动作需要系统权限。
 w	⚠ Every camera, user, password and setting is erased: the recorder starts as from the factory. Recordings on the disks stay.	⚠ Se borran todas las cámaras, usuarios, contraseñas y ajustes: el grabador arranca como de fábrica. Las grabaciones de los discos se conservan.	⚠ Стираются все камеры, пользователи, пароли и настройки: регистратор запустится с заводскими настройками. Записи на дисках остаются.	⚠ 所有摄像机、用户、密码和设置将被清除：录像机恢复出厂状态启动。硬盘上的录像保留。
 w	⚠ Near the limit: {0}.	⚠ Cerca del límite: {0}.	⚠ Близко к лимиту: {0}.	⚠ 接近上限：{0}。
@@ -4503,13 +4611,10 @@ w	⚠ vigild does not manage this system (it is not OpenIPC firmware): the disks
 w	⚠ vigild does not manage this system's network: shown, not changed.	⚠ vigild no gestiona la red de este sistema: se muestra, no se cambia.	⚠ vigild не управляет сетью этой системы: только просмотр, без изменения.	⚠ vigild不管理本系统的网络：仅显示，不更改。
 w	⚠ {0} channels at {1}, {2}: the recorder reboots, no recording for about a minute.	⚠ {0} canales a {1}, {2}: el grabador se reinicia, sin grabación durante alrededor de un minuto.	⚠ Каналов: {0}, {1}, {2}: регистратор перезагружается, около минуты без записи.	⚠ {0}个通道，{1}，{2}：录像机将重启，约一分钟不录像。
 w	⚠ {0} mode (Operation > Mode): this camera's {1}x{2} main stream is over it, so full screen and playback show its sub-stream. {3}	⚠ Modo {0} (Operación > Modo): el flujo principal {1}x{2} de esta cámara lo supera, así que la pantalla completa y la reproducción muestran su subflujo. {3}	⚠ Режим {0} (Управление > Режим): основной поток камеры {1}x{2} превышает его, поэтому на весь экран и при воспроизведении показывается доп. поток. {3}	⚠ {0}模式（操作 > 模式）：本摄像机的{1}x{2}主码流超出其能力，因此全屏和回放显示子码流。{3}
-w	✓  Read from the camera over {0}	✓  Leído de la cámara por {0}	✓  Прочитано из камеры по {0}	✓  已通过{0}从摄像机读取
-w	⟳ Reading the camera...	⟳ Leyendo la cámara...	⟳ Чтение камеры...	⟳ 正在读取摄像机...
-w	⟳ Writing to the camera...	⟳ Escribiendo en la cámara...	⟳ Запись в камеру...	⟳ 正在写入摄像机...
+w	⟳ Starting...	⟳ Iniciando...	⟳ Запуск...	⟳ 正在开始...
 u	  Checked: this is what the import changes.	  Comprobado: esto es lo que cambia la importación.	  Проверено: вот что меняет импорт.	  已检查：导入将做以下更改。
 u	  Firmware upgraded	  Firmware actualizado	  Прошивка обновлена	  固件已升级
 u	  Imported: the settings are in force.	  Importado: los ajustes están vigentes.	  Импортировано: настройки действуют.	  已导入：设置已生效。
-u	  Read from the camera over %s	  Leído de la cámara por %s	  Прочитано из камеры по %s	  经%s从摄像机读取
 u	  Recordings on the disks are never touched by either reset.	  Ninguno de los restablecimientos toca las grabaciones de los discos.	  Записи на дисках не затрагиваются ни одним из сбросов.	  两种重置都不会改动硬盘上的录像。
 u	  Select all	  Selecc. todo	  Выбрать все	  全选
 u	  Upgraded	  Actualizado	  Обновлено	  已升级
@@ -4526,7 +4631,6 @@ u	  Exporting...	  Exportando...	  Экспорт...	  正在导出.
 u	  Formatting %s...	  Formateando %s...	  Форматирование %s...	  正在格式化%s...
 u	  Importing...	  Importando...	  Импорт...	  正在导入...
 u	  Reading SMART of %s...	  Leyendo SMART de %s...	  Чтение SMART %s...	  正在读取%s的SMART...
-u	  Reading the camera...	  Leyendo la cámara...	  Чтение камеры...	  正在读取摄像机...
 u	  Replace a disk of %s	  Sustituir un disco de %s	  Заменить диск массива %s	  更换%s的一块硬盘
 u	  Resetting...	  Restableciendo...	  Сброс...	  正在重置...
 u	  Saved: takes effect after the reboot.	  Guardado: surte efecto tras el reinicio.	  Сохранено: вступит в силу после перезагрузки.	  已保存：重启后生效。
@@ -4540,7 +4644,6 @@ u	  Surface scan (%s) of %s %s: %.1f%%, %llu bad ranges%s. Disk Maintenance s
 u	  Waiting...	  Esperando...	  Ожидание...	  等待中...
 u	  Working...	  Trabajando...	  Выполняется...	  处理中...
 u	  Writing to the camera, then reading it back...	  Escribiendo en la cámara y releyendo...	  Запись в камеру и проверка чтением...	  正在写入摄像机，然后回读...
-u	  Writing to the camera...	  Escribiendo en la cámara...	  Запись в камеру...	  正在写入摄像机...
 u	  applies after restart	  se aplica tras reiniciar	  применится после перезапуска	  重启后生效
 u	 Connecting...	 Conectando...	 Подключение...	 连接中...
 u	 Saving...	 Guardando...	 Сохранение...	 保存中...

@@ -493,6 +493,9 @@ static void test_config(const char *dir)
     /* The new inputs: numbers no camera had (3 was empty, 6 was F's). */
     CHECK(ids[0] == 3 && ids[1] == 7 && ids[2] == 8 && ids[3] == 9, "the inputs' numbers %d %d %d %d", ids[0], ids[1],
           ids[2], ids[3]);
+    CHECK(config_chan_no(c, &to, 0) == 1 && config_chan_no(c, &to, 3) == 4 && config_chan_no(c, &to, 4) == 1 &&
+              config_chan_no(c, &to, 7) == 4 && !config_chan_analog(c, &to, 4),
+          "named A01-A04, then the IP cameras from D01");
     CHECK(c->n_schedules == 1 && c->schedule[0].camera == 6, "B's schedule follows it to CAM6; F's goes");
     CHECK(!strcmp(c->views[0].tiles, "0,0,12,12,5 12,0,12,12 0,12,12,12"), "the view: A at CAM5, F's window free (%s)",
           c->views[0].tiles);

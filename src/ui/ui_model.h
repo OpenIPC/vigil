@@ -75,6 +75,8 @@ typedef struct {
     /* its main stream is over the Mode's largest picture (an NVR's,
      * ui_model_t.max_res): full screen and playback show the sub-stream */
     int      main_capped;
+    int      main_refused;              /* no memory for its main stream's decoder now: the sub-stream shown */
+    int      slow_link;         /* its pictures keep coming late: the tile's icon */
     unsigned width, height, fps;
     unsigned main_kbps, sub_kbps;   /* what each stream brings in (2 s average), 0: not running */
     unsigned main_w, main_h, sub_w, sub_h;  /* each stream's picture, shown or not; 0: not known */
@@ -482,6 +484,7 @@ typedef struct {
     int  stored;                    /* editing channel `stored` (1-based): a password "***" is
                                      * its camera's stored one; 0: adding */
     char transport[8];              /* DAHUA_TCP: "auto", "dvrip", "dhip" */
+    int  time_sync;                 /* adding: its clock set to the recorder's */
 } ui_manual_t;
 
 
@@ -1246,6 +1249,13 @@ typedef struct {
     ui_pt_t p[UI_DET_PTS];
 } ui_det_field_t;
 
+#define UI_DET_SOUNDS     16
+#define UI_DET_REPEAT_MAX 3600
+typedef struct {
+    int  id;                        /* the camera's */
+    char name[48];
+} ui_det_sound_t;
+
 typedef struct {
     int            state;           /* UI_DET_* */
     char           backend[8];      /* "netip", "onvif" */
@@ -1263,6 +1273,11 @@ typedef struct {
     ui_det_line_t  lines[UI_DET_LINES];
     int            n_fields;
     ui_det_field_t fields[UI_DET_FIELDS];
+    /* what the camera does itself on motion: what can be set, how it is */
+    int            can_siren, can_repeat, can_light, can_traces;
+    int            n_sounds;        /* 0: not chosen here */
+    ui_det_sound_t sounds[UI_DET_SOUNDS];
+    int            siren, sound, repeat, light, traces;     /* sound: its id; repeat: seconds, 0 once */
     /* the last write: 1 read back as written, 0 not (`mismatch`), -1 none */
     int            verified;
     char           mismatch[160];
@@ -1497,13 +1512,15 @@ typedef struct {
 /* As the core has them (camset.h, the same layout: ui_cam_bridge.c checks
  * it): what the camera offers, in its own units, and how it is set. */
 #define UI_CS_STREAMS 2
-#define UI_CS_RES_MAX 24
+#define UI_CS_RES_MAX 32
 #define UI_CS_NAME    64
 #define UI_CS_REFUSED 4
-enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u };
+enum { UI_CS_PART_IMAGE = 1u, UI_CS_PART_ENC = 2u, UI_CS_PART_OSD = 4u, UI_CS_PART_LIGHT = 8u, UI_CS_PART_PARAM = 16u,
+       UI_CS_PART_MASKS = 32u, UI_CS_PART_ROI = 64u, UI_CS_PART_TEXTS = 128u };
 enum { UI_CS_OFF, UI_CS_IDLE, UI_CS_BUSY, UI_CS_READY, UI_CS_NONE, UI_CS_ERROR };
-enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_N };
-enum { UI_CODEC_H264, UI_CODEC_H265, UI_CODEC_N };
+enum { UI_DN_AUTO, UI_DN_DAY, UI_DN_NIGHT, UI_DN_SMART, UI_DN_WHITE, UI_DN_IR, UI_DN_PLATE, UI_DN_N };
+enum { UI_CODEC_H264, UI_CODEC_H264P, UI_CODEC_H265, UI_CODEC_H265P, UI_CODEC_H265PP, UI_CODEC_N };
+enum { UI_CS_EN_NONE, UI_CS_EN_FIXED, UI_CS_EN_SET };   /* a stream's switch: none, always on, can be set */
 enum { UI_RC_CBR, UI_RC_VBR, UI_RC_N };
 enum { UI_PROF_BASELINE, UI_PROF_MAIN, UI_PROF_HIGH, UI_PROF_N };
 enum { UI_CSPOS_UL, UI_CSPOS_UR, UI_CSPOS_LL, UI_CSPOS_LR, UI_CSPOS_CUSTOM, UI_CSPOS_N };
@@ -1530,16 +1547,19 @@ typedef struct {
 
 typedef struct {
     int         present;
+    int         enable, audio;      /* UI_CS_EN_*; its sound can be switched */
     unsigned    codecs;             /* UI_CODEC_* bits */
     int         n_res;
     ui_cs_res_t res[UI_CS_RES_MAX];
+    unsigned    with_main[UI_CS_RES_MAX];   /* the sub's res[] that go with the main's; 0 all */
     ui_range_t  fps, bitrate, gop, quality;
     int         gop_secs;           /* GOP in seconds, else frames */
     unsigned    rcs;                /* UI_RC_* bits */
-    unsigned    profiles[UI_CODEC_N];
+    unsigned    profiles[UI_CODEC_N];   /* of H.264 and H.265 (codec_profiles) */
 } ui_cs_stream_caps_t;
 
 typedef struct {
+    int         on, audio;
     int         codec;
     ui_cs_res_t res;
     int         fps, bitrate, rc, gop, profile, quality;
@@ -1559,21 +1579,84 @@ typedef struct {
     ui_cs_osd_item_t title, time;
 } ui_cs_osd_t;
 
+/* Lines of text beside the name: "" none, those there are first. */
+#define UI_CS_TEXTS 4
+typedef struct {
+    int      max, len;              /* how many, of how many bytes; 0 none */
+    unsigned positions;             /* UI_CSPOS_* bits */
+} ui_cs_texts_caps_t;
+
+typedef struct {
+    struct {
+        char s[UI_CS_NAME];
+        int  pos;                   /* UI_CSPOS_* */
+    } t[UI_CS_TEXTS];
+} ui_cs_texts_t;
+
+/* Rectangles on the picture: the privacy masks, the regions of interest. */
+#define UI_CS_AREAS 8
+#define UI_CS_COORD 10000
+typedef struct {
+    int        max;                 /* 0: the camera has none */
+    ui_range_t level;               /* regions: how much better */
+} ui_cs_areas_caps_t;
+
+typedef struct {
+    int x, y, w, h, level;          /* 0..UI_CS_COORD from the top left */
+} ui_cs_area_t;
+
+typedef struct {
+    int          n;
+    ui_cs_area_t a[UI_CS_AREAS];
+} ui_cs_areas_t;
+
+/* Light and parameters (camset.h, CS_X_*: the same order). */
+enum {
+    UI_CSX_WHITE, UI_CSX_WHITE_FROM, UI_CSX_WHITE_TO, UI_CSX_WHITE_LEVEL, UI_CSX_WHITE_SECS, UI_CSX_WHITE_SENS,
+    UI_CSX_WHITE_HOURS, UI_CSX_BACKLIGHT, UI_CSX_OVEREXPOSURE, UI_CSX_HIGHLIGHT, UI_CSX_IRCUT, UI_CSX_IRCUT_SWAP,
+    UI_CSX_DN_SWITCH, UI_CSX_DAY_FROM, UI_CSX_DAY_TO, UI_CSX_DN_SENS, UI_CSX_SPECIAL_NIGHT, UI_CSX_DN_LEVEL,
+    UI_CSX_EXPOSURE, UI_CSX_EXP_MIN, UI_CSX_EXP_MAX, UI_CSX_EXP_LEVEL, UI_CSX_AE_SPEED, UI_CSX_METERING, UI_CSX_AGC,
+    UI_CSX_GAIN, UI_CSX_SLOW, UI_CSX_IRIS, UI_CSX_WB, UI_CSX_FLICKER, UI_CSX_NR_DAY, UI_CSX_NR_NIGHT, UI_CSX_DEFOG,
+    UI_CSX_DEFOG_LEVEL, UI_CSX_DIS, UI_CSX_LDC, UI_CSX_LOW_LIGHT, UI_CSX_CORRIDOR, UI_CSX_STYLE,
+    UI_CSX_VOLUME,
+    UI_CSX_N
+};
+enum { UI_WHITE_AUTO, UI_WHITE_ON, UI_WHITE_TIMER, UI_WHITE_OFF, UI_WHITE_SMART, UI_WHITE_MOOD, UI_WHITE_MUSIC, UI_WHITE_N };
+#define UI_CS_SHUTTERS 24
+typedef struct {
+    ui_range_t r[UI_CSX_N];         /* min > max: not offered (every kind) */
+    unsigned   opts[UI_CSX_N];      /* a choice's bits */
+    int        n_fixed, n_shutters; /* the exposure's own; its limits' too */
+    int        shutter[UI_CS_SHUTTERS]; /* us */
+} ui_cs_x_caps_t;
+
+typedef struct {
+    int v[UI_CSX_N];
+} ui_cs_x_t;
+
 typedef struct {
     ui_cs_image_caps_t  image;
     ui_cs_stream_caps_t stream[UI_CS_STREAMS];
     ui_cs_osd_caps_t    osd;
+    ui_cs_x_caps_t      x;
+    ui_cs_areas_caps_t  masks, roi;
+    ui_cs_texts_caps_t  texts;
+    long long           power;      /* pixels a second its streams share; 0 not said */
+    int                 vbr_fps;
 } ui_cs_caps_t;
 
 typedef struct {
     ui_cs_image_t  image;
     ui_cs_stream_t stream[UI_CS_STREAMS];
     ui_cs_osd_t    osd;
+    ui_cs_x_t      x;
+    ui_cs_areas_t  masks, roi;
+    ui_cs_texts_t  texts;
 } ui_cs_set_t;
 
 typedef struct {
     int          state;             /* UI_CS_* */
-    char         backend[3][8];     /* per part: "netip", "onvif", "" */
+    char         backend[8][8];     /* per part: "netip", "onvif", "" */
     ui_cs_caps_t caps;
     ui_cs_set_t  set;
     char         error[160];
@@ -1587,14 +1670,59 @@ typedef struct {
     unsigned     gen;               /* moves with every result */
 } ui_cs_t;
 
+/* What a camera is, its own log, a newer firmware for it, a reboot, its
+ * maker's settings again (cam_maint.h, the same layout). */
+enum { UI_CM_INFO = 1, UI_CM_LOG, UI_CM_UPDATE, UI_CM_REBOOT, UI_CM_DEFAULTS };
+enum { UI_CM_IDLE, UI_CM_BUSY, UI_CM_DONE, UI_CM_FAILED };
+typedef struct {
+    char model[64], hardware[64], firmware[80], built[32], serial[48];
+    char mac[24], ip[48];
+    char time[24];                  /* "YYYY-MM-DD HH:MM:SS" */
+    long long run_min;              /* -1 not said */
+} ui_cm_info_t;
+
+typedef struct {
+    char time[20], type[24], user[24], text[128];
+} ui_cm_log_t;
+
+typedef struct {
+    int       newer;
+    char      version[96], date[32], notes[512];
+    long long size;                 /* bytes, 0 not said */
+} ui_cm_update_t;
+
+typedef struct {
+    unsigned       id;
+    int            ch, what, state;
+    char           error[160];
+    ui_cm_info_t   info;
+    ui_cm_update_t update;
+    int            n_log;
+} ui_cm_t;
+
 typedef struct {
     /* Read channel `ch`'s (0-based) camera again, or write the parts
-     * `parts` (UI_CS_PART_*) of `want` to it (only from Save, after the
-     * user said yes): queued, the outcome in get (state UI_CS_BUSY
+     * `parts` (UI_CS_PART_*) of `want` to it (only from Save): queued, the outcome in get (state UI_CS_BUSY
      * meanwhile). 0, or -1. */
     int  (*read)(int ch);
-    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *want);
+    int  (*write)(int ch, unsigned parts, const ui_cs_set_t *base, const ui_cs_set_t *want);   /* what differs of the two */
     void (*get)(int ch, ui_cs_t *out);
+    /* What an encoding setting leaves of the others (camset.h, "what one
+     * encoding setting leaves"): stream `st`'s highest frame rate, its
+     * resolutions (bits), its profiles; whether its quality sets its
+     * bitrate; and `s` made to hold together after `st` was changed. */
+    int      (*fps_max)(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st);
+    unsigned (*res_ok)(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st);
+    unsigned (*codec_profiles)(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st);
+    int      (*rate_by_quality)(const ui_cs_caps_t *c, const ui_cs_set_t *s, int st);
+    void     (*fit)(const ui_cs_caps_t *c, const ui_cs_set_t *cur, ui_cs_set_t *s, int st);
+    /* UI_CM_* asked of the camera (the log of `days` days): its id, 0
+     * when it cannot be; how it is going; the log's lines from `from`,
+     * newest first; nobody looks any more. */
+    unsigned (*maint)(int ch, int what, int days);
+    void     (*maint_get)(ui_cm_t *out);
+    int      (*maint_log)(int from, ui_cm_log_t *out, int max);
+    void     (*maint_forget)(void);
 } ui_camset_t;
 
 /* ---- Operation -> Status ------------------------------------------------------------ */
@@ -1684,7 +1812,7 @@ typedef struct {
     int  dec_open, dec_max;         /* decoders; dec_max 0: not known */
     int  npu, npu_pct;              /* the recorder's detection engine (recdet.h): there is one, its use % */
     ui_hist_t dec_h;
-    int  alarms;                    /* active now */
+    int  alarms;                    /* active now, not acknowledged */
     ui_hist_t alarm_h;
     long long uptime, running;      /* s: the system's, vigild's */
     int  n_shares;
@@ -1777,8 +1905,8 @@ typedef struct {
     char current[40], current_name[48]; /* the mode in force */
     int  chosen;                        /* 0: none chosen, the platform's own */
     int  restart;                       /* applying reboots the recorder (else vigild just applies it) */
-    /* The zero channel's stream is on and the split in force is short of
-     * the mode with it: applying the mode in force again changes the
+    /* The split in force is short of the mode with the zero channel's
+     * stream (when it is on) or what an NVR's cameras send: applying the mode in force again changes the
      * split (zero_note says to what); "" otherwise. */
     int  resplit;
     char zero_note[240];

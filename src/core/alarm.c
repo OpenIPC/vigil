@@ -310,8 +310,7 @@ static void who_text(int ch, char *out, size_t cap)
     }
     channel_status_t st;
     channels_status(ch, &st);
-    if (st.name[0]) snprintf(out, cap, "CAM%d %s", ch + 1, st.name);
-    else snprintf(out, cap, "CAM%d", ch + 1);
+    config_chan_ref(ch, st.name, out, cap);
 }
 
 static char *center_json(const akey_t *k, const char *state, time_t t)
@@ -393,7 +392,7 @@ static void start(akey_t *k, int src, int ch, time_t t, const char *detail, time
     struct tm tm;
     localtime_r(&t, &tm);
     k->e.armed = rule && rule->enabled && alarm_week_armed(rule->day, &tm);
-    char who[48];
+    char who[64];
     who_text(ch, who, sizeof who);
     if (!k->e.armed) {
         hist_add(k, ALARM_REC_START, t, NULL);

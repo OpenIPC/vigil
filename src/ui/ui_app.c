@@ -8,10 +8,13 @@
 #include <string.h>
 #include <time.h>
 
+#include "hal_ui.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
 #include "ui_play.h"
 #include "ui_theme.h"
+#include "src/draw/lv_draw_mask_private.h"
+#include "src/misc/lv_area_private.h"
 
 #define REFRESH_MS  250
 #define STACK_MAX   8
@@ -193,6 +196,23 @@ void ui_chan_title(int ch, char *buf, size_t cap)
 }
 
 void ui_chan_ref(int ch, char *buf, size_t cap) { snprintf(buf, cap, "CAM%d", ch + 1); }
+
+static int chan_is_analog(int ch) { return g_model && g_model->chan_analog && ch >= 0 && g_model->chan_analog(ch); }
+
+void ui_chan_num(int ch, char *buf, size_t cap)
+{
+    int analog = chan_is_analog(ch), no = 1;
+    for (int i = 0; i < ch; ++i) no += chan_is_analog(i) == analog;
+    snprintf(buf, cap, "%c%02d", analog ? 'A' : 'D', no);
+}
+
+void ui_chan_label(int ch, char *buf, size_t cap)
+{
+    const char *name = ch >= 0 && ch < UI_MAX_CHANNELS ? g_status[ch].name : "";
+    char num[16];
+    ui_chan_num(ch, num, sizeof num);
+    snprintf(buf, cap, "%s%s%s", num, name[0] ? "-" : "", name);
+}
 
 lv_obj_t *ui_chan_btn(lv_obj_t *parent, int ch)
 {
@@ -1179,7 +1199,56 @@ static void page_deleted_cb(lv_event_t *e)
     free(p);
 }
 
-ui_page_t *ui_page_push(const char *title)
+/* The LVGL screen a page is on: its own, or, a window's, the page's under it. */
+static lv_obj_t *page_screen(const ui_page_t *p) { return lv_obj_get_screen(p->scr); }
+
+#define WIN_PCT 92                      /* of the screen, each way */
+
+/* The pixels of `o` transparent again. Drawing transparent leaves what is
+ * under it, and LVGL has no such draw task but its rectangle mask, which
+ * clears all of the clip area outside a rectangle: the clip area is the
+ * hole, the rectangle a line of it, then another, so both go too. */
+static void hole_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a, clip = layer->_clip_area;
+    lv_obj_get_coords(lv_event_get_target(e), &a);
+    if (!lv_area_intersect(&a, &a, &clip)) return;
+    int rows = lv_area_get_height(&a) > 1;
+    if (!rows && lv_area_get_width(&a) < 2) return;
+    lv_draw_mask_rect_dsc_t d;
+    lv_draw_mask_rect_dsc_init(&d);
+    layer->_clip_area = a;
+    for (int i = 0; i < 2; ++i) {
+        d.area = a;
+        if (rows) d.area.y1 = d.area.y2 = i ? a.y2 : a.y1;
+        else d.area.x1 = d.area.x2 = i ? a.x2 : a.x1;
+        lv_draw_mask_rect(layer, &d);
+    }
+    layer->_clip_area = clip;
+}
+
+void ui_hole(lv_obj_t *o)
+{
+    lv_color_t c;
+    lv_opa_t opa;
+    hal_ui_hole(&c, &opa);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_set_style_bg_color(o, c, 0);
+    lv_obj_set_style_bg_opa(o, opa, 0);
+    if (opa < LV_OPA_COVER) lv_obj_add_event_cb(o, hole_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+}
+
+/* The keyboard's item of page `p` shown as such, or, under a window, not:
+ * one thing on the screen has the ring. */
+static void ring_show(const ui_page_t *p, int on)
+{
+    lv_obj_t *o = lv_group_get_focused(p->group);
+    if (o && on) lv_obj_add_state(o, LV_STATE_FOCUSED);
+    else if (o) lv_obj_remove_state(o, LV_STATE_FOCUSED);
+}
+
+static ui_page_t *page_push(const char *title, int win)
 {
     if (g_depth == STACK_MAX) return NULL;
     /* A layout waiting to be saved, saved before a page can take the
@@ -1189,12 +1258,34 @@ ui_page_t *ui_page_push(const char *title)
     if (!p) return NULL;
     ui_popup_close();
     p->group = lv_group_create();
-    p->scr = lv_obj_create(NULL);
+    /* A window: on the screen of the page under it, which it covers with
+     * a sheet that shows it and takes its clicks. */
+    int over = win && g_depth > 0;
+    p->scr = lv_obj_create(over ? page_screen(g_stack[g_depth - 1]) : NULL);
     ui_plain(p->scr);
-    lv_obj_add_style(p->scr, &ui_st_screen, 0);
+    if (over) {
+        lv_obj_set_size(p->scr, LV_PCT(100), LV_PCT(100));
+        lv_obj_add_flag(p->scr, LV_OBJ_FLAG_CLICKABLE);
+        ring_show(g_stack[g_depth - 1], 0);
+    } else {
+        lv_obj_add_style(p->scr, &ui_st_screen, 0);
+    }
     lv_obj_add_event_cb(p->scr, page_deleted_cb, LV_EVENT_DELETE, p);
+    int32_t h = lv_display_get_vertical_resolution(NULL);
+    lv_obj_t *root = p->scr;
+    if (win) {
+        h = h * WIN_PCT / 100;
+        root = lv_obj_create(p->scr);
+        ui_plain(root);
+        lv_obj_add_style(root, &ui_st_screen, 0);
+        lv_obj_set_size(root, LV_PCT(WIN_PCT), h);
+        lv_obj_center(root);
+        lv_obj_set_style_border_color(root, UI_C(ACCENT), 0);
+        lv_obj_set_style_border_width(root, 1, 0);
+        h -= 2;
+    }
 
-    p->header = lv_obj_create(p->scr);
+    p->header = lv_obj_create(root);
     ui_plain(p->header);
     lv_obj_set_size(p->header, LV_PCT(100), VG_SIZE_PAGE_HEADER);
     lv_obj_set_style_bg_color(p->header, UI_C(PANEL), 0);
@@ -1208,13 +1299,29 @@ ui_page_t *ui_page_push(const char *title)
     lv_obj_set_flex_align(p->header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(p->header, VG_SPACE_LG, 0);
 
-    lv_obj_t *back = ui_btn(p->header, LV_SYMBOL_LEFT, _("Back"));
+    lv_obj_t *back = win ? ui_btn(p->header, LV_SYMBOL_CLOSE, NULL) : ui_btn(p->header, LV_SYMBOL_LEFT, _("Back"));
     lv_obj_add_event_cb(back, back_btn_cb, LV_EVENT_CLICKED, NULL);
     /* First in the order: what a mouse user's page has focused (shown as
      * nothing), and Shift+Tab from the first field. */
     lv_group_add_obj(p->group, back);
     p->title = ui_label(p->header, title, VG_FONT_LG_LV, UI_C(TEXT));
-    lv_obj_set_flex_grow(p->title, 1);
+    if (win) {
+        p->tools = lv_obj_create(p->header);
+        ui_plain(p->tools);
+        ui_ring_room(p->tools);
+        lv_obj_set_size(p->tools, LV_SIZE_CONTENT, LV_PCT(100));
+        lv_obj_set_layout(p->tools, LV_LAYOUT_FLEX);
+        lv_obj_set_flex_flow(p->tools, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(p->tools, VG_SPACE_SM, 0);
+        lv_obj_set_flex_align(p->tools, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_t *gap = lv_obj_create(p->header);
+        ui_plain(gap);
+        ui_inert(gap);
+        lv_obj_set_height(gap, 1);
+        lv_obj_set_flex_grow(gap, 1);
+    } else {
+        lv_obj_set_flex_grow(p->title, 1);
+    }
     p->actions = lv_obj_create(p->header);
     ui_plain(p->actions);
     ui_ring_room(p->actions);            /* the focus ring */
@@ -1226,26 +1333,33 @@ ui_page_t *ui_page_push(const char *title)
      * it to the right anyway. */
     lv_obj_set_flex_align(p->actions, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(p->actions, VG_SPACE_SM, 0);
-    lv_obj_t *clk = ui_label(p->header, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    ui_tnum(clk);
-    lv_label_bind_text(clk, &ui_subj_clock, NULL);
+    if (win) {
+        lv_obj_move_to_index(back, -1);         /* at the right, as a window's */
+    } else {
+        lv_obj_t *clk = ui_label(p->header, "", VG_FONT_SM_LV, UI_C(TEXT2));
+        ui_tnum(clk);
+        lv_label_bind_text(clk, &ui_subj_clock, NULL);
+    }
 
-    p->body = lv_obj_create(p->scr);
+    p->body = lv_obj_create(root);
     ui_plain(p->body);
     lv_obj_add_flag(p->body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(p->body, LV_DIR_VER);
     lv_obj_set_pos(p->body, 0, VG_SIZE_PAGE_HEADER);
-    lv_obj_set_size(p->body, LV_PCT(100), lv_display_get_vertical_resolution(NULL) - VG_SIZE_PAGE_HEADER);
+    lv_obj_set_size(p->body, LV_PCT(100), h - VG_SIZE_PAGE_HEADER);
     lv_obj_set_style_pad_all(p->body, VG_SPACE_XL, 0);
     lv_obj_set_style_pad_row(p->body, VG_SPACE_LG, 0);
     lv_obj_set_layout(p->body, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(p->body, LV_FLEX_FLOW_COLUMN);
 
     g_stack[g_depth++] = p;
-    lv_screen_load(p->scr);
+    if (!over) lv_screen_load(p->scr);
     focus_sync();
     return p;
 }
+
+ui_page_t *ui_page_push(const char *title) { return page_push(title, 0); }
+ui_page_t *ui_page_push_win(const char *title) { return page_push(title, 1); }
 
 ui_page_t *ui_page_push_plain(void)
 {
@@ -1280,7 +1394,9 @@ void ui_page_close(ui_page_t *p)
     if (!g_depth || g_stack[g_depth - 1] != p) return;
     ui_popup_close();
     --g_depth;
-    lv_screen_load(g_depth ? g_stack[g_depth - 1]->scr : g_live);
+    lv_obj_t *to = g_depth ? page_screen(g_stack[g_depth - 1]) : g_live;
+    if (to != lv_screen_active()) lv_screen_load(to);
+    else if (g_depth) ring_show(g_stack[g_depth - 1], 1);
     focus_sync();
     /* Async: this usually runs inside an event of one of its widgets. */
     lv_obj_delete_async(p->scr);

@@ -45,8 +45,11 @@ enum {
     NETIP_TITLE_SET = 1046, NETIP_TITLE_GET = 1048,
     NETIP_ABILITY_GET = 1360,
     NETIP_MONITOR = 1410, NETIP_MONITOR_DATA = 1412, NETIP_MONITOR_CLAIM = 1413,
+    NETIP_LOG_QUERY = 1442,             /* OPLogQuery: the camera's own log */
+    NETIP_MACHINE = 1450,               /* OPMachine: reboot */
     NETIP_TIME_QUERY = 1452,
     NETIP_ALARM_SET = 1500, NETIP_ALARM_INFO = 1504,
+    NETIP_VERSION_QUERY = 2016,         /* OPVersionReq: a newer firmware on the camera's update server */
     NETIP_AI_SUB = 2060,                /* OPIntelAnalysePushImg (ai_push.h); answered 2061 */
 };
 

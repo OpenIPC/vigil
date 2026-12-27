@@ -300,7 +300,8 @@ int chmode_zero_room(const hal_mode_budget_t *b, const chmode_row_t *r, unsigned
 {
     if (chmode_check_zero(b, r, mem_mb, 0, z, why, cap) < 0) return -1;
     unsigned mmz = 0, os = 0;
-    if (!b->split || !mmz_now || chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0 || mmz <= mmz_now) return 0;
+    /* an NVR's table has the encoder in every layout */
+    if (b->split != HAL_SPLIT_MODE || !mmz_now || chmode_split_zero(b, r, mem_mb, z, &mmz, &os) < 0 || mmz <= mmz_now) return 0;
     if (mmz_mb) *mmz_mb = mmz;
     if (os_mb) *os_mb = os;
     if (why)

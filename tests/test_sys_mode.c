@@ -17,6 +17,7 @@
 #include "config_mode.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "nvr_budget.h"
 #include "nvr_fixtures.h"
 #include "sys.h"
 #include "sys_fake.h"
@@ -104,12 +105,12 @@ static void test_auto(const hal_mode_budget_t *b)
     hal_mode_budget_t nosplit = *b;
     nosplit.split = 0;
     nosplit.os_min_mb = 0;
-    CHECK(mgmt_mode_auto(&nosplit, 1, &a) == MGMT_AUTO_NONE && !mgmt_auto_state_key(a.state), "no split: nothing");
-    CHECK(mgmt_mode_auto(b, 0, &a) == MGMT_AUTO_OFF && !strcmp(mgmt_auto_state_key(a.state), "off"), "off");
+    CHECK(mgmt_mode_auto(&nosplit, NULL, 1, &a) == MGMT_AUTO_NONE && !mgmt_auto_state_key(a.state), "no split: nothing");
+    CHECK(mgmt_mode_auto(b, NULL, 0, &a) == MGMT_AUTO_OFF && !strcmp(mgmt_auto_state_key(a.state), "off"), "off");
 
     /* Needs a change: osmem and the marker written, a reboot asked of the caller. */
     fake_clear_log();
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == want_os && a.media_mb == want_mmz &&
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == want_os && a.media_mb == want_mmz &&
               a.now_linux_mb == 32 && !strcmp(a.mode, name),
           "osmem=32M: set (%d, %u/%u, %s: %s)", a.state, a.linux_mb, a.media_mb, a.mode, a.msg);
     CHECK(!strcmp(g_osmem, want_env) && !strcmp(g_mark, want_mark), "osmem %s, marker %s", g_osmem, g_mark);
@@ -122,7 +123,7 @@ static void test_auto(const hal_mode_budget_t *b)
     snprintf(cmd, sizeof cmd, "console=ttyAMA0 mem=%uM\n", want_os);
     fake_file("/proc/cmdline", cmd);
     fake_clear_log();
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
               strstr(a.msg, "set at first start"), "in force, set at start: %s", a.msg);
     CHECK(!fake_ran("fw_setenv"), "nothing written: %s", fake_log);
 
@@ -130,33 +131,33 @@ static void test_auto(const hal_mode_budget_t *b)
     snprintf(cmd, sizeof cmd, "mem=%uK\n", want_os * 1024 + 700);
     fake_file("/proc/cmdline", cmd);
     g_mark[0] = 0;
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "within 1 MB: fits");
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "within 1 MB: fits");
 
     /* Marked for this target, and U-Boot did not take it: no second reboot. */
     snprintf(g_mark, sizeof g_mark, "%s", want_mark);
     fake_file("/proc/cmdline", "mem=32M\n");
     fake_clear_log();
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_STUCK && strstr(a.msg, "not rebooting again"), "stuck: %s", a.msg);
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_STUCK && strstr(a.msg, "not rebooting again"), "stuck: %s", a.msg);
     CHECK(!fake_ran("fw_setenv"), "nothing written");
 
     /* Marked for another split (a mode applied since): set again. */
     snprintf(g_mark, sizeof g_mark, "100M/256M");
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, want_mark), "another target: set");
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, want_mark), "another target: set");
 
     /* fw_setenv fails, or is not there: no reboot. */
     g_mark[0] = 0;
     snprintf(g_osmem, sizeof g_osmem, "32M");
     g_setenv_fails = 1;
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "not rebooting"), "fw_setenv fails: %s", a.msg);
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "not rebooting"), "fw_setenv fails: %s", a.msg);
     CHECK(mgmt_mode_auto_notice(mode, sizeof mode) == 0 && mgmt_mode_auto_due() == 0, "no notice, no reboot");
     g_setenv_fails = 0;
     /* The marker's write fails: no reboot (the next start checks again). */
     snprintf(g_setenv_fails_on, sizeof g_setenv_fails_on, "vigil_split");
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && !g_mark[0], "the marker not written: %s", a.msg);
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_FAILED && !g_mark[0], "the marker not written: %s", a.msg);
     g_setenv_fails_on[0] = 0;
     fake_have("fw_setenv", 0);
     fake_clear_log();
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "no fw_setenv") && !fake_ran("fw_setenv"),
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "no fw_setenv") && !fake_ran("fw_setenv"),
           "no fw_setenv: %s", a.msg);
     fake_have("fw_setenv", 1);
 
@@ -164,7 +165,7 @@ static void test_auto(const hal_mode_budget_t *b)
     snprintf(g_osmem, sizeof g_osmem, "32M");
     snprintf(g_bootargs, sizeof g_bootargs, "mem=32M console=ttyAMA0,115200");
     fake_clear_log();
-    CHECK(mgmt_mode_auto(b, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "would not take effect") &&
+    CHECK(mgmt_mode_auto(b, NULL, 1, &a) == MGMT_AUTO_FAILED && strstr(a.msg, "would not take effect") &&
               !fake_ran("fw_setenv"), "bootargs mem=32M: %s", a.msg);
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
 }
@@ -184,20 +185,20 @@ static void test_auto_fixed(void)
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
     g_mark[0] = 0;
     fake_file("/proc/cmdline", "mem=32M console=ttyAMA0,115200 panic=20\n");
-    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == 145 && a.media_mb == 111 &&
+    CHECK(mgmt_mode_auto(&fixed, NULL, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == 145 && a.media_mb == 111 &&
               a.now_linux_mb == 32 && !strcmp(g_osmem, "145M") && !strcmp(g_mark, "145M/256M"),
           "fixed, mem=32M: set to the platform's 145M (%d %u %s %s: %s)", a.state, a.linux_mb, g_osmem, g_mark, a.msg);
     fake_file("/proc/cmdline", "mem=145M console=ttyAMA0\n");
     fake_clear_log();
-    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
+    CHECK(mgmt_mode_auto(&fixed, NULL, 1, &a) == MGMT_AUTO_DONE && !strcmp(mgmt_auto_state_key(a.state), "set_at_start") &&
               a.linux_mb == 145 && a.media_mb == 111 && !fake_ran("fw_setenv"),
           "after the reboot: set at start, its sizes (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
     /* A share set by hand, above the least though not the platform's: left. */
     fake_file("/proc/cmdline", "mem=100M\n");
-    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "100M by hand: left alone");
+    CHECK(mgmt_mode_auto(&fixed, NULL, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "100M by hand: left alone");
     /* U-Boot ignored it: no second reboot. */
     fake_file("/proc/cmdline", "mem=32M\n");
-    CHECK(mgmt_mode_auto(&fixed, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"), "stuck: %s", a.msg);
+    CHECK(mgmt_mode_auto(&fixed, NULL, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"), "stuck: %s", a.msg);
     /* Just under the least, within the step, and marked for it: U-Boot
      * did not take it; no reboot again. */
     hal_mode_budget_t stepped = fixed;
@@ -206,17 +207,17 @@ static void test_auto_fixed(void)
     snprintf(g_mark, sizeof g_mark, "64M/256M");
     fake_file("/proc/cmdline", "mem=60M\n");
     fake_clear_log();
-    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"),
+    CHECK(mgmt_mode_auto(&stepped, NULL, 1, &a) == MGMT_AUTO_STUCK && !fake_ran("fw_setenv"),
           "under the least within the step, marked: stuck (%s)", a.msg);
     g_mark[0] = 0;
-    CHECK(mgmt_mode_auto(&stepped, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, "64M/256M"),
+    CHECK(mgmt_mode_auto(&stepped, NULL, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_mark, "64M/256M"),
           "under the least within the step, unmarked: set (%s)", a.msg);
     fake_file("/proc/cmdline", "mem=32M\n");
     /* No least share given: os_min_mb alone, nothing; the least as the target. */
     hal_mode_budget_t least = fixed;
     least.os_mb = 0;
     g_mark[0] = 0;
-    CHECK(mgmt_mode_auto(&least, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "64M"), "the least: 64M (%s)",
+    CHECK(mgmt_mode_auto(&least, NULL, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "64M"), "the least: 64M (%s)",
           g_osmem);
     /* Novatek: osmem in hex bytes, mem= as it is. */
     g_mark[0] = 0;
@@ -230,14 +231,185 @@ static void test_auto_fixed(void)
     hal_mode_budget_t nvt = fixed;
     nvt.os_min_mb = 130;
     nvt.os_mb = 0;
-    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "0x8200000") &&
+    CHECK(mgmt_mode_auto(&nvt, NULL, 1, &a) == MGMT_AUTO_REBOOTING && !strcmp(g_osmem, "0x8200000") &&
               !strcmp(g_mark, "130M/512M"), "hex: osmem 0x8200000 (%s, %s: %s)", g_osmem, g_mark, a.msg);
     fake_file("/proc/cmdline", "mem=0x8200000 console=ttyS0\n");
-    CHECK(mgmt_mode_auto(&nvt, 1, &a) == MGMT_AUTO_DONE && a.linux_mb == 130 && a.media_mb == 382,
+    CHECK(mgmt_mode_auto(&nvt, NULL, 1, &a) == MGMT_AUTO_DONE && a.linux_mb == 130 && a.media_mb == 382,
           "hex after the reboot: set at start (%u/%u: %s)", a.linux_mb, a.media_mb, a.msg);
     snprintf(g_bootargs, sizeof g_bootargs, "mem=${osmem} console=ttyAMA0,115200");
     snprintf(g_osmem, sizeof g_osmem, "64M");
     snprintf(g_total, sizeof g_total, "256M");
+    g_mark[0] = 0;
+}
+
+/* A HiSilicon NVR (hal_hi_mpp.c's figures for a Hi3536DV100): the split
+ * is its table's, Linux gets what the decoders do not need, and a row is
+ * judged by what the RAM can give, not by the split in force. */
+static const hal_mode_budget_t k_hi = { .ip_max = 16, .channels_max = 16, .mem_mb = 256, .mmz_base_mb = 32,
+                                        .mmz_ip_bpp = 9, .mmz_step_mb = 8, .os_min_mb = 80, .os_mb = 96,
+                                        .split = HAL_SPLIT_NVR };
+/* the split in force, 128 MB, is what the board says there is */
+static const hal_mem_budget_t k_hi_mem = {
+    .video_kb = 128 * 1024, .base_kb = 32 * 1024, .zero_bpp = 8,
+    .dec = { .align = 16, .pics = 4, .pic_num = 8, .pic_den = 5, .bs_num = 11, .bs_den = 4, .work_kb = 608 },
+    .main_pics = 6, .dec_refs = 2, .main_decoders = 1, .shown_only = 1, .side_subs = 7,
+    .max_w = 4096, .max_h = 4096, .def_w = 3840, .def_h = 2160,
+};
+
+static nvr_cam_t g_test_cams[16];
+static int       g_n_test_cams;
+
+static int test_cams(nvr_cam_t *out, int max)
+{
+    int n = g_n_test_cams < max ? g_n_test_cams : max;
+    memcpy(out, g_test_cams, (size_t)n * sizeof *out);
+    return n;
+}
+
+static void test_nvr_split(void)
+{
+    const hal_mode_budget_t b = k_hi;
+    const hal_mem_budget_t mb = k_hi_mem;
+    unsigned v = 0, o = 0, want = 0;
+#define SPLIT(total, ch, res, play, extra) \
+    nvr_split(&mb, total, 80, ch, res, HAL_DISP_LIVE, play, extra, &v, &o, &want)
+    /* 32 MB and the larger of the grid (sixteen 704x576 of 4232 KB) and a
+     * main stream of four references (100643 KB): 131 needed; asked for,
+     * a main stream beside seven sub-streams, as far as Linux keeps 80 */
+    CHECK(SPLIT(256, 16, NVR_RES_8MP, 0, 0) == 0 && v == 160 && o == 96 && want == 131, "16 at 8MP of 256 MB: %u/%u", v, o);
+    CHECK(SPLIT(256, 16, NVR_RES_12MP, 1, 0) == 0 && v == 176 && o == 80 && want == 175, "16 at 12MP: %u/%u", v, o);
+    CHECK(SPLIT(256, 4, NVR_RES_12MP, 1, 0) == 0 && v == 176 && o == 80, "4 at 12MP: %u/%u", v, o);
+    CHECK(SPLIT(512, 16, NVR_RES_8MP, 0, 0) == 0 && v == 160 && o == 352, "of 512 MB the rest is Linux's: %u/%u", v, o);
+    CHECK(SPLIT(256, 16, NVR_RES_8MP, 4, 0) < 0, "4 main streams played at 8MP: refused (%u/%u)", v, o);
+    /* no size chosen: 8MP, though the decoder takes 12 and it would fit;
+     * else the largest that leaves Linux its least */
+    CHECK(nvr_res_default(&mb) == NVR_RES_8MP, "the default is 8MP");
+    CHECK(SPLIT(256, 16, NVR_RES_NONE, 0, 0) == 0 && v == 160 && o == 96, "none chosen, 16: as 8MP (%u/%u)", v, o);
+    CHECK(SPLIT(256, 4, NVR_RES_NONE, 0, 0) == 0 && v == 143 && o == 113, "none chosen, 4: as 8MP too (%u/%u)", v, o);
+    CHECK(SPLIT(200, 16, NVR_RES_NONE, 0, 0) == 0 && v == 120 && o == 80, "none chosen, 200 MB: as 5MP (%u/%u)", v, o);
+    CHECK(SPLIT(128, 16, NVR_RES_NONE, 0, 0) < 0, "128 MB: none fits");
+    CHECK(nvr_split(NULL, 256, 80, 16, NVR_RES_8MP, HAL_DISP_LIVE, 0, 0, &v, &o, NULL) < 0, "no figures: no split");
+    /* what is asked for beside the mode: all of it where there is room,
+     * else as far as Linux keeps its least */
+    CHECK(nvr_zero_kb(&mb, 1280, 720) == 7200 && nvr_zero_kb(&mb, 1920, 1080) == 16200, "the zero stream: %u, %u KB",
+          nvr_zero_kb(&mb, 1280, 720), nvr_zero_kb(&mb, 1920, 1080));
+    CHECK(SPLIT(256, 9, NVR_RES_8MP, 0, 7200) == 0 && v == 167 && o == 89 && want == 138, "9 at 8MP and it: %u/%u", v, o);
+    CHECK(SPLIT(256, 16, NVR_RES_8MP, 0, 16200) == 0 && v == 176 && o == 80 && want == 147, "16 and it at 1080p: %u/%u of %u",
+          v, o, want);
+#undef SPLIT
+
+    /* what the cameras send against what the table plans */
+    nvr_cam_t c4[4];
+    for (int i = 0; i < 4; ++i) c4[i] = (nvr_cam_t){ { 3840, 2160, 4 }, { 704, 576, 2 }, 0 };
+#define EXTRA(n) nvr_cams_extra_kb(&mb, c4, n, 4, NVR_RES_8MP, HAL_DISP_LIVE, 1)
+    CHECK(EXTRA(4) == 0 && EXTRA(0) == 0, "as planned: nothing more (%u)", EXTRA(4));
+    c4[2].main.refs = 6;                    /* two more pictures of 3840x2160 */
+    CHECK(EXTRA(4) == 25920, "one main stream of 6 references: %u KB", EXTRA(4));
+    c4[1].main.refs = 6;                    /* one at a time is on the screen */
+    CHECK(EXTRA(4) == 25920, "two of them: the same (%u)", EXTRA(4));
+    CHECK(nvr_cams_extra_kb(&mb, c4, 4, 4, NVR_RES_4MP, HAL_DISP_LIVE, 1) == 0, "over the mode's size: not decoded");
+    c4[1].main.refs = c4[2].main.refs = 4;
+    c4[0].sub.refs = 4;                     /* two more of 704x576 */
+    CHECK(EXTRA(4) == 0, "a sub-stream of 4 references: the main stream takes more (%u KB)", EXTRA(4));
+#define EXTRA16 nvr_cams_extra_kb(&mb, c4, 4, 16, NVR_RES_2MP, HAL_DISP_LIVE, 1)
+    CHECK(EXTRA16 == 1267, "where the grid takes the most: %u KB", EXTRA16);
+    c4[0].sub = (nvr_stream_t){ 0 };
+    c4[0].no_sub = 1;                       /* its tile decodes the main stream */
+    c4[0].main = (nvr_stream_t){ 1920, 1080, 2 };
+    CHECK(EXTRA16 == 19274 - 4232, "no sub-stream: its main in the grid (%u KB)", EXTRA16);
+    hal_mem_budget_t blind = mb;
+    blind.dec_refs = 0;
+    CHECK(nvr_cams_extra_kb(&blind, c4, 4, 4, NVR_RES_8MP, HAL_DISP_LIVE, 1) == 0, "a decoder that does not follow them");
+#undef EXTRA16
+#undef EXTRA
+
+    /* what a row may take: the RAM less Linux's least */
+    snprintf(g_total, sizeof g_total, "256M");
+    snprintf(g_osmem, sizeof g_osmem, "128M");
+    mgmt_mode_mem(NULL, NULL);
+    hal_mem_budget_t tmp;
+    const hal_mem_budget_t *most = mgmt_mode_mem_budget(&b, &mb, &tmp);
+    chmode_row_t r16 = { 0, HAL_FMT_NONE, 16, HAL_FMT_NONE };
+    char err[200] = "";
+    CHECK(most == &tmp && most->video_kb == 176 * 1024 && mgmt_mode_mem_budget(&k_dvr, &mb, &tmp) == &mb &&
+              !mgmt_mode_mem_budget(&b, NULL, &tmp), "the most: %u KB", most ? most->video_kb : 0);
+    CHECK(mgmt_mode_check_nvr(&mb, &r16, "8mp", NULL, "", "live", err, sizeof err) < 0, "by the split in force: %s", err);
+    err[0] = 0;
+    CHECK(mgmt_mode_check_nvr(most, &r16, "8mp", NULL, "", "live", err, sizeof err) == 0, "by the RAM: fits (%s)", err);
+    chmode_plan_t plan;
+    CHECK(mgmt_mode_preview_nvr(&b, most, &r16, "8mp", NULL, 0, &plan, &v, &o, err, sizeof err) == MGMT_OK && v == 160 &&
+              o == 96, "the preview: %u/%u (%s)", v, o, err);
+
+    /* the mode in force against the split in force */
+    config_mode_t m = { .ip = 9, .max_res = "8mp", .display = "live", .play_n = 1 };
+    chmode_row_t r9 = { 0, HAL_FMT_NONE, 9, HAL_FMT_NONE };
+    hal_mem_budget_t now = mb;
+    now.video_kb = 130 * 1024;
+    mgmt_mode_need_t nd;
+    chmode_zero_t z720 = { 1280, 720, 10 }, z1080 = { 1920, 1080, 10 };
+    CHECK(mgmt_mode_need(&b, &now, &r9, &m, NULL, 0, &nd) == 0 && nd.need_mb == 131 && !nd.is_short, "9 at 8MP: %u of %u",
+          nd.need_mb, nd.now_mb);
+    CHECK(mgmt_mode_need(&b, &now, &r9, &m, &z720, 0, &nd) == 0 && nd.need_mb == 138 && nd.is_short && nd.helps &&
+              nd.mmz_mb == 167 && nd.os_mb == 89, "and the stream: %u of %u, %u/%u", nd.need_mb, nd.now_mb, nd.mmz_mb, nd.os_mb);
+    now.video_kb = 170 * 1024;
+    CHECK(mgmt_mode_need(&b, &now, &r9, &m, &z1080, 40, &nd) == 0 && nd.need_mb == 187 && nd.is_short && !nd.helps &&
+              nd.mmz_mb == 176, "more than there is: applying gives %u, no more than the step", nd.mmz_mb);
+    CHECK(mgmt_mode_need(&k_dvr, &now, &r9, &m, NULL, 0, &nd) < 0 && mgmt_mode_need(&b, NULL, &r9, &m, NULL, 0, &nd) < 0,
+          "another kind of split: nothing to say");
+
+    /* the start: a fresh board, then a board split by hand for its mode */
+    vigil_config_t *c = malloc(sizeof *c), *was = malloc(sizeof *was);
+    config_get(c);
+    *was = *c;
+    for (int i = 0; i < CHANNEL_MAX; ++i)     /* the analog inputs of the tests before */
+        if (!strcmp(c->cameras[i].addr.protocol, "capture")) c->cameras[i].addr.protocol[0] = 0;
+    config_mode_set(&c->mode, &r16);
+    snprintf(c->mode.max_res, sizeof c->mode.max_res, "8mp");
+    schema_errors_t e = { 0 };
+    CHECK(config_replace(c, &e) == CONFIG_OK, "16 at 8MP saved (%s: %s)", e.n ? e.e[0].path : "", e.n ? e.e[0].msg : "");
+    mgmt_auto_t a;
+    g_mark[0] = 0;
+    snprintf(g_osmem, sizeof g_osmem, "128M");
+    fake_file("/proc/cmdline", "mem=128M console=ttyAMA0\n");
+    CHECK(mgmt_mode_auto(&b, &mb, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == 96 && a.media_mb == 160 &&
+              !strcmp(g_osmem, "96M") && !strcmp(g_mark, "96M/256M"),
+          "mem=128M: video short of its mode, set (%u/%u %s %s: %s)", a.linux_mb, a.media_mb, g_osmem, g_mark, a.msg);
+    fake_file("/proc/cmdline", "mem=96M console=ttyAMA0\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(&b, &mb, 1, &a) == MGMT_AUTO_DONE && !fake_ran("fw_setenv"), "after the reboot: %s", a.msg);
+    g_mark[0] = 0;
+    fake_file("/proc/cmdline", "mem=90M console=ttyAMA0\n");
+    CHECK(mgmt_mode_auto(&b, &mb, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "90M by hand: left (%s)", a.msg);
+    /* the figures not there (the media modules not loaded): the least only */
+    CHECK(mgmt_mode_auto(&b, NULL, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "no figures, 90M: left (%s)", a.msg);
+    fake_file("/proc/cmdline", "mem=32M console=ttyAMA0\n");
+    CHECK(mgmt_mode_auto(&b, NULL, 1, &a) == MGMT_AUTO_REBOOTING && a.linux_mb == 96, "no figures, 32M: %u", a.linux_mb);
+
+    /* applied with cameras that send more than planned: the split has it,
+     * it is kept with the mode, and the next start asks for the same */
+    for (int i = 0; i < 4; ++i) g_test_cams[i] = (nvr_cam_t){ { 3840, 2160, 6 }, { 704, 576, 2 }, 0 };
+    g_n_test_cams = 4;
+    mgmt_mode_cams_from(test_cams);
+    chmode_row_t r4 = { 0, HAL_FMT_NONE, 4, HAL_FMT_NONE };
+    CHECK(mgmt_mode_cams_mb(&b, most, &r4, "8mp", "live", 1) == 26 && !mgmt_mode_cams_mb(&k_dvr, most, &r4, "8mp", "live", 1),
+          "26 MB more: %u", mgmt_mode_cams_mb(&b, most, &r4, "8mp", "live", 1));
+    g_mark[0] = 0;
+    snprintf(g_osmem, sizeof g_osmem, "85M");
+    err[0] = 0;
+    CHECK(mgmt_mode_apply_nvr(&b, most, &r4, "8mp", "live", "test", err, sizeof err) == MGMT_OK && !strcmp(g_osmem, "87M"),
+          "applied: 169 MB for the video, osmem %s (%s)", g_osmem, err);
+    config_get(c);
+    CHECK(c->mode.cams_mb == 26, "kept with the mode: %d", c->mode.cams_mb);
+    g_n_test_cams = 0;                      /* none connected yet at a start */
+    fake_file("/proc/cmdline", "mem=87M console=ttyAMA0\n");
+    fake_clear_log();
+    CHECK(mgmt_mode_auto(&b, &mb, 1, &a) == MGMT_AUTO_FITS && !fake_ran("fw_setenv"), "the next start: %s", a.msg);
+    mgmt_mode_cams_from(NULL);
+    was->mode.cams_mb = 0;
+    CHECK(config_replace(was, &e) == CONFIG_OK, "the settings back");
+    free(c);
+    free(was);
+    snprintf(g_osmem, sizeof g_osmem, "64M");
     g_mark[0] = 0;
 }
 
@@ -426,6 +598,7 @@ void test_sys_mode(void)
 
     test_auto(&k_dvr);
     test_auto_fixed();
+    test_nvr_split();
     fake_handler("fw_printenv", NULL);
     fake_handler("fw_setenv", NULL);
     fake_done();

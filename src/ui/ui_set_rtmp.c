@@ -244,13 +244,8 @@ static lv_obj_t *tcell(lv_obj_t *row, const char *text, int pct, lv_color_t c)
     return l;
 }
 
-/* "3 · Gate" for channel `ch` (1-based): the number, the name when it has one. */
-static void channel_text(int ch, char *out, size_t cap)
-{
-    const ui_chan_t *c = ui_channel(ch - 1);
-    if (c && c->name[0]) snprintf(out, cap, "%d \xc2\xb7 %s", ch, c->name);
-    else snprintf(out, cap, "%d", ch);
-}
+/* "D03-Gate" for channel `ch` (1-based). */
+static void channel_text(int ch, char *out, size_t cap) { ui_chan_label(ch - 1, out, cap); }
 
 static void build(rtmp_page_t *p)
 {
@@ -347,13 +342,13 @@ static lv_obj_t *win_text(rtmp_win_t *w, lv_obj_t *box, const char *value, int m
     lv_textarea_set_one_line(ta, 1);
     lv_textarea_set_max_length(ta, (uint32_t)max_len);
     lv_textarea_set_text(ta, value);
-    lv_textarea_set_password_mode(ta, password);
     if (hint) lv_textarea_set_placeholder_text(ta, hint);
     lv_obj_set_width(ta, LV_PCT(100));
     lv_obj_add_event_cb(ta, win_ta_click_cb, LV_EVENT_CLICKED, w);
     lv_obj_add_event_cb(ta, win_ta_ready_cb, LV_EVENT_READY, w);
     ui_focus_style(ta);
     ui_popup_focus_add(ta);
+    if (password) ui_popup_focus_add(ui_secret(ta));
     return ta;
 }
 

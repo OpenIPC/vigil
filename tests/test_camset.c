@@ -8,12 +8,14 @@
  * its own values found by reading back, an encoding change telling the
  * channel, the UI's worker. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "cam_url.h"
+#include "cam_maint.h"
 #include "camset.h"
 #include "cJSON.h"
 #include "hal_capture.h"
@@ -67,6 +69,141 @@ static const char k_enccap[] =
     " \"0x00000009\", \"StreamType\": \"ExtraStream\"}], \"ImageSizePerChannel\": [\"0x00004801\"],"
     " \"ExImageSizePerChannel\": [\"0x00000009\"]}";
 
+#define K2 (1u << CS_CODEC_H264 | 1u << CS_CODEC_H265)
+#define K_ALL ((1u << CS_CODEC_N) - 1)
+
+/* The encoding's rest: smart modes, the switches, the power, the sub's
+ * sizes under the main's, VBR's bitrates; and OpenIPC's difference. */
+static void test_enc(void)
+{
+    static const char cap_s[] =
+        "{\"EncodeInfo\": [{\"CompressionMask\": \"0x00000180\", \"HaveAudio\": true, \"ResolutionMask\": \"0x00004801\"},"
+        " {\"CompressionMask\": \"0x00000180\", \"HaveAudio\": true, \"ResolutionMask\": \"0x00000009\"}],"
+        " \"ImageSizePerChannel\": [\"0x00004801\"], \"ExImageSizePerChannel\": [\"0x00000009\"],"
+        " \"ExImageSizePerChannelEx\": [[\"0x00000008\",0,0,0,0,0,0,0,0,0,0,\"0x00000009\",0,0,\"0x00000009\"]],"
+        " \"MaxEncodePowerPerChannel\": [\"0x03B53800\"]}";     /* 1080P x 25 + 720x576 x 25 */
+    cJSON *enc = cJSON_Parse(k_encode), *cap = cJSON_Parse(cap_s), *e0 = cJSON_GetArrayItem(enc, 0),
+          *smart = cJSON_Parse("{\"Smart264V2\": [{\"SmartH264\": true}, {\"SmartH264\": false}],"
+                               " \"Smart264PlusV2\": [{\"SmartH264Plus\": 1}, {\"SmartH264Plus\": 0}]}"),
+          *fn = cJSON_Parse("{\"EncodeFunction\": {\"SmartH264\": true}}"),
+          *ab = cJSON_Parse("{\"uIntel264\": [\"0x1\", \"0x1\"], \"uIntel264Plus\": [\"0x1\", \"0x0\"]}"),
+          *loc = cJSON_Parse("{\"VideoFormat\": \"PAL\"}"), *oipc = cJSON_Parse("{\"HardWare\": \"OpenIPC\"}");
+    cs_caps_t c;
+    cs_set_t s, w;
+    char why[256];
+    cs_netip_enc_t e = { smart, cap, fn, ab, NULL, loc };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.stream[0].codecs == K_ALL && c.stream[1].codecs == (K_ALL & ~(1u << CS_CODEC_H265PP)) &&
+              s.stream[0].codec == CS_CODEC_H265PP && s.stream[1].codec == CS_CODEC_H265,
+          "main H.265++ of all five, the sub H.265, no ++ (%#x %#x)", c.stream[0].codecs, c.stream[1].codecs);
+    CHECK(c.stream[0].enable == CS_EN_FIXED && c.stream[1].enable == CS_EN_SET && s.stream[0].on && s.stream[1].on &&
+              c.stream[0].audio && !s.stream[0].audio, "the main stream stays on, the sub can go off; both have sound");
+    CHECK(c.stream[0].fps.max == 25 && c.vbr_fps == 25 && c.power == 62208000, "PAL: 25 fps; the power (%lld)", c.power);
+    CHECK(cs_fps_max(&c, &s, 0) == 25 && cs_fps_max(&c, &s, 1) == 25, "both at 25 fit");
+
+    /* The bitrates cameras keep, by their quality. */
+    static const struct { const char *res; int w, h, codec, fps, gop, q, kbps; } R[] = {
+        { "5M", 2592, 1944, CS_CODEC_H265PP, 20, 2, 4, 3316 }, { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 4, 552 },
+        { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 3, 414 },     { "HD1", 800, 448, CS_CODEC_H265, 20, 2, 5, 828 },
+        { "1080P", 1920, 1080, CS_CODEC_H265, 25, 2, 4, 2662 },
+    };
+    for (size_t i = 0; i < sizeof R / sizeof R[0]; ++i) {
+        cs_stream_t v = { 1, 0, R[i].codec, { R[i].w, R[i].h, "" }, R[i].fps, 0, CS_RC_VBR, R[i].gop, -1, R[i].q };
+        snprintf(v.res.name, sizeof v.res.name, "%s", R[i].res);
+        int b = cs_vbr_bitrate(&c, 0, &v);
+        CHECK(b == R[i].kbps, "%s quality %d: %d kbit/s (%d)", R[i].res, R[i].q, R[i].kbps, b);
+    }
+
+    /* The quality sets the bitrate; what was not touched keeps its own. */
+    w = s;
+    w.stream[0].quality = 6;
+    w.stream[0].bitrate = 9999;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[0].bitrate == 5324 &&
+              w.stream[1].bitrate == s.stream[1].bitrate, "quality 6: 5324 kbit/s, not the 9999 asked (%d %s)",
+          w.stream[0].bitrate, why);
+    w = s;
+    w.stream[0].codec = CS_CODEC_H265;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && w.stream[0].bitrate == s.stream[0].bitrate,
+          "the smart mode alone: the bitrate as it was");
+    CHECK(cs_netip_apply_smart(smart, &c, &s, &w) && cs_netip_apply(NULL, NULL, NULL, e0, NULL, &c, &s, &w) == 0 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(smart, "Smart264V2"), 0), "SmartH264")) &&
+              cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(smart, "Smart264PlusV2"), 0), "SmartH264Plus")->valueint == 0,
+          "written to the smart modes' object alone");
+
+    /* The sub's sizes under the main one: taken along, or refused if asked for. */
+    w = s;
+    w.stream[0].res = c.stream[0].res[0];       /* D1: the sub CIF alone */
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[1].res.w == 352 && strstr(why, "sub resolution"),
+          "a D1 main stream takes the sub to CIF, said (%s)", why);
+    w = s;
+    s.stream[1].res = c.stream[1].res[1];
+    w.stream[0].res = c.stream[0].res[0];
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) < 0, "D1 asked for under D1: refused (%s)", why);
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+
+    /* The power: the stream changed gives way, and off costs nothing. */
+    c.power = 1920LL * 1080 * 25 + 720 * 576 * 20;
+    w = s;
+    w.stream[1].fps = 25;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) > 0 && w.stream[1].fps == 20 && w.stream[0].fps == 25,
+          "the sub at 25: 20, the main as it was (%s)", why);
+    w = s;
+    w.stream[1].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && !w.stream[1].on &&
+              cs_differ(&c, CS_PART_ENC, &s, &w) == CS_PART_ENC &&
+              cs_netip_apply(NULL, NULL, NULL, e0, NULL, &c, &s, &w) == 1u << 3 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(e0, "ExtraFormat"), "VideoEnable")),
+          "the sub switched off (%s)", why);
+    w = s;
+    w.stream[0].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && w.stream[0].on, "the main one of this camera stays on");
+    s.stream[1].on = s.stream[1].fps = 0;
+    w = s;
+    w.stream[1].on = 1;
+    cs_enc_fit(&c, &s, &w, 1);
+    CHECK(w.stream[1].fps == 20, "switched on with no rate kept: what fits (%d)", w.stream[1].fps);
+    w = s;
+    w.stream[1].on = 1;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) >= 0 && w.stream[1].on && w.stream[1].fps == 20,
+          "... likewise with nothing but the switch asked for (%d %s)", w.stream[1].fps, why);
+
+    /* What JSON tells the page. */
+    cs_info_t i;
+    memset(&i, 0, sizeof i);
+    i.state = CS_READY;
+    i.caps = c;
+    i.set = s;
+    i.verified = -1;
+    cJSON *o = cs_info_json(1, &i);
+    char *t = cJSON_PrintUnformatted(o);
+    CHECK(t && strstr(t, "\"enabled\":{\"value\":true,\"fixed\":true}") && strstr(t, "\"with_main\":{\"704x576\":[\"352x288\"]") &&
+              strstr(t, "\"names\":[\"D1\",\"720P\",\"1080P\"]") && strstr(t, "\"power\":60134400") &&
+              strstr(t, "\"rates\":{\"704x576\":[512,768,1024,1536,2048,2560]"), "the rules in JSON: %s", t ? t : "(null)");
+    free(t);
+    cJSON_Delete(o);
+
+    /* OpenIPC: the main one can go off, no power, the quality from the bitrate. */
+    e = (cs_netip_enc_t){ NULL, cap, NULL, NULL, oipc, NULL };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    s.stream[0].quality = 6;
+    s.stream[0].bitrate = 4000;
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.stream[0].enable == CS_EN_SET && c.power == 0 && s.stream[0].quality == 5 && c.stream[0].codecs == K2,
+          "OpenIPC: 4000 kbit/s is quality 5, the main stream can go off (%d)", s.stream[0].quality);
+    w = s;
+    w.stream[0].on = 0;
+    CHECK(cs_check(&c, &s, CS_PART_ENC, &w, why, sizeof why) == 0 && !w.stream[0].on, "... and does");
+    /* Over its own limit as it stands: the limit is not one. */
+    cJSON_SetValuestring(cJSON_GetArrayItem(cJSON_GetObjectItem(cap, "MaxEncodePowerPerChannel"), 0), "0x00000010");
+    e = (cs_netip_enc_t){ NULL, cap, NULL, NULL, NULL, loc };
+    cs_netip_parse(NULL, NULL, NULL, e0, NULL, cap, 0, &c, &s);
+    cs_netip_parse_enc(&e, 0, &c, &s);
+    CHECK(c.power == 0, "a camera over the power it states: none");
+    cJSON_Delete(enc); cJSON_Delete(cap); cJSON_Delete(smart); cJSON_Delete(fn); cJSON_Delete(ab); cJSON_Delete(loc); cJSON_Delete(oipc);
+}
+
 static void test_netip(void)
 {
     cJSON *color = cJSON_Parse(k_color), *param = cJSON_Parse(k_param), *pex = cJSON_Parse(k_paramex),
@@ -77,7 +214,8 @@ static void test_netip(void)
     cs_caps_t c;
     cs_set_t s;
     cs_netip_parse(c0, p0, x0, e0, w0, cap, 0, &c, &s);
-    CHECK(cs_parts_offered(&c) == CS_PARTS, "image, encoding and OSD offered (%u)", cs_parts_offered(&c));
+    CHECK(cs_parts_offered(&c) == (CS_PART_IMAGE | CS_PART_ENC | CS_PART_OSD), "image, encoding and OSD offered (%u)",
+          cs_parts_offered(&c));
     CHECK(s.image.brightness == 50 && c.image.brightness.min == 0 && c.image.brightness.max == 100, "brightness 50 of 0..100");
     CHECK(s.image.sharpness == 12 && c.image.sharpness.max == 15, "Acutance 0x0F08: sharpness (15 + 8) / 2 = %d", s.image.sharpness);
     CHECK(s.image.daynight == CS_DN_AUTO && c.image.daynight == 7, "day/night auto of three");
@@ -85,7 +223,7 @@ static void test_netip(void)
           "mirror on, flip off, each its own");
     CHECK(c.image.wdr && s.image.wdr == 0 && s.image.wdr_level == 50, "WDR off, level 50");
     const cs_stream_caps_t *m = &c.stream[0];
-    CHECK(m->present && s.stream[0].codec == CS_CODEC_H265 && m->codecs == 3, "main: H.265 of H.264 and H.265");
+    CHECK(m->present && s.stream[0].codec == CS_CODEC_H265 && m->codecs == K2, "main: H.265 of H.264 and H.265");
     CHECK(m->n_res == 3 && !strcmp(m->res[0].name, "D1") && !strcmp(m->res[1].name, "720P") &&
               !strcmp(m->res[2].name, "1080P"), "main: D1, 720P, 1080P (%d)", m->n_res);
     CHECK(s.stream[0].res.w == 1920 && s.stream[0].res.h == 1080 && !strcmp(s.stream[0].res.name, "1080P"), "1080P is 1920x1080");
@@ -155,10 +293,12 @@ static void test_netip(void)
 
     /* A camera with only some of them (majestic): the rest not offered. */
     cs_netip_parse(NULL, NULL, NULL, e0, NULL, NULL, 0, &c, &s);
-    CHECK(cs_parts_offered(&c) == CS_PART_ENC && c.stream[0].codecs == 3 && c.stream[0].n_res == 1,
+    CHECK(cs_parts_offered(&c) == CS_PART_ENC && c.stream[0].codecs == K2 && c.stream[0].n_res == 1,
           "Simplify.Encode alone: encoding only, H.264/H.265, its resolution");
     int wd, ht;
-    CHECK(cs_xm_res_size("1080P", &wd, &ht) && wd == 1920 && !cs_xm_res_size("2_5M", &wd, &ht) &&
+    CHECK(cs_xm_res_size("1080P", &wd, &ht) && wd == 1920 && !cs_xm_res_size("7M", &wd, &ht) &&
+              cs_xm_res_size("HD1", &wd, &ht) && wd == 800 && ht == 448 && cs_xm_res_size("VGA", &wd, &ht) && wd == 640 && ht == 480 &&
+              !strcmp(cs_xm_res_bit(10), "650TVL") && !strcmp(cs_xm_res_bit(12), "1_3M") &&
               !strcmp(cs_xm_res_bit(14), "1080P") && !strcmp(cs_xm_res_bit(0), "D1") && !cs_xm_res_bit(99)[0],
           "XM's resolution names");
     cJSON_Delete(color);
@@ -168,6 +308,307 @@ static void test_netip(void)
     cJSON_Delete(wid);
     cJSON_Delete(cap);
 }
+
+/* Light and parameters, as two real cameras answer them: one with both
+ * lights (3, smart), one with a white light only, and OpenIPC's answers. */
+static void test_netip_x(void)
+{
+    static const char P[] =
+        "{\"AeSensitivity\": 5, \"ApertureMode\": \"0x00000000\", \"BLCMode\": \"0x00000000\", \"DayNightColor\":"
+        " \"0x00000003\", \"Day_nfLevel\": 3, \"DncThr\": 50, \"ElecLevel\": 50, \"EsShutter\": \"0x00000004\","
+        " \"ExposureParam\": {\"LeastTime\": \"0x0000000A\", \"Level\": 2, \"MostTime\": \"0x00010000\"},"
+        " \"GainParam\": {\"AutoGain\": 1, \"Gain\": 50}, \"IRCUTMode\": 1, \"IrcutSwap\": 0, \"Night_nfLevel\": 5,"
+        " \"RejectFlicker\": \"0x00000000\", \"WhiteBalance\": \"0x00000002\"}";
+    static const char X[] =
+        "{\"AeMeansure\": 0, \"BroadTrends\": {\"AutoGain\": 0, \"Gain\": 10}, \"CorridorMode\": 0, \"Dis\": 0,"
+        " \"Ldc\": 0, \"LightRestrainLevel\": 300, \"LowLuxMode\": 1, \"PreventOverExpo\": 0, \"Style\": \"typedefault\"}";
+    static const char W[] =
+        "{\"Brightness\": 50, \"MoveTrigLight\": {\"Duration\": 60, \"Level\": 3}, \"WorkMode\": \"Intelligent\","
+        " \"WorkPeriod\": {\"EHour\": 6, \"EMinute\": 5, \"Enable\": 1, \"SHour\": 18, \"SMinute\": 30}}";
+    static const char CAP[] =
+        "{\"Speeds\": [\"0x00004E20\", \"0x0000208D\", \"0x00000064\"], \"SupportIntellDoubleLight\": 1,"
+        " \"SupportPreventOverExpo\": 1}";
+    static const char FN[] =
+        "{\"OtherFunction\": {\"SupportCameraWhiteLight\": true, \"SupportCamareStyle\": true}}";
+    cs_netip_x_t o = { cJSON_Parse(P), cJSON_Parse(X), cJSON_Parse(W), cJSON_Parse("{\"enable\": false, \"level\": 50}"),
+                       cJSON_Parse(CAP), cJSON_Parse(FN) };
+    CHECK(o.param && o.paramex && o.white && o.fog && o.cam_cap && o.sysfn, "the light's samples parse");
+    cs_caps_t c;
+    cs_set_t s;
+#define PARSE()                                                              \
+    do {                                                                     \
+        cs_netip_parse(NULL, o.param, o.paramex, NULL, NULL, NULL, 0, &c, &s); \
+        cs_netip_parse_x(&o, &c, &s);                                        \
+    } while (0)
+    PARSE();
+    const int *v = s.x.v;
+    CHECK(cs_parts_offered(&c) == (CS_PART_IMAGE | CS_PART_LIGHT | CS_PART_PARAM), "light and params offered (%u)",
+          cs_parts_offered(&c));
+    CHECK(s.image.daynight == CS_DN_SMART && c.image.daynight == 63, "both lights: smart, of six modes (%d %#x)",
+          s.image.daynight, c.image.daynight);
+    CHECK(!CS_OFFERED(c.x.r[CS_X_WHITE]) && v[CS_X_WHITE_LEVEL] == 50 && v[CS_X_WHITE_SECS] == 60 &&
+              v[CS_X_WHITE_SENS] == 3, "the light's own mode left to day/night; its brightness, 60 s, 3");
+    CHECK(v[CS_X_EXPOSURE] == 8333 && v[CS_X_EXP_MIN] == 10 && v[CS_X_EXP_MAX] == 65536 && c.x.n_fixed == 3 &&
+              c.x.n_shutters == 5, "exposure: Level 2 is the second of Speeds; the limits as they are");
+    CHECK(cs_x_shutter_ok(&c.x, CS_X_EXPOSURE, 0) && !cs_x_shutter_ok(&c.x, CS_X_EXPOSURE, 65536) &&
+              cs_x_shutter_ok(&c.x, CS_X_EXP_MAX, 65536) && !cs_x_shutter_ok(&c.x, CS_X_EXP_MAX, 0),
+          "automatic for the exposure, 65536 us for its limit only");
+    CHECK(v[CS_X_SLOW] == 2 && v[CS_X_WB] == 2 && v[CS_X_IRCUT] == 1 && v[CS_X_STYLE] == 0 && v[CS_X_AGC] == 1,
+          "slow shutter 4: medium; white balance outdoor; IR cut auto; the default style");
+    CHECK(v[CS_X_HIGHLIGHT] == 300 && c.x.r[CS_X_HIGHLIGHT].max == 300, "a value past the range kept");
+    CHECK(!CS_OFFERED(c.x.r[CS_X_CORRIDOR]) && !CS_OFFERED(c.x.r[CS_X_LOW_LIGHT]) && CS_OFFERED(c.x.r[CS_X_OVEREXPOSURE]),
+          "what the camera does not say it has: left out");
+
+    cs_set_t w = s;
+    unsigned parts = CS_PART_IMAGE | CS_PART_LIGHT | CS_PART_PARAM;
+    w.image.daynight = CS_DN_IR;
+    w.x.v[CS_X_BACKLIGHT] = 2;
+    w.x.v[CS_X_WHITE_SENS] = 9;                 /* past 5 */
+    w.x.v[CS_X_EXPOSURE] = 100;
+    w.x.v[CS_X_EXP_MAX] = 20000;
+    w.x.v[CS_X_SLOW] = 3;
+    w.x.v[CS_X_STYLE] = 2;
+    w.x.v[CS_X_DEFOG] = 1;
+    char why[160];
+    CHECK(cs_check(&c, &s, parts, &w, why, sizeof why) == 1 && w.x.v[CS_X_WHITE_SENS] == 5, "the sensitivity cut to 5 (%s)", why);
+    CHECK(cs_netip_apply_x(&o, &c, &s, &w) == (1u << 1 | 1u << 2 | 1u << 5 | 1u << 6), "every object changed");
+    cs_netip_apply(NULL, o.param, o.paramex, NULL, NULL, &c, &s, &w);
+    CHECK(!strcmp(cJSON_GetObjectItem(o.white, "WorkMode")->valuestring, "Close") &&
+              !strcmp(cJSON_GetObjectItem(o.param, "DayNightColor")->valuestring, "0x00000005"),
+          "infrared only: DayNightColor 5 and the white light closed");
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(o.param, "ExposureParam"), "Level")->valueint == 3 &&
+              !strcmp(cJSON_GetObjectItem(o.param, "EsShutter")->valuestring, "0x00000006") &&
+              !strcmp(cJSON_GetObjectItem(o.param, "BLCMode")->valuestring, "0x00000002") &&
+              !strcmp(cJSON_GetObjectItem(o.paramex, "Style")->valuestring, "type2") &&
+              cJSON_IsTrue(cJSON_GetObjectItem(o.fog, "enable")),
+          "Level 3, slow shutter 6, backlight 2, type2, defog on, each in the type it had");
+    PARSE();
+    char d[256];
+    CHECK(cs_diff(&c, parts, NULL, &w, &s, d, sizeof d) == 0, "reads back as written (%s)", d);
+    CHECK(cs_netip_apply_x(&o, &c, &s, &s) == 0, "the same again: nothing to send");
+    w = s;
+    w.x.v[CS_X_EXPOSURE] = 12345;
+    CHECK(cs_check(&c, &s, parts, &w, why, sizeof why) == -1 && strstr(why, "exposure"), "a time it has not: refused (%s)", why);
+
+    /* As the API has them. */
+    cJSON *j = cJSON_Parse("{\"light\": {\"backlight\": \"on\", \"white_light_seconds\": 30}, \"params\": {\"exposure\": 0,"
+                           " \"stabilise\": true}}");
+    w = s;
+    unsigned got;
+    CHECK(cs_set_from_json(j, &c, &w, &got, why, sizeof why) == 0 && got == (CS_PART_LIGHT | CS_PART_PARAM) &&
+              w.x.v[CS_X_BACKLIGHT] == 1 && w.x.v[CS_X_WHITE_SECS] == 30 && w.x.v[CS_X_EXPOSURE] == 0 && w.x.v[CS_X_DIS] == 1,
+          "a PUT's light and params (%s)", why);
+    cJSON_Delete(j);
+    j = cJSON_Parse("{\"light\": {\"gain\": 5}}");
+    CHECK(cs_set_from_json(j, &c, &w, &got, why, sizeof why) == -1, "gain is not the light's (%s)", why);
+    cJSON_Delete(j);
+    cs_x_caps_t *x = &c.x;
+    x->opts[CS_X_WB] = 3;
+    w = s;
+    w.x.v[CS_X_WB] = 2;
+    CHECK(cs_check(&c, &s, parts, &w, why, sizeof why) == 1 || w.x.v[CS_X_WB] == 2, "unchanged stays, offered or not");
+
+    /* What only some have, as the abilities say: the box with both lights
+     * wants the plain modes hidden, switches by its own sensitivity or the clock,
+     * and has a loudspeaker. */
+    {
+        cs_netip_x_t b = { cJSON_Parse(P), cJSON_Parse(X), cJSON_Parse(W), NULL,
+            cJSON_Parse("{\"SupportIntellDoubleLight\": 1, \"SupManualSwitchDayNight\": 1}"),
+            cJSON_Parse("{\"OtherFunction\": {\"SupportDoubleLightBoxCamera\": true, \"SupportHideNormalDLMode\": true,"
+                        " \"SupportSoftPhotosensitive\": true, \"SupportSetVolume\": true, \"SpecialNight\": true,"
+                        " \"SupportCorridorMode\": true}}"),
+            cJSON_Parse("{\"enable\": true}"), cJSON_Parse("{\"LeftVolume\": 70, \"RightVolume\": 40}"), NULL };
+        cJSON_AddNumberToObject(b.paramex, "AutomaticAdjustment", 4);
+        cJSON *dn = cJSON_AddObjectToObject(b.paramex, "DayNightSwitch");
+        cJSON_AddNumberToObject(dn, "SwitchMode", 3);
+        cJSON_AddStringToObject(dn, "KeepDayPeriod", "0 07:00:00-18:30:00");
+        cs_caps_t bc;
+        cs_set_t bs, bw;
+#define BPARSE() (cs_netip_parse(NULL, b.param, b.paramex, NULL, NULL, NULL, 0, &bc, &bs), cs_netip_parse_x(&b, &bc, &bs))
+        BPARSE();
+        const int *y = bs.x.v;
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_SMART | 1u << CS_DN_WHITE | 1u << CS_DN_IR), "the plain modes, hidden or not, and the lights' (%#x)",
+              bc.image.daynight);
+        CHECK(y[CS_X_DN_SWITCH] == 3 && y[CS_X_DAY_FROM] == 420 && y[CS_X_DAY_TO] == 1110 && y[CS_X_DN_SENS] == 4 &&
+                  !CS_OFFERED(bc.x.r[CS_X_DN_LEVEL]) && y[CS_X_SPECIAL_NIGHT] == 1 && y[CS_X_VOLUME] == 70 &&
+                  y[CS_X_CORRIDOR] == 0 && bc.x.opts[CS_X_CORRIDOR] == 15 && bc.x.r[CS_X_WHITE_SECS].max == 120,
+              "by the clock 7:00..18:30, sensitivity 4 and no threshold, 120 s, volume 70");
+        CHECK(!CS_OFFERED(c.x.r[CS_X_DN_SWITCH]) && !CS_OFFERED(c.x.r[CS_X_VOLUME]) && !CS_OFFERED(c.x.r[CS_X_SPECIAL_NIGHT]) &&
+                  !CS_OFFERED(c.x.r[CS_X_DAY_FROM]), "a camera that says nothing of them: none");
+        bw = bs;
+        bw.x.v[CS_X_DAY_TO] = 0;
+        bw.x.v[CS_X_VOLUME] = 10;
+        bw.x.v[CS_X_CORRIDOR] = 2;
+        CHECK(cs_netip_apply_x(&b, &bc, &bs, &bw) == (1u << 2 | 1u << 9), "ParamEx and the volume");
+        CHECK(!strcmp(cJSON_GetObjectItem(dn, "KeepDayPeriod")->valuestring, "0 07:00:00-24:00:00") &&
+                  cJSON_GetObjectItem(b.volume, "RightVolume")->valueint == 10 &&
+                  cJSON_GetObjectItem(b.paramex, "CorridorMode")->valueint == 2, "until midnight: 24:00; both sides alike");
+        BPARSE();
+        CHECK(cs_diff(&bc, CS_PART_LIGHT | CS_PART_PARAM, NULL, &bw, &bs, d, sizeof d) == 0, "reads back as written (%s)", d);
+        /* the plain modes, plates, or the camera's own list */
+        cJSON *fn = cJSON_GetObjectItem((cJSON *)b.sysfn, "OtherFunction");
+        cJSON_ReplaceItemInObject(fn, "SupportHideNormalDLMode", cJSON_CreateBool(0));
+        cJSON_ReplaceItemInObject(fn, "SupportSoftPhotosensitive", cJSON_CreateBool(0));
+        cJSON_AddBoolToObject(fn, "SupportPlateDetect", 1);
+        BPARSE();
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_SMART | 1u << CS_DN_PLATE), "plain, smart and plates (%#x)", bc.image.daynight);
+        b.dn_modes = cJSON_Parse("[{\"value\": 1}, {\"value\": 4}, {\"value\": 77}]");
+        BPARSE();
+        CHECK(bc.image.daynight == (7u | 1u << CS_DN_WHITE | 1u << CS_DN_SMART), "its own list, the plain ones and the one it is in (%#x)",
+              bc.image.daynight);
+        cJSON_ReplaceItemInObject(dn, "KeepDayPeriod", cJSON_CreateString("whenever"));
+        BPARSE();
+        CHECK(!CS_OFFERED(bc.x.r[CS_X_DAY_FROM]) && CS_OFFERED(bc.x.r[CS_X_DN_SWITCH]), "hours it does not say: not offered");
+#undef BPARSE
+        cJSON_Delete(b.param);
+        cJSON_Delete(b.paramex);
+        cJSON_Delete(b.white);
+        cJSON_Delete((cJSON *)b.cam_cap);
+        cJSON_Delete((cJSON *)b.sysfn);
+        cJSON_Delete(b.night);
+        cJSON_Delete(b.volume);
+        cJSON_Delete((cJSON *)b.dn_modes);
+    }
+
+    /* A white light alone: its own mode, and a timer. */
+    cJSON_Delete((cJSON *)o.cam_cap);
+    o.cam_cap = cJSON_Parse("{\"Speeds\": [\"0x00004E20\"]}");
+    cJSON_ReplaceItemInObject(o.param, "DayNightColor", cJSON_CreateString("0x00000000"));
+    PARSE();
+    CHECK(c.image.daynight == 7 && v[CS_X_WHITE] == 3 && v[CS_X_WHITE_FROM] == 18 * 60 + 30 && v[CS_X_WHITE_TO] == 365,
+          "one light: day/night of three; the light off, 18:30..06:05");
+    w = s;
+    w.x.v[CS_X_WHITE] = 2;
+    w.x.v[CS_X_WHITE_TO] = 7 * 60;
+    CHECK(cs_netip_apply_x(&o, &c, &s, &w) == 1u << 5 &&
+              !strcmp(cJSON_GetObjectItem(o.white, "WorkMode")->valuestring, "Timing") &&
+              cJSON_GetObjectItem(cJSON_GetObjectItem(o.white, "WorkPeriod"), "EHour")->valueint == 7 &&
+              cJSON_GetObjectItem(cJSON_GetObjectItem(o.white, "WorkPeriod"), "EMinute")->valueint == 0,
+          "the timer, to 07:00");
+    /* No Brightness (OpenIPC): no light to set. */
+    cJSON_DeleteItemFromObject(o.white, "Brightness");
+    PARSE();
+    CHECK(!CS_OFFERED(c.x.r[CS_X_WHITE]) && !CS_OFFERED(c.x.r[CS_X_WHITE_SECS]), "a light with no brightness: none");
+#undef PARSE
+    cJSON_Delete(o.param);
+    cJSON_Delete(o.paramex);
+    cJSON_Delete(o.white);
+    cJSON_Delete(o.fog);
+    cJSON_Delete((cJSON *)o.cam_cap);
+    cJSON_Delete((cJSON *)o.sysfn);
+}
+
+/* ---- the camera's information, log and updates (cam_maint.h) ---- */
+
+static int g_want_lines;
+
+static int fm_info(const cs_camera_t *cam, const volatile int *quit, cm_info_t *out, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)out;
+    snprintf(err, cap, "no session");
+    return -2;
+}
+
+static int fm_log(const cs_camera_t *cam, const volatile int *quit, const char *from, const char *to,
+                  int (*line)(void *u, const cm_log_t *l), void *u, char *err, size_t cap)
+{
+    (void)cam, (void)quit, (void)from, (void)to, (void)err, (void)cap;
+    for (int i = 0; i < g_want_lines; ++i) {
+        cm_log_t l;
+        memset(&l, 0, sizeof l);
+        snprintf(l.text, sizeof l.text, "%d", i);
+        line(u, &l);
+    }
+    return 0;
+}
+
+static int g_defaults;
+static int fm_defaults(const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
+{
+    (void)cam, (void)quit;
+    snprintf(err, cap, "%s", g_defaults++ ? "" : "the camera cannot restore its defaults");
+    return g_defaults > 1 ? 0 : -1;
+}
+
+static const cm_ops_t k_fm = { "netip", fm_info, fm_log, NULL, NULL, fm_defaults };
+
+static void test_maint(void)
+{
+    cJSON *si = cJSON_Parse("{\"HardWare\": \"HW\", \"DeviceModel\": \"HW\", \"SoftWareVersion\": \"V1\", \"BuildTime\":"
+                            " \"2026-05-25 14:45:45\", \"SerialNo\": \"ab\\u0001c\", \"DeviceRunTime\": \"0x00000010\"}");
+    cm_info_t i;
+    memset(&i, 0, sizeof i);
+    cm_netip_sysinfo(si, &i);
+    CHECK(!i.model[0] && !strcmp(i.hardware, "HW") && !strcmp(i.serial, "abc") && i.run_min == 16,
+          "SystemInfo: the model said twice once, control characters gone, 16 minutes");
+    cJSON_Delete(si);
+    cJSON *e = cJSON_Parse("{\"Data\": \": started\", \"Position\": 7, \"Time\": \"2026-12-26 15:49:48\", \"Type\":"
+                           " \"Message\", \"User\": \"System\"}");
+    cm_log_t l;
+    int pos = 0;
+    CHECK(cm_netip_log_line(e, &l, &pos) == 0 && pos == 7 && !strcmp(l.text, "started") && !strcmp(l.type, "Message"),
+          "a log line");
+    cJSON_Delete(e);
+    static const struct { const char *j; int rc, newer; } VER[] = {
+        { "{\"Ret\": 109}", 0, 0 }, { "{\"Ret\": 607}", -1, 0 }, { "{\"Ret\": 100}", 0, 0 },
+        { "{\"Ret\": 100, \"OPVersionRep\": {\"FileVer\": \"V2\", \"FileSize\": -5, \"ChangeLog\": \"a\\nb\"}}", 0, 1 },
+    };
+    for (size_t k = 0; k < sizeof VER / sizeof VER[0]; ++k) {
+        cJSON *d = cJSON_Parse(VER[k].j);
+        cm_update_t u;
+        char err[160] = "";
+        CHECK(cm_netip_version(d, &u, err, sizeof err) == VER[k].rc && u.newer == VER[k].newer && u.size == 0 &&
+                  (!u.newer || !strcmp(u.notes, "a b")), "%s: %d (%s)", VER[k].j, VER[k].newer, err);
+        cJSON_Delete(d);
+    }
+
+    cs_camera_t cam[2];
+    memset(cam, 0, sizeof cam);
+    snprintf(cam[0].addr.protocol, sizeof cam[0].addr.protocol, "rtsp");
+    snprintf(cam[0].addr.host, sizeof cam[0].addr.host, "192.0.2.1");
+    cam[0].enabled = 1;
+    cs_apply(cam, 2);
+    cm_set_ops_for_tests(&k_fm);
+    char err[160];
+    CHECK(cm_info(0, &i, err, sizeof err) == -1 && strstr(err, "NETIP only"), "another protocol: said so (%s)", err);
+    CHECK(cm_info(1, &i, err, sizeof err) == -1 && strstr(err, "no camera"), "an empty channel (%s)", err);
+    static const int N[] = { 0, 1, 4, 5, 6, 9, 10, 13 };
+    for (size_t k = 0; k < sizeof N / sizeof N[0]; ++k) {
+        cm_log_t out[5];
+        int n = -1, ok = 1;
+        g_want_lines = N[k];
+        int rc = cm_log(0, 1, out, 5, &n, err, sizeof err);
+        int want = N[k] < 5 ? N[k] : 5;
+        for (int m = 0; m < n && m < 5; ++m) ok &= atoi(out[m].text) == N[k] - 1 - m;
+        CHECK(rc == 0 && n == want && ok, "%d lines, 5 kept: the newest first (%d)", N[k], n);
+    }
+    cs_info_t *in = calloc(1, sizeof *in);
+    cs_poll(0, in);
+    unsigned gen = in->gen;
+    CHECK(cm_defaults(0, err, sizeof err) == -1 && strstr(err, "cannot restore") && (cs_poll(0, in), in->gen == gen),
+          "its defaults refused: what was read still counts (%s)", err);
+    CHECK(cm_defaults(0, err, sizeof err) == 0 && (cs_poll(0, in), in->gen != gen) && in->state == CS_IDLE,
+          "its defaults again: what was read counts no more");
+    free(in);
+    /* The screen's worker. */
+    g_want_lines = 3;
+    cm_result_t *r = calloc(1, sizeof *r);
+    unsigned id = cm_request(0, CM_LOG, 1);
+    for (int k = 0; k < 200 && (cm_poll(r), r->state == CM_BUSY); ++k) sleep_ms(10);
+    cm_log_t two[2];
+    CHECK(id && r->id == id && r->state == CM_DONE && r->n_log == 3 && cm_poll_log(1, two, 2) == 2 &&
+              !strcmp(two[1].text, "0"), "asked for by the screen: three lines");
+    cm_forget();
+    cm_poll(r);
+    CHECK(r->state == CM_IDLE && cm_poll_log(0, two, 2) == 0, "forgotten");
+    free(r);
+    cm_shutdown();
+    cm_set_ops_for_tests(NULL);
+    cs_apply(NULL, 0);
+}
+
+/* The parts every camera has: what these have and no more. */
+#define P3 (CS_PART_IMAGE | CS_PART_ENC | CS_PART_OSD)
 
 /* ---- ONVIF --------------------------------------------------------------------------------------- */
 
@@ -239,6 +680,158 @@ static const char k_osdopt[] =
     "</tt:PositionOption><tt:PositionOption>Custom</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type>"
     "<tt:Type>DateAndTime</tt:Type></tt:TextOption></trt:OSDOptions></trt:GetOSDOptionsResponse>";
 
+static void test_onvif_texts(void)
+{
+    cs_texts_caps_t c = { 0 };
+    cs_texts_t v;
+    memset(&v, 0, sizeof v);
+    cs_onvif_texts(k_osds, strlen(k_osds), k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(c.max == 1 && c.len == CS_NAME_MAX - 1 && c.positions == 15 && !v.t[0].s[0],
+          "two plain texts, the first of them the name: one line, none yet (%d)", c.max);
+    static const char two[] =
+        "<r><trt:OSDs token=\"A\"><tt:TextString><tt:Type>Plain</tt:Type><tt:PlainText>Name</tt:PlainText></tt:TextString>"
+        "</trt:OSDs><trt:OSDs token=\"B\"><tt:Position><tt:Type>LowerLeft</tt:Type></tt:Position><tt:TextString>"
+        "<tt:Type>Plain</tt:Type><tt:PlainText>Dock &lt;3&gt;</tt:PlainText></tt:TextString></trt:OSDs></r>";
+    memset(&c, 0, sizeof c);
+    cs_onvif_texts(two, strlen(two), k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(c.max == 1 && !strcmp(v.t[0].s, "Dock <3>") && v.t[0].pos == CS_POS_LL, "the text after the name (%s)", v.t[0].s);
+    memset(&c, 0, sizeof c);
+    cs_onvif_texts("<r></r>", 7, k_osdopt, strlen(k_osdopt), &c, &v);
+    CHECK(!c.max, "no name: a new text would be read as it, none offered");
+    memset(&c, 0, sizeof c);
+    static const char none[] = "<o><tt:TextOption><tt:Type>Plain</tt:Type></tt:TextOption></o>";
+    cs_onvif_texts(k_osds, strlen(k_osds), none, strlen(none), &c, &v);
+    CHECK(!c.max, "it does not say how many: none");
+
+    /* By coordinates alone, as three cameras answered: the corners all the same. */
+    static const char xyopt[] =
+        "<o><tt:MaximumNumberOfOSDs Total=\"3\" Image=\"0\" PlainText=\"2\" DateAndTime=\"1\"/><tt:PositionOption>Custom"
+        "</tt:PositionOption><tt:TextOption><tt:Type>Plain</tt:Type><tt:Type>DateAndTime</tt:Type></tt:TextOption></o>";
+    static const char xy[] =
+        "<r><trt:OSDs token=\"OSDTIME\"><tt:Position><tt:Type>Custom</tt:Type><tt:Pos x=\"0.298584\" y=\"0.914062\"></tt:Pos>"
+        "</tt:Position><tt:TextString><tt:Type>DateAndTime</tt:Type></tt:TextString></trt:OSDs><trt:OSDs token=\"OSDCHN\">"
+        "<tt:Position><tt:Type>Custom</tt:Type><tt:Pos x=\"-0.963867\" y=\"-0.833740\"></tt:Pos></tt:Position><tt:TextString>"
+        "<tt:Type>Plain</tt:Type><tt:PlainText>IPC</tt:PlainText></tt:TextString></trt:OSDs><trt:OSDs token=\"X\"><tt:Position>"
+        "<tt:Type>Custom</tt:Type><tt:Pos x=\"0\" y=\"0\"></tt:Pos></tt:Position><tt:TextString><tt:Type>Plain</tt:Type>"
+        "<tt:PlainText>Mid</tt:PlainText></tt:TextString></trt:OSDs></r>";
+    cs_osd_caps_t oc = { 0 };
+    cs_osd_t o;
+    memset(&o, 0, sizeof o);
+    memset(&c, 0, sizeof c);
+    cs_onvif_osd(xy, strlen(xy), xyopt, strlen(xyopt), &oc, &o);
+    cs_onvif_texts(xy, strlen(xy), xyopt, strlen(xyopt), &c, &v);
+    CHECK(oc.positions == 15 && o.time.pos == CS_POS_UR && o.title.pos == CS_POS_LL && c.positions == 15 &&
+              v.t[0].pos == CS_POS_CUSTOM, "coordinates: the time top right, the name bottom left, one in the middle as it is");
+}
+
+static void test_areas(void)
+{
+    cJSON *w = cJSON_Parse("{\"Covers\": [{\"BackColor\": \"0x80000000\", \"EncodeBlend\": true, \"PreviewBlend\": true, "
+                           "\"RelativePos\": [0, 0, 4096, 8191]}, {\"EncodeBlend\": false, \"RelativePos\": [1024, 1024, 2048,"
+                           " 2048]}, {\"EncodeBlend\": false, \"RelativePos\": [1024, 1024, 2048, 2048]}], \"CoversNum\": 0}");
+    cJSON *b2 = cJSON_Parse("{\"BlindCoverNum\": 2}"), *b1 = cJSON_Parse("{\"BlindCoverNum\": 1}");
+    cJSON *ipc = cJSON_Parse("{\"HardWare\": \"OpenIPC\"}");
+    cJSON *roi = cJSON_Parse("{\"ROINum\": 0, \"ROIList\": [{\"Enable\": false}]}"), *rc = cJSON_Parse("{\"RegionNum\": 3}");
+    cs_caps_t c;
+    cs_set_t s, back;
+    cs_netip_areas_t o = { w, roi, b2, rc, NULL };
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(c.masks.max == 2 && s.masks.n == 1 && s.masks.a[0].w == 5000 && s.masks.a[0].h == CS_COORD,
+          "masks: as many as it draws, not as it lists; the one on (%d, %d)", c.masks.max, s.masks.a[0].w);
+    CHECK(c.roi.max == 3 && c.roi.level.max == 5 && s.roi.n == 0, "three regions, levels 0..5, none on");
+    CHECK((cs_parts_offered(&c) & (CS_PART_MASKS | CS_PART_ROI)) == (CS_PART_MASKS | CS_PART_ROI), "both offered");
+    char why[160] = "";
+    cs_set_t t = s;
+    t.masks.n = 2;
+    t.masks.a[0] = (cs_area_t){ 1234, 2345, 3333, 777, 9 };
+    t.masks.a[1] = (cs_area_t){ 9990, 9990, 5, 5, 0 };
+    t.roi.n = 2;
+    t.roi.a[0] = (cs_area_t){ 0, 0, 5000, 5000, 9 };
+    t.roi.a[1] = (cs_area_t){ 5000, 5000, 5000, 5000, 2 };
+    CHECK(cs_check(&c, &s, CS_PART_MASKS | CS_PART_ROI, &t, why, sizeof why) == 1 && t.masks.a[1].x == CS_COORD - CS_AREA_MIN &&
+              t.masks.a[1].w == CS_AREA_MIN && t.masks.a[0].level == 0 && t.roi.a[0].level == 5,
+          "a speck made the least there is, inside the picture; a level in range (%s)", why);
+    CHECK(cs_netip_apply_areas(&o, &c, &s, &t) == (1u << 4 | 1u << 10), "both objects");
+    const cJSON *cv = cJSON_GetObjectItem(w, "Covers"), *it = cJSON_GetArrayItem(cv, 1);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(it, "EncodeBlend")) && cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 2), "EncodeBlend")) &&
+              cJSON_GetArraySize(cv) == 3 && !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 0), "BackColor")->valuestring, "0x80000000") &&
+              cJSON_GetObjectItem(w, "CoversNum")->valueint == 0, "the rest of it as it was");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(roi, "ROIList")) == 2 && cJSON_GetObjectItem(roi, "ROINum")->valueint == 3, "a region added");
+    cs_set_none(&back);
+    cs_netip_parse_areas(&o, &c, &back);
+    char d[256];
+    CHECK(cs_diff(&c, CS_PART_MASKS | CS_PART_ROI, &s, &t, &back, d, sizeof d) == 0 && back.masks.n == 2 && back.roi.a[1].level == 2 &&
+              abs(back.masks.a[0].x - 1234) <= 1 && abs(back.masks.a[1].w - CS_AREA_MIN) <= 1,
+          "reads back as written, to its own step (%s)", d);
+    ++t.masks.a[0].x;
+    CHECK(cs_differ(&c, CS_PART_MASKS | CS_PART_ROI, &t, &back) & CS_PART_MASKS, "a change of one unit is a change");
+    --t.masks.a[0].x;
+    t.masks.n = 0;
+    CHECK(cs_check(&c, &back, CS_PART_MASKS, &t, why, sizeof why) >= 0 && cs_netip_apply_areas(&o, &c, &back, &t) == 1u << 4 &&
+              cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetArrayItem(cv, 0), "EncodeBlend")), "none: every one off");
+    t.masks.n = 3;
+    CHECK(cs_check(&c, &back, CS_PART_MASKS, &t, why, sizeof why) == -1 && strstr(why, "at most 2"), "three of two: refused (%s)", why);
+    /* OpenIPC lists masks it does not draw. */
+    o.blind = b1;
+    o.sysinfo = ipc;
+    o.roi_cap = NULL;
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(!c.masks.max && !s.masks.n && !c.roi.max, "OpenIPC's one mask: not offered; no region ability: none");
+    o.blind = NULL;
+    cs_netip_parse_areas(&o, &c, &s);
+    CHECK(!c.masks.max, "it does not say how many: none");
+
+    /* The API's. */
+    static const struct { const char *j; int ok; } J[] = {
+        { "{\"masks\": {\"areas\": [{\"x\": 0.1, \"y\": 0.2, \"width\": 0.3, \"height\": 0.4}]}}", 1 },
+        { "{\"masks\": {\"areas\": []}}", 1 },
+        { "{\"masks\": {}}", 0 },
+        { "{\"masks\": {\"areas\": [{\"x\": 1.1, \"y\": 0, \"width\": 1, \"height\": 1}]}}", 0 },
+        { "{\"masks\": {\"areas\": [7]}}", 0 },
+        { "{\"roi\": {\"areas\": [{\"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1, \"level\": \"high\"}]}}", 0 },
+        { "{\"masks\": {\"areas\": [{},{},{},{},{},{},{},{},{}]}}", 0 },
+        { "{\"masks\": {\"max\": 3}}", 0 },
+        { "{\"texts\": {\"lines\": [{\"text\": \"Dock\", \"position\": \"top_right\"}, {\"text\": \"\"}]}}", 1 },
+        { "{\"texts\": {\"lines\": [{\"position\": \"top_right\"}]}}", 0 },
+        { "{\"texts\": {\"lines\": [{\"text\": \"x\", \"position\": \"middle\"}]}}", 0 },
+    };
+    for (size_t i = 0; i < sizeof J / sizeof J[0]; ++i) {
+        cJSON *p = cJSON_Parse(J[i].j);
+        unsigned parts = 0;
+        cs_set_none(&s);
+        why[0] = 0;
+        int r = cs_set_from_json(p, &c, &s, &parts, why, sizeof why);
+        CHECK((r == 0) == J[i].ok && (r == 0) == !why[0] && (r || parts), "%s: %s", J[i].j, r ? why : "taken");
+        if (!i) CHECK(s.masks.n == 1 && s.masks.a[0].x == 1000 && s.masks.a[0].h == 4000, "0..1 as 0..10000");
+        cJSON_Delete(p);
+    }
+    /* Texts: the empty ones out, the others together. */
+    cs_caps_none(&c);
+    cs_set_none(&s);
+    c.texts = (cs_texts_caps_t){ 2, 20, 1u << CS_POS_UR | 1u << CS_POS_LL };
+    t = s;
+    snprintf(t.texts.t[1].s, sizeof t.texts.t[1].s, "Dock");
+    t.texts.t[1].pos = -1;
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == 0 && !strcmp(t.texts.t[0].s, "Dock") && !t.texts.t[1].s[0] &&
+              t.texts.t[0].pos == CS_POS_UR, "an empty line before it: gone (%s)", why);
+    snprintf(t.texts.t[0].s, sizeof t.texts.t[0].s, "%030d", 1);
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == -1, "too long: refused (%s)", why);
+    t = s;
+    snprintf(t.texts.t[0].s, sizeof t.texts.t[0].s, "A");
+    t.texts.t[0].pos = CS_POS_LR;
+    CHECK(cs_check(&c, &s, CS_PART_TEXTS, &t, why, sizeof why) == -1, "a corner it does not offer: refused (%s)", why);
+    cJSON_Delete(w);
+    cJSON_Delete(b1);
+    cJSON_Delete(b2);
+    cJSON_Delete(ipc);
+    cJSON_Delete(roi);
+    cJSON_Delete(rc);
+}
+
 static void test_onvif(void)
 {
     cs_caps_t c;
@@ -274,7 +867,7 @@ static void test_onvif(void)
 
     cs_onvif_venc2(k_venc2, strlen(k_venc2), k_venc2opt, strlen(k_venc2opt), &c.stream[1], &s.stream[1]);
     m = &c.stream[1];
-    CHECK(m->codecs == 3 && s.stream[1].codec == CS_CODEC_H265 && s.stream[1].rc == CS_RC_CBR && m->rcs == 3,
+    CHECK(m->codecs == K2 && s.stream[1].codec == CS_CODEC_H265 && s.stream[1].rc == CS_RC_CBR && m->rcs == 3,
           "Media2: H.265 CBR, both codecs and modes");
     CHECK(m->n_res == 2 && s.stream[1].res.w == 2560 && m->profiles[CS_CODEC_H264] == 7 &&
               m->profiles[CS_CODEC_H265] == 1u << CS_PROF_MAIN && s.stream[1].profile == CS_PROF_MAIN,
@@ -318,7 +911,7 @@ static void fake_caps(cs_caps_t *c, cs_set_t *s)
     for (int i = 0; i < 2; ++i) {
         cs_stream_caps_t *m = &c->stream[i];
         m->present = 1;
-        m->codecs = 3;
+        m->codecs = K2;
         m->n_res = 2;
         m->res[0] = (cs_res_t){ i ? 704 : 1920, i ? 576 : 1080, "" };
         m->res[1] = (cs_res_t){ i ? 352 : 1280, i ? 288 : 720, "" };
@@ -326,9 +919,9 @@ static void fake_caps(cs_caps_t *c, cs_set_t *s)
         m->bitrate = (cs_range_t){ 64, 8192 };
         m->gop = (cs_range_t){ 1, 100 };
         m->rcs = 3;
-        m->profiles[0] = 7;
-        m->profiles[1] = 2;
-        s->stream[i] = (cs_stream_t){ CS_CODEC_H264, m->res[0], 25, i ? 512 : 4096, CS_RC_VBR, 50, CS_PROF_HIGH, 0 };
+        m->profiles[CS_CODEC_H264] = 7;
+        m->profiles[CS_CODEC_H265] = 2;
+        s->stream[i] = (cs_stream_t){ 1, 0, CS_CODEC_H264, m->res[0], 25, i ? 512 : 4096, CS_RC_VBR, 50, CS_PROF_HIGH, 0 };
     }
     c->osd.name_len = 31;
     c->osd.name_switch = c->osd.time_switch = 1;
@@ -376,12 +969,12 @@ static void test_check_json(void)
     w = s;
     w.image.brightness = 60;
     w.stream[1].bitrate = 1024;
-    CHECK(cs_differ(&c, CS_PARTS, &s, &w) == (CS_PART_IMAGE | CS_PART_ENC), "image and encoding differ");
+    CHECK(cs_differ(&c, P3, &s, &w) == (CS_PART_IMAGE | CS_PART_ENC), "image and encoding differ");
     cs_set_t got = w;
     got.stream[1].bitrate = 768;
     got.stream[0].bitrate = 2048;       /* moved on its own: not asked */
     char d[256];
-    CHECK(cs_diff(&c, CS_PARTS, &s, &w, &got, d, sizeof d) == 1 && !strcmp(d, "sub bitrate 1024 -> 768"),
+    CHECK(cs_diff(&c, P3, &s, &w, &got, d, sizeof d) == 1 && !strcmp(d, "sub bitrate 1024 -> 768"),
           "the mismatch: the sub bitrate only (%s)", d);
 
     /* JSON: what is offered, with its options; a PUT over it. */
@@ -399,7 +992,7 @@ static void test_check_json(void)
     CHECK(t && strstr(t, "\"backend\":{\"image\":\"onvif\",\"encoding\":\"netip\",\"osd\":\"netip\"}") &&
               strstr(t, "\"brightness\":{\"value\":50,\"min\":0,\"max\":100}") && !strstr(t, "saturation") &&
               strstr(t, "\"day_night\":{\"value\":\"auto\",\"options\":[\"auto\",\"day\",\"night\"]}") &&
-              strstr(t, "\"resolution\":{\"value\":\"1920x1080\",\"options\":[\"1920x1080\",\"1280x720\"]}") &&
+              strstr(t, "\"resolution\":{\"value\":\"1920x1080\",\"options\":[\"1920x1080\",\"1280x720\"],\"names\":") &&
               strstr(t, "\"gop\":{\"value\":50,\"min\":1,\"max\":100,\"unit\":\"frames\"}") &&
               strstr(t, "\"profile\":{\"value\":\"high\",\"options\":[\"baseline\",\"main\",\"high\"]}") &&
               strstr(t, "\"name\":{\"value\":\"Gate\",\"max_length\":31}") && !strstr(t, "verified"),
@@ -411,7 +1004,7 @@ static void test_check_json(void)
                              " \"osd\": {\"time_shown\": false, \"name_position\": \"bottom_left\"}}");
     cs_set_t p = s;
     unsigned parts;
-    CHECK(cs_set_from_json(put, &c, &p, &parts, why, sizeof why) == 0 && parts == CS_PARTS && p.image.brightness == 61 &&
+    CHECK(cs_set_from_json(put, &c, &p, &parts, why, sizeof why) == 0 && parts == P3 && p.image.brightness == 61 &&
               p.image.daynight == CS_DN_NIGHT && p.image.mirror == 1 && p.stream[1].res.w == 352 &&
               p.stream[1].rc == CS_RC_CBR && p.stream[0].bitrate == 4096 && !p.osd.time.on &&
               p.osd.title.pos == CS_POS_LL,
@@ -439,17 +1032,19 @@ static void test_check_json(void)
  * which netip's wins). */
 static cs_caps_t g_nc, g_oc;
 static cs_set_t  g_ns, g_os;
+static int       g_o_down, g_o_silent;  /* no answer; none once it was written */
 static int       g_n_reads, g_o_reads, g_n_writes, g_o_writes, g_refuse_osd, g_stubborn, g_down;
-static unsigned  g_n_parts, g_o_parts;
+static unsigned  g_n_parts, g_o_parts, g_o_asked;
 static int       g_reconnect_ch = -1;
 static unsigned  g_reconnect_streams;
 
 static int fits_n(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
 static int fits_o(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 1 : 2; }
 
-static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+static int read_n(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,
+                  size_t cap)
 {
-    (void)cam, (void)quit;
+    (void)cam, (void)quit, (void)parts;
     ++g_n_reads;
     if (g_down) {
         snprintf(err, cap, "connect: Connection refused");
@@ -460,11 +1055,13 @@ static int read_n(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *c
     return 0;
 }
 
-static int read_o(const cs_camera_t *cam, const volatile int *quit, cs_caps_t *caps, cs_set_t *set, char *err, size_t cap)
+static int read_o(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set, char *err,
+                  size_t cap)
 {
     (void)cam, (void)quit;
+    g_o_asked = parts;
     ++g_o_reads;
-    if (g_down) {
+    if (g_down || g_o_down) {
         snprintf(err, cap, "connect: Connection refused");
         return -1;
     }
@@ -501,6 +1098,7 @@ static int write_o(const cs_camera_t *cam, const volatile int *quit, unsigned pa
     ++g_o_writes;
     g_o_parts = parts;
     if (parts & CS_PART_IMAGE) g_os.image = want->image;
+    if (g_o_silent) g_o_down = 1;
     return 0;
 }
 
@@ -511,6 +1109,101 @@ static void reconnect(int ch, unsigned streams)
 {
     g_reconnect_ch = ch;
     g_reconnect_streams = streams;
+}
+
+/* Every channel asked at once: several side by side, each one's calls in
+ * the order they were asked. */
+static pthread_mutex_t g_side_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_side_now, g_side_most, g_side_reads, g_side_in[CS_CH_MAX], g_side_twice, g_side_bright[CS_CH_MAX];
+
+static int side_ch(const cs_camera_t *cam) { return atoi(strrchr(cam->addr.host, '.') + 1) - 1; }
+static int side_fits(const cs_camera_t *cam) { return (void)cam, 2; }
+
+static int side_read(const cs_camera_t *cam, const volatile int *quit, unsigned rd, cs_caps_t *c, cs_set_t *s, char *err,
+                     size_t cap)
+{
+    (void)quit, (void)rd, (void)err, (void)cap;
+    int ch = side_ch(cam);
+    pthread_mutex_lock(&g_side_mu);
+    if (++g_side_now > g_side_most) g_side_most = g_side_now;
+    g_side_twice |= g_side_in[ch]++;
+    ++g_side_reads;
+    pthread_mutex_unlock(&g_side_mu);
+    sleep_ms(20);
+    fake_caps(c, s);
+    pthread_mutex_lock(&g_side_mu);
+    s->image.brightness = g_side_bright[ch];
+    --g_side_in[ch];
+    --g_side_now;
+    pthread_mutex_unlock(&g_side_mu);
+    return 0;
+}
+
+static int side_write(const cs_camera_t *cam, const volatile int *quit, unsigned parts, const cs_set_t *cur,
+                      const cs_set_t *want, char refused[][160], int max, int *n)
+{
+    (void)quit, (void)parts, (void)cur, (void)refused, (void)max, (void)n;
+    pthread_mutex_lock(&g_side_mu);
+    g_side_bright[side_ch(cam)] = want->image.brightness;
+    pthread_mutex_unlock(&g_side_mu);
+    return 0;
+}
+
+static void test_side_by_side(void)
+{
+    static const cs_ops_t side = { "side", side_fits, side_read, side_write, 0 };
+    static const cs_ops_t *const ops[] = { &side };
+    static cs_camera_t cams[CS_CH_MAX];
+    static cs_info_t p;
+    cs_set_ops_for_tests(ops, 1);
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        char u[64];
+        snprintf(u, sizeof u, "rtsp://admin:x@10.0.1.%d/a", i + 1);
+        cams[i].addr = cam_url(u);
+        cams[i].enabled = 1;
+    }
+    cs_apply(cams, CS_CH_MAX);
+    int queued = 0, ready = 0, right = 0;
+    for (int i = 0; i < CS_CH_MAX; ++i) queued += cs_request_read(i) == 0;
+    CHECK(queued == CS_CH_MAX, "every channel's read queued at once (%d)", queued);
+    for (int k = 0; k < 500 && ready < CS_CH_MAX; ++k) {
+        sleep_ms(10);
+        ready = 0;
+        for (int i = 0; i < CS_CH_MAX; ++i) {
+            cs_poll(i, &p);
+            ready += p.state == CS_READY;
+        }
+    }
+    CHECK(ready == CS_CH_MAX && g_side_reads == CS_CH_MAX && g_side_most > 1 && g_side_most <= 4 && !g_side_twice,
+          "read side by side, %d at most (%d of %d)", g_side_most, ready, CS_CH_MAX);
+    /* two writes of a channel: the later one stays */
+    static cs_set_t was;
+    fake_caps(&p.caps, &p.set);
+    was = p.set;
+    for (int i = 0; i < 8; ++i)
+        for (int v = 1; v <= 2; ++v) {
+            p.set.image.brightness = 10 * v + i;
+            queued -= cs_request_write(i, CS_PART_IMAGE, &was, &p.set) == 0;
+        }
+    CHECK(queued == CS_CH_MAX - 16, "their writes queued, two each");
+    for (int k = 0; k < 500 && right < 8; ++k) {
+        sleep_ms(10);
+        right = 0;
+        for (int i = 0; i < 8; ++i) {
+            cs_poll(i, &p);
+            right += p.state == CS_READY && p.set.image.brightness == 20 + i;
+        }
+    }
+    CHECK(right == 8 && !g_side_twice, "in the order they were asked (%d of 8)", right);
+    /* stopped with calls waiting: neither they nor the threads are left */
+    for (int i = 0; i < CS_CH_MAX; ++i) cs_request_read(i);
+    cs_shutdown();
+    int busy = 0;
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        cs_poll(i, &p);
+        busy += p.state == CS_BUSY;
+    }
+    CHECK(!busy && !g_side_now, "stopped: none left waiting (%d)", busy);
 }
 
 static void test_channels(void)
@@ -556,11 +1249,11 @@ static void test_channels(void)
     snprintf(w.osd.name, sizeof w.osd.name, "Door");
     g_refuse_osd = 1;
     cs_info_t o;
-    int rc = cs_write(0, CS_PARTS, &w, &o);
+    int rc = cs_write(0, P3, NULL, &w, &o);
     CHECK(rc == 0 && o.state == CS_READY && g_o_writes == 1 && g_o_parts == CS_PART_IMAGE && g_n_writes == 1 &&
               g_n_parts == (CS_PART_ENC | CS_PART_OSD),
           "each backend once with its parts (onvif %u, netip %u)", g_o_parts, g_n_parts);
-    CHECK(o.n_refused == 1 && strstr(o.refused[0], "VideoWidget") && o.written == CS_PARTS,
+    CHECK(o.n_refused == 1 && strstr(o.refused[0], "VideoWidget") && o.written == P3,
           "the OSD's refusal said (%d: %s)", o.n_refused, o.refused[0]);
     CHECK(o.verified == 0 && strstr(o.mismatch, "name \"Door\" -> \"Gate\"") && !strstr(o.mismatch, "brightness"),
           "and reads back otherwise there only (%s)", o.mismatch);
@@ -578,25 +1271,46 @@ static void test_channels(void)
     g_refuse_osd = 0;
     int nw = g_n_writes, ow = g_o_writes;
     g_reconnect_ch = -1;
-    CHECK(cs_write(0, CS_PART_IMAGE | CS_PART_ENC, &o.set, &i) == 0 && i.verified == 1 && !i.written &&
+    CHECK(cs_write(0, CS_PART_IMAGE | CS_PART_ENC, NULL, &o.set, &i) == 0 && i.verified == 1 && !i.written &&
               g_n_writes == nw && g_o_writes == ow && g_reconnect_ch < 0,
           "the same again: nothing sent, no reconnect");
+    /* Set elsewhere meanwhile, beside what is changed here: it stays. */
+    cs_set_t base = o.set;
+    w = base;
+    w.image.brightness = 61;
+    g_os.image.contrast = base.image.contrast + 7;
+    CHECK(cs_write(0, CS_PART_IMAGE, &base, &w, &i) == 0 && i.verified == 1 && g_os.image.brightness == 61 &&
+              g_os.image.contrast == base.image.contrast + 7,
+          "what somebody else set meanwhile stays (%d, %d)", g_os.image.brightness, g_os.image.contrast);
+    /* The part's protocol silent when it is read back: not "verified". */
+    base = i.set;
+    w = base;
+    w.image.brightness = 62;
+    g_o_silent = 1;
+    CHECK(cs_write(0, CS_PART_IMAGE, &base, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "could not read it back") &&
+              i.set.image.brightness == 62 && (cs_parts_offered(&i.caps) & CS_PART_IMAGE),
+          "no answer to the reading back: said, the part still there (%d: %s)", i.verified, i.mismatch);
+    g_o_down = g_o_silent = 0;
+    /* One failed call of it is not "it has nothing" for ten minutes. */
+    CHECK(cs_read(0, &i) == 0 && (cs_parts_offered(&i.caps) & CS_PART_IMAGE), "asked again at the next reading");
+    o = i;
+    nw = g_n_writes;
     /* A check that fails: nothing sent. */
     w = o.set;
     w.stream[1].res = (cs_res_t){ 999, 999, "" };
-    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == -1 && strstr(i.error, "999x999") && g_n_writes == nw,
+    CHECK(cs_write(0, CS_PART_ENC, NULL, &w, &i) == -1 && strstr(i.error, "999x999") && g_n_writes == nw,
           "a resolution it lacks: refused before anything is sent (%s)", i.error);
     /* A part the camera has none of. */
     g_oc.image.brightness = g_oc.image.contrast = (cs_range_t){ 1, 0 };
     g_oc.image.daynight = 0;
     g_oc.image.mirror = g_oc.image.flip = 0;
     cs_caps_none(&g_oc);
-    CHECK(cs_write(0, CS_PART_IMAGE, &o.set, &i) == -1 && strstr(i.error, "no image"), "no image settings: %s", i.error);
+    CHECK(cs_write(0, CS_PART_IMAGE, NULL, &o.set, &i) == -1 && strstr(i.error, "no image"), "no image settings: %s", i.error);
     /* A camera that answers OK and keeps its own. */
     g_stubborn = 1;
     w = o.set;
     w.stream[1].bitrate = 1024;
-    CHECK(cs_write(0, CS_PART_ENC, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "sub bitrate 1024 -> 512") &&
+    CHECK(cs_write(0, CS_PART_ENC, NULL, &w, &i) == 0 && i.verified == 0 && strstr(i.mismatch, "sub bitrate 1024 -> 512") &&
               g_reconnect_streams == 2,
           "stubborn: reads back otherwise (%s), the sub-stream told", i.mismatch);
     g_stubborn = 0;
@@ -618,7 +1332,7 @@ static void test_channels(void)
     CHECK(p.state == CS_READY && p.gen != gen, "the worker read it (%s)", cs_state_name(p.state));
     w = p.set;
     w.osd.time.on = 0;
-    CHECK(cs_request_write(0, CS_PART_OSD, &w) == 0, "a write queued");
+    CHECK(cs_request_write(0, CS_PART_OSD, &p.set, &w) == 0, "a write queued");
     gen = p.gen;
     for (int k = 0; k < 200; ++k) {
         cs_poll(0, &p);
@@ -626,6 +1340,8 @@ static void test_channels(void)
         sleep_ms(10);
     }
     CHECK(p.state == CS_READY && p.verified == 1 && !p.set.osd.time.on, "the worker wrote it");
+    test_side_by_side();
+    cs_set_ops_for_tests(ops, 2);
     /* Another camera on the channel: forgotten. */
     cams[0].addr = cam_url("rtsp://admin:x@10.0.0.9/a");
     cs_apply(cams, 3);
@@ -638,6 +1354,11 @@ static void test_channels(void)
 int main(void)
 {
     test_netip();
+    test_enc();
+    test_netip_x();
+    test_maint();
+    test_onvif_texts();
+    test_areas();
     test_onvif();
     test_check_json();
     test_channels();

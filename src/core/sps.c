@@ -311,6 +311,7 @@ int sps_parse(vg_codec_t codec, const uint8_t *nal, size_t len, vg_stream_info_t
     if (rc < 0 || !out->width || !out->height || out->width > 8192 || out->height > 8192)
         return -1;
     if (out->refs == 0) out->refs = 1;
+    if (out->refs > 16) out->refs = 16;                 /* the most there can be */
     return 0;
 }
 

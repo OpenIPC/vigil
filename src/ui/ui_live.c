@@ -158,7 +158,7 @@ typedef struct {
      * none (no name, an IP channel's tile). sig_want/sig_now as shown. */
     lv_obj_t   *sig, *sig_l;
     int         sig_want, sig_now, sig_on;
-    lv_obj_t   *icons, *rec;           /* a corner: REC, then the events */
+    lv_obj_t   *icons, *rec, *slow;    /* a corner: REC, a slow link, then the events */
     lv_obj_t   *ev[N_EVENT_ICONS];
     lv_obj_t   *mid, *mid_l1, *mid_l2; /* centre: the state when there is no picture, outlined */
     lv_obj_t   *fmt;                   /* centre: an analog input's format a moment (fmt_update) */
@@ -205,6 +205,7 @@ static struct {
     uint32_t    veil_t0;
     cell_t     cells[UI_LAYOUT_MAX];
     int        n_cells;
+    int        lent;                    /* a page shows video of its own (ui_live_tiles_lend) */
     uint32_t   click_ms;
     int        click_ch;
     int        nav_shown;
@@ -867,6 +868,9 @@ static void cell_update(cell_t *c)
 
     int rec = L.osd.rec && st->recording, any = rec;
     show(c->rec, rec);
+    int slow = st->slow_link && st->status == UI_CH_LIVE;
+    show(c->slow, slow);
+    any |= slow;
     speaker_show(c);
     any |= c->spk && !lv_obj_has_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < N_EVENT_ICONS; ++i) {
@@ -897,10 +901,30 @@ static void cell_update(cell_t *c)
     fmt_update(c);
 }
 
+/* Full screen from the sub-stream, no decoder to be had for the main one:
+ * said once each time it comes to that. */
+static void refused_note(const cell_t *c, const ui_chan_t *st)
+{
+    static int told = -1;
+    if (L.layout != 1 && !L.fs) {
+        told = -1;
+        return;
+    }
+    if (!st->main_refused) {
+        if (told == c->ch) told = -1;
+        return;
+    }
+    if (told == c->ch) return;
+    told = c->ch;
+    ui_toast(UI_TOAST_WARN, _("CAM%d: not enough video memory for its main stream, the sub-stream is shown"), c->ch + 1);
+}
+
 static void cell_observer_cb(lv_observer_t *o, lv_subject_t *s)
 {
     (void)s;
-    cell_update(lv_observer_get_user_data(o));
+    cell_t *c = lv_observer_get_user_data(o);
+    cell_update(c);
+    if (c->ch >= 0) refused_note(c, ui_channel(c->ch));
 }
 
 static void set_layout(int layout, int page);
@@ -1221,6 +1245,7 @@ static void cell_build(cell_t *c, const ui_cell_t *g)
         lv_obj_add_event_cb(c->spk, speaker_click_cb, LV_EVENT_CLICKED, c);
         lv_obj_add_flag(c->spk, LV_OBJ_FLAG_HIDDEN);
     }
+    c->slow = ui_osd_icon(c->icons, &ui_icon_slow_link, VG_COLOR_WARN, osd->icons_bg);
     c->rec = ui_osd_icon(c->icons, &ui_icon_rec, VG_COLOR_BAD, osd->icons_bg);
 
     /* The toolbar, on the icons' line next to them (toolbar_update): up
@@ -1412,7 +1437,7 @@ static void show_layout(int layout, int page)
 
     cells_build(L.tiles);
     L.n_tiles = n;
-    if (ui_model()->show_tiles && !ui_model()->fixed_tiles) {
+    if (ui_model()->show_tiles && !ui_model()->fixed_tiles && !L.lent) {
         veil_start();
         ui_model()->show_tiles(L.tiles, n);
     }
@@ -1426,10 +1451,18 @@ static void show_layout(int layout, int page)
 /* Back from playback, which had the decoders: the video where it was. */
 void ui_live_tiles_again(void)
 {
+    L.lent = 0;
     if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) {
         veil_start();
         ui_model()->show_tiles(L.tiles, L.n_tiles);
     }
+}
+
+void ui_live_tiles_lend(const ui_rect_t *tiles, int n)
+{
+    if (!ui_model()->show_tiles || ui_model()->fixed_tiles) return;
+    L.lent = 1;
+    ui_model()->show_tiles(tiles, n);
 }
 
 /* ---- live.*: the grid kept across restarts --------------------------------------------- */

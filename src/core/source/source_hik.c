@@ -35,6 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "clock_sync.h"
 #include "cam_events.h"
 #include "det_box.h"
 #include "hik_isapi.h"
@@ -47,7 +48,6 @@
 
 extern const source_ops_t source_rtsp_ops;
 
-#define SYNC_EVERY_S  (12 * 3600)
 #define IDLE_MS       90000         /* devices send a keep-alive (videoloss inactive) about every 10 s */
 #define RETRY_MIN_S   5
 #define RETRY_MAX_S   60
@@ -62,7 +62,7 @@ typedef struct {
     volatile int  quit;
     int           ev_reported;      /* events of this source reported (to clear) */
     int           ev_told;          /* the alert stream's failure logged */
-    time_t        synced_at;
+    clock_sync_t  sync;
     int           sync_told;
     key_job_t     kjob;             /* the keyframe request */
     int           k_off, k_told;
@@ -103,7 +103,7 @@ static int on_alert(void *u, const char *xml, size_t len)
         det_box_report(s->index, rec_event_of_bit(__builtin_ctz(a.types)), &a.region, DET_BOX_REGION);
     h->ev_reported = 1;
     /* The clock's turn comes back through the stream's end. */
-    return s->time_sync && time(NULL) - h->synced_at >= SYNC_EVERY_S;
+    return clock_sync_due(&h->sync, s->time_sync);
 }
 
 static void events_clear(source_t *s, hik_src_t *h)
@@ -117,7 +117,7 @@ static void time_sync(source_t *s, hik_src_t *h, hik_conn_t *c)
     char err[128], tz[48] = "", body[384];
     snap_jpeg_t a;
     int st;
-    h->synced_at = time(NULL);
+    clock_sync_tried(&h->sync);
     hik_rc_t rc = hik_request(c, "GET", "/ISAPI/System/time", NULL, 5000, &a, &st, err, sizeof err);
     if (rc == HIK_OK) {
         disc_xml_text((const char *)a.p, a.len, "timeZone", tz, sizeof tz, NULL);
@@ -145,7 +145,7 @@ static void *ctl_main(void *arg)
     ctx_t ctx = { s, h };
     int wait_s = RETRY_MIN_S;
     while (!stopping(s, h)) {
-        if (s->time_sync && time(NULL) - h->synced_at >= SYNC_EVERY_S) time_sync(s, h, &c);
+        if (clock_sync_due(&h->sync, s->time_sync)) time_sync(s, h, &c);
         if (!s->events) {
             events_clear(s, h);
             sleep(1);
@@ -218,7 +218,7 @@ static int hik_open(source_t *s)
     h->kjob.k = &s->key;
     if (rc == 0 && !h->th_up) {
         h->quit = 0;
-        h->synced_at = 0;
+        h->sync.set = 0;
         h->s = s;
         h->th_up = pthread_create(&h->th, NULL, ctl_main, h) == 0;
         if (!h->th_up) vg_log("CAM%d: no thread for its ISAPI events and clock", s->index + 1);

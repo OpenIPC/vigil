@@ -77,14 +77,15 @@ FIT = r"""(() => {
     const g = document.createRange(); g.selectNodeContents(n);
     const r = g.getBoundingClientRect(); if (!r.width) continue;
     const beside = (b) => r.right <= b.left || r.left >= b.right;        // put outside its box on purpose
-    let scroll = false;
+    let scroll = false, down = false;
     for (let x = e; x && x !== document.documentElement; x = x.parentElement) {
       const s = getComputedStyle(x), b = x.getBoundingClientRect(), blk = s.display !== 'inline' && s.display !== 'contents';
       if (/auto|scroll/.test(s.overflowX) && x.scrollWidth > x.clientWidth) scroll = true;
       if (scroll) break;
+      if (/auto|scroll/.test(s.overflowY) && x.scrollHeight > x.clientHeight) down = true;    // reached by scrolling down
       if (/hidden|clip/.test(s.overflowX) && blk) {
         if (r.right > b.right + 1 || r.left < b.left - 1) { add(x.title || e.title ? 'dots' : 'cut', x, t, r.width, b.width); break; }
-        if (/hidden|clip/.test(s.overflowY) && (r.bottom > b.bottom + 3 || r.top < b.top - 3)) { add('cut-below', x, t, r.height, b.height); break; }
+        if (!down && /hidden|clip/.test(s.overflowY) && (r.bottom > b.bottom + 3 || r.top < b.top - 3)) { add('cut-below', x, t, r.height, b.height); break; }
       }
       // a box one can see the edge of: its text stays inside
       const edge = parseFloat(s.borderRightWidth) > 0 || (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && x !== document.body);
@@ -100,6 +101,19 @@ FIT = r"""(() => {
     const g = document.createRange(); g.selectNodeContents(e); const a = g.getBoundingClientRect(); g.selectNodeContents(x); const b = g.getBoundingClientRect();
     const ov = Math.min(a.right, b.right) - Math.max(a.left, b.left), oh = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
     if (ov > 2 && oh > 4) add('on-top', e, e.textContent + ' / ' + x.textContent, ov, 0); }
+  // a row's name and its value or field beside it: on one line
+  const line1 = (e) => { const w = document.createTreeWalker(e, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT); let n;
+    while ((n = w.nextNode())) {
+      if (n.nodeType === 1) { if (/^(INPUT|SELECT|BUTTON|TEXTAREA|IMG|CANVAS|svg|TABLE|VIDEO)$/.test(n.tagName) && vis(n)) return [n, n.getBoundingClientRect()]; continue; }
+      if (!n.nodeValue.trim() || !vis(n.parentElement)) continue;
+      const g = document.createRange(); g.selectNodeContents(n); const r = g.getClientRects()[0]; if (r && r.width) return [n.parentElement, r]; }
+    return null; };
+  for (const e of document.querySelectorAll('.row')) { const l = e.querySelector(':scope > label'), c = e.querySelector(':scope > .ctl');
+    const a = l && vis(l) && line1(l), b = c && vis(c) && line1(c);
+    if (!a || !b || b[1].left < a[1].right || /^(TEXTAREA|IMG|CANVAS|TABLE|VIDEO|svg)$/.test(b[0].tagName) || b[1].height > 50) continue;
+    const ya = (a[1].top + a[1].bottom) / 2, yb = (b[1].top + b[1].bottom) / 2;
+    { const g = document.createRange(); g.selectNodeContents(l); if (g.getBoundingClientRect().height > a[1].height * 1.5) continue; }   // a name of two lines, in the middle
+    if (Math.abs(ya - yb) > 3) add('crooked', e, l.textContent + ' / ' + (b[0].textContent || b[0].type || ''), ya, yb); }
   // a settings page's buttons, put at the header's right, over its title
   const h1 = document.querySelector('.shead h1'), last = h1 && h1.lastElementChild;
   for (const a of document.querySelectorAll('.acts.sticky')) if (last && getComputedStyle(a).position === 'absolute') {
@@ -129,11 +143,33 @@ def btn(label):
 OPEN = [("#/live", "menu", MENU), ("#/live", "exit", "(VG.exit(), true)"), (ADD, "reorder", btn("Reorder")), (ADD, "titles", btn(" Title")), (ADD, "diag", TITLED % "T('Diag CAM{0}', 1)"),
         (ADD, "edit", EDIT)]
 OPEN += [(ADD, "edit kind %d" % i, EDIT + ";" + KIND % (i, i)) for i in range(1, 9)]
+OPEN += [(ADD + "/add/2", "window", "!!document.querySelector('.win')")]
+# Devices found (canned: none are on a test's network), and what is done to those checked.
+FOUND = """(() => { if (!window.__api) { window.__api = VG.api; const d = (n) => ({ device: 'a' + n, ip: '192.168.100.' + n, mask: '255.255.255.0',
+  gateway: '192.168.100.1', mac: '3c:ef:8c:12:34:' + n, protocols: ['netip', 'onvif'], vendor: 'Xiongmai', model: 'IPC-HFW1230S', name: 'Gate', ports: {}, answered: true });
+  VG.api = (m, p, b) => p === '/discovery' ? Promise.resolve({ ok: true, status: 200, data: { running: false, count: 2, generation: 77, devices: [d(20), d(21)] } })
+  : p === '/discovery/ip' ? Promise.resolve({ ok: true, status: 200, data: { id: 1, kind: 'ip', running: false, dry_run: true, message: 'addresses planned: 2',
+    results: [20, 21].map((n) => ({ device: 'a' + n, ip: '192.168.100.' + n, new_ip: '192.168.100.' + (n + 100), protocol: 'netip', done: true, ok: true,
+      message: '192.168.100.' + n + ' -> 192.168.100.' + (n + 100) })) } }) : window.__api(m, p, b); VG.route(); return false; }
+  const c = () => [...document.querySelectorAll('table.devs tbody input[type=checkbox]')]; if (c().length < 2) return false;
+  if (!document.querySelector('.win')) { for (let i = 0; i < 2; ++i) { const x = c()[i]; if (x.checked !== i < %d) x.click(); }
+    const b = [...document.querySelectorAll('#main button')].find((x) => x.textContent.trim() === T(%s).trim()); if (b) b.click(); }
+  const w = document.querySelector('.win'); if (w && %d === 2) { const b = [...w.querySelectorAll('button')].find((x) => x.textContent === T('Preview')); if (b) b.click(); }
+  return !!w; })()"""
+OPEN += [(ADD, "set password", FOUND % (2, "'Set password'", 1) + " && [...document.querySelectorAll('.win .eye')].slice(0, 1).every((x) => (x.click(), true))")]
+OPEN += [(ADD, "change ip", FOUND % (1, "' Change IP...'", 1)), (ADD, "mass change", FOUND % (2, "' Change IP...'", 2)),
+         (ADD, "auto add", FOUND % (0, "'Auto add all'", 0))]
 OPEN += [(p, "add", btn(b)) for p, b in (
     ("#/settings/network/rtmp", " Add"), ("#/settings/network/hooks", " Add webhook"), ("#/settings/network/p2p", " Add"),
     ("#/settings/storage/nas", " Add"), ("#/settings/storage/quota", " Add quota"),
     ("#/settings/account/users", " Add user"), ("#/settings/account/groups", " Add group"), ("#/settings/alarm/camera", "Copy to..."),
     ("#/settings/alarm/recorder", "Copy to..."))]
+# IPC Settings, a camera with everything (webui_test's answers), each tab.
+OPEN += [(ADD, "ipc " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => r(!!document.querySelector('.ipc .pane *')), 700))" % k)
+         for k in ("encode", "light", "image", "osd", "masks", "roi", "detection", "maintenance", "info")]
+OPEN += [(ADD, "ipc all " + k, U.IPC + "; VG.camset(1, '%s'); new Promise((r) => setTimeout(() => {"
+          " const b = [...document.querySelectorAll('.ipc .shead button')].find((x) => x.textContent === T('All channels')); if (b) b.click();"
+          " setTimeout(() => r(!!document.querySelector('.ipcall tbody select')), 600); }, 700))" % k) for k in ("encode", "light")]
 # Ethernet on a board (webui_test's answers): the VLAN form, and the way to a new address.
 ETHERNET = "#/settings/network/ethernet"
 OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setTimeout(() => {"
@@ -151,7 +187,7 @@ OPEN += [(ETHERNET, "vlan", U.ETH_BOARD + "; VG.route(); new Promise((r) => setT
           " document.querySelector('.acts.sticky button.primary').click();"
           " setTimeout(() => document.querySelector('.netapply button.primary').click(), 200);"
           " setTimeout(() => r(!!document.querySelector('.netmove a')), 900); }, 900))")]
-CLOSE = "if (window.__api) VG.api = window.__api; document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
+CLOSE = "if (window.__api) VG.api = window.__api; if (window.__ipc) { VG.api = window.__ipc; delete window.__ipc; } document.querySelectorAll('.veil, .ctxmenu').forEach((x) => x.remove())"
 
 SETTLED = """(() => { const m = document.getElementById('main'); if (!m) return ''; const n = m.querySelectorAll('*').length;
   const s = location.hash + n + ':' + m.textContent.length; const same = window.__fit === s; window.__fit = s;

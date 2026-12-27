@@ -741,7 +741,7 @@
       const rec = (c) => (c.main_kbps !== undefined && c.sub_kbps !== undefined ? T('main + sub') : c.sub_kbps !== undefined ? 'sub' : 'main');
       dbox.appendChild(h('h4', T('Estimated depth')));
       dbox.appendChild(h('table.t.depth', h('thead', h('tr', [T('Channel'), T('Recorded'), T('Mbit/s'), T('MB/h'), T('GB/day')].map((x) => h('th', x)))),
-        h('tbody', p.cameras.map((c) => h('tr', h('td', 'CAM' + c.camera + (c.name ? ' ' + c.name : '')), h('td', rec(c)),
+        h('tbody', p.cameras.map((c) => h('tr', h('td', VG.chanName(c.camera, c.name)), h('td', rec(c)),
           mbit(c) ? [h('td', n1(mbit(c))), h('td', c.mb_per_hour.toFixed(0)), h('td', n1(c.gb_per_day))]
             : [h('td', T('no video')), h('td', '-'), h('td', '-')])),
         h('tr', h('th', T('Total')), h('th', ''), h('th', n1(p.gb_per_day * 8000 / 86400)), h('th', p.mb_per_hour.toFixed(0)), h('th', n1(p.gb_per_day))))));

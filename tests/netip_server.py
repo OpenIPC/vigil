@@ -22,7 +22,8 @@ bits 8-9 in the codec byte's high nibble (0x13: H.265, 2048 or more wide).
                     [--talk-wav FILE] [--talk-log FILE] [--talk-codec alaw|ulaw] [--no-talk]
                     [--ai KINDS] [--ai-ctl PORT] [--ai-msgid N] [--ai-split N]
                     [--camset KIND] [--camset-log FILE] [--camset-stubborn]
-                    [--camset-refuse NAME] [--clip-h265 FILE] [--clip-d1 FILE]
+                    [--camset-refuse NAME] [--camset-dual] [--update KIND]
+                    [--clip-h265 FILE] [--clip-d1 FILE]
                     [--gop N] [--mid-gop] [--iframe-req answer|ignore|refuse]
 
 Keyframes: --gop N sends the file's keyframes as I-frames only N frames
@@ -115,6 +116,12 @@ H.264 and H.265). A ConfigSet of an encoding the capability does not list
                        peer, name, the value
   --camset-stubborn    answer their ConfigSets Ret 100 and keep the old values
   --camset-refuse NAME answer ConfigSet of NAME Ret 605 (feature not supported)
+  --camset-delay MS    take so long over each configuration question, as a
+                       real one does (150 ms)
+  --camset-dual        a camera with an infrared and a white light (the
+                       day/night modes 3 smart, 4 white, 5 infrared only)
+  --update KIND        what 2016 (a newer firmware?) answers: none (Ret 109),
+                       newer, no (Ret 607), silent (nothing)
   --clip-h265 FILE     the main stream's video while Simplify.Encode says H.265
                        (a 640x360 clip)
   --clip-d1 FILE       ... while it says D1 in H.264 (a 704x576 clip)
@@ -311,13 +318,14 @@ class Detect:
         self.lock = threading.Lock()
         self.kind, self.log, self.stubborn = kind, log, stubborn
         handler = {"AlarmOutEnable": False, "RecordEnable": True, "RecordLatch": 30, "SnapEnable": False,
-                   "MessageEnable": True, "TimeSection": [["1 00:00:00-24:00:00"] + ["0 00:00:00-24:00:00"] * 5] * 7}
+                   "MessageEnable": True, "TipEnable": True, "VoiceEnable": False, "VoiceType": 520,
+                   "VoiceTipInterval": 0, "TimeSection": [["1 00:00:00-24:00:00"] + ["0 00:00:00-24:00:00"] * 5] * 7}
         line = xm_rule(True, 0)
         line["RuleLine"] = {"AlarmDirect": 0, "Pts": {"StartX": 1024, "StartY": 6144, "StopX": 7168, "StopY": 6144}}
         self.cfg = {
             "Detect.MotionDetect": [{"Enable": True, "Level": 3, "Region": ["0x003FFFFF"] * 18,
                                      "EventHandler": handler}],
-            "Detect.HumanDetection": [{"Enable": True, "Sensitivity": 2, "ShowRule": 1, "ShowTrack": 1,
+            "Detect.HumanDetection": [{"Enable": True, "Sensitivity": 2, "ShowRule": 1, "ShowTrack": 0,
                                        "ObjectType": 0, "PedRule": [line, xm_rule(), xm_rule(), xm_rule()]}],
             "Detect.FaceDetection": [{"Enable": False, "Sensitivity": 2}],
             "Detect.CarShapeDetection": [{"Enable": False}],
@@ -357,13 +365,18 @@ class Detect:
 
 class CamSet:
     """A one-channel XM camera's image, encoding and OSD configuration."""
-    NAMES = ("AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode", "AVEnc.VideoWidget")
+    NAMES = ("AVEnc.VideoColor", "Camera.Param", "Camera.ParamEx", "Simplify.Encode", "AVEnc.VideoWidget",
+             "Camera.WhiteLight", "Camera.ClearFog", "AVEnc.SmartH264V2", "General.Location", "Camera.SpecialNight",
+             "fVideo.Volume", "AVEnc.ROI")
     MAIN_RES, SUB_RES = ("D1", "720P", "1080P"), ("D1", "CIF")
+    # 1920x1080 at 25 and 720x576 at 15, pixels a second
+    POWER = 1920 * 1080 * 25 + 720 * 576 * 15
 
     def __init__(self, args):
         self.lock = threading.Lock()
         self.kind, self.log, self.stubborn = args.camset, args.camset_log, args.camset_stubborn
         self.refuse = args.camset_refuse
+        self.dual = args.camset_dual            # both lights: the day/night mode says which
         color = {"Acutance": 3848, "Brightness": 50, "Contrast": 50, "Gain": 0, "Hue": 50, "Saturation": 50,
                  "Whitebalance": 128}
         title = args.title or "CAM1"
@@ -371,11 +384,23 @@ class CamSet:
             "AVEnc.VideoColor": [[{"Enable": True, "TimeSection": "0 00:00:00-24:00:00", "VideoColorParam": color},
                                   {"Enable": False, "TimeSection": "0 00:00:00-24:00:00",
                                    "VideoColorParam": dict(color)}]],
-            "Camera.Param": [{"AeSensitivity": 5, "BLCMode": "0x00000000", "DayNightColor": "0x00000000",
-                              "DncThr": 30, "ElecLevel": 50, "IRCUTMode": 0, "IrcutSwap": 0,
-                              "PictureFlip": "0x00000000", "PictureMirror": "0x00000000"}],
-            "Camera.ParamEx": [{"AutomaticAdjustment": 3, "BroadTrends": {"AutoGain": 0, "Gain": 50},
-                                "CorridorMode": 0, "Style": "type1"}],
+            "Camera.Param": [{"AeSensitivity": 5, "ApertureMode": "0x00000000", "BLCMode": "0x00000000",
+                              "DayNightColor": "0x00000003" if self.dual else "0x00000000", "Day_nfLevel": 3,
+                              "DncThr": 30, "ElecLevel": 50, "EsShutter": "0x00000002",
+                              "ExposureParam": {"LeastTime": "0x00000064", "Level": 0, "MostTime": "0x00010000"},
+                              "GainParam": {"AutoGain": 1, "Gain": 50}, "IRCUTMode": 0, "IrcutSwap": 0,
+                              "Night_nfLevel": 5, "PictureFlip": "0x00000000", "PictureMirror": "0x00000000",
+                              "RejectFlicker": "0x00000000", "WhiteBalance": "0x00000000"}],
+            "Camera.ParamEx": [{"AeMeansure": 0, "AutomaticAdjustment": 3, "BroadTrends": {"AutoGain": 0, "Gain": 50},
+                                "CorridorMode": 0, "Dis": 0, "ExposureTime": "0x00000100", "Ldc": 0,
+                                "LightRestrainLevel": 0, "LowLuxMode": 1, "PreventOverExpo": 0, "Style": "type1"}],
+            "Camera.WhiteLight": {"Brightness": 50, "MoveTrigLight": {"Duration": 60, "Level": 3},
+                                  "WorkMode": "Intelligent" if self.dual else "Auto",
+                                  "WorkPeriod": {"EHour": 6, "EMinute": 0, "Enable": 1, "SHour": 18, "SMinute": 0}},
+            "Camera.ClearFog": [{"enable": False, "level": 50}],
+            "AVEnc.SmartH264V2": [{"Smart264V2": [{"SmartH264": False}, {"SmartH264": False}],
+                                   "Smart264PlusV2": [{"SmartH264Plus": 0}, {"SmartH264Plus": 0}]}],
+            "General.Location": {"VideoFormat": "PAL"},
             "Simplify.Encode": [{"MainFormat": {"AudioEnable": False, "VideoEnable": True, "Video": {
                                      "BitRate": 4096, "BitRateControl": "VBR", "Compression": "H.264", "FPS": 25,
                                      "GOP": 2, "Quality": 4, "Resolution": "1080P"}},
@@ -386,17 +411,33 @@ class CamSet:
                                    "ChannelTitleAttribute": {"BackColor": "0x80000000", "EncodeBlend": True,
                                                              "FrontColor": "0x00FFFFFF", "PreviewBlend": True,
                                                              "RelativePos": [6144, 7680, 0, 0]},
-                                   "Covers": [], "CoversNum": 0,
+                                   # listed eight, drawn four (BlindCapability)
+                                   "Covers": [{"BackColor": "0x80000000", "EncodeBlend": False,
+                                               "FrontColor": "0xF0FFFFFF", "PreviewBlend": False,
+                                               "RelativePos": [1024, 1024, 2048, 2048]} for _ in range(8)],
+                                   "CoversNum": 0,
                                    "TimeTitleAttribute": {"BackColor": "0x80000000", "EncodeBlend": True,
                                                           "FrontColor": "0x00FFFFFF", "PreviewBlend": True,
                                                           "RelativePos": [128, 128, 0, 0]}}],
         }
+        if self.dual:
+            self.cfg["Camera.ParamEx"][0]["DayNightSwitch"] = {"KeepDayPeriod": "0 07:00:00-24:00:00", "SwitchMode": 0}
+            self.cfg["Camera.SpecialNight"] = {"enable": False}
+            self.cfg["AVEnc.ROI"] = [{"ROINum": 0, "ROIList": [{"Enable": False, "Level": 0, "X": 0, "Y": 0, "Width": 0,
+                                                                "Height": 0} for _ in range(4)]}]
+            self.cfg["fVideo.Volume"] = [{"AudioMode": "Single", "LeftVolume": 60, "RightVolume": 60}]
+        self.first = json.dumps(self.cfg)       # its maker's
         self.cap = {"EncodeInfo": [{"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
                                     "ResolutionMask": "0x00004801", "StreamType": "MainStream"},
                                    {"CompressionMask": "0x00000180", "Enable": True, "HaveAudio": True,
                                     "ResolutionMask": "0x00000009", "StreamType": "ExtraStream"}],
                     "ImageSizePerChannel": ["0x00004801"], "ExImageSizePerChannel": ["0x00000009"],
                     "MaxEncodePower": 0, "ChannelMaxSetSync": 0}
+        if self.kind == "xm":
+            # the sub-stream's sizes under each main one (by its bit): CIF alone under D1
+            under = ["0x00000000"] * 19
+            under[0], under[11], under[14] = "0x00000008", "0x00000009", "0x00000009"
+            self.cap.update({"MaxEncodePowerPerChannel": ["0x%08X" % self.POWER], "ExImageSizePerChannelEx": [under]})
 
     def has(self, name):
         if self.kind == "none":
@@ -407,6 +448,11 @@ class CamSet:
         with self.lock:
             if name == "EncodeCapability" and self.has(name):
                 return 100, json.loads(json.dumps(self.cap))
+            if name == "Camera" and self.has(name):
+                return 100, {"Count": 8, "ElecLevel": 50, "Speeds": [
+                    "0x00004E20", "0x0000208D", "0x00000FA0", "0x000007D0", "0x000003E8", "0x000001F4", "0x000000FA",
+                    "0x00000064"], "SupportIntellDoubleLight": 1 if self.dual else 0, "SupportPreventOverExpo": 1,
+                    "SupManualSwitchDayNight": 1 if self.dual else 0}
             if name in self.cfg and self.has(name):
                 return 100, json.loads(json.dumps(self.cfg[name]))
             return 607, None
@@ -418,11 +464,13 @@ class CamSet:
             if v.get("Resolution") not in names or v.get("Compression") not in ("H.264", "H.265") or \
                     not 1 <= int(v.get("FPS", 0)) <= 25:
                 return fmt
+        if self.kind == "xm" and not value[0]["MainFormat"]["VideoEnable"]:
+            return "MainFormat"
         return None
 
     def set(self, peer, name, value):
         with self.lock:
-            if name not in self.cfg or not self.has(name) or not isinstance(value, list):
+            if name not in self.cfg or not self.has(name) or not isinstance(value, type(self.cfg[name])):
                 return 607
             if self.log:
                 with open(self.log, "a") as f:
@@ -436,13 +484,53 @@ class CamSet:
                 self.cfg[name] = value
             return 100
 
+    def defaults(self):
+        with self.lock:
+            self.cfg = json.loads(self.first)
+
     def main_video(self):
         with self.lock:
             v = self.cfg["Simplify.Encode"][0]["MainFormat"]["Video"]
             return v.get("Compression"), v.get("Resolution")
 
 
+class Maint:
+    """What a camera says of itself, its log (300 lines, as many a page as
+    XM's), updates and the reboot."""
+    PAGE = 128
+
+    def __init__(self, args):
+        self.args = args
+        day = time.localtime()
+        # today's, whenever the test runs
+        t0 = max(time.time() - 3600, time.mktime(day[:3] + (0, 0, 0, 0, 0, -1)))
+        kinds = (("LogIn", "admin", "admin,DVRIP-Web:192.0.2.7"), ("LogOut", "admin", "admin,DVRIP-Web:192.0.2.7"),
+                 ("CloudStatus", "System", "DSS:up"), ("Message", "System", ": \u043a\u0430\u043c\u0435\u0440\u0430\nok"))
+        self.lines = [dict(zip(("Type", "User", "Data"), kinds[i % 4]), Position=i,
+                           Time=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0 - 86400 * 3 if i < 40 else t0 + i)))
+                      for i in range(300)]
+
+    def info(self):
+        return {"AudioInChannel": 1, "BuildTime": "2026-05-25 14:45:45", "DeviceModel": "IPC_TEST_G6S",
+                "DeviceRunTime": "0x00002672", "HardWare": "TEST_HW", "SerialNo": "0123456789abcdef",
+                "SoftWareVersion": "V1.00.T01", "VideoInChannel": 1}
+
+    def log(self, q):
+        pos = int(q.get("LogPosition", 0))
+        if pos:
+            return [x for x in self.lines if x["Position"] >= pos][:self.PAGE]
+        return [x for x in self.lines if q.get("BeginTime", "") <= x["Time"] <= q.get("EndTime", "")][:self.PAGE]
+
+    def version(self):
+        how = self.args.update
+        if how == "newer":
+            return {"Ret": 100, "OPVersionRep": {"FileVer": "V1.00.T02", "Date": "2026-12-01", "FileSize": 8388608,
+                                                 "FileName": "General_TEST.bin", "ChangeLog": "Night picture\r\nTime"}}
+        return {"Ret": 109 if how == "none" else 607}
+
+
 CAMSET = [None]
+MAINT = [None]
 CLIPS = {}                      # "h265", "d1": (aus, h265, width, height)
 DETECT = [None]
 CLIENTS = set()
@@ -717,13 +805,32 @@ class Client(threading.Thread):
         if name == "SystemFunction":
             _, fn = DETECT[0].get(name)                 # the detection's abilities, and talk's
             fn.setdefault("PreviewFunction", {}).update({"Talk": not self.args.no_talk, "Tour": True})
+            if CAMSET[0].kind == "xm":
+                fn.setdefault("OtherFunction", {}).update({"SupportCameraWhiteLight": True, "SupportCamareStyle": True,
+                                                           "SupportCorridorMode": False, "SupportLowLuxMode": True})
+                if CAMSET[0].dual:
+                    fn.setdefault("EncodeFunction", {})["SupportROI"] = True
+                    fn["OtherFunction"].update({"SupportHideNormalDLMode": True, "SupportSoftPhotosensitive": True, "SupportPlateDetect": True,
+                                                "SupportCorridorMode": True, "SpecialNight": True, "SupportSetVolume": True})
+                fn.setdefault("EncodeFunction", {}).update({"SmartH264": True, "SmartH264V2": True})
+            if self.args.siren:
+                fn.setdefault("OtherFunction", {}).update({"SupportAlarmVoiceTips": True, "SupportAlarmVoiceTipsType": True,
+                                                           "SupportAlarmVoiceTipInterval": True,
+                                                           "SupportAlarmLinkLight": True})
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "SystemFunction": fn})
-        elif name == "EncodeCapability":
+        elif name in ("EncodeCapability", "Camera"):
             ret, cap = CAMSET[0].get(name)
             ans = {"Name": name, "Ret": ret, "SessionID": sid}
             if cap is not None:
                 ans[name] = cap
             self.send(1361, ans)
+        elif name == "Encode264ability" and CAMSET[0].kind == "xm":
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, name: {
+                "uIntel264": ["0x00000001", "0x00000001"], "uIntel264Plus": ["0x00000001", "0x00000000"]}})
+        elif name == "BlindCapability" and CAMSET[0].kind == "xm":
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, name: {"BlindCoverNum": 4}})
+        elif name == "ROIRuleLimitAbility" and CAMSET[0].dual:
+            self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, name: {"RegionNum": 3}})
         elif name == "TalkAudioFormat":
             enc = "G711_ULAW" if self.args.talk_codec == "ulaw" else "G711_ALAW"
             self.send(1361, {"Name": name, "Ret": 100, "SessionID": sid, "TalkAudioFormat": {"TalkAudio": [
@@ -743,6 +850,8 @@ class Client(threading.Thread):
                 req = json.loads(body.rstrip(b"\x00\x0a") or b"{}")
                 if self.talk(msgid, req, body):
                     continue
+                if msgid in (1020, 1040, 1042, 1360) and self.args.camset_delay:
+                    time.sleep(self.args.camset_delay / 1000.0)
                 if msgid == 1000 and self.args.chatty:
                     while True:
                         self.send(1007, {"Ret": 100, "Name": "KeepAlive"})
@@ -753,6 +862,39 @@ class Client(threading.Thread):
                                      "AliveInterval": 20, "DeviceType ": "IPC"} if ok else {"Ret": 203})
                     if not ok:
                         return
+                elif msgid == 1450 and req.get("Name") == "OPTimeSetting":
+                    print("netip_server: clock set: %s" % req.get("OPTimeSetting"), flush=True)
+                    self.send(1451, {"Name": "OPTimeSetting", "Ret": 100, "SessionID": "0x%08X" % self.session})
+                elif msgid == 1450 and req.get("Name") == "OPMachine":
+                    print("netip_server: machine: %s" % (req.get("OPMachine") or {}).get("Action"), flush=True)
+                    self.send(1451, {"Name": "OPMachine", "Ret": 100, "SessionID": "0x%08X" % self.session})
+                    time.sleep(0.5)             # and it restarts
+                    return
+                elif msgid == 1450 and req.get("Name") == "OPDefaultConfig":
+                    what = req.get("OPDefaultConfig") or {}
+                    print("netip_server: defaults: %s" % json.dumps(what, sort_keys=True), flush=True)
+                    if what.get("CameraPARAM") and what.get("Encode"):
+                        CAMSET[0].defaults()
+                    self.send(1451, {"Name": "OPDefaultConfig", "Ret": 603 if self.args.defaults_restart else 100,
+                                     "SessionID": "0x%08X" % self.session})
+                elif msgid == 1042 and req.get("Name") == "Ability.VoiceTipType" and self.args.siren:
+                    self.send(1043, {"Name": "Ability.VoiceTipType", "Ret": 100, "SessionID": "0x%08X" % self.session,
+                                     "Ability.VoiceTipType": {"VoiceTip": [
+                                         {"VoiceEnum": 520, "VoiceText": "Alert area,please leave "},
+                                         {"VoiceEnum": 529, "VoiceText": "Howling alarm"}]}})
+                elif msgid == 1020:
+                    self.send(1021, {"Name": "SystemInfo", "Ret": 100, "SessionID": "0x%08X" % self.session,
+                                     "SystemInfo": MAINT[0].info()})
+                elif msgid == 1452:
+                    self.send(1453, {"Name": "OPTimeQuery", "Ret": 100, "SessionID": "0x%08X" % self.session,
+                                     "OPTimeQuery": time.strftime("%Y-%m-%d %H:%M:%S")})
+                elif msgid == 1442:
+                    self.send(1443, {"Name": "OPLogQuery", "Ret": 100, "SessionID": "0x%08X" % self.session,
+                                     "OPLogQuery": MAINT[0].log(req.get("OPLogQuery") or {})})
+                elif msgid == 2016:
+                    if self.args.update == "silent":
+                        continue
+                    self.send(2017, dict(MAINT[0].version(), Name="OPVersionRep"))
                 elif msgid == 1006:
                     self.send(1007, {"Ret": 100, "SessionID": "0x%08X" % self.session})
                 elif msgid == 1048 and not self.args.no_title:
@@ -787,7 +929,9 @@ class Client(threading.Thread):
                     if self.args.iframe_req != "ignore":
                         self.send(1563, {"Name": "OPForceIframe", "Ret": 100 if self.args.iframe_req == "answer"
                                          else 101, "SessionID": "0x%08X" % self.session})
-                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability"):
+                elif msgid == 1360 and req.get("Name") in ("SystemFunction", "TalkAudioFormat", "EncodeCapability", "Camera",
+                                                              "Encode264ability", "BlindCapability",
+                                                              "ROIRuleLimitAbility"):
                     self.ability(req)
                 elif msgid == 1042 and req.get("Name", "").startswith("Detect."):
                     name = req.get("Name")
@@ -796,6 +940,9 @@ class Client(threading.Thread):
                     if value is not None:
                         ans[name] = value
                     self.send(msgid + 1, ans)
+                elif msgid == 1042 and req.get("Name") == "NetWork.NetCommon":
+                    self.send(1043, {"Name": "NetWork.NetCommon", "Ret": 100, "SessionID": "0x%08X" % self.session,
+                                     "NetWork.NetCommon": {"MAC": "02:00:5e:00:53:01", "HostIP": "0x0A0200C0"}})
                 elif msgid == 1042 and req.get("Name") in CamSet.NAMES:
                     name = req.get("Name")
                     ret, value = CAMSET[0].get(name)
@@ -925,6 +1072,11 @@ def main():
     ap.add_argument("--camset-log", default="")
     ap.add_argument("--camset-stubborn", action="store_true")
     ap.add_argument("--camset-refuse", default="")
+    ap.add_argument("--camset-dual", action="store_true")
+    ap.add_argument("--siren", action="store_true", help="it has a siren and a warning light")
+    ap.add_argument("--defaults-restart", action="store_true", help="its defaults are in force after a restart (603)")
+    ap.add_argument("--camset-delay", type=int, default=0)
+    ap.add_argument("--update", default="none", choices=("none", "newer", "no", "silent"))
     ap.add_argument("--clip-h265", default="")
     ap.add_argument("--clip-d1", default="")
     ap.add_argument("--ai", default="", help="IntelTypes accepted (comma-separated, or all)")
@@ -941,6 +1093,7 @@ def main():
     SPEAKER[0] = Speaker(args.talk_wav, args.talk_log)
     DETECT[0] = Detect(args.detect, args.detect_log, args.detect_stubborn)
     CAMSET[0] = CamSet(args)
+    MAINT[0] = Maint(args)
     if args.clip_h265:
         CLIPS["h265"] = (access_units(open(args.clip_h265, "rb").read(), True), True, 640, 360)
     if args.clip_d1:
