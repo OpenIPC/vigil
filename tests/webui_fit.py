@@ -101,6 +101,19 @@ FIT = r"""(() => {
     const g = document.createRange(); g.selectNodeContents(e); const a = g.getBoundingClientRect(); g.selectNodeContents(x); const b = g.getBoundingClientRect();
     const ov = Math.min(a.right, b.right) - Math.max(a.left, b.left), oh = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
     if (ov > 2 && oh > 4) add('on-top', e, e.textContent + ' / ' + x.textContent, ov, 0); }
+  // a row's name and its value or field beside it: on one line
+  const line1 = (e) => { const w = document.createTreeWalker(e, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT); let n;
+    while ((n = w.nextNode())) {
+      if (n.nodeType === 1) { if (/^(INPUT|SELECT|BUTTON|TEXTAREA|IMG|CANVAS|svg|TABLE|VIDEO)$/.test(n.tagName) && vis(n)) return [n, n.getBoundingClientRect()]; continue; }
+      if (!n.nodeValue.trim() || !vis(n.parentElement)) continue;
+      const g = document.createRange(); g.selectNodeContents(n); const r = g.getClientRects()[0]; if (r && r.width) return [n.parentElement, r]; }
+    return null; };
+  for (const e of document.querySelectorAll('.row')) { const l = e.querySelector(':scope > label'), c = e.querySelector(':scope > .ctl');
+    const a = l && vis(l) && line1(l), b = c && vis(c) && line1(c);
+    if (!a || !b || b[1].left < a[1].right || /^(TEXTAREA|IMG|CANVAS|TABLE|VIDEO|svg)$/.test(b[0].tagName) || b[1].height > 50) continue;
+    const ya = (a[1].top + a[1].bottom) / 2, yb = (b[1].top + b[1].bottom) / 2;
+    { const g = document.createRange(); g.selectNodeContents(l); if (g.getBoundingClientRect().height > a[1].height * 1.5) continue; }   // a name of two lines, in the middle
+    if (Math.abs(ya - yb) > 3) add('crooked', e, l.textContent + ' / ' + (b[0].textContent || b[0].type || ''), ya, yb); }
   // a settings page's buttons, put at the header's right, over its title
   const h1 = document.querySelector('.shead h1'), last = h1 && h1.lastElementChild;
   for (const a of document.querySelectorAll('.acts.sticky')) if (last && getComputedStyle(a).position === 'absolute') {

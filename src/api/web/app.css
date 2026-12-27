@@ -178,7 +178,9 @@ input.bad { border-color: var(--vg-color-bad) !important; }
 .row .help { color: var(--vg-color-text2); font-size: 13px; }
 .row .err { color: var(--vg-color-bad); font-size: 13px; }
 .row.bad input, .row.bad select { border-color: var(--vg-color-bad); }
-.row.ro .ctl { padding-top: 5px; }
+/* a value that is text is on its name's line, as a field is */
+.row .ctl:not(:has(input, select, button, textarea)) { padding-top: 5px; }
+.row .ctl > .acts, .row .ctl p { margin: 0; padding: 0; }
 /* a number between - and + with its range, as the screen's spin box */
 .spin, .unit { display: inline-flex; align-items: center; gap: 6px; }
 .spin input { width: 88px; text-align: center; -moz-appearance: textfield; }
@@ -426,7 +428,8 @@ table.rmode td.lbl { text-align: left; color: var(--vg-color-text2); } table.rmo
        background: var(--vg-color-bg); padding: var(--vg-space-sm) 0; border-top: 1px solid var(--vg-color-line);
        justify-content: flex-end; flex-wrap: wrap; }
   .row { grid-template-columns: 1fr; }
-  .row > label { padding-top: 0; font-weight: 600; }
+  .row > label, .row .ctl { padding-top: 0 !important; } .row > label { font-weight: 600; }
+  .ipc .cols .row > label, .ipc .cols .row .ctl:not(:has(input, select, button, textarea)) { padding-top: 5px !important; }
   .grid:not(.one) .tile .msg { font-size: 12px; line-height: 1.25; }
   .live .tools { padding: 4px var(--vg-space-sm); }
   .menu { padding: var(--vg-space-md); }
@@ -522,7 +525,7 @@ table.wk th.on { color: var(--vg-color-accent); }
 }
 .wform .panel { border: 0; padding: 0; margin: 0; }
 .wform .row { grid-template-columns: 148px minmax(0, 1fr); padding: 4px 0; border: 0; align-items: center; }
-.wform .row > label { padding-top: 0; }
+.wform .row > label, .wform .row .ctl { padding-top: 0 !important; }
 .wform.wide .row { max-width: 460px; }
 .wform .row .ctl > input:not([type=checkbox]), .wform .row .ctl > select { width: 100%; max-width: none !important; }
 .wform .row .ctl > input[type=number] { width: 100px; }
