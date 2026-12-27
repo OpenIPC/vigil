@@ -2578,10 +2578,12 @@ The sub-pages:
   bitrate the quality means, shown and not set; in CBR the quality greyed.
 - **Light**: day and night (Auto, Color, B/W; on a camera with a white and
   an infrared light also Smart Alert, Warm Light: the white one only, and
-  Infrared; on one that reads plates, Licence plates), when it switches (by itself, with
+  Infrared; on one that reads plates, Licence plates), which light a camera
+  that sets it apart uses (Infrared, Warm Light, Smart Alert), when it switches (by itself, with
   its threshold or, in the lights' modes, its sensitivity; always day or
   night; by the clock), the special night mode, the IR-cut filter; backlight compensation, the overexposure
-  guard, highlight suppression; the warm light (auto, on, by time, off, how
+  guard, highlight suppression, on some cameras both and WDR as choices of
+  one mode, each with its level; the warm light (auto, on, by time, off, how
   bright, how long, how sensitive; mood and music on a lamp that has them).
 - **Image**: brightness, contrast, saturation, sharpness, hue, sliders; the
   colour style; mirror and flip, or "Turned 180 degrees" on a camera that only
@@ -2611,19 +2613,21 @@ The sub-pages:
 Each is built from what the camera offers, in its own ranges and choices;
 what it lacks is not shown, a sub-page it offers nothing of says so, and
 what has no effect as the others stand (the warm light's times when it is
-not by time, the limits of a fixed shutter) is greyed. Light and most of
-Image come over NETIP so far, and Maintenance and Info are asked over it alone.
+not by time, the limits of a fixed shutter) is greyed. Light, most of
+Image, Maintenance and Info come over NETIP or, for a camera added over it,
+Dahua's own protocol (`docs/api.md`, Camera settings). A camera is
+asked in the protocol it was added with alone.
 The camera is read when the window opens, when another is chosen and with
 Read again, under what was last read of it, which is shown at once and can be
 changed meanwhile (over NETIP all is asked at once, `netip_ctl_ask`: a camera
-takes as long to a dozen answers as to one) (`camset.h` asks the channel's own protocol first, and the other
-for a part the first lacks), through the core's worker (`cs_request_*`,
+takes as long to a dozen answers as to one) (`camset.h`), through the core's worker (`cs_request_*`,
 `cm_request` of `cam_maint.h`; `ui_camset_t` in `ui_model.h`): nothing is
 editable while it is read. **Save** writes what the sub-page shown changed,
 without a question, and reads it back. The page stays as it was set, with
 the header saying it is being written, and can be changed meanwhile: that
 stays too, and a Save goes out after the one under way. It is made anew
-only when the camera answers something else than it shows. The toast says it was taken, or what the camera refused, or what reads back
+only when the camera answers something else than it shows. The toast says it was taken
+(and that the camera restarts, where a smart codec needs it), or what the camera refused, or what reads back
 otherwise, and a line over the settings keeps saying it. An encoding change
 makes the channel connect again, so the recording and the tiles take the
 new stream at once. Saving and a reboot need the cameras permission. A
@@ -2634,7 +2638,8 @@ of the camera in the window's header; Events > Camera events'
 **Area** links (on Motion, Line crossing and Intrusion) open it for the
 camera chosen there. It is read from the camera
 (`detect.h`: NETIP's `Detect.*` configuration for a netip camera,
-ONVIF's Analytics service for the others, as `cameras[].events` says)
+ONVIF's Analytics service for the others, a camera added over Dahua's own protocol that
+alone (motion: its switch, sensitivity and area), as `cameras[].events` says)
 with its picture: the camera's own JPEG (its snapshot, `snapshot.h`), or
 the decoder's when there is none or it is one TJpgDec cannot read (4:4:0),
 made small off the UI thread (`jpeg_dec.c`). On the right, Detects: a row per

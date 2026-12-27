@@ -506,7 +506,7 @@ static int fm_info(const cs_camera_t *cam, const volatile int *quit, cm_info_t *
 {
     (void)cam, (void)quit, (void)out;
     snprintf(err, cap, "no session");
-    return -2;
+    return -1;
 }
 
 static int fm_log(const cs_camera_t *cam, const volatile int *quit, const char *from, const char *to,
@@ -570,7 +570,10 @@ static void test_maint(void)
     cs_apply(cam, 2);
     cm_set_ops_for_tests(&k_fm);
     char err[160];
-    CHECK(cm_info(0, &i, err, sizeof err) == -1 && strstr(err, "NETIP only"), "another protocol: said so (%s)", err);
+    CHECK(cm_info(0, &i, err, sizeof err) == -1 && strstr(err, "this camera's protocol"), "added over RTSP: not asked in another protocol (%s)", err);
+    snprintf(cam[0].addr.protocol, sizeof cam[0].addr.protocol, "netip");
+    cs_apply(cam, 2);
+    CHECK(cm_info(0, &i, err, sizeof err) == -1 && !strcmp(err, "no session"), "one that does not answer (%s)", err);
     CHECK(cm_info(1, &i, err, sizeof err) == -1 && strstr(err, "no camera"), "an empty channel (%s)", err);
     static const int N[] = { 0, 1, 4, 5, 6, 9, 10, 13 };
     for (size_t k = 0; k < sizeof N / sizeof N[0]; ++k) {

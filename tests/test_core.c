@@ -10410,6 +10410,32 @@ static void test_snap_cam(void)
     CHECK(snap_jpeg_check(pad, &n, NULL, NULL) == 0 && n == len, "trailing \"\\n\\0\" cut off");
     n = len / 2;
     CHECK(snap_jpeg_check(jpg, &n, NULL, NULL) < 0, "half a JPEG is refused");
+    /* a comment longer than it says, as a Dahua camera's */
+    uint8_t *com = malloc(len + 12);
+    memcpy(com, jpg, 2);
+    memcpy(com + 2, "\xFF\xFE\x00\x04" "abcd\0\0\0", 12 - 1);
+    com[12 + 1] = 0;
+    memcpy(com + 14, jpg + 2, len - 2);
+    n = len + 12;
+    w = 0;
+    CHECK(snap_jpeg_check(com, &n, &w, &h) == 0 && w == 640 && h == 360, "bytes between two markers passed over (%ux%u)", w, h);
+    free(com);
+    static const struct { const char *proto; int port, by; } ov[] = {
+        { "rtsp", 0, 1 }, { "netip", 0, 0 }, { "netip", 80, 0 }, { "dahua", 80, 0 }, { "hikvision", 80, 0 },
+        { "hls", 0, 0 },  { "hls", 80, 1 },  { "rtmp", 0, 0 },   { "capture", 0, 0 }, { "", 0, 0 },
+    };
+    for (size_t i = 0; i < sizeof ov / sizeof *ov; ++i) {
+        cam_addr_t oa;
+        memset(&oa, 0, sizeof oa);
+        snprintf(oa.protocol, sizeof oa.protocol, "%s", ov[i].proto);
+        oa.onvif_port = ov[i].port;
+        CHECK(cam_by_onvif(&oa) == ov[i].by, "%s, ONVIF port %d: by ONVIF %d", ov[i].proto, ov[i].port, ov[i].by);
+    }
+    char su[128];
+    dh_snapshot_url("10.0.0.5", 0, 2, su, sizeof su);
+    CHECK(!strcmp(su, "http://10.0.0.5/cgi-bin/snapshot.cgi?channel=3"), "Dahua's picture: %s", su);
+    dh_snapshot_url("fe80::1", 8000, 0, su, sizeof su);
+    CHECK(!strcmp(su, "http://[fe80::1]:8000/cgi-bin/snapshot.cgi?channel=1"), "... %s", su);
     n = 4;
     CHECK(snap_jpeg_check((const uint8_t *)"{\"Re", &n, NULL, NULL) < 0, "JSON is not a JPEG");
 

@@ -19,7 +19,7 @@ _Static_assert(EQ(UI_CS_STREAMS, CS_STREAMS) && EQ(UI_CS_RES_MAX, CS_RES_MAX) &&
                EQ(UI_CS_PART_OSD, CS_PART_OSD) && EQ(UI_CS_PART_LIGHT, CS_PART_LIGHT) &&
                EQ(UI_CS_PART_PARAM, CS_PART_PARAM) && EQ(UI_CS_PART_MASKS, CS_PART_MASKS) &&
                EQ(UI_CS_PART_ROI, CS_PART_ROI) && EQ(UI_CS_PART_TEXTS, CS_PART_TEXTS) && EQ(UI_CS_AREAS, CS_AREAS) &&
-               EQ(UI_CS_COORD, CS_COORD) && EQ(UI_CS_TEXTS, CS_TEXTS_MAX) && EQ(UI_CSX_N, CS_X_N) && EQ(UI_CSX_DN_LEVEL, CS_X_DN_LEVEL) &&
+               EQ(UI_CS_COORD, CS_COORD) && EQ(UI_CS_TEXTS, CS_TEXTS_MAX) && EQ(UI_CSX_N, CS_X_N) && EQ(UI_CSX_LIGHTS, CS_X_LIGHTS) && EQ(UI_CSX_DN_LEVEL, CS_X_DN_LEVEL) &&
                EQ(UI_CSX_GAIN, CS_X_GAIN) && EQ(UI_CSX_DEFOG, CS_X_DEFOG) && EQ(UI_CS_SHUTTERS, CS_SHUTTERS) && EQ(UI_CS_READY, CS_READY) && EQ(UI_CS_ERROR, CS_ERROR) &&
                EQ(UI_DN_N, CS_DN_N) && EQ(UI_CODEC_N, CS_CODEC_N) && EQ(UI_CODEC_H265PP, CS_CODEC_H265PP) && EQ(UI_CS_EN_SET, CS_EN_SET) && EQ(UI_RC_N, CS_RC_N) && EQ(UI_PROF_N, CS_PROF_N) &&
                EQ(UI_CSPOS_N, CS_POS_N) && EQ(UI_CSPOS_CUSTOM, CS_POS_CUSTOM),
@@ -77,6 +77,7 @@ static void get_ui(int ch, ui_cs_t *o)
     memcpy(o->refused, i.refused, sizeof o->refused);
     o->verified = i.verified;
     memcpy(o->mismatch, i.mismatch, sizeof o->mismatch);
+    o->restarting = i.restarting;
     o->gen = i.gen;
 }
 

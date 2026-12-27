@@ -307,6 +307,25 @@ int disc_onvif_init(disc_onvif_t *o, const char *xaddr, const char *ip, const ch
     return o->port > 0 && o->port < 65536 ? 0 : -1;
 }
 
+int disc_onvif_sub(disc_onvif_t *o, const disc_onvif_t *dev, const char *xaddr, const char *ip)
+{
+    char u[256];
+    int tls = !strncasecmp(xaddr, "https://", 8);
+    if (tls) {
+        const char *h = xaddr + 8, *path = strchr(h, '/');
+        int n = snprintf(u, sizeof u, "http://%.*s%s", (int)strcspn(h, ":/"), h, path ? path : "");
+        if (n < 0 || (size_t)n >= sizeof u) return -1;
+        xaddr = u;
+    }
+    disc_onvif_t s;
+    if (disc_onvif_init(&s, xaddr, ip, dev->user, dev->pass) < 0) return -1;
+    if (tls) s.port = dev->port;
+    s.clock_offset = dev->clock_offset;
+    s.stop = dev->stop;
+    *o = s;
+    return 0;
+}
+
 static int onvif_init(onvif_t *o, const char *xaddr, const disc_device_t *d, const char *user, const char *pass)
 {
     return disc_onvif_init(o, xaddr, d ? d->ip : NULL, user, pass);
@@ -527,9 +546,7 @@ disc_rc_t disc_onvif_stream_uris_ex(const disc_device_t *d, const char *user, co
     for (const char *q = r.body; (q = strstr(q, "Media")) != NULL; ++q)
         if (q > r.body && (q[-1] == ':' || q[-1] == '<')) { mp = q; break; }
     if (mp && disc_xml_text(mp, r.len - (size_t)(mp - r.body), "XAddr", xa, sizeof xa, NULL) == 0 && xa[0]) {
-        if (onvif_init(&m, xa, d, user, pass) < 0) m = o;
-        m.clock_offset = o.clock_offset;
-        m.stop = stop;
+        if (disc_onvif_sub(&m, &o, xa, d->ip) < 0) m = o;
     }
     free(r.body);
 

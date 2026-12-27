@@ -18,6 +18,7 @@
 #include "cam_preview.h"
 #include "disc_proto.h"
 #include "discovery.h"
+#include "dahua_proto.h"
 #include "hik_proto.h"
 #include "log.h"
 #include "snap_cam.h"
@@ -113,7 +114,7 @@ static snap_rc_t fetch(pv_t *s, int way, char *uri, size_t ucap, snap_jpeg_t *j,
     }
     int port = d->http_port > 0 ? d->http_port : 80;
     if (way == WAY_HIK) hik_snapshot_url(d->ip, port, 0, 0, url, sizeof url);
-    else snprintf(url, sizeof url, "http://%s:%d/cgi-bin/snapshot.cgi?channel=1", d->ip, port);
+    else dh_snapshot_url(d->ip, port, 0, url, sizeof url);
     return snap_http_get(url, s->user, s->pass, PREVIEW_CAMERA_MS, &s->stop, j, err, cap);
 }
 
@@ -124,8 +125,8 @@ static void *worker(void *arg)
     int ways[WAYS], n = 0;
     if (s->d.protos & DISC_NETIP) ways[n++] = WAY_NETIP;
     if (s->d.protos & DISC_SADP) ways[n++] = WAY_HIK;
-    if (s->d.protos & (DISC_ONVIF | DISC_DHIP)) ways[n++] = WAY_ONVIF;
     if (s->d.protos & DISC_DHIP) ways[n++] = WAY_DAHUA;
+    if (s->d.protos & DISC_ONVIF) ways[n++] = WAY_ONVIF;
     char uri[512] = "", err[160] = "";
     int k = 0, found = 0, fails = 0;
     if (!n) say(s, UI_PREVIEW_FAILED, NULL, "no protocol to ask this device for a picture");

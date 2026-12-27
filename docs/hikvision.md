@@ -31,6 +31,8 @@ Not supported:
 - **The SDK protocol (TCP 8000).** See below.
 - **Talk** (ISAPI `TwoWayAudio`): not implemented yet; the device's sound
   comes in over RTSP.
+- **The camera's own settings and what it detects** (IPC Settings, Detection):
+  not implemented yet over ISAPI, and ONVIF is not asked instead.
 - **Focus and iris**: ISAPI keeps them under the video input, not PTZCtrl,
   and not on every model.
 - **Changing a device's address or activating it**: SADP's set and

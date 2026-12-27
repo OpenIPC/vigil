@@ -334,9 +334,11 @@ u	30 minutes\n1 hour\n2 hours	30 minutos\n1 hora\n2 horas	30 минут\n1 ча�
 u	3rd	tercer	третье	第三个
 u	4th	cuarto	четвёртое	第四个
 uw	5 minutes	5 minutos	5 минут	5分钟
+uw	50 Hz	50 Hz	50 Гц	50 Hz
 uw	587 with STARTTLS, 465 with TLS, 25 without.	587 con STARTTLS, 465 con TLS, 25 sin cifrado.	587 со STARTTLS, 465 с TLS, 25 без них.	STARTTLS用587，TLS用465，无加密用25。
 w	6 hours	6 horas	6 часов	6小时
 u	6.0 Gb/s	6.0 Gb/s	6.0 Гбит/с	6.0 Gb/s
+uw	60 Hz	60 Hz	60 Гц	60 Hz
 u	64 sectors\n128 sectors\n256 sectors\n512 sectors\n1024 sectors\n2048 sectors	64 sectores\n128 sectores\n256 sectores\n512 sectores\n1024 sectores\n2048 sectores	64 сектора\n128 секторов\n256 секторов\n512 секторов\n1024 сектора\n2048 секторов	64扇区\n128扇区\n256扇区\n512扇区\n1024扇区\n2048扇区
 uw	6h	6 h	6 ч	6小时
 w	7 days	7 días	7 дней	7天
@@ -1341,6 +1343,7 @@ w	Hide	Ocultar	Скрыть	隐藏
 uw	High	Alto	Высокий	高
 w	High (8/s)	Alta (8/s)	Высокая (8/с)	高（8/秒）
 uw	Highlight suppression	Supresión de luces	Подавление засветки	强光抑制
+uw	Highlights	Luces fuertes	Засветка	强光抑制
 uw	Hikvision	Hikvision	Hikvision	Hikvision
 uw	Hls	Hls	Hls	HLS
 uw	Hlss	Hlss	Hlss	HLSS
@@ -1703,6 +1706,7 @@ u	NTP	NTP	NTP	NTP
 u	NTP not saved: %s	NTP no guardado: %s	NTP не сохранён: %s	NTP未保存：%s
 uw	NVR	NVR	NVR	NVR
 uw	Name	Nombre	Имя	名称
+uw	Natural	Natural	Естественный	自然光
 w	Needs the live permission	Requiere el permiso de vista en vivo	Нужно право «Онлайн»	需要预览权限
 u	Needs the system and users permissions	Requiere los permisos de sistema y de usuarios	Нужны права «Система» и «Пользователи»	需要系统和用户权限
 uw	Neighbour	Vecino	Сосед	邻居
@@ -2518,6 +2522,7 @@ uw	Snapshots on an alarm come with vigild's snapshots; this one has none.	Las ca
 uw	Snapshots: channels	Capturas: canales	Снимки: каналы	抓图：通道
 uw	Snapshots: events	Capturas: eventos	Снимки: события	抓图：事件
 w	SoC {0}	SoC {0}	SoC {0}	SoC {0}
+uw	Soft	Suave	Мягкий	柔和
 uw	Solid state (SSD)	Estado sólido (SSD)	Твердотельный (SSD)	固态硬盘(SSD)
 uw	Sound	Sonido	Звук	声音
 w	Sound (at 1x, the chosen tile's)	Sonido (a 1x, el de la celda elegida)	Звук (на 1x, из выбранной ячейки)	声音（1倍速时，选中画面的声音）
@@ -2574,6 +2579,7 @@ w	Stream (the chosen tile's)	Flujo (el de la celda elegida)	Поток (выбр
 uw	Stream key	Clave de transmisión	Ключ потока	推流密钥
 u	Stream: no room	Flujo: sin espacio	Поток: нет места	码流：空间不足
 u	Stream: the camera's stream on the screen (main, or sub in a small tile); state, codec, resolution and FPS are that stream's. Main stream: the one recorded. Events: what the camera reports now, until it says they are over (a moment's, a few seconds).	Flujo: el flujo de la cámara en pantalla (principal, o sub en una celda pequeña); estado, códec, resolución y FPS son los de ese flujo. Flujo principal: el que se graba. Eventos: lo que la cámara informa ahora, hasta que indica que han terminado (uno momentáneo, unos segundos).	Поток: поток камеры на экране (основной или доп. в мелкой ячейке); состояние, кодек, разрешение и FPS относятся к нему. Основной поток: тот, что записывается. События: о чём камера сообщает сейчас, пока не сообщит об окончании (для мгновенных — несколько секунд).	码流：屏幕上使用的摄像机码流（主码流，小画面中为子码流）；状态、编码、分辨率和FPS均为该码流的。主码流：录制的码流。事件：摄像机当前上报的事件，直到其报告结束（瞬时事件持续几秒）。
+uw	Street lamps	Farolas	Уличные фонари	路灯
 uw	Stretch	Estirar	Растянуть	拉伸
 uw	Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).	Estirar (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda, sea cual sea su forma. Ajustar: la imagen de cada cámara mantiene su forma en su celda y a pantalla completa, con barras negras donde las formas difieren; un subflujo se muestra con la forma de su flujo principal. Rellenar: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (arriba y abajo en una cámara 4:3 en una celda 16:9).	Растянуть (по умолчанию, как показывают регистраторы): всё изображение заполняет ячейку при любых пропорциях. Вписать: изображение каждой камеры сохраняет пропорции в ячейке и на весь экран, с чёрными полосами там, где пропорции различаются; доп. поток показывается в пропорциях основного. Заполнить: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (верх и низ камеры 4:3 в ячейке 16:9).	拉伸（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口。适应：每个摄像机画面在窗口和全屏中保持原比例，比例不同处显示黑边；子码流按主码流比例显示。填充：画面保持比例并铺满整个窗口，超出部分裁掉（如16:9窗口中4:3摄像机的上下部分）。
 uw	Stretch to the tile	Estirar a la celda	Растянуть по ячейке	拉伸填满画面
@@ -2687,6 +2693,7 @@ w	The camera refused the user or the password	La cámara rechazó el usuario o l
 u	The camera refused: 	La cámara rechazó: 	Камера отказала: 	摄像机拒绝： 
 w	The camera refused: {0}	La cámara rechazó: {0}	Камера отказала: {0}	摄像机拒绝：{0}
 uw	The camera restarts	La cámara se reinicia	Камера перезагружается	摄像机正在重启
+uw	The camera restarts now	La cámara se reinicia ahora	Камера перезагружается	摄像机正在重启
 uw	The camera sent no frame	La cámara no envió ningún fotograma	Камера не прислала ни одного кадра	摄像机未发送画面
 uw	The camera takes no more fields	La cámara no admite más zonas	Больше зон камера не принимает	摄像机无法接受更多字段
 uw	The camera takes no more lines	La cámara no admite más líneas	Больше линий камера не принимает	摄像机无法接受更多行
@@ -3085,7 +3092,9 @@ w	View {0}	Vista {0}	Вид {0}	视图 {0}
 uw	View, search and play back smart events.	Ver, buscar y reproducir eventos inteligentes.	Просмотр, поиск и воспроизведение интеллектуальных событий.	查看、搜索和回放智能事件。
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
 uw	Views	Vistas	Виды	视图
+uw	Vivid	Vivo	Яркий	鲜艳
 uw	Volume	Volumen	Громкость	音量
+uw	WDR level	Nivel WDR	Уровень WDR	宽动态级别
 u	Waiting for the backup before it	Esperando el respaldo anterior	Ожидание предыдущего архивирования	等待前一个备份完成
 uw	Warm Light	Luz cálida	Тёплый свет	白光
 uw	Warning	Aviso	Предупреждение	警告
@@ -3182,11 +3191,13 @@ uw	Written	Escrito	Записано	已写入
 u	Written to %d camera and read back	Escrito en %d cámara y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %d cameras and read back	Escrito en %d cámaras y releído	Записано и проверено, камер: %d	已写入 %d 台摄像机并读回
 u	Written to %s and read back	Escrito en %s y releído	Записано в %s и проверено чтением	已写入%s并回读
+u	Written to %s: it restarts now	Escrito en %s: se reinicia ahora	Записано в %s: камера перезагружается	已写入%s：正在重启
 w	Written to CAM{0} and read back	Escrito en CAM{0} y releído	Записано в CAM{0} и проверено чтением	已写入CAM{0}并回读
 w	Written to {0}	Escrito en {0}	Записано в {0}	已写入{0}
 w	Written to {0} and read back	Escrito en {0} y releído	Записано в {0} и проверено чтением	已写入{0}并回读
 w	Written to {0} camera and read back	Escrito en {0} cámara y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
 w	Written to {0} cameras and read back	Escrito en {0} cámaras y releído	Записано и проверено, камер: {0}	已写入 {0} 台摄像机并读回
+w	Written to {0}: it restarts now	Escrito en {0}: se reinicia ahora	Записано в {0}: камера перезагружается	已写入{0}：正在重启
 u	Wrong user or password	Usuario o contraseña incorrectos	Неверный пользователь или пароль	用户名或密码错误
 uw	XM's NETIP for CMS, VMS and XMEye (netip_server); 34567 is XM's. It also answers XM's search on UDP 34569.	NETIP de XM para CMS, VMS y XMEye (netip_server); el 34567 es el de XM. También responde a la búsqueda de XM en UDP 34569.	NETIP от XM для CMS, VMS и XMEye (netip_server); 34567 — порт XM. Также отвечает на поиск XM по UDP 34569.	供CMS、VMS和XMEye使用的XM NETIP(netip_server)；34567为XM端口。同时在UDP 34569上应答XM搜索。
 uw	XM's clients may change what their user's permissions allow: the channels' cameras and titles, the cameras' own settings, the clock, a reboot, groups and users. Off: they watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not trusted.	Los clientes de XM pueden cambiar lo que permitan los permisos de su usuario: las cámaras y títulos de los canales, los ajustes propios de las cámaras, el reloj, un reinicio, grupos y usuarios. Desactivado: ven, reproducen, hablan, mueven cámaras PTZ y reciben alarmas, y todo cambio se rechaza. El inicio de sesión de NETIP es un hash que cualquiera que vea uno puede repetir: desactívelo donde la LAN no sea de confianza.	Клиенты XM могут менять то, что разрешают права их пользователя: камеры и названия каналов, настройки самих камер, часы, группы и пользователей, а также перезагружать регистратор. Выкл.: доступны просмотр, воспроизведение, аудиосвязь, управление PTZ и получение тревог, а любое изменение отклоняется. При входе NETIP передаётся хеш, и перехвативший его может войти сам: выключите там, где локальной сети нельзя доверять.	XM客户端可更改其用户权限允许的内容：通道的摄像机和标题、摄像机自身设置、时钟、重启、用户组和用户。关：仅观看、回放、对讲、控制PTZ摄像机和接收报警，任何更改都被拒绝。NETIP登录使用哈希值，看到一次登录即可重放：在不可信的局域网中请关闭。
@@ -3305,7 +3316,6 @@ uw	an address and its prefix: 192.168.1.250/24	una dirección y su prefijo: 192.
 uw	an address that does not read	una dirección ilegible	некорректный адрес	地址无法解析
 uw	an address too long	dirección demasiado larga	слишком длинный адрес	地址过长
 w	an alarm sounds the buzzer now: acknowledge it first	una alarma hace sonar el zumbador ahora: confírmela primero	зуммер сейчас включён тревогой: сначала подтвердите её	蜂鸣器正因报警鸣响：请先确认报警
-uw	an analog input has none	una entrada analógica no tiene	у аналогового входа их нет	模拟输入没有
 uw	an analog input stays where the Mode puts it	una entrada analógica se queda donde la pone el Modo	аналоговый вход остаётся там, где его ставит режим	模拟输入固定在模式指定的位置
 uw	an answer's header too long	cabecera de respuesta demasiado larga	слишком длинный заголовок ответа	应答头过长
 uw	an archive is a .tgz file on a disk under /mnt	un archivo de actualización es un .tgz en un disco bajo /mnt	архив — файл .tgz на диске в /mnt	升级包为/mnt下磁盘上的.tgz文件
@@ -3518,7 +3528,6 @@ uw	first sync	primera sincronización	первая синхронизация	�
 uw	fix it before exporting the accounts	corríjalo antes de exportar las cuentas	исправьте до экспорта учётных записей	请先修复再导出账户
 uw	focus and iris are not driven over ISAPI here	aquí el enfoque y el iris no se controlan por ISAPI	управление фокусом и диафрагмой по ISAPI здесь не поддерживается	此处不支持经ISAPI控制聚焦和光圈
 u	for %s	para %s	для %s	适用于%s
-uw	for cameras that speak NETIP only, so far	por ahora, solo para cámaras con NETIP	пока только для камер с NETIP	目前仅支持使用NETIP的摄像机
 w	for {0}	para {0}	для {0}	适用于{0}
 uw	format it first if that array is no longer wanted	formatéelo antes si ya no quiere esa matriz	сначала отформатируйте, если этот массив больше не нужен	若不再需要该阵列，请先格式化
 uw	frag or faststart	frag o faststart	frag или faststart	frag或faststart
@@ -3545,6 +3554,7 @@ uw	http:// or https:// (over http:// a token or password travels in the clear: o
 uw	https: the server's certificate is checked against the firmware's CA bundle. Off for a server of your own with a self-signed one.	https: el certificado del servidor se comprueba con el paquete de CA del firmware. Desactívelo para un servidor propio con certificado autofirmado.	https: сертификат сервера проверяется по набору CA прошивки. Выключите для своего сервера с самоподписанным.	https：按固件的CA证书包校验服务器证书。使用自签名证书的自建服务器请关闭。
 u	human	persona	человек	人形
 uw	illegal request	petición no permitida	недопустимый запрос	非法请求
+uw	in force once the camera restarts	en vigor cuando se reinicie la cámara	вступит в силу после перезагрузки камеры	摄像机重启后生效
 u	in the last %d minutes	en los últimos %d minutos	за последние %d минут	最近%d分钟内
 u	in use	en uso	используется	使用中
 uw	inactive	inactivo	неактивен	未激活
@@ -3731,6 +3741,7 @@ u	no local display	sin pantalla local	нет локального дисплея
 uw	no local display (Operation > Mode)	sin pantalla local (Operación > Modo)	нет локального экрана (Управление > Режим)	无本地显示（操作 > 模式）
 uw	no local display (Operation > Mode): no screen to encode	sin pantalla local (Operación > Modo): no hay pantalla que codificar	нет локального экрана (Управление > Режим): нечего кодировать	无本地显示（操作 > 模式）：没有可编码的屏幕
 uw	no login challenge (not a Dahua device, or an older login)	sin desafío de inicio de sesión (no es un dispositivo Dahua, o un inicio de sesión antiguo)	нет challenge при входе (не устройство Dahua или старый способ входа)	无登录质询（非Dahua设备，或旧版登录方式）
+uw	no motion detection	sin detección de movimiento	нет обнаружения движения	无移动侦测
 uw	no name for it	no hay nombre para él	без имени	没有对应名称
 w	no network change is waiting for a confirmation	ningún cambio de red espera confirmación	нет изменений сети, ожидающих подтверждения	没有等待确认的网络更改
 uw	no network storage type set	no se definió el tipo de almacenamiento en red	тип сетевого хранилища не задан	未设置网络存储类型
@@ -3777,6 +3788,7 @@ uw	no signal	sin señal	нет сигнала	无信号
 uw	no signal kind to choose	no hay tipo de señal que elegir	тип сигнала не выбирается	无可选信号类型
 w	no signal kind to choose on this channel (not an analog input, or no chip for it)	en este canal no se puede elegir el tipo de señal (no es una entrada analógica o no hay chip para ello)	на этом канале нельзя выбрать тип сигнала (это не аналоговый вход или нет нужной микросхемы)	此通道不能选择信号类型（不是模拟输入，或没有相应芯片）
 uw	no snapshot directory: neither snapshot.path nor record.path is set	sin directorio de capturas: no están definidos snapshot.path ni record.path	нет папки снимков: не задан ни snapshot.path, ни record.path	没有抓图目录：snapshot.path和record.path均未设置
+uw	no snapshot over this camera's protocol	no hay captura con el protocolo de esta cámara	по протоколу этой камеры снимка нет	此摄像机的协议不支持抓图
 uw	no sound from the talker for {0} s	sin sonido del interlocutor durante {0} s	от говорящего нет звука {0} с	对讲方{0}秒没有声音
 uw	no sound output on this board	esta placa no tiene salida de sonido	на этой плате нет звукового выхода	本主板无声音输出
 uw	no spaces or control characters	sin espacios ni caracteres de control	без пробелов и управляющих символов	不能含空格或控制字符
@@ -3878,6 +3890,7 @@ uw	not mounted: trying again	no montado: reintentando	не смонтирова�
 uw	not now	ahora no	не сейчас	暂不
 uw	not one of its options	no es una de sus opciones	такого варианта нет	不在可选项中
 uw	not one vigil sets	no es uno que vigil ajuste	vigil его не задаёт	不由vigil设置
+uw	not over this camera's protocol, so far	por ahora no, con el protocolo de esta cámara	по протоколу этой камеры пока недоступно	目前不支持通过此摄像机的协议进行
 uw	not passed on (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	no se transmite (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	не передаётся (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	不予传递（--mtu、--transport、--keepalive、--server-timeout、--network-selector、--create-network、--web-port、--bind-dev、--verbose）
 uw	not published yet	aún sin publicar	пока не опубликовано	尚未发布
 u	not read	no leído	не прочитано	未读取
@@ -4111,6 +4124,7 @@ uw	the camera has no media service	la cámara no tiene servicio multimedia	у к
 uw	the camera has no such sound	la cámara no tiene ese sonido	у камеры нет такого звука	摄像机没有该声音
 uw	the camera has {0} rules for lines and fields together	la cámara tiene {0} reglas para líneas y zonas en total	у камеры {0} правил на линии и зоны вместе	摄像机的线和区域共有{0}条规则
 uw	the camera is talking with another client (Ret 503)	la cámara está hablando con otro cliente (Ret 503)	камера уже ведёт аудиосвязь с другим клиентом (Ret 503)	摄像机正在与其他客户端对讲(Ret 503)
+uw	the camera keeps no log it can show	la cámara no guarda un registro que pueda mostrar	камера не ведёт журнал, который можно показать	摄像机没有可显示的日志
 uw	the camera lists no media profile	la cámara no lista ningún perfil multimedia	камера не вернула ни одного медиапрофиля	摄像机未列出媒体配置文件
 uw	the camera refused	la cámara rechazó	камера отказала	摄像机拒绝
 uw	the camera refused (Ret {0})	la cámara lo rechazó (Ret {0})	камера отказала (Ret {0})	摄像机拒绝（Ret {0}）
@@ -4320,6 +4334,7 @@ uw	this firmware has no iw to scan with	este firmware no tiene iw para explorar	
 uw	this firmware has no mdadm (the vigil package's RAID option)	este firmware no tiene mdadm (la opción RAID del paquete vigil)	в этой прошивке нет mdadm (опция RAID пакета vigil)	本固件没有mdadm（vigil软件包的RAID选项）
 uw	this firmware has no sysupgrade	este firmware no tiene sysupgrade	в этой прошивке нет sysupgrade	本固件没有sysupgrade
 uw	this firmware's kernel has no VLANs	el kernel de este firmware no admite VLAN	ядро этой прошивки не поддерживает VLAN	此固件的内核不支持 VLAN
+uw	this input has none	esta entrada no tiene ninguno	у этого входа их нет	此输入没有
 w	this is the newest nightly build.	esta es la compilación diaria más reciente.	это самая новая ночная сборка.	这已是最新的nightly版本。
 uw	this kernel has md but no RAID level (CONFIG_MD_RAID1, ...)	este núcleo tiene md pero ningún nivel RAID (CONFIG_MD_RAID1, ...)	в этом ядре есть md, но нет уровня RAID (CONFIG_MD_RAID1, ...)	此内核有md但没有任何RAID级别(CONFIG_MD_RAID1, ...)
 uw	this kernel has no md (CONFIG_BLK_DEV_MD)	este núcleo no tiene md (CONFIG_BLK_DEV_MD)	в этом ядре нет md (CONFIG_BLK_DEV_MD)	此内核没有md(CONFIG_BLK_DEV_MD)
@@ -4387,6 +4402,7 @@ w	video stream: {0}	flujo de vídeo: {0}	видеопоток: {0}	视频流：{
 w	video {0}x{1} {2}	vídeo {0}x{1} {2}	видео {0}x{1} {2}	视频{0}x{1} {2}
 uw	video, but neither H.264 nor H.265	vídeo, pero ni H.264 ni H.265	видео, но не H.264 и не H.265	有视频，但不是H.264也不是H.265
 w	vigil	vigil	vigil	vigil
+uw	vigil cannot set detection over this camera's protocol	vigil no puede ajustar la detección con el protocolo de esta cámara	vigil не умеет настраивать обнаружение по протоколу этой камеры	vigil 无法通过此摄像机的协议设置侦测
 w	vigil console	consola de vigil	консоль vigil	vigil控制台
 uw	vigil's own users and groups, with their permissions (written by the API and the UI, mode 0600). The account above always logs in too, with every permission, so nobody is locked out.	Usuarios y grupos propios de vigil, con sus permisos (escritos por la API y la interfaz, modo 0600). La cuenta de arriba también puede iniciar sesión siempre, con todos los permisos, así nadie queda bloqueado.	Собственные пользователи и группы vigil с их правами (пишутся API и интерфейсом, режим 0600). Учётная запись выше тоже всегда может войти, со всеми правами, так что никто не останется без доступа.	vigil自身的用户和用户组及其权限（由API和界面写入，权限0600）。上述账户也始终可以全部权限登录，因此不会把任何人锁在外面。
 w	vigil's own users, each in a group that says what it may do. The system account (root) always logs in, as an administrator.	Usuarios propios de vigil, cada uno en un grupo que indica lo que puede hacer. La cuenta del sistema (root) siempre inicia sesión, como administrador.	Собственные пользователи vigil, каждый в группе, определяющей, что ему можно. Системная учётная запись (root) всегда входит как администратор.	vigil自身的用户，各属于一个规定其权限的用户组。系统账户(root)始终可作为管理员登录。

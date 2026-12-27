@@ -2,7 +2,7 @@
 /* camset.c — the cameras' own settings (camset.h): the names, the checks
  * and comparisons, the channels' cameras and the calls to them one at a
  * time through the backends, the UI's worker, the API's JSON. The
- * protocols are camset_netip.c and camset_onvif.c. */
+ * protocols are camset_netip.c, camset_dahua.c and camset_onvif.c. */
 #define _DEFAULT_SOURCE
 #include <pthread.h>
 #include <stdarg.h>
@@ -24,7 +24,7 @@
 
 /* The protocols, best first when they fit a camera equally: a new one
  * (a vendor's own) is a camset_<name>.c and a line here. */
-static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_onvif_ops };
+static const cs_ops_t *const k_backends[] = { &cs_netip_ops, &cs_dahua_ops, &cs_onvif_ops };
 #define N_BACKENDS ((int)(sizeof k_backends / sizeof k_backends[0]))
 #define BACKENDS_MAX 8
 
@@ -69,12 +69,14 @@ const char *cs_state_name(cs_state_t s)
 static const char *const WHITE[] = { "auto", "on", "timer", "off", "smart", "mood", "music" };
 static const char *const DN_SWITCH[] = { "auto", "day", "night", "timer" };
 static const char *const CORRIDOR[] = { "off", "corridor1", "mirrored", "corridor2" };
-static const char *const BACKLIGHT[] = { "off", "on", "auto" };
+static const char *const BACKLIGHT[] = { "off", "on", "auto", "highlight", "wdr" };
 static const char *const IRCUT[] = { "with_light", "auto" };
 static const char *const METERING[] = { "average", "center" };
 static const char *const SLOW[] = { "off", "low", "medium", "high" };
-static const char *const WB[] = { "auto", "indoor", "outdoor" };
-static const char *const STYLE[] = { "default", "style1", "style2" };
+static const char *const WB[] = { "auto", "indoor", "outdoor", "natural", "street" };
+static const char *const STYLE[] = { "default", "style1", "style2", "soft", "vivid" };
+static const char *const LIGHTS[] = { "infrared", "white", "smart" };
+static const char *const MAINS[] = { "off", "50hz", "60hz" };
 
 #define OPTS(a) a, (int)(sizeof a / sizeof a[0])
 static const cs_x_def_t X[CS_X_N] = {
@@ -118,6 +120,10 @@ static const cs_x_def_t X[CS_X_N] = {
     [CS_X_CORRIDOR] = { "corridor", "corridor mode", CS_PARAM, CS_K_CHOICE, OPTS(CORRIDOR) },
     [CS_X_STYLE] = { "style", "style", CS_PARAM, CS_K_CHOICE, OPTS(STYLE) },
     [CS_X_VOLUME] = { "speaker_volume", "speaker volume", CS_PARAM, CS_K_NUM, NULL, 0 },
+    [CS_X_LIGHTS] = { "lights", "light", CS_LIGHT, CS_K_CHOICE, OPTS(LIGHTS) },
+    [CS_X_WDR_LEVEL] = { "wdr_strength", "WDR level", CS_LIGHT, CS_K_NUM, NULL, 0 },
+    [CS_X_MAINS] = { "mains", "anti-flicker", CS_PARAM, CS_K_CHOICE, OPTS(MAINS) },
+    [CS_X_NR] = { "noise", "noise reduction", CS_PARAM, CS_K_NUM, NULL, 0 },
 };
 
 const cs_x_def_t *cs_x_def(int id) { return id >= 0 && id < CS_X_N ? &X[id] : NULL; }
@@ -940,8 +946,8 @@ static void do_read(const cs_camera_t *cam, int ch, cs_info_t *out)
         out->state = CS_READY;
     } else {
         /* NONE: a protocol answered and has nothing vigil sets; ERROR: none could be asked. */
-        out->state = answered ? CS_NONE : CS_ERROR;
-        snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "no protocol vigil speaks reaches the camera");
+        out->state = answered || !n ? CS_NONE : CS_ERROR;
+        snprintf(out->error, sizeof out->error, "%s", err[0] ? err : "vigil has no settings over this camera's protocol");
     }
 }
 
@@ -1015,6 +1021,7 @@ static int last_read(const cs_camera_t *cam, int ch, unsigned parts, cs_info_t *
     }
     out->written = 0;
     out->n_refused = 0;
+    out->restarting = 0;
     out->verified = -1;
     out->mismatch[0] = out->adjusted[0] = out->error[0] = 0;
     return 1;
@@ -1070,7 +1077,7 @@ again:
     }
     *out = *before;
     char refused[CS_REFUSED][160];
-    int n_refused = 0, tried = 0, failed = 0;
+    int n_refused = 0, tried = 0, failed = 0, restarts = 0;
     char first_err[160] = "";
     /* Each backend once, with every part that came from it. */
     for (int p = 0; p < CS_NPARTS; ++p) {
@@ -1088,7 +1095,8 @@ again:
             r = b->save(cam, &g_quit, mine, &before->set, w, gc, got, &have, refused, CS_REFUSED, &n_refused);
             for (int q = 0; q < CS_NPARTS; ++q)
                 if ((have & 1u << q) && !strcmp(before->backend[q], b->name)) take_part(out, q, gc, got, b->name);
-            back |= have;
+            back |= have & CS_PARTS;
+            if (have & CS_RESTARTS) restarts = 1;
         } else {
             r = b->write(cam, &g_quit, mine, &before->set, w, refused, CS_REFUSED, &n_refused);
         }
@@ -1141,6 +1149,8 @@ again:
         out->error[0] = 0;
     }
     out->written = written;
+    out->restarting = restarts;
+    if (restarts) vg_log("camera settings: CAM%d: the camera restarts to put them in force", ch + 1);
     snprintf(out->adjusted, sizeof out->adjusted, "%s", chk > 0 ? why : "");
     out->n_refused = n_refused < CS_REFUSED ? n_refused : CS_REFUSED;
     memcpy(out->refused, refused, sizeof out->refused);
@@ -1528,6 +1538,7 @@ cJSON *cs_info_json(int ch, const cs_info_t *i)
         for (int k = 0; k < i->n_refused && k < CS_REFUSED; ++k) cJSON_AddItemToArray(r, cJSON_CreateString(i->refused[k]));
         cJSON_AddBoolToObject(o, "verified", i->verified);
         cJSON_AddStringToObject(o, "mismatch", i->mismatch);
+        if (i->restarting) cJSON_AddBoolToObject(o, "restarting", 1);
         if (i->adjusted[0]) cJSON_AddStringToObject(o, "adjusted", i->adjusted);
     }
     return o;

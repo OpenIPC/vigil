@@ -16975,6 +16975,8 @@ static void fake_camset(ui_model_t *m)
     int n = c.n_cameras < CS_CH_MAX ? c.n_cameras : CS_CH_MAX;
     for (int i = 0; i < n; ++i) {
         cams[i].addr = c.cameras[i].addr;
+        /* Looked after only in a protocol that can: not RTSP. */
+        if (cam_is(&cams[i].addr, "rtsp")) snprintf(cams[i].addr.protocol, sizeof cams[i].addr.protocol, "dahua");
         cams[i].enabled = c.cameras[i].enabled;
     }
     cs_apply(cams, n);

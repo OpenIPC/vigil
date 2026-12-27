@@ -26,9 +26,10 @@
  *
  * Protocols (backends) sit behind cs_ops_t, one source file each, listed
  * in camset.c (k_backends): NETIP (camset_netip.c, Xiongmai's
- * configuration) and ONVIF (camset_onvif.c: Media, Media2, Imaging). A
- * camera is read with the backend that fits it best (the channel's own
- * protocol: NETIP for a netip:// URL, ONVIF for the others); a part
+ * configuration), Dahua's own (camset_dahua.c) and ONVIF (camset_onvif.c:
+ * Media, Media2, Imaging). A camera is read with the backend that fits it
+ * best (the channel's own protocol: NETIP for a netip:// URL, Dahua's for
+ * a dahua:// one, ONVIF for the others); a part
  * (image, encoding, ...) that one does not offer is read with the next
  * backend that does, and written back through the same one.
  *
@@ -215,6 +216,9 @@ enum {
     CS_X_EXPOSURE, CS_X_EXP_MIN, CS_X_EXP_MAX, CS_X_EXP_LEVEL, CS_X_AE_SPEED, CS_X_METERING, CS_X_AGC, CS_X_GAIN,
     CS_X_SLOW, CS_X_IRIS, CS_X_WB, CS_X_FLICKER, CS_X_NR_DAY, CS_X_NR_NIGHT, CS_X_DEFOG, CS_X_DEFOG_LEVEL,
     CS_X_DIS, CS_X_LDC, CS_X_LOW_LIGHT, CS_X_CORRIDOR, CS_X_STYLE, CS_X_VOLUME,
+    /* light: which one it uses, WDR's strength where the backlight mode has
+     * WDR; params: the mains' frequency, noise reduction day and night alike */
+    CS_X_LIGHTS, CS_X_WDR_LEVEL, CS_X_MAINS, CS_X_NR,
     CS_X_N
 };
 /* A number in its range; off/on; one of the names `opts`; a shutter time
@@ -297,6 +301,7 @@ typedef struct {
     char       refused[CS_REFUSED][160];
     int        verified;
     char       mismatch[256];
+    int        restarting;              /* the camera restarts to put it in force */
     char       adjusted[160];           /* what of a write cs_check changed, in words; "" nothing */
     unsigned   gen;                     /* moves with every result */
 } cs_info_t;
@@ -445,9 +450,11 @@ int cs_set_from_json(const struct cJSON *o, const cs_caps_t *caps, cs_set_t *s, 
  *          question takes long: on one connection, what `want` changes
  *          from `base` (as last read, however long ago) put into what the
  *          camera has now, and that read back into `caps` and `got`,
- *          *back the parts there (0: it could not be). Returns as write. */
+ *          *back the parts there (0: it could not be), with CS_RESTARTS
+ *          when the camera restarts now to put it in force. Returns as write. */
+#define CS_RESTARTS (1u << 31)
 typedef struct {
-    const char *name;                   /* "netip", "onvif": the API's "backend" */
+    const char *name;                   /* "netip", "dahua", "onvif": the API's "backend" */
     int (*fits)(const cs_camera_t *cam);
     int (*read)(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set,
                 char *err, size_t cap);
@@ -459,7 +466,7 @@ typedef struct {
                 int *n_refused);
 } cs_ops_t;
 
-extern const cs_ops_t cs_netip_ops, cs_onvif_ops;
+extern const cs_ops_t cs_netip_ops, cs_dahua_ops, cs_onvif_ops;
 
 /* Tests: these backends instead of the real ones (NULL: those again). */
 void cs_set_ops_for_tests(const cs_ops_t *const *ops, int n);
@@ -519,6 +526,38 @@ unsigned cs_netip_apply_areas(const cs_netip_areas_t *o, const cs_caps_t *caps, 
 /* XM's resolution names: the size of one (0 unknown), the name of mask bit `bit` ("" none). */
 int cs_xm_res_size(const char *name, int *w, int *h);
 const char *cs_xm_res_bit(int bit);
+
+/* ---- Dahua's wire (pure, for tests) -------------------------------------------------------------- */
+
+/* The configuration tables read (camset_dahua.c has their names), each
+ * whole as the camera gave it, NULL what it has not. */
+enum { CS_DH_COLOR, CS_DH_SHARP, CS_DH_CONTROL, CS_DH_DAYNIGHT, CS_DH_EXPOSURE, CS_DH_BACKLIGHT, CS_DH_WB, CS_DH_DENOISE,
+       CS_DH_SCHEME, CS_DH_LIGHT, CS_DH_ENCODE, CS_DH_SMART, CS_DH_WIDGET, CS_DH_TITLE, CS_DH_ROI,
+       CS_DH_MODE, CS_DH_STANDARD,      /* only read */
+       CS_DH_N };
+typedef struct {
+    struct cJSON *t[CS_DH_N];
+    struct cJSON *caps;                 /* devVideoInput.getCapsEx' caps */
+    struct cJSON *enc;                  /* encode.getConfigCaps' params */
+    int           covers;               /* the privacy masks it draws as VideoWidget's Covers */
+} cs_dahua_t;
+struct tm;
+/* Channel `ch`'s, in the profile in force at `tm`. */
+void cs_dahua_parse(const cs_dahua_t *d, int ch, const struct tm *tm, cs_caps_t *caps, cs_set_t *s);
+/* `want` into the tables where it differs from `cur`: which changed, bits. */
+unsigned cs_dahua_apply(cs_dahua_t *d, int ch, const struct tm *tm, const cs_caps_t *caps, const cs_set_t *cur,
+                        const cs_set_t *want);
+/* The Encode table into what `caps`, the camera's answer for it, allows. */
+void cs_dahua_fit(cs_dahua_t *d, int ch, const struct cJSON *caps);
+/* Table `name` to the camera: 0, 1 taken but in force only once it
+ * restarts, -1 with `err`. */
+struct dahua_ctl;
+int cs_dahua_set(struct dahua_ctl *c, const char *name, const struct cJSON *table, char *err, size_t cap);
+/* 1 the camera puts a smart codec in force only by a restart: it says so
+ * of itself. */
+int cs_dahua_smart_restarts(struct dahua_ctl *c);
+/* Restart it: 0, -1 with `err`. */
+int cs_dahua_restart(struct dahua_ctl *c, char *err, size_t cap);
 
 /* ---- ONVIF's wire (pure, for tests) -------------------------------------------------------------- */
 

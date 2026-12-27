@@ -135,12 +135,9 @@
         return;
       }
       readCh = ch;
-      read = JSON.parse(JSON.stringify(cur.settings || {}));
+      // What it does not have is empty in both: else the page is changed untouched.
+      read = Object.assign({ enabled: [], sensitivity: {}, lines: [], fields: [] }, cur.settings);
       want = JSON.parse(JSON.stringify(read));
-      want.enabled = want.enabled || [];
-      want.sensitivity = want.sensitivity || {};
-      want.lines = want.lines || [];
-      want.fields = want.fields || [];
       const ed = cur.editable || {};
       tool = ed.motion_region ? 'motion' : ed.lines ? 'lines' : ed.fields ? 'fields' : '';
       sel = -1;
@@ -168,7 +165,7 @@
         if ((ed.enabled || []).includes(k)) {
           sw = h('input.switch', { type: 'checkbox', title: t });
           sw.checked = on;
-          sw.onchange = () => { want.enabled = want.enabled.filter((x) => x !== k).concat(sw.checked ? [k] : []); };
+          sw.onchange = () => { const l = want.enabled.filter((x) => x !== k).concat(sw.checked ? [k] : []), was = (x) => (read.enabled.indexOf(x) + 1) || 99; want.enabled = l.sort((x, y) => was(x) - was(y)); };
         } else {
           sw = h('span' + (on ? '.st-ok' : '.muted'), { title: k === 'line_crossing' ? T('while a line is drawn') : k === 'intrusion' ? T('while a field is drawn') : T('set in the camera') },
             on ? T('On') : T('Off'));

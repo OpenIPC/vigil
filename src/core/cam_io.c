@@ -299,7 +299,7 @@ static int proto_events(const det_camera_t *c)
     if (cam_is(&c->addr, "netip")) return P_NETIP;
     if (cam_is(&c->addr, "dahua")) return P_DAHUA;
     if (cam_is(&c->addr, "hikvision")) return P_HIK;
-    return P_ONVIF;
+    return cam_by_onvif(&c->addr) ? P_ONVIF : P_NONE;
 }
 
 /* ... and drives its outputs: its own protocol, ONVIF for RTSP. */
@@ -309,7 +309,7 @@ static int proto_outputs(const det_camera_t *c)
     if (cam_is(&c->addr, "netip")) return P_NETIP;
     if (cam_is(&c->addr, "dahua")) return P_DAHUA;
     if (cam_is(&c->addr, "hikvision")) return P_HIK;
-    return P_ONVIF;
+    return cam_by_onvif(&c->addr) ? P_ONVIF : P_NONE;
 }
 
 static volatile int g_quit;
@@ -420,9 +420,7 @@ static int onvif_caps(const det_camera_t *cam, cio_caps_t *c, char *err, size_t 
     }
     disc_onvif_t es;
     disc_http_t r;
-    if (rc == 0 && disc_onvif_init(&es, ev, o.url[0] ? NULL : o.host, o.user, o.pass) == 0) {
-        es.clock_offset = o.dev.clock_offset;
-        es.stop = &g_quit;
+    if (rc == 0 && disc_onvif_sub(&es, &o.dev, ev, o.url[0] ? NULL : o.host) == 0) {
         if (disc_onvif_call(&es, NULL, NULL, "<tev:GetEventProperties/>", CALL_MS, &r, "GetEventProperties", err,
                             cap) == DISC_OK) {
             if (cio_onvif_topics(r.body, r.len, c) < 0) {
@@ -717,7 +715,7 @@ static int output(const out_req_t *q)
            : p == P_ONVIF ? onvif_output(&cam, q->n, q->on, err, sizeof err)
            : p == P_DAHUA ? dahua_output(&cam, q->n, q->on, &saved, err, sizeof err)
            : p == P_HIK   ? hik_output(&cam, q->n, q->on, err, sizeof err) : -1;
-    if (p == P_NONE) snprintf(err, sizeof err, "an analog input has none");
+    if (p == P_NONE) snprintf(err, sizeof err, "this input has none");
     wipe(&cam, sizeof cam);
     pthread_mutex_lock(&g_mu);
     if (rc == 0 && q->on) g_slot[q->ch].saved[q->n] = (unsigned char)saved;

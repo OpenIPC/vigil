@@ -13,7 +13,7 @@ Fakes only (never a real camera):
   CAM2  an RTSP camera with ONVIF Media2 and Imaging (fake_onvif_camset.py)
   CAM3  an ONVIF camera with Media only that answers OK and keeps its values
   CAM4  a NETIP camera with Simplify.Encode alone (--camset encode) whose
-        ONVIF (CAM3's fake) has the picture and the OSD
+        ONVIF (CAM3's fake) has the picture and the OSD: never asked
   CAM5  a NETIP camera without any of them, and no ONVIF
 Through the API: what each offers and how it is set, from which protocol;
 changes written and read back, and what reached the fakes (only what
@@ -416,7 +416,7 @@ def main():
         check(st == 200 and val(d, "image", "day_night") == "smart" and d["roi"]["areas"] == [], "and read as they are now")
         check(api(api_port, "POST", "/api/v1/channels/2/camera/defaults")[0] == 502, "CAM2, no NETIP: 502")
         st, d = api(api_port, "GET", "/api/v1/channels/2/camera/info")
-        check(st == 502 and "NETIP only" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
+        check(st == 502 and "not over this camera's protocol" in d.get("error", ""), "CAM2, no NETIP: said (%s)" % d)
         check(api(api_port, "GET", "/api/v1/channels/30/camera/info")[0] == 404 and
               api(api_port, "GET", base + "nothing")[0] == 404, "no camera there, no such page: 404")
 
@@ -549,22 +549,22 @@ def main():
               d["texts"]["lines"] == [{"text": "Warehouse entrance 2", "position": "top_right"}],
               "CAM7: a corner written as coordinates, read back as a corner (%s %s)" % (xy, d.get("mismatch") if d else st))
 
-        # ---- CAM4: NETIP's encoding, ONVIF's picture and OSD ----
+        # ---- CAM4: NETIP's encoding, and its ONVIF asked nothing ----
         st, d = api(api_port, "GET", "/api/v1/channels/4/camera")
-        check(st == 200 and d.get("backend") == {"image": "onvif", "encoding": "netip", "osd": "onvif", "texts": "onvif"},
-              "CAM4: the encoding over NETIP, the rest over ONVIF (%s)" % (d.get("backend") if d else st))
+        check(st == 200 and d.get("backend") == {"encoding": "netip"} and "image" not in d and "osd" not in d,
+              "CAM4: what NETIP has and no more (%s)" % (d.get("backend") if d else st))
         n3 = len(jlines(olog[1]))
         st, d = api(api_port, "PUT", "/api/v1/channels/4/camera",
                     {"image": {"brightness": 30}, "encoding": {"sub": {"bitrate": 256}}})
-        ops = [x["op"] for x in jlines(olog[1])[n3:]]
-        check(st == 200 and ops == ["SetImagingSettings"] and d.get("written") == ["image", "encoding"],
-              "each part through its own protocol (%s, ONVIF got %s)" % (st, ops))
+        check(st == 409 and not jlines(olog[1])[n3:], "a picture setting NETIP lacks: refused, not sent over ONVIF (%s %s)" % (st, d))
+        st, d = api(api_port, "PUT", "/api/v1/channels/4/camera", {"encoding": {"sub": {"bitrate": 256}}})
+        check(st == 200 and d.get("written") == ["encoding"] and not jlines(olog[1])[n3:], "its encoding over NETIP (%s)" % st)
 
         # ---- CAM5: none ----
         st, d = api(api_port, "GET", "/api/v1/channels/5/camera")
         err = d.get("error", "") if d else ""
-        check(st == 200 and d["state"] == "none" and err.startswith("netip: ") and "; onvif: " in err,
-              "CAM5: nothing to set, each protocol's reason (%s: %s)" % (d.get("state") if d else st, err))
+        check(st == 200 and d["state"] == "none" and err.startswith("netip: ") and "onvif" not in err,
+              "CAM5: nothing to set, NETIP's reason (%s: %s)" % (d.get("state") if d else st, err))
         st, d = api(api_port, "PUT", "/api/v1/channels/5/camera", {"image": {"brightness": 1}})
         check(st == 409, "writing to it: 409 (%s)" % st)
         st, d = api(api_port, "GET", "/api/v1/channels/9/camera")

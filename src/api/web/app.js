@@ -288,6 +288,17 @@
     }
     arApply(box, how, r);
   };
+  // Camera c's (the status' entry) as the recorder's screen shows it
+  // (display.video_aspect, the status' `video_aspect`; stretch the default):
+  // in fit and fill at the camera's shape (its `aspect`, the main stream's,
+  // as the screen shows a sub-stream at), not the stream's own. An analog
+  // input always fills its tile (its picture is the decoder's, 1080N half
+  // its width, whose shape says nothing a tile should keep).
+  VG.aspectCam = function (box, c) {
+    const m = VG.status && VG.status.video_aspect, a = c.aspect;
+    VG.aspectFix(box, c.kind !== 'analog' && (m === 'fit' || m === 'fill') ? m : 'stretch',
+      Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
+  };
   VG.aspectForget = function (box) {
     if (arWatch) arWatch.unobserve(box);
     arState.delete(box);

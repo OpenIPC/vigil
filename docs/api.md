@@ -120,7 +120,7 @@ defaults, commented.
 | `cameras[].events` | `auto`, `netip`, `onvif`, `majestic`, `off` | `auto` | Where the camera's events come from ([Camera events](#camera-events)): `auto` NETIP alarms for a netip camera, a dahua camera's own events, else ONVIF events if it has them; `majestic` as `auto`, and the licence plates of majestic's own feed ([Licence plates](#licence-plates)). Changes without reconnecting the streams (but see `metadata`). |
 | `cameras[].metadata` | `auto`, `on`, `off` | `auto` | The ONVIF analytics metadata track of an rtsp camera's stream, for the licence plates in it ([Licence plates](#licence-plates)): `auto` when offered and `events` is `auto` or `onvif`. A change that turns it on or off reconnects the main stream. |
 | `cameras[].onvif_port`, `onvif_path` | integer 0..65535, request path | 0, `""` | Its ONVIF device service on the camera's host, for the events and PTZ; the camera's user and password log in. Both unset: found from the host. A port without a path: `/onvif/device_service`; a path with port 0: 80. Set when a camera is added over ONVIF. |
-| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera with neither NETIP's nor ONVIF's snapshot; the camera's login, Digest or Basic. Empty: NETIP's or ONVIF's ([Snapshots](#snapshots)). |
+| `cameras[].snapshot_path`, `snapshot_port` | request path, integer 0..65535 | `""`, 0 | Where the camera gives a JPEG over HTTP on its host (`/cgi-bin/snapshot.cgi`; port 0: 80), for a camera whose protocol gives none; the camera's login, Digest or Basic. Empty: its protocol's own ([Snapshots](#snapshots)). |
 | `cameras[].snapshots` | `on`, `off` | `on` | Record Mode: pictures by its Snapshot week (`schedule[]`, `kind: snapshot`); `off`, none by the schedule. An older file's (or a PUT's) `snapshot_on_event: on` is read as a Snapshot week of `motion`, `ai` and `alarm` all week, `off` as nothing. |
 | `cameras[].rec_detect` | `off`, `low`, `normal`, `high` | `off` | The recorder looking at this camera itself, on a board with a neural-network engine ([detection.md](detection.md); Events > Recorder events): `low` once a second, `normal` 4 times, `high` 8 times, each look waiting for something to move ([detection.md](detection.md#the-motion-gate)); an older `motion` is read as `normal` and written so. What it looks for is the alarm rules' (`rec_human`, `rec_vehicle`, `rec_animal`, `rec_face`, `rec_plate`, `rec_loiter`: the kinds whose rule in force for the camera is enabled; a kind whose model the recorder lacks is not looked for), and the two are kept in step on every write: a kind switched on for a camera at `off` makes it `normal`; its last kind switched off makes it `off`; `off` written with kinds on switches them off (the camera's own rules, disabled); a rate written with no kind on switches all three on. What it finds are the camera's `human`, `vehicle`, `animal` events (origin `recorder`). The engine is shared: past what it has, each camera gets its share. |
 | `cameras[].loiter_s`, `loiter_kinds`, `loiter_area` | 0..3600; `both`, `people`, `vehicles`; `x,y,w,h` | 30, `both`, `""` | Loitering (`rec_loiter`, [detection.md](detection.md#loitering)): staying this long (less than 5 counts as 5; 0, a camera from before it, 30), who, where (fractions of the picture; empty, the whole picture). |
@@ -1399,8 +1399,9 @@ Still pictures of the cameras, in JPEG. A picture comes from:
   several, or framed as a `0x1FE` media frame); ONVIF's `GetSnapshotUri`
   of the camera's first media profile (the device service as for the
   camera's events: `onvif_port` and `onvif_path`, the address discovery
-  heard, ports 80 and 8899), then that URI fetched as above. A NETIP camera that has no
-  snapshot is asked over ONVIF too. The URI is remembered per camera; a
+  heard, ports 80 and 8899) for an rtsp camera, then that URI fetched as above; for a
+  Dahua or a Hikvision camera its own HTTP picture (`/cgi-bin/snapshot.cgi`,
+  ISAPI's) at `snapshot_port`. The URI is remembered per camera; a
   camera found to have no snapshot is not asked again for ten minutes by
   `auto` (`camera` asks every time). One request at a time goes to each
   camera.
@@ -3129,7 +3130,8 @@ field entered on their own SoCs, and their events come in already ([Camera
 events](#camera-events)). What vigild does is read and change how each
 camera is set to detect, in the camera's own protocol, chosen as its
 events are (`cameras[].events`: `netip`, `onvif`; `auto`: NETIP for a
-netip camera, ONVIF for the others):
+netip camera, Dahua's own for a dahua one, ONVIF for an rtsp one, none yet for
+a hikvision one):
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040):
   `Detect.MotionDetect` (`Enable`, `Level` 1..6, `Region`: a 32-bit mask
@@ -3321,12 +3323,13 @@ so far). Each camera offers
 some of these, with its own ranges and choices: what it does not offer is
 not in the answer and cannot be written.
 
-vigild speaks the channel's own protocol first (NETIP for a netip
-camera, ONVIF for the others), and asks the other one for a part (image,
-encoding, OSD, light, params) the first does not offer — a NETIP camera with few
-configurations whose ONVIF has its picture settings — with the same user
-and password; `backend` says which answered for each part, and a write
-goes back through it.
+A camera is asked in the protocol it was added with, and in no other: NETIP
+for a netip camera, Dahua's own for a `dahua://` one, ONVIF for an rtsp one (for an RTMP or HLS
+server only where `onvif_port` or `onvif_path` is set).
+What that protocol does not give is not offered, though the camera's ONVIF
+may have it: many have it switched off. A camera added over Hikvision's
+protocol has no settings here yet (`state` `none`). `backend` names the
+protocol, for each part.
 
 - **NETIP** (Xiongmai's configuration, ConfigGet 1042 / ConfigSet 1040, the
   camera's `channel` its index): `AVEnc.VideoColor` (the enabled time section's
@@ -3481,12 +3484,28 @@ of day `"HH:MM"`. `light`: `white_light`, `white_light_hours`,
 `day_night_switch` (`auto`, `day`, `night`, or `timer`: day from `day_from`
 to `day_to`), `day_night_sensitivity` (how readily it switches in the
 modes `smart`, `white`, `ir` and `plate`), `day_night_threshold` (the same
-in the others), `special_night`. `params`: `exposure`, `exposure_min`, `_max`,
+in the others), `special_night`, `lights` (the light a camera with several
+uses in the dark: `infrared`, `white`, or `smart`, white once something
+moves), `wdr_strength` (with `backlight` `wdr`). `params`: `exposure`, `exposure_min`, `_max`,
 `_level`, `_sensitivity`, `metering`, `auto_gain`, `gain`, `slow_shutter`,
 `auto_iris`, `white_balance`, `anti_flicker`, `noise_day`, `noise_night`,
 `defog`, `defog_level`, `stabilise`, `lens_correction`, `low_light`,
 `corridor` (`off`, `corridor1`, `mirrored`, `corridor2`), `style`,
-`speaker_volume`.
+`speaker_volume`, `mains` (anti-flicker by the mains' frequency: `off`,
+`50hz`, `60hz`), `noise` (day and night alike). `backlight` is `off`, `on`,
+`auto`, `highlight` (`highlight` its level) or `wdr`, those the camera has.
+
+A camera on Dahua's own protocol (`dahua://`) is read and written over it
+(`backend` `dahua`): the picture, the encoding with the sub-stream's switch
+and the sound, the light, the parameters, regions of interest, masks where
+it draws them as covers, and its name, the time and texts on the picture. It is
+asked in that protocol alone, ONVIF on or not. Its
+picture has a profile for the day, the night and in general: the one in
+force now, by the camera's own clock, is shown and written. Its
+smart codecs are `h264+` and `h265+`; many such cameras take one only by a
+restart, which vigild then asks for: `restarting: true`. Not set: the
+shutter, and masks on newer cameras, which keep them in a service of their
+own.
 
 `masks` (privacy masks: covered in the camera, before it encodes), `roi`
 (regions of interest: encoded better than the rest, `level` the higher the
@@ -3498,14 +3517,16 @@ over its edge is moved in (`adjusted`), one outside it is refused, and so
 are more than `max`. A line without a `position` goes to the first corner
 the camera offers. Masks and regions come over NETIP (`AVEnc.VideoWidget`'s
 `Covers`, as many as its `BlindCapability` says; `AVEnc.ROI`, where its
-`SystemFunction` has `SupportROI`), texts over ONVIF. A camera running
+`SystemFunction` has `SupportROI`); texts over ONVIF for an rtsp camera and
+over Dahua's own protocol, not over NETIP. A camera running
 OpenIPC lists masks over NETIP and does not draw them: none are offered.
 
 ## Camera maintenance
 
-Asked of the camera over NETIP, whatever its channel's protocol, with the
-channel's user and password: a camera that does not speak it answers `502`
-with the reason. Each request waits for the camera (seconds). Permission
+Asked of the camera in the protocol it was added with, and in no other:
+NETIP, or Dahua's own on a `dahua://` channel, with the channel's user and
+password. A camera added over another protocol, or one that does not answer,
+gives `502` with the reason. Each request waits for the camera (seconds). Permission
 `cameras`; `404` for an empty channel.
 
 | Method and path | |
@@ -3514,7 +3535,7 @@ with the reason. Each request waits for the camera (seconds). Permission
 | `GET /api/v1/channels/<n>/camera/log?days=1..30` | `{"lines": [{"time", "type", "user", "text"}]}`: its own log of today (`days` 1) or the last days, the newest first, at most 500. |
 | `GET /api/v1/channels/<n>/camera/update` | The camera asks its maker's server: `{"newer": false}`, or `{"newer": true, "version", "date", "notes", "size"}`. Nothing is downloaded or installed. |
 | `POST /api/v1/channels/<n>/camera/reboot` | `{"rebooting": true}` once the camera took it; its stream comes back by itself. |
-| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
+| `POST /api/v1/channels/<n>/camera/defaults` | `{"channel", "restored": true}`: its settings as its maker set them (`OPDefaultConfig`; a Dahua camera's picture, light, encoding, texts on the picture and motion detection, table by table), but its address, ports to the network and users; a camera that needs it is restarted. What was read of it counts no more. |
 
 ## Event images
 

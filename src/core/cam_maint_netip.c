@@ -51,10 +51,10 @@ static const char *str(const cJSON *o, const char *k)
     return cJSON_IsString(v) ? v->valuestring : "";
 }
 
-/* -2: no NETIP session (cm_ops_t). */
+/* 0, -1 no session. */
 static int login(netip_ctl_t *c, const cs_camera_t *cam, const volatile int *quit, char *err, size_t cap)
 {
-    return netip_ctl_init(c, &cam->addr, quit, err, cap) < 0 || netip_ctl_login(c, err, cap) < 0 ? -2 : 0;
+    return netip_ctl_init(c, &cam->addr, quit, err, cap) < 0 || netip_ctl_login(c, err, cap) < 0 ? -1 : 0;
 }
 
 /* {"Name": name, "SessionID": ..., name: value} sent as `msgid`. */

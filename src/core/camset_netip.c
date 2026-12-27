@@ -1143,7 +1143,7 @@ static void parse_raw(raw_t *r, cs_caps_t *caps, cs_set_t *set)
     cs_netip_parse_areas(&a, caps, set);
 }
 
-static int nfits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 1; }
+static int nfits(const cs_camera_t *cam) { return cam_is(&cam->addr, "netip") ? 2 : 0; }
 
 static int nread(const cs_camera_t *cam, const volatile int *quit, unsigned parts, cs_caps_t *caps, cs_set_t *set,
                  char *err, size_t cap)

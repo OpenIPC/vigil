@@ -223,6 +223,10 @@
     box.appendChild(video);
     box.appendChild(why);
     let ws = null, over = false, timer = null, retry = 0;
+    // The shape its tile has in Live.
+    const shape = () => VG.aspectCam(box, ((VG.status && VG.status.channels) || []).find((c) => c.camera === cam) || {});
+    const unstatus = VG.on('status', shape);
+    shape();
     const say = (t) => { why.textContent = t || ''; why.classList.toggle('hidden', !t); };
     const codecs = playable(), player = new Player(video, say, () => say(''));
     const play = () => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'play', codecs, tiles: [{ id: 0, camera: cam, stream: 'sub' }] })); };
@@ -265,6 +269,8 @@
       over = true;
       clearTimeout(timer);
       if (ws) ws.close();
+      unstatus();
+      VG.aspectForget(box);
       player.reset();
       video.remove();
       why.remove();
@@ -656,24 +662,9 @@
       return t;
     }
 
-    // How pictures fill their tiles, as on the recorder's screen
-    // (display.video_aspect, the status' `video_aspect`): stretch (the
-    // default) the whole picture over the whole tile; fit at the camera's
-    // shape, bars around; fill at its shape covering the tile, cut off.
-    // An analog input always fills its tile (its picture is the decoder's,
-    // 1080N half its width, whose shape says nothing a tile should keep).
-    function how(c) {
-      if (c.kind === 'analog') return 'stretch';
-      const m = VG.status && VG.status.video_aspect;
-      return m === 'fit' || m === 'fill' ? m : 'stretch';
-    }
-
     function paint(t) {
-      const c = chan(t.cam), a = c.aspect;
-      // stretched, fitted or covering, as the recorder's screen (how); in
-      // fit and fill at the camera's shape (the status' `aspect`, its main
-      // stream's, as the screen shows a sub-stream at), not the stream's own
-      VG.aspectFix(t.el, how(c), Array.isArray(a) && a[0] > 0 && a[1] > 0 ? a[0] / a[1] : 0);
+      const c = chan(t.cam);
+      VG.aspectCam(t.el, c);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
       t.icons.textContent = '';
       // Its pictures keep coming late (the status' slow_link), or this

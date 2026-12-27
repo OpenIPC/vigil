@@ -19,7 +19,7 @@
 
 const char *det_backend_name(det_backend_t b)
 {
-    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : "";
+    return b == DET_BACKEND_NETIP ? "netip" : b == DET_BACKEND_ONVIF ? "onvif" : b == DET_BACKEND_DAHUA ? "dahua" : "";
 }
 
 static const char *const DIRS[] = { "both", "a_to_b", "b_to_a" };
@@ -345,13 +345,15 @@ static det_backend_t backend_of(const det_camera_t *c)
 {
     if (!strcmp(c->events, "netip")) return DET_BACKEND_NETIP;
     if (!strcmp(c->events, "onvif")) return DET_BACKEND_ONVIF;
-    return cam_is(&c->addr, "netip") ? DET_BACKEND_NETIP : DET_BACKEND_ONVIF;
+    if (cam_is(&c->addr, "netip")) return DET_BACKEND_NETIP;
+    if (cam_is(&c->addr, "dahua")) return DET_BACKEND_DAHUA;
+    return cam_by_onvif(&c->addr) ? DET_BACKEND_ONVIF : DET_BACKEND_NONE;
 }
 
 static const det_ops_t *ops_of(det_backend_t b)
 {
     if (g_test_ops) return g_test_ops;
-    return b == DET_BACKEND_NETIP ? &det_netip_ops : &det_onvif_ops;
+    return b == DET_BACKEND_NETIP ? &det_netip_ops : b == DET_BACKEND_DAHUA ? &det_dahua_ops : &det_onvif_ops;
 }
 
 static void wipe(void *p, size_t n)
@@ -392,7 +394,9 @@ static void do_read(const det_camera_t *cam, int ch, det_info_t *out)
     i.backend = b;
     i.verified = -1;
     for (int k = 0; k < DET_KINDS; ++k) i.set.sens[k] = -1;
-    int rc = ops_of(b)->read(cam, ch, &g_quit, &i.caps, &i.set, i.error, sizeof i.error);
+    int rc = 1;
+    if (b == DET_BACKEND_NONE) snprintf(i.error, sizeof i.error, "vigil cannot set detection over this camera's protocol");
+    else rc = ops_of(b)->read(cam, ch, &g_quit, &i.caps, &i.set, i.error, sizeof i.error);
     i.state = rc == 0 ? DET_READY : rc > 0 ? DET_NONE : DET_ERROR;
     if (rc == 0) i.error[0] = 0;
     *out = i;

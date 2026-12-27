@@ -156,11 +156,13 @@ add_library(vigil_core STATIC
   src/core/bak_jobs.c
   src/core/bak_rec.c
   src/core/cam_maint.c
+  src/core/cam_maint_dahua.c
   src/core/cam_maint_netip.c
   src/core/camset.c
   src/core/camset_enc.c
   src/core/link_late.c
   src/core/camset_netip.c
+  src/core/camset_dahua.c
   src/core/camset_onvif.c
   src/core/cam_addr.c
   src/core/channel.c
@@ -169,6 +171,7 @@ add_library(vigil_core STATIC
   src/core/detect.c
   src/core/cam_io.c
   src/core/detect_netip.c
+  src/core/detect_dahua.c
   src/core/detect_onvif.c
   src/core/disc_ops.c
   src/core/disc_proto.c

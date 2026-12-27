@@ -1776,9 +1776,7 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     char onvif_url[sizeof c->onvif_url];
     cam_addr_onvif_url(&c->cam, onvif_url, sizeof onvif_url);
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
-    /* Asked over ONVIF: any camera without a protocol of vigil's own. */
-    int by_onvif = !c->self_displayed && c->cam.host[0] && !is_netip(c) && !is_dahua(c) && !is_hik(c) &&
-                   (!is_server(c) || c->cam.onvif_path[0] || c->cam.onvif_port);
+    int by_onvif = !c->self_displayed && c->cam.host[0] && cam_by_onvif(&c->cam);
     onvif_time_set(c->idx, time_sync && by_onvif ? &c->cam : NULL, onvif_url);
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;

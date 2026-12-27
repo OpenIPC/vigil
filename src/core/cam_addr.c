@@ -130,6 +130,14 @@ static void http_url(const cam_addr_t *a, int port, const char *path, char *out,
     else snprintf(out, cap, "http://%s%s%s", h, path[0] == '/' ? "" : "/", path);
 }
 
+int cam_by_onvif(const cam_addr_t *a)
+{
+    static const char *const own[] = { "", "capture", "netip", "dahua", "hikvision" };
+    for (size_t i = 0; i < sizeof own / sizeof *own; ++i)
+        if (cam_is(a, own[i])) return 0;
+    return cam_is(a, "rtsp") || a->onvif_path[0] || a->onvif_port;
+}
+
 void cam_addr_onvif_url(const cam_addr_t *a, char *out, size_t cap)
 {
     if (!cap) return;
