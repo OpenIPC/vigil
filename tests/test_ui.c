@@ -16074,7 +16074,7 @@ static void test_pickers_36(void)
     for (int i = 0; i < 4; ++i) {
         click_text(AI_PAGES[i]);
         run(400);
-        static const char *const SAYS[] = { "26 seen", "Most:", "line crossings in that time", NULL };
+        static const char *const SAYS[] = { "26 seen", "448 s", "line crossings in that time", NULL };
         ai_settle(SAYS[i]);
         last_shown(AI_PAGES[i], pick36(lv_screen_active()));
         /* the page's own content gives way: it does not scroll for it */
