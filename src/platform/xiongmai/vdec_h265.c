@@ -260,7 +260,7 @@ static int au_once(vdec_h265_t *d, int ch, const uint8_t *au, size_t len, const 
         rc = vc8kd_run(regs);
         if (rc < 0) dump_failure(d, p, &in, pushed, regs, au, len);
     }
-    if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
+    if (have) vo_chn_buf_put(ch, &b, rc == 0);  /* open_vo shows what it gives out */
     if (reorder || d->still.y) {
         if (rc == 0) d->out.have[cur] = 1;
     } else if (!d->hide) {

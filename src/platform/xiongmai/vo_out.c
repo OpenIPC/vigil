@@ -196,13 +196,15 @@ static vg_rect_t g_win[VO_TILES];           /* each channel's window, as placed 
  * the buffer last given to open_vo, on the screen from the next frame. It
  * is not given out again before another picture has taken its place there,
  * so it is read without g_vlock, which the decoder holds for a whole
- * picture. g_slock is taken last, and held only to look. */
+ * picture. g_slock is taken last, and held only to look; a channel goes
+ * down only once nobody reads its picture any more. */
 static pthread_mutex_t g_slock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_scond;             /* a picture, or a channel down; set up once */
+static pthread_cond_t  g_scond;             /* a picture, a channel down, a reader done; set up once */
 static int             g_scond_ok;
 static struct {
     int          up;
-    unsigned     n;                         /* pictures so far, over every layout */
+    int          readers;                   /* of a mapped picture (shown_map, shown_unmap) */
+    unsigned     n;                         /* whole pictures so far, over every layout */
     vo_chn_buf_t b;                         /* y 0: none since the channel came up */
     vg_rect_t    at;                        /* its window, on a video layer */
     unsigned     lw, lh;                    /* of this size */
@@ -384,13 +386,16 @@ static vg_rect_t tile_window(const tile_t *t)
     return w;
 }
 
-/* Channel ch up or down: no picture of it yet, or any more. */
+/* Channel ch up or down: no picture of it yet, or any more. Waits for who
+ * still reads the last one: open_vo frees the layer's block when the layer
+ * is set up again. */
 static void shown_reset(unsigned ch, int up)
 {
     pthread_mutex_lock(&g_slock);
     g_shown[ch].up = up;
     g_shown[ch].b.y = 0;
     if (g_scond_ok) pthread_cond_broadcast(&g_scond);
+    while (g_shown[ch].readers) pthread_cond_wait(&g_scond, &g_slock);
     pthread_mutex_unlock(&g_slock);
 }
 
@@ -1228,7 +1233,7 @@ int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
     if (!b->y || !b->h || !b->w || b->w > b->stride) {
         /* taken all the same: it has to go back, or open_vo never sets a
          * layer up again (it waits for buffers taken) */
-        vo_chn_buf_put(ch, b);
+        vo_chn_buf_put(ch, b, 0);
         return -1;
     }
     return 0;
@@ -1236,22 +1241,25 @@ int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
 
 /* The buffer filled, shown from the next frame (vo_video_lock held, the
  * same hold as its vo_chn_buf_get). open_vo has no way to give a buffer
- * back unshown. */
-void vo_chn_buf_put(int ch, const vo_chn_buf_t *b)
+ * back unshown: with whole 0 (the picture failed) it is on the screen, and
+ * in the Console, but is no still. */
+void vo_chn_buf_put(int ch, const vo_chn_buf_t *b, int whole)
 {
     uint32_t r[21];
     memset(r, 0, sizeof r);
     r[1] = (uint32_t)ch;
     r[14] = b->cookie;
-    ioctl(g_fd, VO_BUF_PUT, r);
+    if (ioctl(g_fd, VO_BUF_PUT, r) != 0) return;
     if (!b->y || !b->c || !b->w || !b->h || b->w > b->stride) return;
     pthread_mutex_lock(&g_slock);
     g_shown[ch].b = *b;
     g_shown[ch].at = g_win[ch];
     g_shown[ch].lw = g_lw;
     g_shown[ch].lh = g_lh;
-    g_shown[ch].n++;
-    pthread_cond_broadcast(&g_scond);
+    if (whole) {
+        g_shown[ch].n++;
+        pthread_cond_broadcast(&g_scond);
+    }
     pthread_mutex_unlock(&g_slock);
 }
 
@@ -1284,9 +1292,9 @@ void vo_out_native_video(int on)
 /* ---- hal_display.h: the video read back (the Console, the stills) ---------------- */
 
 /* Channel ch's newest picture, mapped to read (uncached: open_vo's block);
- * the mapping at *base, *len bytes. 0, or -1 without one. g_slock held:
- * the channels go down, and forget their pictures, before /dev/mmz is
- * closed. */
+ * the mapping at *base, *len bytes, for shown_unmap. 0, or -1 without
+ * one. g_slock held: the channels go down, and forget their pictures,
+ * before /dev/mmz is closed. */
 static int shown_map(int ch, sp420_t *p, void **base, size_t *len)
 {
     const vo_chn_buf_t *b = &g_shown[ch].b;
@@ -1302,7 +1310,16 @@ static int shown_map(int ch, sp420_t *p, void **base, size_t *len)
     }
     const unsigned char *m = *base;
     *p = (sp420_t){ m + (b->y - from), m + (b->c - from), b->w & ~1u, b->h & ~1u, b->stride, b->stride, 0 };
+    g_shown[ch].readers++;
     return 0;
+}
+
+static void shown_unmap(int ch, void *base, size_t len)
+{
+    munmap(base, len);
+    pthread_mutex_lock(&g_slock);
+    if (--g_shown[ch].readers == 0) pthread_cond_broadcast(&g_scond);
+    pthread_mutex_unlock(&g_slock);
 }
 
 /* Nothing to keep: the buffers are open_vo's, there anyway. */
@@ -1310,6 +1327,7 @@ void hal_display_grab_keep(int on) { (void)on; }
 
 int hal_display_grab(const hal_pic_t *pic)
 {
+    int drawn = 0;
     for (int ch = 0; ch < VO_TILES; ++ch) {
         sp420_t p;
         void *base;
@@ -1330,11 +1348,14 @@ int hal_display_grab(const hal_pic_t *pic)
         pthread_mutex_unlock(&g_slock);
         if (!have) continue;
         unsigned char *row = r.x >= 0 && r.y >= 0 && r.w >= 2 && r.h >= 2 ? malloc(p.ys) : NULL;
-        if (row) sp420_draw(pic, &r, &p, row);
+        if (row) {
+            sp420_draw(pic, &r, &p, row);
+            drawn = 1;
+        }
         free(row);
-        munmap(base, len);
+        shown_unmap(ch, base, len);
     }
-    return 0;
+    return drawn ? 0 : -1;
 }
 
 int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
@@ -1357,6 +1378,6 @@ int hal_display_still(int ch, hal_pic_t *pic, int timeout_ms)
     pthread_mutex_unlock(&g_slock);
     if (!have) return -1;
     int rc = sp420_copy(&p, NULL, pic);
-    munmap(base, len);
+    shown_unmap(ch, base, len);
     return rc;
 }
