@@ -46,8 +46,13 @@ says: vigil's users and the system account, checked as the API checks
 them, failures counted with the API's (five in a row from one address lock
 it out for a doubling time). A login is a session cookie (`HttpOnly`,
 `SameSite=Strict`, 12 hours at most), ended by `POST /logout`, or when the
-shadow or users file changes (a password changed, a user disabled or moved
-to another group). Each account's first login after its password was set
+contents of the shadow or users file change (a password changed, a user
+disabled or moved to another group). With "Stay signed in" it lasts 30
+days and holds across restarts and firmware updates (`vigil.sessions`
+beside the key, a hash of each token). The cookie is named after the port
+the browser asked (`vigil_zc_8080`; `vigil_zc` without one), so recorders
+behind one address do not sign each other's browsers out. The form keeps
+the last name and choice in the browser, never the password. Each account's first login after its password was set
 writes its sealed copy into the users file ([security.md](security.md)),
 which also ends the other sessions open then: they log in again once.
 

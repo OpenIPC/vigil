@@ -128,13 +128,11 @@ int users_same_file(const struct stat *a, const struct stat *b);
 void users_file_hash(const char *path, unsigned char h[32]);
 
 /* Is `path`, as `now` (its stat), still the version `was` with contents
- * `was_hash`? The stat to the nanosecond decides, but where one side's
- * times have no nanoseconds and the rest agrees, the contents do: jffs2
- * (the boards' overlay) keeps whole seconds on flash and nanoseconds in
- * memory, so the same file read again after a reboot, or after its inode
- * left the cache, has none, while an edit within that second shows in its
- * contents. The device number is not compared (an overlay mounted anew
- * gets another). */
+ * `was_hash`? The same stat to the nanosecond says so, and otherwise the
+ * contents decide: the same file often comes back with another inode or
+ * change time (a sysupgrade writes the overlay anew, jffs2 keeps whole
+ * seconds only), which is no reason to sign anyone out, and an edit shows
+ * in its contents, a new password's hash having a new salt. */
 int users_same_version(const char *path, const struct stat *now, const struct stat *was,
                        const unsigned char was_hash[32]);
 

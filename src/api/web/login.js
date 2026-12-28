@@ -35,6 +35,21 @@
       else if (w) e.textContent = t[7].replace('$1', w[1]);
     }
   }
+  // The name and the choice as last sent from this browser, a failed try's
+  // too (the port is part of localStorage's origin, so each recorder has
+  // its own); never the password.
+  var user = $('#user'), keep = $('#remember'), KEY = 'vigil_login';
+  try {
+    var last = JSON.parse(localStorage.getItem(KEY) || '{}');
+    if (last.user && !user.value) {
+      user.value = last.user;
+      $('#password').focus();
+    }
+    keep.checked = !!last.keep;
+    $('form').addEventListener('submit', function () {
+      try { localStorage.setItem(KEY, JSON.stringify({ user: user.value, keep: keep.checked })); } catch (e) { /* full, or off */ }
+    });
+  } catch (e) { /* no storage: the page as it is */ }
   var sel = document.createElement('select');
   sel.id = 'lang';
   sel.setAttribute('aria-label', 'Language');

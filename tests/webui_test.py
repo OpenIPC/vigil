@@ -385,8 +385,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("document.cookie = 'vigil_lang=; Path=/; Max-Age=0'")
         c.go(base + "/login")
         check(c.wait("document.querySelector('button').textContent === 'Sign in'"), "browser: ... and in the recorder's again")
-        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='testpw';"
-             "document.querySelector('form').submit()")
+        # The name and "stay signed in" are there again after a failed try, the password is not
+        c.js("document.querySelector('#user').value='root'; document.querySelector('#password').value='mistyped';"
+             "document.querySelector('#remember').checked = true; document.querySelector('button').click()")
+        check(c.wait("!!document.querySelector('.err') && document.querySelector('#user').value === 'root' && "
+                     "document.querySelector('#remember').checked && document.activeElement.id === 'password'") and
+              c.js("document.querySelector('#password').value + '|' + JSON.stringify({...localStorage})").count("mistyped") == 0,
+              "browser: after a wrong password the name and the choice stay, the password is not kept")
+        c.js("document.querySelector('#password').value='testpw'; document.querySelector('button').click()")
         check(c.wait("location.pathname === '/' && window.VG && VG.me && VG.me.user === 'root'"), "browser: logged in")
         check(c.wait("location.hash === '#/live'", 10), "browser: a login lands on Live (%s)" % c.js("location.hash"))
         codecs = c.js("VG.playable()")
