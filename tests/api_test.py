@@ -1008,14 +1008,14 @@ def main():
         def live():
             s, _, d = api.json("GET", "/api/v1/status")
             ch = d["channels"] if s == 200 else []
-            return ch and ch[0]["live"] and ch[0]["recording"] and d
+            # applied: until the edit above is, the camera from before it is live
+            return ch and ch[0]["live"] and ch[0]["recording"] and d["config"]["applied"] == d["config"]["generation"] and d
         status = wait_for(live, 20, 0.5)
-        if check(status, "the camera comes up live and recording"):
+        if check(status, "the camera comes up live and recording, the edit applied"):
             ch = status["channels"][0]
             check(ch["name"] == "Emulator" and ch["host"] == "127.0.0.1" and ch["codec"] == "H.264" and
                   ch["width"] == 640 and CAM_PASS not in json.dumps(status),
                   "status: name, host, codec, size; no password")
-            check(status["config"]["applied"] == status["config"]["generation"], "status: config applied")
             check(status["platform"]["max_in_kbps"] == 0 and "sub_kbps" in ch, "status: no rated bandwidth here; sub_kbps")
             # the camera's shape from its main stream, here where nothing is
             # decoded too (the web's Live fits a sub-stream at it)
