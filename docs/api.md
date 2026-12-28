@@ -634,7 +634,7 @@ runs only where the Mode in force leaves room (`GET
 | SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written); the Console's pictures show the video (the mosaic on screen read back), not run on a board | no (software) |
 | Intel | not yet (VPP → VA-API encoder not written); the Console's pictures show the video (the mosaic on screen, `vaGetImage`), not run on a box | no (software) |
-| Xiongmai | none (no encoder driven; the video layer is not read back: the Console shows the menus over black and says so) | no (software) |
+| Xiongmai | none (no encoder driven; the Console shows the cameras) | no (software) |
 | Novatek (NA51103) | LCD310 write-back (`HD_VIDEOOUT_PARAM_WRITEBACK_BUF`: the video and UI planes mixed) → `hd_videoenc` H.264 or H.265 by user push, at most the screen's size and 1920x1080 (1280x720 where the HDAL memory has no room for the larger encoder pool), multiples of 8; where the library or driver refuses the write-back, no stream (`why` says so); H.265 streamed on an NT98332 board at 1280x720 and 1920x1080, the latter with open_flcd300-drv sharing LCD310's line FIFO (OpenIPC/opennovatek#27; before it the write-back wrote nothing at 1080p) | `hd_videoenc` JPEG by user push (software where refused); run only in qemu-bench |
 | Novatek (NA51068) | none: its open display driver has no write-back, so no stream (`why` says so) | `hd_videoenc` JPEG by user push, the picture copied into the encoder's 16x16 macroblock tiles (`HD_VIDEO_PXLFMT_YUV420_MB`; software where refused); run only in qemu-bench |
 | generic | made up for tests (`VIGIL_GENERIC_ZERO=1`: I_PCM H.264; `=2`: MJPEG only) | no |
@@ -646,11 +646,11 @@ LVGL flushes what it drew; the video under the UI's holes is each tile's
 newest picture (SigmaStar: the decoder's output, a user queue of one kept
 only while a viewer is connected; HiSilicon: the picture its VO channel
 shows, lent by `HI_MPI_VO_GetChnFrame`; Novatek: the tile's window in the
-display's video frame; Rockchip and Intel: the composed mosaic on screen)
-drawn where the display shows it. Where the platform cannot read its
-video back (`hal_caps()->video_grab` 0: Xiongmai, generic) the pictures
-are the menus over black, and the Console's hello says `"video": false`
-(its bar says so).
+display's video frame; Xiongmai: the buffer its VO channel was last given;
+Rockchip and Intel: the composed mosaic on screen) drawn where the display
+shows it. Where the platform cannot read its video back
+(`hal_caps()->video_grab` 0: generic) the pictures are the menus over black,
+and the Console's hello says `"video": false` (its bar says so).
 Each viewer gets only the 16x16 blocks that changed since its last
 picture, gathered into a few rectangles, each a baseline JPEG (a whole
 picture by the platform's JPEG encoder where it has one: past a fifth of

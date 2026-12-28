@@ -53,7 +53,7 @@ void vo_chn_decoding(int ch, int on);
 void vo_video_lock(void);
 void vo_video_unlock(void);
 int  vo_chn_buf_get(int ch, vo_chn_buf_t *b);
-void vo_chn_buf_put(int ch, const vo_chn_buf_t *b);
+void vo_chn_buf_put(int ch, const vo_chn_buf_t *b, int whole);
 /* The video layer at the output's own size (the tiles' windows scaled
  * from the screen's coordinates), for a decoder that scales every picture
  * to its window, up as well as down: no second scaling by the VO. Off:

@@ -196,7 +196,7 @@ int vdec_h264_au(vdec_h264_t *d, int ch, const uint8_t *au, size_t len, const vd
             fprintf(stderr, "xiongmai: CAM%d H.264 decoder: frame_num %u POC %d (%s), %ux%u\n", ch + 1, p->frame_num,
                     (int)p->poc, p->idr ? "IDR" : p->slice_type == 2 ? "I" : "P", p->sps->width, p->sps->height);
     }
-    if (have) vo_chn_buf_put(ch, &b);
+    if (have) vo_chn_buf_put(ch, &b, rc == 0);
     if (reorder || d->still.y) {
         if (rc == 0) d->out.have[cur] = 1;
     } else if (!d->hide) {

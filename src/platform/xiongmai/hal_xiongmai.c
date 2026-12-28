@@ -61,6 +61,7 @@ static hal_caps_t g_caps = {
     .mode = &g_mode_budget,
     .audio_out = 1,
     .picture = 1,                       /* open_vo's colour controls on HDMI and VGA */
+    .video_grab = 1,                    /* each VO channel's newest buffer (vo_out.c) */
 };
 
 const hal_caps_t *hal_caps(void)
@@ -177,9 +178,6 @@ const hal_mem_budget_t *hal_mem_budget(void) { return &g_mem; }
 
 /* ---- display ------------------------------------------------------------------------- */
 
-void hal_display_grab_keep(int on) { (void)on; }
-int  hal_display_grab(const hal_pic_t *pic) { (void)pic; return -1; }
-int  hal_display_still(int ch, hal_pic_t *pic, int timeout_ms) { (void)ch; (void)pic; (void)timeout_ms; return -1; }
 int hal_display_set_margins(const vg_margins_t *m) { (void)m; return -1; }
 
 /* ---- sound: open_i2s ------------------------------------------------------------------- */

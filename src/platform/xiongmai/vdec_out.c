@@ -76,9 +76,10 @@ void vdec_out_show(vdec_out_t *o, int ch, unsigned s)
     if (vo_chn_buf_get(ch, &b) == 0) {
         /* the tile as it was when the picture was made, else it is dropped
          * (the buffer goes back all the same, open_vo shows it) */
+        int whole = 0;
         if (b.w == o->w && b.h == o->h && b.stride == o->stride && b.c == b.y + o->stride * o->h)
-            dma_copy(o->mem.phys + s * o->size, b.y, o->stride * o->h * 3 / 2);
-        vo_chn_buf_put(ch, &b);
+            whole = dma_copy(o->mem.phys + s * o->size, b.y, o->stride * o->h * 3 / 2) == 0;
+        vo_chn_buf_put(ch, &b, whole);
     }
     vo_video_unlock();
 }

@@ -238,7 +238,7 @@ static int decode_one(int ch, vg_codec_t codec, const vg_stream_info_t *si, uint
         regs[332] = b.w << 16 | b.h;
     }
     int rc = vc8kd_run(regs);
-    if (have) vo_chn_buf_put(ch, &b);           /* open_vo shows what it gives out */
+    if (have) vo_chn_buf_put(ch, &b, rc == 0);  /* open_vo shows what it gives out */
     vo_video_unlock();
     return rc;
 }
