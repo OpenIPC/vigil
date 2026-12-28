@@ -599,7 +599,7 @@
       ['ui', 'date_format', T('Date'), T('Also in System, General: the UI\'s dates everywhere.'), ['YYYY-MM-DD', 'DD.MM.YYYY', 'MM/DD/YYYY'], {}],
       ['ui', 'time_format', T('Time'), null, ['24h', '12h'], { '24h': T('24-hour'), '12h': T('12-hour (AM/PM)') }]]],
     [T('Camera names'), [
-      ['display', 'name_position', T('Position'), T('The corner of each tile; Off: no names.'), CORNERS, OSD_POS],
+      ['display', 'name_position', T('Position'), T('Auto: not where the camera draws its own name.'), ['auto'].concat(CORNERS), Object.assign({ auto: T('Auto') }, OSD_POS)],
       ['display', 'name_size', T('Size'), T('{0} A size smaller in small tiles.', SIZE_HELP), SIZES, OSD_SIZES],
       ['display', 'name_background', T('Background'), BG_HELP, BGS, OSD_BGS]]],
     [T('Status icons'), [

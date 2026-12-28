@@ -1354,6 +1354,70 @@ static void test_channels(void)
     cs_set_ops_for_tests(NULL, 0);
 }
 
+/* Until camera `ch` is known to draw a name, or not to. */
+static int draws_wait(int ch, int want)
+{
+    for (int k = 0; k < 200 && cs_draws_name(ch) != want; ++k) sleep_ms(10);
+    return cs_draws_name(ch) == want;
+}
+
+/* When the cameras are asked for it. */
+static void test_titles_poll(void)
+{
+    const cs_ops_t *ops[] = { &k_o, &k_n };
+    cs_set_ops_for_tests(ops, 2);
+    cs_camera_t cams[3];
+    memset(cams, 0, sizeof cams);
+    cams[0].addr = cam_url("netip://admin:x@10.0.0.2:34567/?ch=0");
+    cams[1].addr = cam_url("netip://admin:x@10.0.0.3:34567/?ch=0");
+    cams[0].enabled = cams[1].enabled = 1;
+    cs_apply(NULL, 0);
+    cs_apply(cams, 3);
+    cs_caps_none(&g_nc);
+    cs_set_none(&g_ns);
+    g_nc.osd = (cs_osd_caps_t){ .name_len = 31, .name_switch = 1, .time_switch = 1 };
+    snprintf(g_ns.osd.name, sizeof g_ns.osd.name, "CAM01");
+    g_ns.osd.title.on = 1;
+    unsigned char live[3] = { 1, 0, 1 };
+    cs_info_t i;
+    int onvif = g_o_reads;
+    CHECK(cs_titles_poll(0, live, 3, 1000) == -1 && !cs_draws_name(0), "nobody wants them: none asked");
+    CHECK(cs_titles_poll(1, live, 3, 1000) == 0, "the live one is asked");
+    cs_poll(0, &i);
+    CHECK(i.state == CS_IDLE, "its settings page is not kept waiting (%s)", cs_state_name(i.state));
+    CHECK(draws_wait(0, 1) && g_o_reads == onvif, "it draws one (any will do), asked in its own protocol");
+    CHECK(cs_titles_poll(1, live, 3, 1001) == -1, "not again, nor one not live, nor a channel without a camera");
+    live[0] = 0;
+    CHECK(cs_titles_poll(1, live, 3, 1010) == -1, "away");
+    live[0] = 1;
+    CHECK(cs_titles_poll(1, live, 3, 1020) == -1 && cs_titles_poll(1, live, 3, 1061) == 0, "back: asked, not at every drop");
+    sleep_ms(100);
+    CHECK(cs_titles_poll(1, live, 3, 1500) == -1 && cs_titles_poll(1, live, 3, 4700) == 0, "and now and then");
+    sleep_ms(100);
+    live[1] = 1;
+    g_down = 1;
+    CHECK(cs_titles_poll(1, live, 3, 4701) == 1, "the second one, down");
+    sleep_ms(100);
+    CHECK(!cs_draws_name(1) && cs_titles_poll(1, live, 3, 4900) == -1, "not known, left alone a while");
+    g_down = 0;
+    CHECK(cs_titles_poll(1, live, 3, 5002) == 1 && draws_wait(1, 1), "then asked again");
+    /* What the settings page reads counts too; another camera is another. */
+    g_ns.osd.title.on = 0;
+    CHECK(cs_read(1, &i) == 0 && !cs_draws_name(1), "switched off: known at once");
+    g_ns.osd.title.on = 1;
+    g_ns.osd.name[0] = 0;
+    CHECK(cs_read(1, &i) == 0 && !cs_draws_name(1), "on, but empty: none");
+    snprintf(g_ns.osd.name, sizeof g_ns.osd.name, "Yard");
+    CHECK(cs_read(1, &i) == 0 && cs_draws_name(1), "a name: drawn");
+    cams[1].addr = cam_url("netip://admin:x@10.0.0.4:34567/?ch=0");
+    cs_apply(cams, 3);
+    CHECK(!cs_draws_name(1) && cs_titles_poll(1, live, 3, 5003) == 1, "another camera: asked anew");
+    CHECK(draws_wait(1, 1) && cs_titles_poll(0, live, 3, 5004) == -1 && !cs_draws_name(0) && !cs_draws_name(1), "off: forgotten");
+    cs_shutdown();
+    cs_apply(NULL, 0);
+    cs_set_ops_for_tests(NULL, 0);
+}
+
 int main(void)
 {
     test_netip();
@@ -1365,6 +1429,7 @@ int main(void)
     test_onvif();
     test_check_json();
     test_channels();
+    test_titles_poll();
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

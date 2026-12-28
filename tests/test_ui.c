@@ -409,9 +409,11 @@ static char           g_an_label[24];
 static unsigned       g_an_seq;
 
 static void fake_status_base(int idx, ui_chan_t *st);
+static int            g_own_name;        /* CAM1 draws a name itself */
 static void fake_status(int idx, ui_chan_t *st)
 {
     fake_status_base(idx, st);
+    if (idx == 0) st->own_name = g_own_name;
     if (g_fake_audio && idx == 0) snprintf(st->audio, sizeof st->audio, "G.711A 8 kHz");
     if (g_fake_audio && idx == 1) snprintf(st->audio, sizeof st->audio, "AAC 16 kHz");
     if (g_an_set && idx == 1) {
@@ -9437,7 +9439,7 @@ static void test_display_pages(void)
     dd_pick(nth_of(&lv_dropdown_class, 1), 2);
     dd_pick(nth_of(&lv_dropdown_class, 2), 2);
     dd_pick(nth_of(&lv_dropdown_class, 4), 1);          /* 12-hour */
-    dd_pick(nth_of(&lv_dropdown_class, 5), 2);          /* names: top right */
+    dd_pick(nth_of(&lv_dropdown_class, 5), 3);          /* names: top right */
     dd_pick(nth_of(&lv_dropdown_class, 7), 1);          /* no outline */
     dd_pick(nth_of(&lv_dropdown_class, 8), 1);          /* icons: top right, next to the name */
     dd_pick(nth_of(&lv_dropdown_class, 9), 2);          /* box */
@@ -9571,6 +9573,21 @@ static void test_display_pages(void)
     } else {
         CHECK(0, "clock, Gate and Yard");
     }
+    /* Auto: the camera's own name on its picture is not said twice. */
+    CHECK(put_display("{\"name_position\":\"auto\"}") == CONFIG_OK && find("Gate", 0) && find("Yard", 0), "auto: the names");
+    g_own_name = 1;
+    run(1500);
+    CHECK(!find("Gate", 0) && find("Yard", 0), "auto: CAM1 draws its own: ours is gone, the others stay");
+    ui_live_key('s', 0);                /* the toolbar up and down does not bring it back */
+    run(1500);
+    CHECK(!find("Gate", 0), "auto: ... with the toolbar too");
+    g_own_name = 0;
+    run(1500);
+    CHECK(find("Gate", 0), "auto: it draws none any more: ours is back");
+    g_own_name = 1;
+    CHECK(put_display("{\"name_position\":\"bottom-left\"}") == CONFIG_OK && find("Gate", 0),
+          "a corner chosen: the name whatever the camera draws");
+    g_own_name = 0;
     CHECK(put_display("{\"clock_position\":\"off\",\"name_position\":\"off\"}") == CONFIG_OK, "no clock");
     CHECK(!osd_clock() && !find("Gate", 0) && icon_shown(first_tile(), &ui_icon_rec),
           "no clock, no names; the icons stay");

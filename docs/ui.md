@@ -1103,7 +1103,7 @@ in sections, with one Save (one write per settings section changed:
 `display`, and `ui` for the clock's format). **Clock**: position (off, a
 corner, the middle of the top or bottom edge), size, background, and the
 date and time formats (the same settings as System, General). **Camera
-names**: position (off or a tile corner), size (a step smaller in tiles
+names**: position (Auto, off or a tile corner), size (a step smaller in tiles
 under 400 pixels wide), background. **Status icons**: REC and Alarms
 (`display.rec_icon`, `display.alarm_icons`, switches, on by default), the
 corner, background. **Video**:
@@ -1122,6 +1122,13 @@ firmware's flash). Backgrounds are
 **Outline** (the default: hard-edged text with a black outline straight on
 the video), **None** (hard-edged, no outline) and **Box** (the opaque chip
 of earlier versions). A save applies to the live view at once.
+
+**Auto**, the names' default, is the bottom left corner, but a camera that
+draws a name on its picture itself, whatever it is, is left to it: the tile
+has none of ours. vigild asks each camera, in its own protocol, whether it
+does (when it goes live, and once an hour). A camera that draws none,
+cannot say, or has no picture now has its name as before. The web
+interface's Live does the same.
 
 **Operation.** A settings screen: Status, Bitrate, Upgrade,
 Maintenance, Mode, then the configuration's Export, Import and Factory reset

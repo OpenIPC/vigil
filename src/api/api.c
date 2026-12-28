@@ -22,6 +22,7 @@
 #include "api_int.h"
 #include "netip_srv.h"
 #include "auth.h"
+#include "camset.h"
 #include "channel.h"
 #include "config.h"
 #include "config_mode.h"
@@ -593,6 +594,7 @@ static cJSON *status_json(void)
         cJSON_AddStringToObject(o, "state", st.configured ? (st.live ? "live" : st.state) : "off");
         cJSON_AddStringToObject(o, "status", ch_state_name(st.status));
         cJSON_AddStringToObject(o, "title", st.title);
+        if (!strcmp(c->display.name_position, "auto")) cJSON_AddBoolToObject(o, "own_name", st.live && cs_draws_name(i));
         /* Each stream on its own: `status` above is the one on screen. */
         if (st.configured) {
             cJSON *m = cJSON_AddObjectToObject(o, "main");

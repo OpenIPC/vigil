@@ -1068,9 +1068,11 @@ display:
   # on the video; none: the text alone; box: on a dark box. One of: outline,
   # none, box. Default outline.
   clock_background: outline
-  # Camera names: The corner of each tile with its camera's name. One of: off,
-  # top-left, top-right, bottom-left, bottom-right. Default bottom-left.
-  name_position: bottom-left
+  # Camera names: The corner of each tile with its camera's name. auto: bottom
+  # left, and none where the camera draws its own on its picture (on the web
+  # interface's Live too). One of: auto, off, top-left, top-right,
+  # bottom-left, bottom-right. Default auto.
+  name_position: auto
   # Camera name size: A size smaller in small tiles. One of: small, medium,
   # large, xlarge. Default medium.
   name_size: medium

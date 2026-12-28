@@ -427,6 +427,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
             check(msg and "Console" in msg, "browser: CAM2 (H.265) says why it does not play here (%s)" % msg)
         names = c.js("[...document.querySelectorAll('.tile .name')].map(e => e.textContent).join(',')")
         check(names.startswith("Front,Back"), "browser: the tiles' names (%s)" % names)
+        # Auto: a camera that draws a name itself (the status' own_name)
+        own = c.js("""(() => { const n = [...document.querySelectorAll('.tile .name')].slice(0, 2), ch = VG.status.channels;
+          const was = ch.slice(0, 2).map((x) => x.own_name);
+          const say = (a, b) => { ch[0].own_name = a; ch[1].own_name = b; VG.emit('status', VG.status);
+            return n.map((e) => (e.offsetParent ? e.textContent : '-')).join(','); };
+          const s = say(true, false) + ' ' + say(false, false); say(was[0], was[1]); return s; })()""")
+        check(own == "-,Back Front,Back", "browser: no name of ours over the camera's own (%s)" % own)
         if shots:
             c.shot(os.path.join(shots, "webui-live-1280x800.png"))
         # enlarged: one tile, the main stream

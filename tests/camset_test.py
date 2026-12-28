@@ -198,6 +198,11 @@ def main():
         # ---- CAM1: NETIP (XM) ----
         live = stream_of(api_port, 1, 15, lambda c: c.get("live") and c.get("width") == 640)
         check(live and live.get("codec") == "H.264", "CAM1 live: H.264 640x360 (%s)" % live)
+        # What it draws itself is asked for without anyone opening its settings (display.name_position auto).
+        t = stream_of(api_port, 1, 15, lambda c: c.get("own_name"))
+        check(t and t["own_name"] is True, "CAM1 draws a name: its tile has none (%s)" % (t or {}).get("own_name"))
+        t = stream_of(api_port, 2, 1, lambda c: True)
+        check(t and t["own_name"] is False, "CAM2, no picture: its tile has one (%s)" % (t or {}).get("own_name"))
         st, d = api(api_port, "GET", "/api/v1/channels/1/camera")
         check(st == 200 and d["state"] == "ready" and d.get("backend") == {"image": "netip", "encoding": "netip",
                                                                          "osd": "netip", "light": "netip",

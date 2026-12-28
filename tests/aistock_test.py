@@ -53,6 +53,7 @@ def main():
                 "    ai_push: all\n"
                 "record:\n  path: %s\n  allow_rootfs: true\n  chunk_mb: 4\n  pool_mb: 16\n  images_pct: 1\n"
                 "api:\n  listen: 127.0.0.1:%d\n  auth: on\n  user: root\n  shadow: %s\n  users: %s\n"
+                "display:\n  name_position: \"off\"\n"        # no login for what the camera draws: they are counted
                 "onvif_server:\n  enabled: false\n"
                 "netip_server:\n  enabled: false\n"
                 "rtsp_server:\n  enabled: false\n"

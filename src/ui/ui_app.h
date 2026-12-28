@@ -362,6 +362,7 @@ enum { UI_POS_OFF, UI_POS_TL, UI_POS_TC, UI_POS_TR, UI_POS_BL, UI_POS_BC, UI_POS
 typedef struct {
     int clock, clock_size, clock_bg;
     int name, name_size, name_bg;
+    int name_auto;                  /* `name` bottom left, none where the camera draws its own */
     int icons, icons_bg;
     int rec, alarms;                /* REC, the events: shown in the icons' corner */
     int dividers;                   /* a line around each tile */

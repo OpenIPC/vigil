@@ -69,6 +69,7 @@ typedef struct {
     uint64_t rec_bytes;
     char     name[32];          /* the configured name, else the camera's; "": "CAM n" */
     char     title[32];         /* what the camera calls it (NETIP ChannelTitle), "" */
+    int      own_name;          /* its picture is there with a name the camera draws on it */
     char     state[48];         /* not live: "CONNECTING" or the last error */
     char     codec[8];          /* "H.264", "H.265", "" */
     int      no_decoder;        /* live, but the platform has no decoder for it now */

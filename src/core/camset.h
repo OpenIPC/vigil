@@ -52,6 +52,7 @@
 #define CAMSET_H
 
 #include <stddef.h>
+#include <time.h>
 
 #include "channel.h"
 #include "hik_xml.h"
@@ -339,6 +340,18 @@ int cs_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want,
 int  cs_request_read(int ch);
 int  cs_request_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want);
 void cs_poll(int ch, cs_info_t *out);
+
+/* Which cameras draw a name on their pictures themselves: their tiles go
+ * without the recorder's (display.name_position auto). cs_titles_poll: about
+ * once a second from the main thread; asks at most one camera a call, on
+ * the workers, and only for that part: one that went live (`live`, by
+ * channel), one that did not answer after some minutes, every one now and
+ * then. `on` 0: nobody wants to know, none is asked and what was known is
+ * forgotten. `now`: the steady clock. The channel asked, -1 none.
+ * cs_draws_name: 0 also while it is not known. Whatever else reads or
+ * writes a camera's settings brings it up to date too. */
+int  cs_titles_poll(int on, const unsigned char *live, int n, time_t now);
+int  cs_draws_name(int ch);
 
 /* After an encoding change was written: channel `ch`'s sessions of the
  * streams in `streams` (bit 0 main, 1 sub) should connect again (the app
