@@ -6991,7 +6991,7 @@ static void test_netip_server_proto(void)
     snprintf(d.mac, sizeof d.mac, "02:00:00:00:00:42");
     snprintf(d.serial, sizeof d.serial, "0000020000000042");
     snprintf(d.name, sizeof d.name, "nvr");
-    snprintf(d.version, sizeof d.version, "V0.1.0.vigil");
+    snprintf(d.version, sizeof d.version, "V26.12.27.vigil");
     d.netip_port = 34567;
     d.http_port = 80;
     d.channels = 9;

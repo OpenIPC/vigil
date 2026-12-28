@@ -111,6 +111,6 @@ add_library(vigil_api STATIC ${CMAKE_SOURCE_DIR}/src/api/api.c ${CMAKE_SOURCE_DI
             ${CMAKE_SOURCE_DIR}/src/api/users.c ${CMAKE_SOURCE_DIR}/src/api/onvif.c
             ${CMAKE_SOURCE_DIR}/src/api/onvif_rec.c)
 target_include_directories(vigil_api PUBLIC ${CMAKE_SOURCE_DIR}/src/api)
-target_compile_definitions(vigil_api PRIVATE VIGIL_VERSION="${PROJECT_VERSION}"
+target_compile_definitions(vigil_api PRIVATE ${VIGIL_VERSION_DEFS}
                            $<$<BOOL:${VIGIL_HAVE_CRYPT_H}>:VIGIL_HAVE_CRYPT_H>)
 target_link_libraries(vigil_api PUBLIC vigil_sys vigil_core civetweb ${_crypt_lib})

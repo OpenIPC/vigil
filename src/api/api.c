@@ -510,6 +510,7 @@ static cJSON *status_json(void)
     unsigned gen = config_get(c);
 
     cJSON_AddStringToObject(doc, "version", VIGIL_VERSION);
+    cJSON_AddStringToObject(doc, "hash", VIGIL_HASH);
     char host[64];
     host_get(host, sizeof host);
     cJSON_AddStringToObject(doc, "hostname", host);

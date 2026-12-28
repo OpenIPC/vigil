@@ -1696,7 +1696,8 @@ For example:
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "26.12.27",
+  "hash": "a7c83da",
   "uptime": 3605,
   "time": 1795700819,
   "video_aspect": "stretch",
@@ -1749,6 +1750,8 @@ number that moves whenever a signal comes, its format changes, or the
 channel first sees one (never back, never another channel's number): the
 live views name the format for 3 s then.
 
+`version` is the date of vigil's last commit (UTC), `hash` that commit (`""`
+where the build did not know it).
 `uptime` is seconds since the API started, `time` the board's clock (Unix
 time). One channel per camera slot, in tile order (an empty slot, a camera
 whose `protocol` is `""`, is `status: "empty"`). `url` says where the
@@ -2023,6 +2026,8 @@ system. U-Boot is never written.
 { "managed": true,
   "current": { "build": "nightly-20261127-11d097c", "version": "master+11d097c, 2026-11-27",
                "platform": "ssr621q_lite", "soc": "ssr621q", "openipc": "2.6.11.27", "date": 1795737600 },
+  "vigil": "26.12.27",
+  "vigil_hash": "a7c83da",
   "online": { "running": false, "checked": 1795800000, "ok": true, "error": null,
               "manifest": "https://openipc.github.io/firmware/manifest.flat", "platform": "ssr621q_lite",
               "listed": true,
@@ -2176,7 +2181,7 @@ curl -u root:PASS -H 'Content-Type: application/x-tar' -H 'X-Config-Password: ex
 
 ```json
 {
-  "from": {"hostname": "nvr-hall", "mac": "aa:bb:cc:00:00:01", "vigil_version": "0.1.0",
+  "from": {"hostname": "nvr-hall", "mac": "aa:bb:cc:00:00:01", "vigil_version": "26.12.27",
            "board": "ssr621q_lite", "created": "2026-11-28T14:45:06Z"},
   "secrets": "password",
   "cameras": {"now": 3, "import": 4},

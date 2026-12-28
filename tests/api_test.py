@@ -15,6 +15,7 @@ import base64
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -221,6 +222,8 @@ def dvr_mode(vigild):
         check([c["protocol"] for c in cams[:6]] == ["capture"] * 4 + ["rtsp"] * 2 and cams[4]["name"] == "A" and
               cams[4]["rec_id"] == 1 and cams[5]["rec_id"] == 2, "DVR: CAM1-4 analog, A and B after them with their recordings")
         status = wait_for(lambda: (lambda s: s if len(s["channels"]) >= 6 else None)(api.json("GET", "/api/v1/status")[2]), 5)
+        check(re.fullmatch(r"\d\d\.\d\d\.\d\d", status["version"]) and re.fullmatch(r"[0-9a-f]*", status["hash"]),
+              "the version is a date, with the commit's hash: %s (%s)" % (status["version"], status["hash"]))
         chans = status["channels"] if status else []
         check(len(chans) >= 6 and chans[1]["kind"] == "analog" and chans[1]["caps"] == ["coax", "picture", "signal"] and
               chans[4]["kind"] == "ip" and "analytics" in chans[4]["caps"] and "coax" not in chans[4]["caps"],
@@ -1005,14 +1008,14 @@ def main():
         def live():
             s, _, d = api.json("GET", "/api/v1/status")
             ch = d["channels"] if s == 200 else []
-            return ch and ch[0]["live"] and ch[0]["recording"] and d
+            # applied: until the edit above is, the camera from before it is live
+            return ch and ch[0]["live"] and ch[0]["recording"] and d["config"]["applied"] == d["config"]["generation"] and d
         status = wait_for(live, 20, 0.5)
-        if check(status, "the camera comes up live and recording"):
+        if check(status, "the camera comes up live and recording, the edit applied"):
             ch = status["channels"][0]
             check(ch["name"] == "Emulator" and ch["host"] == "127.0.0.1" and ch["codec"] == "H.264" and
                   ch["width"] == 640 and CAM_PASS not in json.dumps(status),
                   "status: name, host, codec, size; no password")
-            check(status["config"]["applied"] == status["config"]["generation"], "status: config applied")
             check(status["platform"]["max_in_kbps"] == 0 and "sub_kbps" in ch, "status: no rated bandwidth here; sub_kbps")
             # the camera's shape from its main stream, here where nothing is
             # decoded too (the web's Live fits a sub-stream at it)

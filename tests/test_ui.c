@@ -641,7 +641,7 @@ static void fake_tiles(const ui_rect_t *t, int n)
 static int fake_info(ui_info_t *info, int max)
 {
     static const ui_info_t k[] = {
-        { "Version", "vigild 0.1.0" }, { "Platform", "test" },
+        { "Version", "vigild 26.12.27" }, { "Platform", "test" },
         { "Decoder", "H.264 / H.265, up to 1920x1080" }, { "Channels", "4" },
         { "Uptime", "0 d 01:02:03" }, { "Memory", "71 MB available of 113 MB; vigild uses 9 MB" },
         { "Cameras", "3 configured, 1 live" }, { "Recording", "off" },
@@ -3472,7 +3472,7 @@ static int fc_import(const char *path, const char *pw, int hostname, int apply, 
         return 0;
     }
     g_fc_r.secrets = 1;
-    fc_line(0, "From nvr-hall aa:bb:cc:00:00:01, made 2026-11-26T14:32:05Z by vigil 0.1.0 on ssr621q_lite");
+    fc_line(0, "From nvr-hall aa:bb:cc:00:00:01, made 2026-11-26T14:32:05Z by vigil 26.12.27 on ssr621q_lite");
     fc_line(0, "From another recorder (MAC aa:bb:cc:00:00:01; this one is aa:bb:cc:00:00:02).");
     fc_line(0, "Cameras: 4 (now 3)");
     fc_line(0, "Users: 2 (now 1): anna, bob; groups: 3");
@@ -3522,6 +3522,8 @@ static void fw_reset(void)
     snprintf(g_fw.from.platform, sizeof g_fw.from.platform, "ssr621q_lite");
     snprintf(g_fw.from.soc, sizeof g_fw.from.soc, "ssr621q");
     g_fw.from.date = 1795737600;
+    snprintf(g_fw.vigil, sizeof g_fw.vigil, "26.12.27");
+    snprintf(g_fw.vigil_hash, sizeof g_fw.vigil_hash, "a7c83da");
     g_fw_src = g_fw_wipe = g_fw_confirmed = 0;
     g_fw_what[0] = 0;
 }
@@ -6012,7 +6014,7 @@ static void upgrade_walk(const char *pre)
     fw_reset();
     click_text("Upgrade");
     run(300);
-    CHECK(find("nightly-20261127-11d097c", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
+    CHECK(find("nightly-20261127-11d097c, lite", 0) && find("26.12.27", 0) && find("(a7c83da)", 0) && find("openipc.ssr621q-nor-lite-split.tgz", 0) &&
           find("for ssc335", 0) && find("Check online", 1), "Upgrade: what runs, the archives, the check");
     SHOT("");
     click_text("Check online");

@@ -655,13 +655,18 @@ static void build(fwup_t *u)
 
     char t[512], a[200];
     lv_obj_t *p = ui_set_section(u->body, NULL);
-    ui_set_info(p, _("Firmware"), f->from.build[0] ? f->from.build : "unknown");
-    ui_set_info(p, _("Version"), f->from.version[0] ? f->from.version : "-");
-    snprintf(t, sizeof t, "%s%s%s", f->from.platform[0] ? f->from.platform : "-", f->from.soc[0] ? _("   SoC ") : "",
-             f->from.soc);
-    ui_set_info(p, _("Platform"), t);
-    day(f->from.date, a, sizeof a);
-    ui_set_info(p, _("Built"), a);
+    ui_set_info(p, "SoC", f->from.soc[0] ? f->from.soc : f->from.platform[0] ? f->from.platform : "-");
+    /* The build's name has its date; the board's kind of image (lite,
+     * ultimate) is the platform's end. */
+    const char *kind = strrchr(f->from.platform, '_');
+    snprintf(t, sizeof t, "%s%s%s", f->from.build[0] ? f->from.build : _("unknown"), kind ? ", " : "", kind ? kind + 1 : "");
+    ui_set_info(p, _("Firmware"), t);
+    lv_obj_t *v = ui_set_info(p, "Vigil", f->vigil[0] ? f->vigil : "-");
+    if (f->vigil_hash[0]) {
+        snprintf(t, sizeof t, "(%s)", f->vigil_hash);
+        lv_obj_t *hash = ui_label(lv_obj_get_parent(v), t, VG_FONT_SM_LV, UI_C(TEXT2));
+        lv_obj_set_style_pad_top(hash, VG_SPACE_SM, 0);
+    }
 
     if (busy_state(f->state) || f->state == UI_FW_READY) {
         lv_obj_t *s = ui_set_section(u->body, f->state == UI_FW_READY ? _("Ready to upgrade") : _("Getting the firmware"));

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.16)
-project(vigil VERSION 0.1.0 LANGUAGES C)
+project(vigil LANGUAGES C)
+include(cmake/version.cmake)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -379,7 +380,7 @@ add_library(vigil_sys STATIC
   src/sys/sys_time.c)
 target_include_directories(vigil_sys PUBLIC src/sys)
 target_link_libraries(vigil_sys PUBLIC vigil_core)
-target_compile_definitions(vigil_sys PRIVATE VIGIL_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(vigil_sys PRIVATE ${VIGIL_VERSION_DEFS})
 endif()
 
 # ---- lpr: reading licence plates around a platform's networks ----------------
@@ -569,7 +570,7 @@ endif()
 
 add_executable(vigild ${VIGILD_SOURCES} $<TARGET_OBJECTS:vigil_platform>)
 target_include_directories(vigild PRIVATE src/app src/api src/ui ${VIGIL_PLATFORM_INCLUDES})
-target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} VIGIL_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(vigild PRIVATE ${VIGIL_PLATFORM_DEFS} ${VIGIL_VERSION_DEFS})
 target_link_libraries(vigild PRIVATE vigil_sys vigil_core ${VIGIL_PLATFORM_LIBS})
 if(VIGIL_PLATFORM_AFE)
   target_link_libraries(vigild PRIVATE vigil_afe)

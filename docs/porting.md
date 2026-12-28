@@ -76,6 +76,11 @@ cmake -B build-ss --toolchain cmake/toolchains/cross.cmake \
 cmake --build build-ss
 ```
 
+The version is the date of the last commit with its hash, `26.12.27
+(a7c83da)`, asked of git when CMake configures. A build whose sources have no
+`.git` passes them (`-DVIGIL_DATE=26.12.27 -DVIGIL_HASH=a7c83da`), or gets the
+date of its files and no hash (`cmake/version.cmake`).
+
 At this point `vigild` already ingests and records cameras on the board,
 because recording never depends on the HAL. That is the first check: run
 it with `-c rtsp://…` and play back a segment.

@@ -909,6 +909,7 @@ typedef struct {
     char      stage[96], msg[256];
     unsigned long long bytes, total, size;
     ui_fw_build_t from;
+    char      vigil[32], vigil_hash[16];   /* vigild's own version (a date) and commit, "" unknown */
     char      to[96], to_id[64], note[96], kernel[33];
     long long kernel_time;
     int       written;
