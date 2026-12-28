@@ -229,3 +229,17 @@ int aspect_zoom(const vg_rect_t *t, const vg_rect_t *win, const vg_rect_t *src, 
           &src_out->h);
     return 1;
 }
+
+void aspect_place(const vg_rect_t *t, unsigned w, unsigned h, vg_ratio_t a, vg_aspect_t how, const vg_rect_t *z,
+                  unsigned align, vg_rect_t *win, vg_rect_t *src)
+{
+    if (!a.w || !a.h) a = (vg_ratio_t){ w, h };
+    *win = aspect_fit(t, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, align);
+    *src = (vg_rect_t){ 0, 0, (int)w, (int)h };
+    if (how == VG_ASPECT_FILL) *src = aspect_crop(w, h, a, (unsigned)win->w, (unsigned)win->h, align);
+    vg_rect_t zw, zs;
+    if (aspect_zoom(t, win, src, z, align, &zw, &zs)) {
+        *win = zw;
+        *src = zs;
+    }
+}

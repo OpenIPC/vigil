@@ -1481,6 +1481,36 @@ static void test_aspect_fill(void)
     CHECK(bad == 0, "%d of %d crops wrong", bad, cases);
 }
 
+/* Where a platform puts a picture and which part of it shows, all at once. */
+static void test_aspect_place(void)
+{
+    static const vg_rect_t zoom = { 25, 25, 50, 50 };
+    static const struct { vg_rect_t tile; unsigned w, h, aw, ah; vg_aspect_t how; vg_rect_t win, src; } V[] = {
+        /* no shape said: the picture's own, fitted */
+        { { 0, 0, 1280, 720 }, 640, 480, 0, 0, VG_ASPECT_FIT, { 160, 0, 960, 720 }, { 0, 0, 640, 480 } },
+        /* D1 at 4:3 */
+        { { 0, 0, 1280, 720 }, 704, 576, 4, 3, VG_ASPECT_FIT, { 160, 0, 960, 720 }, { 0, 0, 704, 576 } },
+        { { 0, 0, 640, 360 }, 704, 576, 4, 3, VG_ASPECT_STRETCH, { 0, 0, 640, 360 }, { 0, 0, 704, 576 } },
+        { { 0, 0, 640, 360 }, 704, 576, 4, 3, VG_ASPECT_FILL, { 0, 0, 640, 360 }, { 0, 72, 704, 432 } },
+    };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; ++i) {
+        vg_rect_t win, src, z0 = { 0, 0, 0, 0 };
+        vg_ratio_t a = { V[i].aw, V[i].ah };
+        aspect_place(&V[i].tile, V[i].w, V[i].h, a, V[i].how, NULL, 2, &win, &src);
+        CHECK(rect_eq(win, V[i].win) && rect_eq(src, V[i].src), "place #%zu: %d,%d %dx%d from %d,%d %dx%d", i, win.x,
+              win.y, win.w, win.h, src.x, src.y, src.w, src.h);
+        aspect_place(&V[i].tile, V[i].w, V[i].h, a, V[i].how, &z0, 2, &win, &src);
+        CHECK(rect_eq(win, V[i].win) && rect_eq(src, V[i].src), "place #%zu: an empty zoom is none", i);
+
+        /* zoomed: aspect_zoom's answer on the same window and part */
+        vg_rect_t zw, zs;
+        aspect_place(&V[i].tile, V[i].w, V[i].h, a, V[i].how, &zoom, 2, &win, &src);
+        CHECK(aspect_zoom(&V[i].tile, &V[i].win, &V[i].src, &zoom, 2, &zw, &zs) && rect_eq(win, zw) && rect_eq(src, zs),
+              "place #%zu zoomed: %d,%d %dx%d from %d,%d %dx%d", i, win.x, win.y, win.w, win.h, src.x, src.y, src.w,
+              src.h);
+    }
+}
+
 /* Digital zoom: the window and the part of the picture under a zoom
  * (aspect_zoom), and SigmaStar's port with fill and its decoder's size. */
 static int z_rect(int x, int y, int w, int h, vg_rect_t r) { return r.x == x && r.y == y && r.w == w && r.h == h; }
@@ -11778,6 +11808,7 @@ int main(int argc, char **argv)
     test_picture();
     test_output_adj_config();
     test_aspect_fill();
+    test_aspect_place();
     test_sp420_shrink();
     test_pic_room();
     test_aspect_zoom();
