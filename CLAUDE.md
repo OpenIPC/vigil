@@ -174,8 +174,11 @@ comments; options override the file.
   `src/platform/x86/` by the x86 platforms: `av_dec.c`, the decoder
   through libavcodec's hwaccel whatever the device (the platform opens
   it and takes each picture).
+- `src/platform/a1/` — Ingenic's A1 NVRs on openingenic's `liba1media`: a
+  hardware window of the display per tile instead of a composed mosaic
+  (`vde_out.c`, one atomic commit a vertical blank; `docs/platforms/a1.md`).
 - `src/platform/alsa/` — the cameras' sound through ALSA (libasound,
-  `libasound2-dev`): `rockchip` and `intel` (their HDMI/DP cards, the
+  `libasound2-dev`): `rockchip`, `a1` and `intel` (their HDMI/DP cards, the
   monitor's chosen by its ELD and connector; `$VIGIL_ALSA_DEVICE`
   overrides), `generic` optionally (`VIGIL_ALSA`, only where
   `$VIGIL_ALSA_DEVICE` names a device); `alsa_pick.c`, its choices,

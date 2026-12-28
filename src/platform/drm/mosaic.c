@@ -108,16 +108,8 @@ static int round_begin(round_t *r)
 static void place(const chan_t *c, unsigned w, unsigned h, vg_rect_t *s, vg_rect_t *d)
 {
     /* even for NV12; before the core says, the picture's own shape, fitted */
-    vg_ratio_t a = c->asp_set && c->asp.w ? c->asp : (vg_ratio_t){ w, h };
-    vg_aspect_t how = c->asp_set ? c->how : VG_ASPECT_FIT;
-    *d = aspect_fit(&c->tile, how == VG_ASPECT_FIT ? a : (vg_ratio_t){ 0, 0 }, 2);
-    *s = (vg_rect_t){ 0, 0, (int)w, (int)h };
-    if (how == VG_ASPECT_FILL) *s = aspect_crop(w, h, a, (unsigned)d->w, (unsigned)d->h, 2);
-    vg_rect_t zd, zs;
-    if (aspect_zoom(&c->tile, d, s, &c->zoom, 2, &zd, &zs)) {
-        *d = zd;
-        *s = zs;
-    }
+    aspect_place(&c->tile, w, h, c->asp_set ? c->asp : (vg_ratio_t){ 0, 0 }, c->asp_set ? c->how : VG_ASPECT_FIT,
+                 &c->zoom, 2, d, s);
 }
 
 static void compose_one(chan_t *c, round_t *r)

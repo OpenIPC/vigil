@@ -114,6 +114,28 @@ jobs:
       - name: Build
         run: cmake -S . -B build -DVIGIL_PLATFORM=xiongmai -DBUILD_TESTING=OFF && cmake --build build -j
 
+  a1:
+    # The a1 platform (Ingenic A1: openingenic's liba1media, DRM/KMS, ALSA)
+    # is plain Linux and builds on any host. Compile-only: no A1 here.
+    name: Ingenic A1 build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config libyaml-dev libmbedtls-dev libdrm-dev libasound2-dev
+          git init -q a1media && cd a1media
+          git fetch -q --depth 1 https://github.com/OpenIPC/openingenic d65a4a84ee862ec9a9fe66efeb2e8339fe836f30
+          git checkout -q FETCH_HEAD && make -C lib/a1
+      - name: Build
+        run: |
+          cmake -S . -B build -DVIGIL_PLATFORM=a1 -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH="$PWD/a1media/lib/a1" \
+            -DCMAKE_INCLUDE_PATH="$PWD/a1media/lib/a1" -DCMAKE_LIBRARY_PATH="$PWD/a1media/lib/a1"
+          cmake --build build -j
+
   rockchip:
     # The rockchip platform (MPP + RGA + DRM + LVGL UI) on an arm64 runner:
     # the libraries are built from source by the same script the boards use.

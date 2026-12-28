@@ -88,4 +88,11 @@ int aspect_zoomed(const vg_rect_t *z);
 int aspect_zoom(const vg_rect_t *t, const vg_rect_t *win, const vg_rect_t *src, const vg_rect_t *z, unsigned align,
                 vg_rect_t *win_out, vg_rect_t *src_out);
 
+/* Where a decoded w x h picture goes in tile `t` (*win) and which part of
+ * it shows there (*src, the picture's pixels): fitted, stretched or
+ * covering as `how` says, at DAR `a` (0:0: the picture's own size), under
+ * digital zoom `z` (NULL or w 0: none). Edges are multiples of `align`. */
+void aspect_place(const vg_rect_t *t, unsigned w, unsigned h, vg_ratio_t a, vg_aspect_t how, const vg_rect_t *z,
+                  unsigned align, vg_rect_t *win, vg_rect_t *src);
+
 #endif /* ASPECT_H */

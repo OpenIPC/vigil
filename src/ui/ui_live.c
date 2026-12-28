@@ -1452,6 +1452,7 @@ static void show_layout(int layout, int page)
 void ui_live_tiles_again(void)
 {
     L.lent = 0;
+    if (!L.scr) return;                 /* vigild stops: LVGL took the live view first, then playback's page */
     if (L.n_tiles && ui_model()->show_tiles && !ui_model()->fixed_tiles) {
         veil_start();
         ui_model()->show_tiles(L.tiles, L.n_tiles);
@@ -3247,6 +3248,13 @@ static void unload_cb(lv_event_t *e)
     zoom_reset_all();
 }
 
+static void scr_deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    L.scr = NULL;
+    L.n_cells = 0;
+}
+
 lv_obj_t *ui_live_create(void)
 {
     memset(&L, 0, sizeof L);
@@ -3266,6 +3274,7 @@ lv_obj_t *ui_live_create(void)
     ui_plain(L.scr);
     lv_obj_add_style(L.scr, &ui_st_screen, 0);
     lv_obj_add_event_cb(L.scr, unload_cb, LV_EVENT_SCREEN_UNLOAD_START, NULL);
+    lv_obj_add_event_cb(L.scr, scr_deleted_cb, LV_EVENT_DELETE, NULL);
 
     L.grid = lv_obj_create(L.scr);
     ui_plain(L.grid);
