@@ -988,7 +988,11 @@ so that a slow login does not hold it up), the logged-in one kept alive at half 
 minutes. Even so, both cameras closed it now and then, at the same
 moment, minutes apart (the cause is not known): vigild opens them again 5 s
 later when they had lasted a minute (else a minute later) and asks for
-the kinds again there; the video does not notice. A camera
+the kinds again there; the video does not notice. A connection that stays
+open but goes silent is given up the same way: no answer to the
+KeepAlives, or nothing on the claimed one, for three times as long as
+usual (about 45 and 90 s with these cameras). That counts only where the
+camera gave these signs of life before. A camera
 where they never opened (no AI push at all) is tried again an hour
 later. The camera's alarms (1500) stay on the media
 connection, where XM's firmwares do send them.

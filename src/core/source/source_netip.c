@@ -39,9 +39,11 @@
  *               third connection, not logged in, that sends 2062 Claim
  *               naming that session (answered 2063); the records come on
  *               the claimed one (msgid 3016 measured), with an empty 2066
- *               every 30 s. A first 2060 unanswered within AI_WAIT_S on
- *               the media connection moves the camera to that way for as
- *               long as the source lives (side_open).
+ *               every 30 s; without it, or the KeepAlives' answers, for
+ *               three times as long as usual, both are opened again. A
+ *               first 2060 unanswered within AI_WAIT_S on the media
+ *               connection moves the camera to that way for as long as the
+ *               source lives (side_open).
  *   keyframe  : msgid 1562 (key_req.h), the channel in header byte 12 and
  *               the stream (0 Main, 1 Extra) in byte 13, answered 1563
  *               {"Ret": 100}; another Ret (101: it failed, or an unknown
@@ -109,11 +111,14 @@
 #define AI_RETRY_S       3600       /* a kind refused or unanswered: asked again after */
 #define PUSH_PART_S      5          /* a record split over messages: its rest within */
 #define MSG_AI_CLAIM     2062       /* OPIntelAnalysePushImg Claim: a connection takes a session's pushes */
+#define MSG_AI_BEAT      2066       /* the empty one on a claimed connection, again and again */
 #define SIDE_WAIT_S      4          /* for the claim's answer (2063) */
 enum { SIDE_NONE, SIDE_OPENING, SIDE_CLAIMING, SIDE_UP };
 #define SIDE_RETRY_S     60         /* the AI push connections lost or refused: tried again after */
 #define SIDE_FIRST_S     300        /* ... and when even the first login failed */
 #define SIDE_QUICK_S     5          /* ... or this soon, lost after SIDE_RETRY_S up at least */
+#define SIDE_MISSED      3          /* signs of life missing in a row: the connection is dead ... */
+#define SIDE_SILENT_S    10         /* ... after this long at least */
 #define AI_ENTRIES       4
 #define FRAME_MAX        (4u << 20)
 
@@ -178,6 +183,13 @@ typedef struct {
     time_t   side_retry;            /* not opened again before */
     int      side_told;             /* a failure to open them logged; per source */
     int      side_was_up;           /* they have worked: a failure is a hiccup, not a camera without them */
+    /* Signs of life, counted on only once the camera has given them on
+     * this pair: a KeepAlive's answer on ctl, 2066 on the claimed one. */
+    int      side_ka_ok;            /* it answers KeepAlives */
+    time_t   side_ka_at;            /* the first KeepAlive since anything came on ctl; 0 none */
+    time_t   side_beat_at;          /* the last 2066; 0 none */
+    time_t   side_beat_s;           /* the longest time between two; 0 not known */
+    time_t   side_claim_rx;         /* anything on the claimed connection */
     netip_ctl_t ctl;
     int      claim_fd;
     net_rx_t side_rx[2];            /* ctl, claim */
@@ -791,9 +803,10 @@ static void side_lost(source_t *s, const char *why)
 }
 
 /* Whole messages in `rx`: subscriptions' answers, records; keepalive
- * answers and the claim's empty 2066 every 30 s are dropped. */
+ * answers and the claim's empty 2066 every 30 s say it is alive. */
 static int side_take(source_t *s, net_rx_t *rx, size_t *need)
 {
+    netip_t *n = s->priv;
     *need = 20;
     while (net_rx_have(rx) >= 20) {
         const uint8_t *h = net_rx_data(rx);
@@ -803,7 +816,12 @@ static int side_take(source_t *s, net_rx_t *rx, size_t *need)
         if (net_rx_have(rx) < *need) return 0;
         int msgid = h[14] | h[15] << 8;
         if (msgid == MSG_AI_SUB + 1) ai_answer(s, h + 20, len);
-        else push_take(s, msgid, h + 20, len);
+        else if (msgid == NETIP_KEEPALIVE + 1) n->side_ka_ok = 1;
+        else if (msgid == MSG_AI_BEAT) {
+            time_t now = vg_mono_s();
+            if (n->side_beat_at && now - n->side_beat_at > n->side_beat_s) n->side_beat_s = now - n->side_beat_at;
+            n->side_beat_at = now;
+        } else push_take(s, msgid, h + 20, len);
         net_rx_take(rx, *need);
         *need = 20;
     }
@@ -814,6 +832,7 @@ static int side_take(source_t *s, net_rx_t *rx, size_t *need)
  * ended in `why`. */
 static int side_read(source_t *s, int fd, net_rx_t *rx, const char *name, char *why, size_t cap)
 {
+    netip_t *n = s->priv;
     size_t need = 20;
     for (int reads = 0; reads < 16; ++reads) {
         if (side_take(s, rx, &need) < 0) goto garbled;
@@ -822,6 +841,8 @@ static int side_read(source_t *s, int fd, net_rx_t *rx, const char *name, char *
         if (r == -1) snprintf(why, cap, "the camera closed the %s connection", name);
         else if (r < 0) snprintf(why, cap, "the %s connection failed: %s", name, strerror(errno));
         if (r < 0) return -1;
+        if (rx == &n->side_rx[1]) n->side_claim_rx = vg_mono_s();
+        else n->side_ka_at = 0;
     }
     if (side_take(s, rx, &need) == 0) return 0;
 garbled:;
@@ -829,6 +850,26 @@ garbled:;
     snprintf(why, cap, "the %s connection sent what is not NETIP (%02x %02x %02x %02x, length %u)", name, h[0], h[1],
              h[2], h[3], (unsigned)get32(h + 16));
     return -1;
+}
+
+/* 1 with `what`: a connection still open on which nothing comes any more,
+ * though the camera gave signs of life there. After side_read, so that
+ * what waited while this thread was held up counts. */
+static int side_silent(const netip_t *n, int every, char *what, size_t cap)
+{
+    time_t now = vg_mono_s(), most = SIDE_MISSED * every;
+    if (most < SIDE_SILENT_S) most = SIDE_SILENT_S;
+    if (n->side_ka_ok && n->side_ka_at && now - n->side_ka_at >= most) {
+        snprintf(what, cap, "KeepAlives not answered for %d s", (int)(now - n->side_ka_at));
+        return 1;
+    }
+    most = SIDE_MISSED * n->side_beat_s;
+    if (most < SIDE_SILENT_S) most = SIDE_SILENT_S;
+    if (n->side_beat_s && now - n->side_claim_rx >= most) {
+        snprintf(what, cap, "nothing on the claimed connection for %d s", (int)(now - n->side_claim_rx));
+        return 1;
+    }
+    return 0;
 }
 
 static void side_poll(source_t *s)
@@ -857,12 +898,14 @@ static void side_poll(source_t *s)
         char req[96];
         int len = snprintf(req, sizeof req, "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x%08X\"}", n->ctl.session);
         netip_ctl_send(&n->ctl, NETIP_KEEPALIVE, req, (size_t)len, 1);
+        if (!n->side_ka_at) n->side_ka_at = vg_mono_s();
     }
     if (n->ctl.fd < 0) side_lost(s, "send failed");
     else {
         char why[160];
         if (side_read(s, n->ctl.fd, &n->side_rx[0], "subscriptions'", why, sizeof why) < 0 ||
-            side_read(s, n->claim_fd, &n->side_rx[1], "claimed", why, sizeof why) < 0)
+            side_read(s, n->claim_fd, &n->side_rx[1], "claimed", why, sizeof why) < 0 ||
+            side_silent(n, every, why, sizeof why))
             side_lost(s, why);
     }
 }
@@ -951,7 +994,9 @@ static int side_claim_poll(source_t *s, char *what, size_t cap)
                 }
                 n->side = SIDE_UP;
                 n->side_was_up = 1;
-                n->side_up_at = vg_mono_s();
+                n->side_up_at = n->side_claim_rx = vg_mono_s();
+                n->side_ka_ok = 0;
+                n->side_ka_at = n->side_beat_at = n->side_beat_s = 0;
                 vg_log("CAM%d %s: AI pushes claimed on a connection of their own (session 0x%08X)", s->index + 1,
                        n->host, (unsigned)n->ctl.session);
                 return 0;
