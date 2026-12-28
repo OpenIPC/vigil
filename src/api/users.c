@@ -312,30 +312,22 @@ void users_file_hash(const char *path, unsigned char h[32])
     fclose(f);
 }
 
-static int whole_seconds(const struct timespec *a, const struct timespec *b)
-{
-    return a->tv_sec == b->tv_sec && (!a->tv_nsec || !b->tv_nsec);
-}
-
 int users_same_version(const char *path, const struct stat *now, const struct stat *was,
                        const unsigned char was_hash[32])
 {
-    if (now->st_ino != was->st_ino || now->st_size != was->st_size) return 0;
-    if (now->st_mtim.tv_sec == was->st_mtim.tv_sec && now->st_mtim.tv_nsec == was->st_mtim.tv_nsec &&
+    if (now->st_ino == was->st_ino && now->st_size == was->st_size &&
+        now->st_mtim.tv_sec == was->st_mtim.tv_sec && now->st_mtim.tv_nsec == was->st_mtim.tv_nsec &&
         now->st_ctim.tv_sec == was->st_ctim.tv_sec && now->st_ctim.tv_nsec == was->st_ctim.tv_nsec)
         return 1;
-    int mt = now->st_mtim.tv_nsec == was->st_mtim.tv_nsec ? now->st_mtim.tv_sec == was->st_mtim.tv_sec
-                                                          : whole_seconds(&now->st_mtim, &was->st_mtim);
-    int ct = now->st_ctim.tv_nsec == was->st_ctim.tv_nsec ? now->st_ctim.tv_sec == was->st_ctim.tv_sec
-                                                          : whole_seconds(&now->st_ctim, &was->st_ctim);
-    if (!mt || !ct) return 0;
-    unsigned char h[32], d = 0, all = 0xFF;
+    if (!now->st_ino || !was->st_ino || now->st_size != was->st_size) return 0;
+    unsigned char h[32], d = 0, all = 0xFF, any = 0;
     users_file_hash(path, h);
     for (int i = 0; i < 32; ++i) {
         d |= (unsigned char)(h[i] ^ was_hash[i]);
         all &= h[i];
+        any |= h[i];
     }
-    return d == 0 && all != 0xFF;       /* not hashed (unreadable, too large): a change */
+    return d == 0 && any && all != 0xFF;    /* not hashed (unreadable, too large): a change */
 }
 
 static void wipe(void *p, size_t n) { secret_wipe(p, n); }

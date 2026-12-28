@@ -80,7 +80,11 @@
  * hash of its token, never the token, so the file cannot sign anyone in. */
 #define REMEMBER_SECS (30 * 24 * 3600)
 #define SESS_FILE    "vigil.sessions"
+/* The session's cookie, with the port the browser asked: a browser has one
+ * set of cookies per host, whatever the port, and recorders behind one
+ * router's address are told apart by it alone (cookie_name). */
 #define COOKIE       "vigil_zc"
+#define COOKIE_CAP   (sizeof COOKIE + 6)
 #define INFLIGHT     2              /* pictures sent and not yet acked */
 #define ACK_WAIT_MS  3000           /* ... after which the next goes anyway */
 #define STATS_MS     1000
@@ -406,12 +410,22 @@ static int sess_find(const char *t, char *user, size_t ucap, unsigned *perms)
 
 int web_session_alive(const char *tok) { return sess_find(tok, NULL, 0, NULL); }
 
+/* COOKIE, and "_PORT" when the request's Host names one. */
+static const char *cookie_name(const struct mg_connection *conn, char out[COOKIE_CAP])
+{
+    const char *host = mg_get_header(conn, "Host"), *p = host ? strrchr(host, ':') : NULL;
+    size_t n = p ? strspn(p + 1, "0123456789") : 0;     /* [::1] without a port has ']' last */
+    if (n >= 1 && n <= 5 && !p[1 + n]) snprintf(out, COOKIE_CAP, COOKIE "_%.5s", p + 1);
+    else snprintf(out, COOKIE_CAP, COOKIE);
+    return out;
+}
+
 /* The request's session (its cookie), with its token. */
 int web_session(const struct mg_connection *conn, char *user, size_t ucap, unsigned *perms, char tok[65])
 {
     const char *hdr = mg_get_header(conn, "Cookie");
-    char t[80];
-    if (!hdr || mg_get_cookie(hdr, COOKIE, t, sizeof t) != 64) return 0;
+    char t[80], cn[COOKIE_CAP];
+    if (!hdr || mg_get_cookie(hdr, cookie_name(conn, cn), t, sizeof t) != 64) return 0;
     if (!sess_find(t, user, ucap, perms)) return 0;
     if (tok) memcpy(tok, t, 65);
     return 1;
@@ -565,7 +579,8 @@ static int do_login(struct mg_connection *conn)
         return login_page(conn, 429, m, "Retry-After", ra);
     }
     if (rc != 1) return login_page(conn, 401, "Wrong user name or password.", NULL, NULL);
-    char tok[65], cookie[200];
+    char tok[65], cookie[200], cn[COOKIE_CAP];
+    cookie_name(conn, cn);
     if (sess_new(user, perms, remember, tok) < 0) {
         vg_log("web: %s from %s: no random numbers for a session yet (just started); asked to retry", user,
                ri->remote_addr);
@@ -574,10 +589,10 @@ static int do_login(struct mg_connection *conn)
     }
     /* Remembered: the browser keeps the cookie past its own restart too. */
     if (remember)
-        snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d", tok,
-                 REMEMBER_SECS);
+        snprintf(cookie, sizeof cookie, "%s=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d", cn,
+                 tok, REMEMBER_SECS);
     else
-        snprintf(cookie, sizeof cookie, COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict", tok);
+        snprintf(cookie, sizeof cookie, "%s=%s; Path=/; HttpOnly; SameSite=Strict", cn, tok);
     vg_log("web: %s logged in from %s%s", user, ri->remote_addr, remember ? ", staying signed in" : "");
     return redirect(conn, 303, "/", cookie);
 }
@@ -735,7 +750,9 @@ static int request_handler(struct mg_connection *conn, void *cbdata)
             vg_log("web: %s logged out", user);
             oplog_pushf(user, "web", "logout", "from %s", ri->remote_addr);
         }
-        return redirect(conn, 303, "/login", COOKIE "=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        char cn[COOKIE_CAP], gone[96];
+        snprintf(gone, sizeof gone, "%s=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0", cookie_name(conn, cn));
+        return redirect(conn, 303, "/login", gone);
     }
     if (!strcmp(uri, "/session")) {
         /* For the pages: still logged in, as whom, allowed what? */

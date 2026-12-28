@@ -331,11 +331,7 @@ static void smart_build(maint_t *m)
     else snprintf(t, sizeof t, _("Hard disk (speed not given)"));
     kv(grid, _("Type"), t, UI_C(TEXT));
     static const char *const GEN[] = { "", N_("1.5 Gb/s"), N_("3.0 Gb/s"), N_("6.0 Gb/s") };
-    int usb = !strcmp(x->transport, "USB");
-    if (x->sata_max && x->sata_cur)
-        snprintf(t, sizeof t, _("%sSATA %s (the drive: up to %s)"), usb ? _("USB; behind the bridge ") : "",
-                 _(GEN[x->sata_cur]), _(GEN[x->sata_max]));
-    else if (x->sata_max) snprintf(t, sizeof t, _("%sSATA, up to %s"), usb ? "USB; " : "", _(GEN[x->sata_max]));
+    if (x->sata_cur && !strcmp(x->transport, "SATA")) snprintf(t, sizeof t, "SATA %s", _(GEN[x->sata_cur]));
     else snprintf(t, sizeof t, "%s", x->transport[0] ? x->transport : "-");
     kv(grid, _("Interface"), t, UI_C(TEXT));
     int hot = x->temp > (x->rpm == 1 ? 70 : 55);

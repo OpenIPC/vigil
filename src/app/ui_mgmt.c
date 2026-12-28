@@ -691,7 +691,6 @@ static int smart_get(const char *disk, ui_smart_t *u)
     CP(u->firmware, s->firmware);
     u->bytes = (unsigned long long)s->sectors * s->sector_size;
     u->rpm = s->rpm;
-    u->sata_max = s->sata_max;
     u->sata_cur = s->sata_cur;
     u->smart_enabled = s->smart_enabled;
     u->health = s->health;

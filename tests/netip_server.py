@@ -149,6 +149,12 @@ yet); --ai-split N splits a record over messages of N bytes.
   --ai-stock-drop S the first claimed session's logged-in connection closed
                     by the camera S seconds after its claim, once (the
                     NT98566 IPCs did now and then)
+  --ai-stock-beat S an empty 2066 on the claimed connection every S seconds
+                    (the real ones: 30), as well as the first
+  --ai-stock-mute WHICH:S  S seconds after a claim one connection goes silent
+                    but stays open: "claim" sends nothing more, "ctl" (the
+                    subscriptions') does not answer any more
+  --alive S         the login's AliveInterval (20)
   --ai-stock-slow S each login after the first answered S seconds late
   --ai-ctl PORT     UDP on 127.0.0.1: each datagram a detection pushed to the
                     clients that asked for its kind, "KIND [key=value ...]":
@@ -634,6 +640,7 @@ class Client(threading.Thread):
         self.force_key = False          # 1562: the next frame is a keyframe
         self.alarms = False
         self.ai = set()                 # IntelTypes subscribed to
+        self.mute_at = 0                # --ai-stock-mute: silent from then on
         self.claimer = None             # --ai-stock: the connection that claimed this session's pushes
         if args.ai_stock:
             with SESSIONS_LOCK:
@@ -686,6 +693,17 @@ class Client(threading.Thread):
             if not self.alarms:
                 return
             self.alarm(event, status, channel)
+
+    def beat(self):
+        try:
+            while True:
+                time.sleep(self.args.ai_stock_beat)
+                if self.mute_at and time.time() >= self.mute_at:
+                    print("netip_server: the claimed connection goes silent", flush=True)
+                    return
+                self.send(2066, b"", raw=True)
+        except OSError:
+            pass
 
     def drop_after_claim(self):
         time.sleep(self.args.ai_stock_drop)
@@ -894,6 +912,8 @@ class Client(threading.Thread):
                 head, ver, sess, seq, msgid, length = HDR.unpack(raw)
                 hdr_ch, hdr_stream = raw[12], raw[13]
                 body = self.recv_exact(length)
+                if self.mute_at and time.time() >= self.mute_at:
+                    continue
                 if msgid == 1432 and self.talk(msgid, {}, body):
                     continue
                 req = json.loads(body.rstrip(b"\x00\x0a") or b"{}")
@@ -915,7 +935,7 @@ class Client(threading.Thread):
                             time.sleep(self.args.ai_stock_slow)
                     ok = req.get("UserName") == self.args.user and req.get("PassWord") == sofia(self.args.password)
                     self.send(1001, {"Ret": 100, "SessionID": "0x%08X" % self.session,
-                                     "AliveInterval": 20, "DeviceType ": "IPC"} if ok else {"Ret": 203})
+                                     "AliveInterval": self.args.alive, "DeviceType ": "IPC"} if ok else {"Ret": 203})
                     if not ok:
                         return
                 elif msgid == 1450 and req.get("Name") == "OPTimeSetting":
@@ -1046,6 +1066,11 @@ class Client(threading.Thread):
                     if ok:
                         owner.claimer = self
                         self.send(2066, b"", raw=True)
+                        which, _, after = self.args.ai_stock_mute.partition(":")
+                        if which:
+                            (self if which == "claim" else owner).mute_at = time.time() + float(after)
+                        if self.args.ai_stock_beat:
+                            threading.Thread(target=self.beat, daemon=True).start()
                         if self.args.ai_stock_drop and not DROPPED[1]:
                             DROPPED[1] = True
                             threading.Thread(target=owner.drop_after_claim, daemon=True).start()
@@ -1173,6 +1198,9 @@ def main():
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
     ap.add_argument("--ai-stock-drop", type=float, default=0)
+    ap.add_argument("--ai-stock-beat", type=float, default=0)
+    ap.add_argument("--ai-stock-mute", default="", metavar="WHICH:S")
+    ap.add_argument("--alive", type=int, default=20, help="the login's AliveInterval")
     ap.add_argument("--ai-stock-slow", type=float, default=0, help="seconds each login after the first takes")
     ap.add_argument("--ai-stock", action="store_true", help="XM firmware's AI push: a session's pushes claimed (2062)")
     ap.add_argument("--gop", type=int, default=0, help="frames between I-frames, at least")

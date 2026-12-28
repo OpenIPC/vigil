@@ -1747,8 +1747,8 @@ upsampled smoothly so it reads as gradients, not blocks, by the square
 root of each part's share of the busiest so light activity still shows
 as a cooler colour. Made once when the camera, the period, the kind or
 the picture changes (`heat_render`), not on each frame; the web draws it
-the same way. The legend is the same ramp, Least to Most with the
-busiest part's seconds. A click on a part with something in it opens
+the same way. The picture takes all the room the page has; under it is
+the same ramp as a scale, 0 to the busiest part's seconds. A click on a part with something in it opens
 Event search for that camera, the period, the kind's events (people:
 persons and faces; vehicles: vehicles and plates) and the 3 x 3 cells
 around it as the area, searched at once. The heatmap is kept with the

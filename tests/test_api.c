@@ -823,7 +823,8 @@ static void test_fw_feed(void)
 
 /* An account file's version across a reboot on jffs2: its times come
  * back without the nanoseconds they had in memory, and its contents decide;
- * a real change (other contents, other seconds, other size) is one. */
+ * written anew with the same contents it is the same; other contents or
+ * another size are a change. */
 static void test_same_file(void)
 {
     char path[] = "/tmp/vigil-same-XXXXXX";
@@ -843,6 +844,12 @@ static void test_same_file(void)
     CHECK(!users_same_file(&a, &b), "to the nanosecond: not the same stat");
     CHECK(users_same_version(path, &b, &a, h) && users_same_version(path, &a, &b, h),
           "read back from jffs2: whole seconds, the same contents, the same version");
+    b = a;
+    b.st_ino += 1;
+    b.st_mtim.tv_sec = b.st_ctim.tv_sec = a.st_mtim.tv_sec + 1;
+    CHECK(users_same_version(path, &b, &a, h), "written anew, the same contents: the same version");
+    b = a;
+    b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
     /* Rewritten within the second, the same length: the contents tell. */
     FILE *f = fopen(path, "w");
     fputs("root:$6$xyz:1:0:99999:7:::\n", f);
@@ -854,11 +861,17 @@ static void test_same_file(void)
     b = a;
     b.st_mtim.tv_nsec = b.st_ctim.tv_nsec = 0;
     b.st_mtim.tv_sec = b.st_ctim.tv_sec = a.st_mtim.tv_sec + 1;
-    CHECK(!users_same_version(path, &b, &a, h), "another second: a change");
+    b.st_ino += 1;
+    CHECK(!users_same_version(path, &b, &a, h), "another second and inode, other contents: a change");
     b = a;
     b.st_size += 1;
     CHECK(!users_same_version(path, &b, &a, h), "another size: a change");
     unlink(path);
+    b = a;
+    b.st_ino += 1;
+    unsigned char none[32] = { 0 };
+    CHECK(!users_same_version(path, &a, &b, none),
+          "a file that cannot be read is not the one with no contents known");
 }
 
 /* A JPEG built by hand for rs_jpeg_parse: SOF0 with `ytq`/`ctq` as the

@@ -340,7 +340,7 @@ def main():
               "wrong password: 401, answered late, said on the page")
         st, hdr, body = login(port, "viewer", "userpw")
         vcookie = hdr.get("Set-Cookie", "").split(";")[0]
-        check(st == 303 and vcookie.startswith("vigil_zc="),
+        check(st == 303 and vcookie.startswith("vigil_zc_%d=" % port),
               "a user without the remote permission logs in to the web interface (%s)" % st)
         st, _, _ = http(port, "GET", "/console", headers={"Cookie": vcookie})
         check(st == 403, "... but gets no console page (%s)" % st)
@@ -350,17 +350,17 @@ def main():
         st, _, _ = login(port, "root", "testpw", origin="http://evil.example")
         check(st == 403, "a login posted from another site: 403 (%s)" % st)
         st, hdr, _ = login(port, "op", "userpw")
-        check(st == 303 and "vigil_zc=" in hdr.get("Set-Cookie", ""), "a user of a group with remote gets in")
+        check(st == 303 and "vigil_zc_%d=" % port in hdr.get("Set-Cookie", ""), "a user of a group with remote gets in")
         st, hdr, _ = login(port, "root", "testpw", origin="http://127.0.0.1:%d" % port)
         sc = hdr.get("Set-Cookie", "")
         cookie = sc.split(";")[0]
         check(st == 303 and hdr.get("Location") == "/" and "HttpOnly" in sc and "SameSite=Strict" in sc and
-              len(cookie) == len("vigil_zc=") + 64, "root logs in: 303 to /, an HttpOnly SameSite cookie")
+              len(cookie) == len("vigil_zc_%d=" % port) + 64, "root logs in: 303 to /, an HttpOnly SameSite cookie")
         st, _, body = http(port, "GET", "/console", headers={"Cookie": cookie, "Accept-Encoding": "gzip"})
         check(st == 200 and b"/kvm.js" in gzip.decompress(body), "with the cookie: the console page")
         st, _, body = http(port, "GET", "/session", headers={"Cookie": cookie})
         check(st == 200 and b'"root"' in body, "with the cookie: /session names the user")
-        st, _, _ = http(port, "GET", "/", headers={"Cookie": "vigil_zc=" + "0" * 64})
+        st, _, _ = http(port, "GET", "/", headers={"Cookie": "vigil_zc_%d=" % port + "0" * 64})
         check(st == 302, "a made-up cookie: back to /login")
         ws = Ws("127.0.0.1", port, cookie=cookie, origin="http://evil.example")
         check(ws.status == 403, "the WebSocket from another site's page: 403 (%s)" % ws.status)
@@ -500,6 +500,32 @@ def main():
         check(st == 200, "after a restart the remembered login still holds (%s)" % st)
         st, _, _ = http(port, "GET", "/session", headers={"Cookie": plain})
         check(st == 401, "... the plain one does not (%s)" % st)
+        # another recorder behind the same address: its cookie beside this one's, by the port
+        other = "vigil_zc_1=" + "1" * 64
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": other + "; " + kept})
+        st2, _, _ = http(port, "GET", "/session", headers={"Cookie": "vigil_zc=" + kept.split("=", 1)[1]})
+        check(st == 200 and st2 == 401, "the cookie is this port's: another's beside it does not matter (%s, %s)" % (st, st2))
+        # the account files written anew, the same inside, as a sysupgrade does: while it runs, and before a start
+        def anew():
+            for name in ("users.yaml", "shadow"):
+                path = os.path.join(tmp, name)
+                with open(path, "rb") as f:
+                    data = f.read()
+                with open(path + ".new", "wb") as f:
+                    f.write(data)
+                os.chmod(path + ".new", 0o600)
+                os.rename(path + ".new", path)
+        time.sleep(1.1)
+        anew()
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": kept})
+        check(st == 200, "the account files anew with the same contents: still signed in (%s)" % st)
+        stop(p)
+        time.sleep(1.1)
+        anew()
+        p = spawn()
+        check(expect("ready", 15), "restarted with the account files anew")
+        st, _, _ = http(port, "GET", "/session", headers={"Cookie": kept})
+        check(st == 200, "... and still signed in (%s)" % st)
         st, _, _ = http(port, "POST", "/logout", "", {"Cookie": kept})
         check(st == 303 and not os.path.exists(sf), "logging out forgets it: vigil.sessions is gone")
         st, hdr, _ = login(port, "op", "userpw", remember=True)

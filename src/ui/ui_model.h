@@ -794,7 +794,7 @@ typedef struct {
     char transport[24], model[44], serial[24], firmware[12];
     unsigned long long bytes;
     int  rpm;                       /* 0 unknown, 1 solid state */
-    int  sata_max, sata_cur;        /* SATA generation 1..3, 0 unknown */
+    int  sata_cur;                  /* SATA link speed: generation 1..3, 0 unknown */
     int  smart_enabled;
     int  health;                    /* the drive's own check: 1 passed, 0 failing, -1 unknown */
     int  temp;                      /* °C, -1 */

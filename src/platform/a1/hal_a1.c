@@ -80,6 +80,7 @@ typedef struct {
     unsigned         seq;           /* when the tile was placed: the later one wins an overlap */
     struct a1_scaler *scaler;
     unsigned         sc_w, sc_h;
+    int              sc_err;        /* it could not be opened: said once */
     vde_win_t        out;           /* `frame` as it goes on screen; .f NULL: nothing to show */
     unsigned         out_gen;       /* the output's size (vde_size) it is for */
     int              stale;         /* `out` is not `frame` where the tile is now */
@@ -181,8 +182,9 @@ static void mem_give(unsigned kb)
 /* ---- a tile's picture ----------------------------------------------------------------- */
 
 /* Under c->lock: c->out from c->frame, where the tile is. Leaves c->stale
- * set when it has to be tried again (every scaled picture is on its way to
- * the screen: the presenter does, once one is back). */
+ * set when it has to be tried again (no scaler to be had, or every scaled
+ * picture is on its way to the screen): the presenter does, as a paused
+ * playback has no next picture to do it. */
 static void place(chan_t *c)
 {
     unsigned ow, oh, gen = vde_size(&ow, &oh);
@@ -208,10 +210,13 @@ static void place(chan_t *c)
         c->scaler = NULL;
         int rc = a1_scaler_open(&c->scaler, A1_NV12, (uint32_t)d.w, (uint32_t)d.h, SCALED_FRAMES);
         if (rc) {
-            fprintf(stderr, "a1: channel %d: no scaler: %s\n", (int)(c - g_ch) + 1, strerror(-rc));
+            if (!c->sc_err) fprintf(stderr, "a1: channel %d: no scaler: %s\n", (int)(c - g_ch) + 1, strerror(-rc));
+            c->sc_err = 1;
             c->scaler = NULL;
+            c->stale = 1;
             return;
         }
+        c->sc_err = 0;
         c->sc_w = (unsigned)d.w;
         c->sc_h = (unsigned)d.h;
     }

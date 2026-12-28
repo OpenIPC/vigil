@@ -922,13 +922,18 @@
     const custom = h('span.acts', h('span.muted', T('From')), dFrom, h('span.muted', T('to')), dTo);
     const kind = h('select', HKINDS.map(([v, t]) => h('option', { value: v }, t)));
     kind.value = 'all';
-    const cv = h('canvas.ai-cv.ai-heat', { width: 640, height: 360 });
-    const most = h('span'), note = h('p'), wait = waitRow();
+    const cv = h('canvas.ai-cv.ai-heat', { width: 1280, height: 720 });
+    const most = h('span'), note = h('span'), wait = waitRow();
     const ramp = h('span.ai-ramp', { style: { background: 'linear-gradient(to right, ' + [0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => 'rgb(' + heatPal(t).join(',') + ')').join(', ') + ')' } });
-    const legend = h('div', { style: { width: '240px' } }, h('h4', T('Legend')), h('div.ai-legend', h('span', T('Least')), ramp, most),
-      h('p.muted', T('Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. A person or vehicle standing still counts only its first 10 s there.')), note);
-    pane.append(F.kv([[T('Camera'), cam], [T('Period'), h('span.acts', per, custom)], [T('Kind'), kind]]), wait.el,
-      h('div.acts', { style: { alignItems: 'flex-start', flexWrap: 'wrap' } }, cv, legend));
+    const scale = h('span.ai-legend', { style: { display: 'none' } }, h('span', '0'), ramp, most);
+    const under = h('div.ai-under', scale, note, wait.el);
+    pane.append(h('div.acts', h('span.muted', T('Camera')), cam, h('span.muted', T('Period')), per, custom, h('span.muted', T('Kind')), kind), cv, under);
+    // the pane's width, or what the row above and the scale under it leave of its height
+    const fit = () => {
+      const st = getComputedStyle(pane), top = cv.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop;
+      cv.style.maxWidth = Math.max(280, Math.floor((pane.clientHeight - top - under.offsetHeight - parseFloat(st.paddingBottom) - 1) * 16 / 9)) + 'px';
+    };
+    if (window.ResizeObserver) { const ro = new ResizeObserver(() => { if (cv.isConnected) fit(); else ro.disconnect(); }); ro.observe(pane); }
     let d = null, img = null, gen = 0;
     // ui_ai.c heat_period: Custom is whole days, the first to the last
     const span = () => {
@@ -942,6 +947,7 @@
     function paint() { heatRender(cv.getContext('2d', { willReadFrequently: true }), cv.width, cv.height, d, img); }
     async function draw() {
       custom.style.display = per.value === 'custom' ? '' : 'none';
+      fit();
       const sp = span();
       if (!sp) return;
       const my = ++gen, ch = Number(cam.value);
@@ -951,9 +957,10 @@
       if (my !== gen || !wait.live(w)) return;
       wait.done(w);
       d = r.ok ? r.data : null;
-      most.textContent = d && d.kept !== false ? T('Most: {0} s', d.max || 0) : '';
+      most.textContent = d ? T('{0} s', d.max || 0) : '';
+      scale.style.display = d && d.kept !== false && d.max ? '' : 'none';
       note.textContent = !d ? T('The activity cannot be read here.') : d.kept === false ? T('The heatmap is kept with the recordings: it needs a recording disk, and there is none now.')
-        : !d.max ? T('Nothing seen in that time.') : T('Click a hot spot to search its events.');
+        : !d.max ? T('Nothing seen in that time.') : '';
       paint();
       if (img) return;
       const q = await VG.raw('GET', '/channels/' + ch + '/snapshot.jpg');
