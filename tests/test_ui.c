@@ -14099,6 +14099,8 @@ static void play_images(void)
     CHECK(ai_img_root(got, sizeof got) == 0, "the images share open");
 }
 
+static int fake_settling(int ch) { (void)ch; return 0; }
+
 static void play_fill(void)
 {
     if (g_ppool_up) return;
@@ -18233,7 +18235,16 @@ int main(int argc, char **argv)
     lv_mem_monitor(&mon);
     printf("LVGL heap: %u KB used at most of %u KB\n", (unsigned)(mon.max_used >> 10),
            (unsigned)(mon.total_size >> 10));
+    /* Stopped with PLAYBACK open: LVGL deletes the live view before the
+     * page over it, whose closing gives the live view its tiles back. */
+    g_model.settling = fake_settling;
+    ui_menu_open();
+    click_text("PLAYBACK");
+    CHECK(ui_play_is_open(), "PLAYBACK open at the stop");
     input_evdev_delete();
+    int tiles = g_tile_calls;
+    lv_deinit();
+    CHECK(g_tile_calls == tiles, "no tiles given to a live view that is gone");
     close(g_mouse[1]);
     unlink(path);
     printf("%d checks, %d failed\n", g_checks, g_fail);
