@@ -2290,13 +2290,14 @@ static void face_close(void *st)
 
 /* Where in a camera's picture things happened over a period: its activity
  * grid (UI_AI_HEAT_W x UI_AI_HEAT_H cells, each the seconds something of
- * the kind was there) painted over its picture, a legend beside it. A
+ * the kind was there) painted over its picture, which takes all the page
+ * leaves; under it the scale, 0 to the busiest cell's seconds. A
  * click on a cell with something in it searches the events there: Event
  * search with the camera, the period, the kind's types and the 3 x 3
  * cells around it as the area. */
 #define HEAT_N     (UI_AI_HEAT_W * UI_AI_HEAT_H)
-#define HEAT_LEG_W UI_PX(240)           /* the legend's column */
-#define HEAT_REST  UI_PX(720 - 360)     /* what the page takes of the height beside the picture */
+#define HEAT_RAMP_W UI_PX(200)
+#define HEAT_MIN_H  UI_PX(180)          /* the picture's least height: with many cameras the page scrolls */
 
 static const char *const HEAT_PERIODS = N_("Today\nYesterday\nLast 7 days\nCustom");
 static const char *const HEAT_KINDS = N_("Motion\nPeople\nVehicles\nAll");
@@ -2309,12 +2310,12 @@ static struct {
 typedef struct {
     ui_set_t      *s;
     int            chans[UI_REC_CAMS], n_chans;
-    lv_obj_t      *cam_dd, *period_dd, *kind_dd, *days_lbl, *pic, *img, *nopic, *legend, *max_lbl, *note;
+    lv_obj_t      *cam_dd, *period_dd, *kind_dd, *days_lbl, *pic, *img, *nopic, *scale, *max_lbl, *note;
     lv_image_dsc_t dsc;
     int            have_pic, box_w, box_h, ok, kept;
     lv_area_t      prect;
     unsigned       cells[HEAT_N], max;
-    const uint32_t *src;                /* the camera's picture (the bridge's, until pictures_drop); NULL none */
+    uint8_t       *grey;                /* the camera's picture in grey, a byte a pixel; NULL none */
     int            src_w, src_h;
     uint32_t      *buf;                 /* what is shown: the picture in grey, the heat over it */
     int            buf_w, buf_h;
@@ -2389,7 +2390,10 @@ static void heat_grid(const unsigned *cells, float *t)
  * recording disk, the grey picture alone. */
 static void heat_render(heat_t *k)
 {
-    int w = k->src ? k->src_w : k->box_w, h = k->src ? k->src_h : k->box_h;
+    /* as large as the box holds, a small picture enlarged */
+    int w = k->box_w, h = k->box_h, sw = k->src_w, sh = k->src_h;
+    if (k->grey && (long)sw * h > (long)w * sh) h = (int)((long)w * sh / sw);
+    else if (k->grey) w = (int)((long)h * sw / sh);
     if (w <= 0 || h <= 0) return;
     if (!k->buf || k->buf_w != w || k->buf_h != h) {
         free(k->buf);
@@ -2430,10 +2434,16 @@ static void heat_render(heat_t *k)
         float fy = g - r0;
         const float *a = &t[r0 * UI_AI_HEAT_W], *b = &t[r1 * UI_AI_HEAT_W];
         uint32_t *o = &k->buf[(size_t)y * w];
-        const uint32_t *p = k->src ? &k->src[(size_t)y * w] : NULL;
+        /* the picture's two lines around this one, 1/256 of a line */
+        int sy = k->grey && h > 1 ? (int)((long long)y * (sh - 1) * 256 / (h - 1)) : 0, vy = sy & 255;
+        const uint8_t *p0 = k->grey ? k->grey + (size_t)(sy >> 8) * sw : NULL, *p1 = p0 && vy ? p0 + sw : p0;
         for (int x = 0; x < w; ++x) {
-            uint32_t s = p ? p[x] : 0x282828;
-            unsigned grey = ((s >> 16 & 255) * 77 + (s >> 8 & 255) * 150 + (s & 255) * 29) >> 8;
+            unsigned grey = 0x28;
+            if (p0) {
+                int sx = w > 1 ? (int)((long long)x * (sw - 1) * 256 / (w - 1)) : 0, vx = sx & 255, i0 = sx >> 8;
+                int i1 = vx ? i0 + 1 : i0;
+                grey = ((p0[i0] * (256 - vx) + p0[i1] * vx) * (256 - vy) + (p1[i0] * (256 - vx) + p1[i1] * vx) * vy) >> 16;
+            }
             if (!colour) {
                 o[x] = 0xFF000000u | grey << 16 | grey << 8 | grey;
                 continue;
@@ -2489,9 +2499,16 @@ static void heat_picture(heat_t *k)
     int rc = AI()->picture(key, k->box_w, k->box_h, &p);
     if (rc == 0) return;
     k->have_pic = 1;
-    k->src = rc > 0 ? p.px : NULL;
-    k->src_w = rc > 0 ? p.w : 0;
-    k->src_h = rc > 0 ? p.h : 0;
+    /* only its grey is kept, a quarter of the bridge's, given back at once */
+    if (rc > 0 && p.w > 0 && p.h > 0 && (k->grey = malloc((size_t)p.w * p.h))) {
+        k->src_w = p.w;
+        k->src_h = p.h;
+        for (size_t i = 0, n = (size_t)p.w * p.h; i < n; ++i) {
+            uint32_t v = p.px[i];
+            k->grey[i] = (uint8_t)(((v >> 16 & 255) * 77 + (v >> 8 & 255) * 150 + (v & 255) * 29) >> 8);
+        }
+    }
+    if (AI()->pictures_drop) AI()->pictures_drop();
     heat_render(k);
 }
 
@@ -2552,21 +2569,23 @@ static void heat_show(heat_t *k, int rc)
     } else {
         lv_label_set_text(k->days_lbl, "");
     }
-    if (k->kept) lv_label_set_text_fmt(k->max_lbl, _("Most: %u s"), k->max);
-    else lv_label_set_text(k->max_lbl, "");
+    lv_label_set_text_fmt(k->max_lbl, _("%d s"), (int)k->max);
+    if (k->kept && k->max) lv_obj_remove_flag(k->scale, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(k->scale, LV_OBJ_FLAG_HIDDEN);
     if (!k->ok) lv_label_set_text(k->note, _("The activity cannot be read here."));
     else if (!k->kept)
         lv_label_set_text(k->note, _("The heatmap is kept with the recordings: it needs a recording disk, and there is "
                                    "none now."));
     else if (!k->max) lv_label_set_text(k->note, _("Nothing seen in that time."));
-    else lv_label_set_text(k->note, _("Click a hot spot to search its events."));
+    else lv_label_set_text(k->note, "");
     if (k->have_pic) heat_render(k);
 }
 
 static void heat_switch(heat_t *k)
 {
     k->have_pic = 0;
-    k->src = NULL;
+    free(k->grey);
+    k->grey = NULL;
     lv_obj_add_flag(k->img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(k->nopic, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(k->nopic, _("Getting the camera's picture..."));
@@ -2713,7 +2732,7 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     (void)l;
     k->cam_dd = ui_chan_pick(top, ui_set_group(s), NULL, k->chans, k->n_chans, sel);
     lv_obj_add_event_cb(k->cam_dd, heat_cam_cb, LV_EVENT_VALUE_CHANGED, k);
-    int more = ui_chan_pick_fit(k->cam_dd);     /* the cameras' further rows */
+    ui_chan_pick_fit(k->cam_dd);
     lv_obj_t *r2 = hbox(pane);
     ui_label(r2, _("Period"), VG_FONT_MD_LV, UI_C(TEXT));
     k->period_dd = ui_set_dropdown(s, r2, _(HEAT_PERIODS), g_h.period, 180);
@@ -2722,15 +2741,18 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     ui_label(r2, _("  Kind"), VG_FONT_MD_LV, UI_C(TEXT));
     k->kind_dd = ui_set_dropdown(s, r2, _(HEAT_KINDS), g_h.kind, 160);
     lv_obj_add_event_cb(k->kind_dd, heat_kind_cb, LV_EVENT_VALUE_CHANGED, k);
-    k->wait_at = pane;
 
-    wait_init(&k->wait, s, pane);
-    lv_obj_t *main = hbox(pane);
-    lv_obj_set_width(main, LV_PCT(100));
-    lv_obj_set_flex_align(main, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_column(main, VG_SPACE_XL, 0);
-    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
-    int w = sw - NAV_W - 3 * VG_SPACE_XL - HEAT_LEG_W, hmax = sh - HEAT_REST - more;
+    /* the picture: the page's width, or what the rows above and the scale
+     * under it leave of the height */
+    lv_obj_t *main = vbox(pane);
+    int foot = lv_font_get_line_height(VG_FONT_SM_LV);
+    lv_obj_update_layout(pane);
+    lv_area_t pa, ra;
+    lv_obj_get_coords(pane, &pa);
+    lv_obj_get_coords(r2, &ra);
+    int w = lv_obj_get_content_width(pane) - 2 * VG_SPACE_XS;
+    int hmax = pa.y2 - VG_SPACE_XL - ra.y2 - VG_SPACE_LG - VG_SPACE_SM - foot - 2 * VG_SPACE_XS;
+    if (hmax < HEAT_MIN_H) hmax = HEAT_MIN_H;
     if (w * 9 / 16 > hmax) w = hmax * 16 / 9;
     k->box_w = w & ~1;
     k->box_h = k->box_w * 9 / 16;
@@ -2749,25 +2771,26 @@ static void *heat_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_center(k->nopic);
     k->prect = (lv_area_t){ 0, 0, k->box_w - 1, k->box_h - 1 };
 
-    lv_obj_t *col = vbox(main);
-    lv_obj_set_width(col, HEAT_LEG_W);
-    ui_label(col, _("Legend"), VG_FONT_MD_LV, UI_C(TEXT));
-    k->legend = lv_obj_create(col);
-    ui_plain(k->legend);
-    lv_obj_set_size(k->legend, HEAT_LEG_W, UI_PX(16));
-    lv_obj_add_event_cb(k->legend, legend_draw_cb, LV_EVENT_DRAW_POST, k);
-    lv_obj_t *scale = hbox(col);
-    lv_obj_set_width(scale, HEAT_LEG_W);
-    lv_obj_set_flex_align(scale, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ui_label(scale, _("Least"), VG_FONT_SM_LV, UI_C(TEXT2));
-    k->max_lbl = ui_label(scale, "", VG_FONT_SM_LV, UI_C(TEXT2));
-    l = ui_label(col, _("Seconds something was there in each part of the picture, as a thermal camera shows heat: "
-                      "deep blue none, orange the most. A person or vehicle standing still counts only its first "
-                      "10 s there."), VG_FONT_SM_LV, UI_C(TEXT2));
-    lv_obj_set_width(l, HEAT_LEG_W);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    k->note = ui_label(col, "", VG_FONT_SM_LV, UI_C(TEXT));
-    lv_obj_set_width(k->note, HEAT_LEG_W);
+    /* "Loading..." over the picture: a row of its own would move it */
+    wait_init(&k->wait, s, k->pic);
+    lv_obj_set_style_bg_color(k->wait.row, UI_C(PANEL), 0);
+    lv_obj_set_style_bg_opa(k->wait.row, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(k->wait.row, VG_SPACE_SM, 0);
+    lv_obj_align(k->wait.row, LV_ALIGN_BOTTOM_MID, 0, -VG_SPACE_LG);
+    k->wait_at = k->pic;
+
+    lv_obj_t *under = hbox(main);
+    lv_obj_set_width(under, k->box_w);
+    k->scale = hbox(under);
+    ui_label(k->scale, "0", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_t *ramp = lv_obj_create(k->scale);
+    ui_plain(ramp);
+    lv_obj_set_size(ramp, HEAT_RAMP_W, UI_PX(12));
+    lv_obj_add_event_cb(ramp, legend_draw_cb, LV_EVENT_DRAW_POST, NULL);
+    k->max_lbl = ui_label(k->scale, "", VG_FONT_SM_LV, UI_C(TEXT2));
+    lv_obj_add_flag(k->scale, LV_OBJ_FLAG_HIDDEN);
+    k->note = ui_label(under, "", VG_FONT_SM_LV, UI_C(TEXT));
+    lv_obj_set_flex_grow(k->note, 1);
     lv_label_set_long_mode(k->note, LV_LABEL_LONG_WRAP);
     heat_switch(k);
     k->timer = lv_timer_create(heat_poll_cb, POLL_MS, k);
@@ -2783,6 +2806,7 @@ static void heat_close(void *st)
     if (k->timer) lv_timer_delete(k->timer);
     if (k->cal) ui_popup_close();
     if (AI() && AI()->pictures_drop) AI()->pictures_drop();
+    free(k->grey);
     free(k->buf);
     free(k);
 }

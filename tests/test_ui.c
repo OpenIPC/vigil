@@ -2786,7 +2786,6 @@ static int  fm_smart_get(const char *disk, ui_smart_t *o)
     snprintf(o->firmware, sizeof o->firmware, "01.01A01");
     o->bytes = 1000204886016ull;
     o->rpm = 5400;
-    o->sata_max = 3;
     o->sata_cur = 3;
     o->smart_enabled = 1;
     o->health = 1;
@@ -16597,9 +16596,9 @@ static void test_ai_pages(void)
         nanosleep(&ts, NULL);
     }
     lv_area_t ha;
-    CHECK(ui_ai_heat_area(&ha) == 0 && g_fai_heat_kind == UI_AI_HEAT_ALL && find("Most:", 1) && find("Least", 0) &&
-              find("Click a hot spot to search its events.", 1),
-          "the heatmap: all kinds, its legend least to most, what a click does");
+    CHECK(ui_ai_heat_area(&ha) == 0 && g_fai_heat_kind == UI_AI_HEAT_ALL && find("0", 0) && !find("Least", 0),
+          "the heatmap: all kinds, its scale under the picture");
+    CHECK(ha.y2 > H * 85 / 100, "the picture takes the page's height (%d of %d)", (int)ha.y2, H);
     lv_refr_now(NULL);
     {
         int hw = lv_area_get_width(&ha), hh = lv_area_get_height(&ha);
@@ -16648,7 +16647,7 @@ static void test_ai_pages(void)
         lv_obj_send_event(kd, LV_EVENT_VALUE_CHANGED, NULL);
     }
     run(100);
-    CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("Most:", 1), "Motion only: its own scale");
+    CHECK(g_fai_heat_kind == UI_AI_HEAT_MOTION && find("0", 0), "Motion only: its own scale");
     /* Day summary: camera 1's day as tiles, oldest first, a page of them;
      * a tile plays from a few seconds before. */
     nav_to("Day summary");

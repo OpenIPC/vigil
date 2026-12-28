@@ -616,7 +616,9 @@ i.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; ve
 .ai-hours { height: 110px; }
 .ai-hlab { display: flex; gap: 2px; font-size: 11px; color: var(--vg-color-text2); } .ai-hlab span { flex: 1; }
 canvas.ai-heat { cursor: pointer; }
-.ai-legend { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+.ai-under { display: flex; align-items: center; gap: 12px; min-height: 40px; font-size: 13px; }
+.ai-under .acts { margin: 0; }
+.ai-legend { display: flex; align-items: center; gap: 8px; }
 .ai-ramp { display: inline-block; width: 200px; height: 10px; border-radius: 2px; }
 a.ev-area { margin-left: 8px; font-size: 12px; color: var(--vg-color-text2); }
 /* Live (live.js): the name with the signal kind, the empty tile's +, the

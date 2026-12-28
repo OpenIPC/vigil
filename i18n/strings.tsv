@@ -241,8 +241,6 @@ u	%s: the search failed: %s	%s: la búsqueda falló: %s	%s: a busca falhou: %s	%
 u	%s; daylight saving time %s from %s to %s	%s; horario de verano %s: del %s al %s	%s; horário de verão %s de %s a %s	%s; летнее время %s с %s по %s	%s；夏令时%s，从%s到%s
 u	%sCAM%d becomes CAM%d	%sCAM%d pasa a ser CAM%d	%sCAM%d passa a ser CAM%d	%sCAM%d становится CAM%d	%sCAM%d变为CAM%d
 u	%sIt reads back otherwise: %s	%sLa lectura da otra cosa: %s	%sA releitura é diferente: %s	%sПрочитанные значения отличаются: %s	%s回读结果不同：%s
-u	%sSATA %s (the drive: up to %s)	%sSATA %s (la unidad: hasta %s)	%sSATA %s (a unidade: até %s)	%sSATA %s (накопитель: до %s)	%sSATA %s（硬盘最高%s）
-u	%sSATA, up to %s	%sSATA, hasta %s	%sSATA, até %s	%sSATA, до %s	%sSATA，最高%s
 u	%u KB/s	%u KB/s	%u KB/s	%u КБ/с	%u KB/s
 u	%u MB	%u MB	%u MB	%u МБ	%u MB
 u	%u MB of video memory needed, %u MB is the most here: large cameras may show their sub-stream.	Se necesitan %u MB de memoria de vídeo y aquí %u MB es el máximo: las cámaras grandes pueden mostrar su subflujo.	São necessários %u MB de memória de vídeo e aqui o máximo é %u MB: câmeras grandes podem mostrar o substream.	Нужно %u МБ видеопамяти, здесь максимум %u МБ: большие камеры могут показываться доп. потоком.	需要 %u MB 视频内存，本机最多 %u MB：大分辨率摄像机可能显示子码流。
@@ -308,7 +306,7 @@ w	1 to 31 of a-z 0-9 _ . -	De 1 a 31 de a-z 0-9 _ . -	De 1 a 31 de a-z 0-9 _ . -
 uw	1 to 4094	de 1 a 4094	de 1 a 4094	от 1 до 4094	1 至 4094
 uw	1 to 4094: the tag the switch sends on this port.	De 1 a 4094: la etiqueta que el switch envía por este puerto.	De 1 a 4094: a tag que o switch envia nesta porta.	От 1 до 4094: метка, с которой коммутатор шлёт кадры в этот порт.	1 至 4094：交换机在此端口上使用的标签。
 uw	1 to 63 letters, digits and '-', not starting or ending with '-'	De 1 a 63 letras, dígitos y '-', sin empezar ni terminar con '-'	De 1 a 63 letras, dígitos e '-', sem começar nem terminar com '-'	от 1 до 63 букв, цифр и «-», без «-» в начале и конце	1到63个字母、数字和'-'，不能以'-'开头或结尾
-u	1.5 Gb/s	1.5 Gb/s	1.5 Gb/s	1.5 Гбит/с	1.5 Gb/s
+uw	1.5 Gb/s	1.5 Gb/s	1.5 Gb/s	1.5 Гбит/с	1.5 Gb/s
 u	1/%d s	1/%d s	1/%d s	1/%d с	1/%d 秒
 w	1/{0} s	1/{0} s	1/{0} s	1/{0} с	1/{0} 秒
 w	10 cameras (2+8)	10 cámaras (2+8)	10 câmeras (2+8)	10 камер (2+8)	10台摄像机（2+8）
@@ -326,7 +324,7 @@ uw	24h	24 h	24 h	24 ч	24小时
 u	2nd	segundo	2º	второе	第二个
 w	3 days	3 días	3 dias	3 дня	3天
 w	3 hours	3 horas	3 horas	3 часа	3小时
-u	3.0 Gb/s	3.0 Gb/s	3.0 Gb/s	3.0 Гбит/с	3.0 Gb/s
+uw	3.0 Gb/s	3.0 Gb/s	3.0 Gb/s	3.0 Гбит/с	3.0 Gb/s
 w	30 days	30 días	30 dias	30 дней	30天
 u	30 minutes	30 minutos	30 minutos	30 минут	30分钟
 u	30 minutes\n1 hour\n2 hours	30 minutos\n1 hora\n2 horas	30 minutos\n1 hora\n2 horas	30 минут\n1 час\n2 часа	30分钟\n1小时\n2小时
@@ -336,7 +334,7 @@ uw	5 minutes	5 minutos	5 minutos	5 минут	5分钟
 uw	50 Hz	50 Hz	50 Hz	50 Гц	50 Hz
 uw	587 with STARTTLS, 465 with TLS, 25 without.	587 con STARTTLS, 465 con TLS, 25 sin cifrado.	587 com STARTTLS, 465 com TLS, 25 sem.	587 со STARTTLS, 465 с TLS, 25 без них.	STARTTLS用587，TLS用465，无加密用25。
 w	6 hours	6 horas	6 horas	6 часов	6小时
-u	6.0 Gb/s	6.0 Gb/s	6.0 Gb/s	6.0 Гбит/с	6.0 Gb/s
+uw	6.0 Gb/s	6.0 Gb/s	6.0 Gb/s	6.0 Гбит/с	6.0 Gb/s
 uw	60 Hz	60 Hz	60 Hz	60 Гц	60 Hz
 u	64 sectors\n128 sectors\n256 sectors\n512 sectors\n1024 sectors\n2048 sectors	64 sectores\n128 sectores\n256 sectores\n512 sectores\n1024 sectores\n2048 sectores	64 setores\n128 setores\n256 setores\n512 setores\n1024 setores\n2048 setores	64 сектора\n128 секторов\n256 секторов\n512 секторов\n1024 сектора\n2048 секторов	64扇区\n128扇区\n256扇区\n512扇区\n1024扇区\n2048扇区
 uw	6h	6 h	6 h	6 ч	6小时
@@ -879,7 +877,6 @@ u	Clear every channel? The %d cameras are removed at once.	¿Vaciar todos los ca
 w	Clear every channel? The {0} camera is removed at once.	¿Vaciar todos los canales? La {0} cámara se quita de inmediato.	Limpar todos os canais? A {0} câmera é removida na hora.	Очистить все каналы? Камер будет удалено сразу: {0}.	清除所有通道？将立即移除{0}台摄像机。
 w	Clear every channel? The {0} cameras are removed at once.	¿Vaciar todos los canales? Las {0} cámaras se quitan de inmediato.	Limpar todos os canais? As {0} câmeras são removidas na hora.	Очистить все каналы? Камер будет удалено сразу: {0}.	清除所有通道？将立即移除{0}台摄像机。
 uw	Click a field first	Primero haga clic en una zona	Clique primeiro em uma zona	Сначала щёлкните зону	请先点击一个区域
-uw	Click a hot spot to search its events.	Haga clic en un punto caliente para buscar sus eventos.	Clique em um ponto quente para buscar os eventos dele.	Щёлкните по горячей точке, чтобы найти её события.	点击热点可搜索其事件。
 uw	Click a line first	Primero haga clic en una línea	Clique primeiro em uma linha	Сначала щёлкните линию	请先点击一条线
 uw	Click the corners; click the first corner again (or Finish) to close the field.	Haga clic en las esquinas; clic otra vez en la primera (o Terminar) para cerrar la zona.	Clique nos cantos; clique de novo no primeiro canto (ou em Concluir) para fechar a zona.	Отметьте углы щелчками; щёлкните первый угол ещё раз (или «Готово»), чтобы замкнуть зону.	依次点击各顶点；再次点击第一个顶点（或完成）闭合区域。
 uw	Client ID	ID de cliente	ID do cliente	Client ID	客户端ID
@@ -1505,13 +1502,11 @@ w	Last: {0}{1}	Último: {0}{1}	Último: {0}{1}	Последнее: {0}{1}	上次
 u	Latest	Más reciente	Mais recente	Новейший	最新
 w	Latest: {0}	Más reciente: {0}	Mais recente: {0}	Новейшее: {0}	最新：{0}
 uw	Layout	Disposición	Layout	Раскладка	布局
-uw	Least	Mín.	Mín.	Мин.	最少
 uw	Left	Izquierda	Esquerda	Слева	左
 u	Left Right   Shift	Izq. Der.   Shift	Esq. Dir.   Shift	Влево Вправо   Shift	左 右   Shift
 uw	Left margin (%)	Margen izquierdo (%)	Margem esquerda (%)	Отступ слева (%)	左边距（%）
 w	Left out	Omitidas	Não incluídas	Не включать	不包含
 w	Left out: the cameras' and users' passwords must be typed again after an import.	Omitidas: las contraseñas de cámaras y usuarios deben escribirse otra vez tras importar.	Não incluídas: as senhas das câmeras e dos usuários precisam ser digitadas de novo após uma importação.	Не включены: пароли камер и пользователей после импорта нужно ввести заново.	不包含：导入后须重新输入摄像机和用户的密码。
-uw	Legend	Leyenda	Legenda	Легенда	图例
 w	Length	Duración	Duração	Длина	时长
 uw	Lens correction	Corrección de lente	Correção da lente	Коррекция объектива	镜头校正
 u	Letters, digits, '.', '_' and '-'; not root.	Letras, dígitos, '.', '_' y '-'; no root.	Letras, dígitos, '.', '_' e '-'; não root.	Буквы, цифры, «.», «_» и «-»; не root.	字母、数字、'.'、'_'和'-'；不能为root。
@@ -1667,8 +1662,6 @@ uw	More IPv4 addresses for an interface, beside its own (static or DHCP): vigild
 uw	More of camex's client options: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Más opciones del cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Mais opções do cliente camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	Другие параметры клиента camex: --mtu=N, --transport=tcp, --keepalive=S, --server-timeout=S, --network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose.	camex客户端的更多选项：--mtu=N、--transport=tcp、--keepalive=S、--server-timeout=S、--network-selector=WORD、--create-network、--web-port=N、--bind-dev=IFACE、--verbose。
 uw	More settings...	Más ajustes...	Mais configurações...	Доп. настройки...	更多设置...
 uw	Most to send a day (MB)	Máximo a enviar al día (MB)	Máximo a enviar por dia (MB)	Макс. отправка в день (МБ)	每天最多发送（MB）
-u	Most: %u s	Máx.: %u s	Máx.: %u s	Макс.: %u с	最长：%u秒
-w	Most: {0} s	Máx.: {0} s	Máx.: {0} s	Макс.: {0} с	最长：{0}秒
 uw	Motion	Movimiento	Movimento	Движение	移动
 u	Motion\nPeople\nVehicles\nAll	Movimiento\nPersonas\nVehículos\nTodos	Movimento\nPessoas\nVeículos\nTodos	Движение\nЛюди\nТранспорт\nВсё	移动\n人员\n车辆\n全部
 uw	Motion area	Área de movimiento	Área de movimento	Зона движения	移动区域
@@ -2415,7 +2408,6 @@ uw	Search on interfaces	Buscar en interfaces	Buscar nas interfaces	Искать 
 uw	Search settings	Ajustes de búsqueda	Configurações de busca	Настройки поиска	搜索设置
 w	Searching... {0}	Buscando... {0}	Buscando... {0}	Поиск... {0}	搜索中... {0}
 uw	Seconds between announcements. Neighbours keep this recorder for 4 times as long; when LLDP is turned off they are told to forget it at once.	Segundos entre anuncios. Los vecinos conservan este grabador 4 veces ese tiempo; al desactivar LLDP se les indica que lo olviden de inmediato.	Segundos entre anúncios. Os vizinhos guardam este gravador por 4 vezes esse tempo; quando o LLDP é desativado, são avisados para esquecê-lo na hora.	Интервал между объявлениями в секундах. Соседи хранят сведения о регистраторе в 4 раза дольше; при отключении LLDP им сообщается, что эти сведения нужно сразу удалить.	通告间隔秒数。邻居设备将本录像机保留4倍于此的时间；关闭LLDP时会通知它们立即删除。
-uw	Seconds something was there in each part of the picture, as a thermal camera shows heat: deep blue none, orange the most. A person or vehicle standing still counts only its first 10 s there.	Segundos que hubo algo en cada parte de la imagen, como muestra el calor una cámara térmica: azul oscuro nada, naranja lo máximo. Una persona o vehículo inmóvil cuenta solo sus primeros 10 s allí.	Segundos em que algo esteve em cada parte da imagem, como uma câmera térmica mostra o calor: azul-escuro nenhum, laranja o máximo. Uma pessoa ou veículo parado conta só os primeiros 10 s ali.	Сколько секунд в каждой части кадра что-то находилось, как тепло на тепловизоре: тёмно-синий — нисколько, оранжевый — больше всего. Неподвижный человек или транспорт учитывается там только первые 10 с.	画面各部分有目标停留的秒数，像热像仪显示热量一样：深蓝表示无，橙色表示最多。静止不动的人或车辆在该处只计最初10秒。
 uw	Sectors moved to spares: the surface is wearing	Sectores pasados a la reserva: la superficie se desgasta	Setores movidos para a reserva: a superfície está se desgastando	Секторы заменены резервными: поверхность изнашивается	扇区已替换为备用扇区：盘面正在老化
 uw	Sectors the drive's own scan could not read	Sectores que el propio examen del disco no pudo leer	Setores que a varredura da própria unidade não conseguiu ler	Секторы, не прочитанные самопроверкой диска	硬盘自检无法读取的扇区
 uw	Segment length (s)	Duración de segmento (s)	Duração do segmento (s)	Длина сегмента (с)	分段时长(秒)
@@ -3004,8 +2996,6 @@ uw	UI size	Tamaño de IU	Tamanho da interface	Размер интерфейса	
 uw	UI size (%)	Tamaño de IU (%)	Tamanho da interface (%)	Размер интерфейса (%)	界面大小(%)
 uw	UPnP	UPnP	UPnP	UPnP	UPnP
 uw	URL	URL	URL	URL	URL
-w	USB; behind the bridge	USB; tras el puente	USB; atrás da ponte	USB; за мостом	USB；在桥接器后
-u	USB; behind the bridge 	USB; tras el puente 	USB; atrás da ponte 	USB; за мостом 	USB；在桥接器后 
 uw	UTC Control	Control UTC	Controle UTC	Управл. UTC	UTC控制
 u	UTC offset	Desfase UTC	Diferença do UTC	Смещение от UTC	UTC偏移
 uw	UTC protocol	Protocolo UTC	Protocolo UTC	Протокол UTC	UTC协议
@@ -4601,8 +4591,6 @@ w	{0}: {1} of {2}	{0}: {1} de {2}	{0}: {1} de {2}	{0}: {1} из {2}	{0}：{1} / 
 w	{0}: {1} of {2} ({3} %), file {4} of {5}: {6}	{0}: {1} de {2} ({3} %), archivo {4} de {5}: {6}	{0}: {1} de {2} ({3} %), arquivo {4} de {5}: {6}	{0}: {1} из {2} ({3} %), файл {4} из {5}: {6}	{0}：{1} / {2}（{3} %），文件{4} / {5}：{6}
 w	{0}: {1}, {2}, {3}. Everything on it is lost: its partitions, files and recordings.{4}{5} Afterwards it has no filesystem: format it (Disk Manager) to record onto it again. It cannot be undone.	{0}: {1}, {2}, {3}. Se pierde todo lo que contiene: particiones, archivos y grabaciones.{4}{5} Después no tiene sistema de archivos: formatéelo (Gestor de discos) para volver a grabar en él. No se puede deshacer.	{0}: {1}, {2}, {3}. Tudo nele será perdido: partições, arquivos e gravações.{4}{5} Depois ele fica sem sistema de arquivos: formate-o (Gestor de discos) para voltar a gravar nele. Não é possível desfazer.	{0}: {1}, {2}, {3}. Всё на нём будет потеряно: разделы, файлы и записи.{4}{5} После этого на нём нет файловой системы: отформатируйте (Диспетчер дисков), чтобы писать на него. Отменить нельзя.	{0}：{1}、{2}、{3}。其上所有内容将丢失：分区、文件和录像。{4}{5}之后它没有文件系统：需再次格式化（硬盘管理）才能录像。此操作无法撤销。
 w	{0}It reads back otherwise: {1}	{0}La lectura da otra cosa: {1}	{0}A releitura é diferente: {1}	{0}При чтении вернулись другие значения: {1}	{0}回读结果不同：{1}
-w	{0}SATA {1} (the drive: up to {2})	{0}SATA {1} (la unidad: hasta {2})	{0}SATA {1} (a unidade: até {2})	{0}SATA {1} (накопитель: до {2})	{0}SATA {1}（硬盘最高{2}）
-w	{0}SATA, up to {1}	{0}SATA, hasta {1}	{0}SATA, até {1}	{0}SATA, до {1}	{0}SATA，最高{1}
 w	{0}its sound ({1}) plays only over HTTPS in this browser	{0}su sonido ({1}) solo se reproduce por HTTPS en este navegador	{0}o som dela ({1}) só é reproduzido por HTTPS neste navegador	{0}звук ({1}) в этом браузере воспроизводится только по HTTPS	{0}本浏览器中其声音({1})只能通过HTTPS播放
 w	{0}no sound from the camera now	{0}ahora no hay sonido de la cámara	{0}sem som da câmera agora	{0}сейчас нет звука от камеры	{0}摄像机当前无声音
 w	{0}no sound: not allowed, or too many listening	{0}sin sonido: no permitido, o demasiados oyentes	{0}sem som: não permitido, ou ouvintes demais	{0}нет звука: не разрешено или слишком много слушателей	{0}无声音：无权限，或收听人数过多

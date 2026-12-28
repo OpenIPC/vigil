@@ -1307,7 +1307,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
         # Heatmap: a box seen by CAM1 (the API's area answers), painted; its
         # hot spot's click is Event search there
         c.js("location.hash = '#/settings/ai/heatmap'")
-        check(c.wait("/Seconds something was there|needs a recording disk/.test(document.querySelector('.pane').textContent) &&"
+        check(c.wait("[...document.querySelectorAll('.pane .ai-under > span')].some(x => x.style.display !== 'none' && x.textContent) &&"
                      " !!document.querySelector('.pane canvas.ai-heat') && !!document.querySelector('.ai-legend .ai-ramp')", 15),
               "browser: AI > Heatmap, the picture and its legend")
         hm = c.js("VG.api('GET', '/ai/heatmap?camera=1&from=' + (Math.floor(Date.now() / 1000) - 86400) + '&to=' + Math.floor(Date.now() / 1000) + '&kind=all')"
@@ -1318,14 +1318,19 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " kept: true, max: 40, cells: Array.from({ length: 576 }, (_, i) => i === 9 * 32 + 16 ? 40 : 0) } }) : o(m, u, b);"
              " window.__apiOrig = o; })()")
         check(c.js("[...document.querySelectorAll('.pane select')].pop().value === 'all' && [...[...document.querySelectorAll('.pane select')].pop().options]"
-                   ".map(o => o.textContent).join() === 'Motion,People,Vehicles,All' && [...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'Legend')"),
-              "browser: Heatmap: the screen's kinds (Motion, People, Vehicles, All; All first chosen), its Legend")
+                   ".map(o => o.textContent).join() === 'Motion,People,Vehicles,All'"),
+              "browser: Heatmap: the screen's kinds (Motion, People, Vehicles, All; All first chosen)")
         c.js("(() => { const s = [...document.querySelectorAll('.pane select')];"
              " s[1].value = 'yesterday'; s[s.length - 1].value = 'people'; s[s.length - 1].dispatchEvent(new Event('change')); })()")
-        check(c.wait("/40 s/.test(document.querySelector('.ai-legend').textContent) && (() => { const cv = document.querySelector('canvas.ai-heat');"
+        check(c.wait("document.querySelector('.ai-legend').textContent === '040 s' && (() => { const cv = document.querySelector('canvas.ai-heat');"
                      " const x = cv.getContext('2d'), p = x.getImageData(16.5 * cv.width / 32, 9.5 * cv.height / 18, 1, 1).data,"
                      " q = x.getImageData(1.5 * cv.width / 32, 16.5 * cv.height / 18, 1, 1).data; return p[0] > p[2] + 60 && q[2] > q[0] + 30; })()", 10),
-              "browser: thermal: the hot cell orange, a quiet corner blue, the legend to 40 s")
+              "browser: thermal: the hot cell orange, a quiet corner blue, the scale 0 to 40 s")
+        # as large as the page allows: its width or its height is used up, nothing scrolls
+        fits = c.js("(() => { const p = document.querySelector('.pane'), a = p.getBoundingClientRect(), b = document.querySelector('canvas.ai-heat').getBoundingClientRect(),"
+                    " u = document.querySelector('.ai-under').getBoundingClientRect(); return JSON.stringify([p.scrollHeight - p.clientHeight,"
+                    " Math.round(Math.min(a.right - b.right, a.bottom - u.bottom)), Math.round(b.width)]); })()")
+        check(json.loads(fits)[0] <= 0 and json.loads(fits)[1] <= 30, "browser: Heatmap's picture fills the page (%s)" % fits)
         c.js("(() => { const cv = document.querySelector('canvas.ai-heat'); const b = cv.getBoundingClientRect();"
              " cv.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: b.left + b.width * 16.5 / 32, clientY: b.top + b.height * 9.5 / 18 })); })()")
         check(c.wait("location.hash === '#/settings/ai/events' && /Area set/.test(document.querySelector('.pane').textContent) &&"
@@ -1463,6 +1468,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("location.hash = '#/settings/storage/maintenance'")
         check(c.wait("['SMART', 'Surface scan'].every(t => [...document.querySelectorAll('.pane button')].some(b => b.textContent === t)) ||"
                      " /No disk/.test(document.querySelector('.pane').textContent)", 10), "browser: Disk Maintenance, SMART and Surface scan")
+        # The interface with its link speed, as the API words it; no speed, or a USB bridge: the name alone
+        c.js("(() => { window.__sm = VG.api; window.__link = ['SATA', '3.0 Gb/s']; VG.api = (m, p, b) => {"
+             " const ok = (data) => Promise.resolve({ ok: true, status: 200, data });"
+             " if (m === 'GET' && p === '/disks/sdz/smart') return ok({ disk: 'sdz', available: true, transport: __link[0], model: 'M', capacity: 1e12,"
+             "   smart_enabled: true, health: 'passed', verdict: 'good', reason: '', sata: { max: '6.0 Gb/s', current: __link[1] }, attributes: [] });"
+             " if (m === 'GET' && p === '/disks') return ok({ managed: true, disks: [{ name: 'sdz', size: 1e12, model: 'M' }], volumes: [], targets: [] });"
+             " return __sm(m, p, b); }; })()")
+        for link, want in ((["SATA", "3.0 Gb/s"], "SATA 3.0 Gb/s"), (["SATA", None], "SATA"), (["USB", "6.0 Gb/s"], "USB")):
+            c.js("window.__link = %s; location.hash = '#/settings/storage/basic'" % json.dumps(link))
+            c.wait("!/Surface scan/.test(document.querySelector('.pane').textContent)")
+            c.js("location.hash = '#/settings/storage/maintenance'")
+            check(c.wait("document.querySelector('.pane').innerText.split(/[\\n\\t]+/).some((t, i, a) => a[i - 1] === 'Interface' && t === %s)"
+                         % json.dumps(want), 10), "browser: Disk Maintenance, the interface reads %s" % want)
+        c.js("VG.api = window.__sm")
         c.js("location.hash = '#/settings/network/ports'")
         check(c.wait("document.querySelectorAll('.pane input[type=number]').length === 5", 10) and
               not c.wait("/Listening on/.test(document.querySelector('.pane').textContent)", 3),

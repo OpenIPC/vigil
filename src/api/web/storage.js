@@ -825,13 +825,12 @@
           x.why ? h('p.muted', T.m(x.why)) : null, h('div.acts', again));
         return;
       }
-      const GEN = ['', '1.5 Gb/s', '3.0 Gb/s', '6.0 Gb/s'], usb = x.transport === 'USB', sata = x.sata || {};
+      const speed = { '1.5 Gb/s': T('1.5 Gb/s'), '3.0 Gb/s': T('3.0 Gb/s'), '6.0 Gb/s': T('6.0 Gb/s') }[(x.sata || {}).current];
       const hot = x.temperature != null && x.temperature > (x.rotation === 'ssd' ? 70 : 55);
       const st = x.self_test || {}, log = x.self_test_log || [];
       body.appendChild(kv([[T('Model'), x.model], [T('Serial'), x.serial || '-'], [T('Firmware'), x.firmware || '-'], [T('Capacity'), gb(x.capacity)],
         [T('Type'), x.rotation === 'ssd' ? T('Solid state (SSD)') : x.rotation ? T('Hard disk, {0} rpm', x.rotation) : T('Hard disk (speed not given)')],
-        [T('Interface'), sata.max && sata.current ? T('{0}SATA {1} (the drive: up to {2})', usb ? T('USB; behind the bridge ') : '', GEN[sata.current], GEN[sata.max])
-          : sata.max ? T('{0}SATA, up to {1}', usb ? 'USB; ' : '', GEN[sata.max]) : x.transport || '-'],
+        [T('Interface'), x.transport === 'SATA' && speed ? 'SATA ' + speed : x.transport || '-'],
         [T('Temperature'), x.temperature != null ? h('span' + (hot ? '.st-warn' : ''), x.temperature + ' °C' + (hot ? T(': too hot') : '')) : '-'],
         [T('Powered on'), x.power_on_hours != null ? hrs(x.power_on_hours) : '-'],
         [T('SMART status'), !x.smart_enabled ? T('SMART is off') : x.health === 'passed' ? T('Passed') : x.health === 'failing' ? h('span.st-bad', T('Failing')) : T('Not reported')],
