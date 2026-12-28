@@ -177,6 +177,7 @@ typedef struct {
      * other corner): name_max wide while the toolbar leaves it the room,
      * cut or hidden while it does not (name_cut). */
     int         w, line_dy, q_dy, name_line, name_max, name_cut;
+    int         name_off;              /* the camera draws its own (display.name_position auto) */
     int         tiny;                  /* small tile: one line of state, a smaller "+" */
     int         veiled;                /* covered while its picture settles */
     ui_zoom_t   zoom;                  /* its digital zoom (obj NULL: none offered) */
@@ -314,7 +315,10 @@ void ui_osd_get(ui_osd_t *o)
             if (!strcmp(k, "clock_position")) o->clock = key_index(ui_pos_keys, UI_N_POS, v, o->clock);
             else if (!strcmp(k, "clock_size")) o->clock_size = key_index(ui_size_keys, UI_N_SIZES, v, 1);
             else if (!strcmp(k, "clock_background")) o->clock_bg = key_index(ui_bg_keys, UI_N_BGS, v, 0);
-            else if (!strcmp(k, "name_position")) o->name = key_index(ui_pos_keys, UI_N_POS, v, o->name);
+            else if (!strcmp(k, "name_position")) {
+                o->name_auto = !strcmp(v, "auto");
+                o->name = o->name_auto ? UI_POS_BL : key_index(ui_pos_keys, UI_N_POS, v, o->name);
+            }
             else if (!strcmp(k, "name_size")) o->name_size = key_index(ui_size_keys, UI_N_SIZES, v, 1);
             else if (!strcmp(k, "name_background")) o->name_bg = key_index(ui_bg_keys, UI_N_BGS, v, 0);
             else if (!strcmp(k, "icons_position")) o->icons = key_index(ui_pos_keys, UI_N_POS, v, o->icons);
@@ -597,7 +601,7 @@ static void sig_update(cell_t *c);
 
 static void name_room(cell_t *c, int room)
 {
-    if (!c->name || !c->name_line || c->ch < 0) return;
+    if (!c->name || !c->name_line || c->ch < 0 || c->name_off) return;
     /* The signal's plate goes with the name: the toolbar leaves room for
      * both, the name is cut first. */
     if (c->sig && c->sig_on && room >= 0) {
@@ -861,6 +865,12 @@ static void cell_update(cell_t *c)
     ui_chan_title(c->ch, buf, sizeof buf);
     int empty = st->status == UI_CH_EMPTY;
     if (c->name) {
+        int off = L.osd.name_auto && st->own_name;
+        if (off != c->name_off) {
+            name_room(c, -1);           /* its own width again; the toolbar cuts it anew */
+            c->name_off = off;
+            show(c->name, !off);
+        }
         ui_outlined_set_text(c->name, buf);
         ui_outlined_set_color(c->name, empty ? UI_C(TEXT2) : UI_C(TEXT));
     }

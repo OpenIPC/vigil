@@ -440,7 +440,7 @@ typedef struct {
     char clock_position[16];        /* "off" | "top-left" | "top-center" | ... | "bottom-right" */
     char clock_size[8];             /* "small" | "medium" | "large" | "xlarge" */
     char clock_background[8];       /* "outline" | "none" | "box" */
-    char name_position[16];         /* "off" | a tile corner */
+    char name_position[16];         /* "auto" | "off" | a tile corner */
     char name_size[8];
     char name_background[8];
     char icons_position[16];        /* a tile corner */

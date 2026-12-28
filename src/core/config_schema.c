@@ -557,7 +557,7 @@ static const char *const output_modes[] = { "auto", "1280x720@60", "1280x720@50"
                                             "3840x2160@30", NULL };
 static const char *const clock_positions[] = { "off", "top-left", "top-center", "top-right", "bottom-left",
                                                "bottom-center", "bottom-right", NULL };
-static const char *const corners_off[] = { "off", "top-left", "top-right", "bottom-left", "bottom-right", NULL };
+static const char *const name_positions[] = { "auto", "off", "top-left", "top-right", "bottom-left", "bottom-right", NULL };
 static const char *const corners[] = { "top-left", "top-right", "bottom-left", "bottom-right", NULL };
 static const char *const osd_sizes[] = { "small", "medium", "large", "xlarge", NULL };
 static const char *const osd_backgrounds[] = { "outline", "none", "box", NULL };
@@ -1593,8 +1593,10 @@ static const schema_field_t display_fields[] = {
       .label = "Clock size", .help = "" },
     { .key = "clock_background", ENUM(config_display_t, clock_background, osd_backgrounds),
       .def_str = "outline", .live = 1, .label = "Clock background", .help = OSD_BG_HELP },
-    { .key = "name_position", ENUM(config_display_t, name_position, corners_off), .def_str = "bottom-left",
-      .live = 1, .label = "Camera names", .help = "The corner of each tile with its camera's name." },
+    { .key = "name_position", ENUM(config_display_t, name_position, name_positions), .def_str = "auto",
+      .live = 1, .label = "Camera names",
+      .help = "The corner of each tile with its camera's name. auto: bottom left, and none where the "
+              "camera draws its own on its picture (on the web interface's Live too)." },
     { .key = "name_size", ENUM(config_display_t, name_size, osd_sizes), .def_str = "medium", .live = 1,
       .label = "Camera name size", .help = "A size smaller in small tiles." },
     { .key = "name_background", ENUM(config_display_t, name_background, osd_backgrounds),

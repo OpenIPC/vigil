@@ -28,6 +28,7 @@
 #include "buzzer.h"
 #include "cam_io.h"
 #include "cam_preview.h"
+#include "camset.h"
 #include "cJSON.h"
 #include "channel.h"
 #include "config.h"
@@ -125,6 +126,7 @@ static void chan_status(int idx, ui_chan_t *st)
     snprintf(st->main_state, sizeof st->main_state, "%s", cs.main_state);
     snprintf(st->sub_state, sizeof st->sub_state, "%s", cs.sub_state);
     snprintf(st->title, sizeof st->title, "%s", cs.title);
+    st->own_name = cs.live && cs_draws_name(idx);
     st->events = cs.events;                         /* the same bits */
     snprintf(st->view, sizeof st->view, "%s", cs.view);
     snprintf(st->rec_state, sizeof st->rec_state, "%s", cs.rec_state);

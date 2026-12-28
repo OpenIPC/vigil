@@ -10146,9 +10146,9 @@ static void test_display_config(void)
     config_defaults(&c);
     CHECK(!strcmp(c.display.output, "auto") && !strcmp(c.display.clock_position, "top-right") &&
           !strcmp(c.display.clock_size, "medium") && !strcmp(c.display.clock_background, "outline") &&
-          !strcmp(c.display.name_position, "bottom-left") && !strcmp(c.display.name_background, "outline") &&
+          !strcmp(c.display.name_position, "auto") && !strcmp(c.display.name_background, "outline") &&
           !strcmp(c.display.icons_position, "bottom-right") && !strcmp(c.display.icons_background, "outline"),
-          "display defaults: the monitor's own mode, an outlined clock at the top right, names bottom left, "
+          "display defaults: the monitor's own mode, an outlined clock at the top right, the names auto, "
           "icons bottom right");
     CHECK(c.display.rec_icon == 1 && c.display.alarm_icons == 1 && c.display.tile_dividers == 1 &&
               c.display.alert_frame == 0,

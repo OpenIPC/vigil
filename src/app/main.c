@@ -99,6 +99,7 @@
 #include "talk_local.h"
 #include "cam_maint.h"
 #include "camset.h"
+#include "clock_sync.h"
 #include "detect.h"
 #include "cam_io.h"
 #include "onvif_events.h"
@@ -843,6 +844,7 @@ static void ptz_names_path(char *out, size_t cap)
 static void apply_config_(void);
 static void apply_zero(const vigil_config_t *c);
 static void zero_feed_poll(void);
+static void titles_poll(void);
 
 /* On the main thread, which is also the screen's: what applying a
  * configuration changes by itself (a port put back) is the system's. */
@@ -855,6 +857,7 @@ static void apply_config(void)
     oplog_actor(user, source, addr);
     zero_feed_poll();
     disp_api_poll();
+    titles_poll();
 }
 
 /* The settings the main thread runs, at the start and after each change:
@@ -951,6 +954,23 @@ static struct {
 /* Anyone watching the zero channel's stream: a tap on it (the RTSP and
  * NETIP servers' clients, the web's zero channel tile). */
 static int zero_watched(void) { return stream_tap_clients(STREAM_TAP_ZERO, 0) > 0; }
+
+/* Which cameras draw a name on their pictures, so that the tiles do not say it twice. */
+static void titles_poll(void)
+{
+    static time_t last;
+    time_t now = clock_sync_mono();
+    if (now == last) return;
+    last = now;
+    unsigned char live[CHANNEL_MAX] = { 0 };
+    int on = !strcmp(g_run.display.name_position, "auto"), n = on ? channels_count() : 0;
+    for (int i = 0; i < n && i < CHANNEL_MAX; ++i) {
+        channel_status_t st;
+        channels_status(i, &st);
+        live[i] = (unsigned char)(st.live != 0);
+    }
+    cs_titles_poll(on, live, n, now);
+}
 
 static void zero_feed_poll(void)
 {

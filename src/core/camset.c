@@ -731,7 +731,7 @@ typedef struct {
 } chan_t;
 
 typedef struct {
-    int      ch, write;
+    int      ch, write, title;          /* title: only whether it draws a name */
     unsigned parts;
     cs_set_t base, want;
 } job_t;
@@ -755,6 +755,15 @@ static int             g_qn, g_workers, g_quit_flag;     /* g_mu */
 static unsigned char   g_at_it[CS_CH_MAX];  /* g_mu: a worker has a job of its */
 static volatile int    g_quit;
 static void          (*g_reconnect)(int ch, unsigned streams);
+/* Which cameras draw a name (cs_draws_name), all under g_mu. */
+typedef struct {
+    time_t   at;                        /* when it was asked, steady; 0 never */
+    unsigned char known, draws, back, queued;   /* back: it was away since */
+} title_t;
+static title_t         g_title[CS_CH_MAX];
+#define TITLE_RETRY 300                 /* s: one that did not answer is asked again */
+#define TITLE_AGAIN 3600                /* ... one that did: its name can be changed at the camera */
+#define TITLE_BACK  60                  /* ... one that comes back, not at every drop of a bad link */
 
 static void init_once(void)
 {
@@ -802,6 +811,9 @@ void cs_apply(const cs_camera_t *cams, int n)
             ch->info.gen = gen + 1;
             g_spare[i] = 0;
             g_gave[i] = 0;
+            unsigned char queued = g_title[i].queued;
+            memset(&g_title[i], 0, sizeof g_title[i]);
+            g_title[i].queued = queued;
         }
     }
     g_n = n;
@@ -961,6 +973,44 @@ int cs_camera(int ch, cs_camera_t *out)
     return ok ? 0 : -1;
 }
 
+/* Channel `ch`'s camera as just read (g_mu held). A name that cannot be
+ * told to be shown is not counted on: the recorder's stays. */
+static void title_keep(int ch, const cs_osd_caps_t *c, const cs_osd_t *v)
+{
+    g_title[ch].draws = c->name_switch && v->title.on && v->name[strspn(v->name, " ")];
+    g_title[ch].known = 1;
+}
+
+/* Only that part of the camera's settings, only in its own protocol. */
+static void title_read(int ch)
+{
+    cs_camera_t cam;
+    cs_caps_t *c = malloc(sizeof *c);
+    cs_set_t *s = malloc(sizeof *s);
+    if (c && s && cs_camera(ch, &cam) == 0) {
+        const cs_ops_t *b[BACKENDS_MAX];
+        int n = backends(&cam, b), rc = 1;
+        char why[160] = "";
+        cs_caps_none(c);
+        cs_set_none(s);
+        pthread_mutex_lock(&g_call[ch]);
+        if (n && !g_quit) rc = b[0]->read(&cam, &g_quit, CS_PART_OSD, c, s, why, sizeof why);
+        pthread_mutex_unlock(&g_call[ch]);
+        pthread_mutex_lock(&g_mu);
+        if (rc >= 0 && !memcmp(&g_ch[ch].cam, &cam, sizeof cam)) {
+            if (rc) {                   /* it answered and has none */
+                cs_caps_none(c);
+                cs_set_none(s);
+            }
+            title_keep(ch, &c->osd, &s->osd);
+        }
+        pthread_mutex_unlock(&g_mu);
+        wipe(&cam, sizeof cam);
+    }
+    free(c);
+    free(s);
+}
+
 /* Keep what a call found, unless the camera was changed meanwhile. */
 static void publish(int ch, const cs_camera_t *cam, cs_info_t *i)
 {
@@ -969,6 +1019,7 @@ static void publish(int ch, const cs_camera_t *cam, cs_info_t *i)
     if (!memcmp(&c->cam, cam, sizeof *cam)) {
         i->gen = c->info.gen + 1;
         c->info = *i;
+        if (i->state == CS_READY && osd_offered(&i->caps.osd)) title_keep(ch, &i->caps.osd, &i->set.osd);
     }
     pthread_mutex_unlock(&g_mu);
 }
@@ -1219,15 +1270,17 @@ static void *worker(void *arg)
     pthread_mutex_lock(&g_mu);
     while (i && j && !g_quit_flag && job_take(j)) {
         pthread_mutex_unlock(&g_mu);
-        if (j->write) cs_write(j->ch, j->parts, &j->base, &j->want, i);
+        if (j->title) title_read(j->ch);
+        else if (j->write) cs_write(j->ch, j->parts, &j->base, &j->want, i);
         else cs_read(j->ch, i);
         pthread_mutex_lock(&g_mu);
         g_at_it[j->ch] = 0;
-        if (g_queued[j->ch] > 0) --g_queued[j->ch];
+        if (j->title) g_title[j->ch].queued = 0;
+        else if (g_queued[j->ch] > 0) --g_queued[j->ch];
     }
     if ((!i || !j) && g_workers == 1) {
         /* no memory and nobody else to do them: not left as busy for good */
-        for (int k = 0; k < g_qn; ++k) g_queued[g_q[k].ch] = 0;
+        for (int k = 0; k < g_qn; ++k) g_queued[g_q[k].ch] = g_title[g_q[k].ch].queued = 0;
         g_qn = 0;
     }
     --g_workers;
@@ -1238,7 +1291,7 @@ static void *worker(void *arg)
     return NULL;
 }
 
-static int enqueue(int ch, int write, unsigned parts, const cs_set_t *base, const cs_set_t *want)
+static int enqueue(int ch, int write, int title, unsigned parts, const cs_set_t *base, const cs_set_t *want)
 {
     pthread_once(&g_once, init_once);
     if (ch < 0 || ch >= CS_CH_MAX) return -1;
@@ -1258,12 +1311,14 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *base, cons
             memset(j, 0, sizeof *j);
             j->ch = ch;
             j->write = write;
+            j->title = title;
             j->parts = parts;
             if (want) {
                 j->want = *want;
                 j->base = *base;
             }
-            ++g_queued[ch];
+            if (title) g_title[ch].queued = 1;      /* nobody waits for it: the channel is not busy */
+            else ++g_queued[ch];
             rc = 0;
         }
     }
@@ -1271,10 +1326,48 @@ static int enqueue(int ch, int write, unsigned parts, const cs_set_t *base, cons
     return rc;
 }
 
-int cs_request_read(int ch) { return enqueue(ch, 0, 0, NULL, NULL); }
+int cs_request_read(int ch) { return enqueue(ch, 0, 0, 0, NULL, NULL); }
 int cs_request_write(int ch, unsigned parts, const cs_set_t *base, const cs_set_t *want)
 {
-    return enqueue(ch, 1, parts, base, want);
+    return enqueue(ch, 1, 0, parts, base, want);
+}
+
+int cs_titles_poll(int on, const unsigned char *live, int n, time_t now)
+{
+    int ask = -1;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < CS_CH_MAX; ++i) {
+        title_t *t = &g_title[i];
+        if (!on) {
+            t->known = t->draws = 0;
+            t->at = 0;
+            continue;
+        }
+        if (i >= n || !live[i]) {
+            t->back = 1;
+            continue;
+        }
+        time_t wait = t->back ? TITLE_BACK : t->known ? TITLE_AGAIN : TITLE_RETRY;
+        if (ask < 0 && !t->queued && (!t->at || now - t->at >= wait) && i < g_n && cam_addr_set(&g_ch[i].cam.addr) &&
+            g_ch[i].cam.enabled)
+            ask = i;
+    }
+    if (ask >= 0) {
+        g_title[ask].at = now;
+        g_title[ask].back = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (ask >= 0) enqueue(ask, 0, 1, 0, NULL, NULL);
+    return ask;
+}
+
+int cs_draws_name(int ch)
+{
+    if (ch < 0 || ch >= CS_CH_MAX) return 0;
+    pthread_mutex_lock(&g_mu);
+    int draws = g_title[ch].draws;
+    pthread_mutex_unlock(&g_mu);
+    return draws;
 }
 
 void cs_poll(int ch, cs_info_t *out)
@@ -1297,6 +1390,7 @@ void cs_shutdown(void)
     g_quit_flag = 0;
     g_quit = 0;
     memset(g_queued, 0, sizeof g_queued);
+    for (int i = 0; i < CS_CH_MAX; ++i) g_title[i].queued = 0;
     pthread_mutex_unlock(&g_mu);
 }
 

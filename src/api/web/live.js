@@ -666,6 +666,7 @@
       const c = chan(t.cam);
       VG.aspectCam(t.el, c);
       t.name.textContent = c.name || c.title || ('CAM' + t.cam);
+      t.name.classList.toggle('hidden', !!c.own_name);      // Display > OSD's Auto: the camera draws its own
       t.icons.textContent = '';
       // Its pictures keep coming late (the status' slow_link), or this
       // browser keeps falling behind (the stats' keys_only): an icon, no text.

@@ -777,8 +777,10 @@ static void row_set(dpage_t *d, int i, int sel)
 
 static const char *const k_pos_names[UI_N_POS] = { N_("Off"), N_("Top left"), N_("Top centre"), N_("Top right"), N_("Bottom left"),
                                                    N_("Bottom centre"), N_("Bottom right") };
-static const char *const k_corner_keys[] = { "off", "top-left", "top-right", "bottom-left", "bottom-right" };
-static const char *const k_corner_names[] = { N_("Off"), N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right") };
+static const char *const k_corner_keys[] = { "top-left", "top-right", "bottom-left", "bottom-right" };
+static const char *const k_corner_names[] = { N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right") };
+static const char *const k_name_keys[] = { "auto", "off", "top-left", "top-right", "bottom-left", "bottom-right" };
+static const char *const k_name_names[] = { N_("Auto"), N_("Off"), N_("Top left"), N_("Top right"), N_("Bottom left"), N_("Bottom right") };
 static const char *const k_size_names[UI_N_SIZES] = { N_("Small"), N_("Medium"), N_("Large"), N_("Extra large") };
 static const char *const k_bg_names[UI_N_BGS] = { N_("Outline"), N_("None"), N_("Box") };
 static const char *const k_datefmts[] = { "YYYY-MM-DD", "DD.MM.YYYY", "MM/DD/YYYY" };
@@ -798,8 +800,8 @@ static const drow_t k_clock_rows[] = {
     { "ui", "time_format", N_("Time"), NULL, k_timefmts, k_timefmt_names, 2 },
 };
 static const drow_t k_name_rows[] = {
-    { "display", "name_position", N_("Position"), N_("The corner of each tile; Off: no names."), k_corner_keys,
-      k_corner_names, 5 },
+    { "display", "name_position", N_("Position"), N_("Auto: not where the camera draws its own name."), k_name_keys,
+      k_name_names, 6 },
     { "display", "name_size", N_("Size"), N_(SIZE_HELP " A size smaller in small tiles."), ui_size_keys, k_size_names,
       UI_N_SIZES },
     { "display", "name_background", N_("Background"), N_(BG_HELP), ui_bg_keys, k_bg_names, UI_N_BGS },
@@ -813,7 +815,7 @@ static const drow_t k_icon_rows[] = {
     { "display", "icons_position", N_("Position"),
       N_("The corner of each tile with REC and the camera's events; in the names' corner they go just above "
       "the name (below it at the top)."),
-      k_corner_keys + 1, k_corner_names + 1, 4 },
+      k_corner_keys, k_corner_names, 4 },
     { "display", "icons_background", N_("Background"), N_(BG_HELP), ui_bg_keys, k_bg_names, UI_N_BGS },
 };
 

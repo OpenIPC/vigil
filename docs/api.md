@@ -1715,7 +1715,7 @@ For example:
   "channels": [
     { "camera": 1, "url": "rtsp://192.168.1.10:554/stream=0", "name": "Gate",
       "enabled": true, "host": "192.168.1.10", "running": true, "live": true,
-      "state": "live", "status": "live", "title": "CAM01",
+      "state": "live", "status": "live", "title": "CAM01", "own_name": false,
       "main": { "status": "live", "state": "" }, "sub": null,
       "events": ["motion"], "decoding": true, "view": "main", "no_decoder": false, "recording": true, "rec_state": "recording",
       "rec_bytes": 73400320, "sub_recording": false, "sub_rec_state": "off", "sub_rec_bytes": 0,
@@ -1780,7 +1780,9 @@ sub-stream; both are absent when the channel does not run): a main stream that f
 in `main` (and `rec_state` says nothing is recorded). `title` is what a
 NETIP camera calls the channel (its ChannelTitle, asked at each login),
 `""` when the camera does not say; with no `name` configured the UI shows
-it. `events` are the events the camera reports now: `motion`, `human`,
+it. `own_name` (only while `display.name_position` is `auto`): the picture is
+there and the camera draws a name on it itself, so the live view's tile has
+none. `events` are the events the camera reports now: `motion`, `human`,
 `face`, `vehicle`, `line_crossing`, `intrusion`, `video_loss`, `tamper`,
 `alarm_input`, `other`, `animal` — from its NETIP alarms or ONVIF events
 (`cameras[].events`, [Camera events](#camera-events)) or the `POST` below;
