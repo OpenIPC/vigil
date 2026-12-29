@@ -245,6 +245,56 @@
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   };
+  // Recordings to this computer: [{ camera, stream, from, to }]. One
+  // continuous MP4 per camera, what is between the spans left out (another
+  // where the video changes format: no player goes on through that); with
+  // `zip`, one archive with a file per recording. Asked for with HEAD
+  // first: a link that fails would leave the page for the error's.
+  VG.download = async function (spans, zip) {
+    const t3 = (t) => Math.round(t * 1000) / 1000, urls = [];
+    const no = (r) => { VG.toast(!r ? T('no answer') : r.status === 404 ? T('Nothing recorded then.') : T('The recordings cannot be read now.'), 'bad'); return false; };
+    if (zip) {
+      urls.push('/record/export.zip?spans=' + spans.map((x) => [x.camera, x.stream, t3(x.from), t3(x.to)].join(':')).join(','));
+      const r = await VG.raw('HEAD', urls[0]);
+      if (!r || !r.ok) return no(r);
+    } else {
+      const by = new Map();
+      for (const x of [...spans].sort((a, b) => a.from - b.from)) {
+        const k = 'camera=' + x.camera + '&stream=' + x.stream, l = by.get(k) || [], z = l[l.length - 1];
+        // recordings one after another are one range
+        if (z && x.from - z[1] < 1) z[1] = Math.max(z[1], x.to); else l.push([x.from, x.to]);
+        by.set(k, l);
+      }
+      for (const [k, all] of by) {
+        for (let l = all, cont = ''; l.length;) {
+          const part = l.slice(0, 256), rest = l.slice(256);
+          const u = '/record/export.mp4?' + k + '&ranges=' + part.map((x) => t3(x[0]) + '-' + t3(x[1])).join(',') + cont;
+          const r = await VG.raw('HEAD', u);
+          if (!r || (!r.ok && r.status !== 404)) return no(r);
+          if (r.ok) urls.push(u);
+          const fc = r.ok ? Number(r.headers.get('X-Vigil-Format-Change') || 0) : 0;
+          const next = fc || (r.ok ? Number(r.headers.get('X-Vigil-Truncated') || 0) : 0);
+          if (next && next <= part[0][0]) return no({});     // no further: said, not left out
+          l = (next ? part.filter((x) => x[1] > next).map((x) => [Math.max(x[0], next), x[1]]) : []).concat(rest);
+          // From the change itself: without the old format's last GOP, whose end may round past it.
+          cont = fc && l.length && l[0][0] === fc ? '&cont=1' : '';
+          // A browser keeps six connections to a server: more files at once
+          // would leave none for the pages.
+          if (urls.length > 5) { VG.toast(T('More than 5 files at once: choose fewer cameras, or ZIP.'), 'bad'); return false; }
+        }
+      }
+      if (!urls.length) return no({ status: 404 });
+    }
+    for (const u of urls) {
+      const a = h('a', { href: '/api/v1' + u, download: '' });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // clicked together, a browser may keep only the last
+      if (urls.length > 1) await new Promise((done) => setTimeout(done, 500));
+    }
+    return true;
+  };
   // How a picture fills its box (a Live or Playback tile), as on the
   // recorder's screen (display.video_aspect): 'stretch' the whole picture
   // over the whole box; 'fit' at the camera's shape r (width / height),
@@ -420,12 +470,15 @@
   // asked (`body`, nodes), a red button (`yes`) and Cancel, which has the
   // focus so that Enter does not destroy anything by accident. Never a
   // word typed to confirm. Resolves true for the red button, else false.
+  // `safe`: a choice that destroys nothing, its button not red and with the
+  // focus; `alt`: another way, a plain button (resolves 'alt').
   VG.ask = function (opt) {
     return new Promise((done) => {
-      const yes = h('button.danger.solid', { type: 'button' }, opt.yes || 'OK');
+      const yes = h(opt.safe ? 'button.primary' : 'button.danger.solid', { type: 'button' }, opt.yes || 'OK');
+      const alt = opt.alt ? h('button', { type: 'button', on: { click: () => end('alt') } }, opt.alt) : null;
       const no = h('button', { type: 'button' }, T('Cancel'));
-      const box = h('div.ask', { role: 'dialog', 'aria-modal': 'true' }, h('h3', opt.title || ''), opt.body || null,
-        h('div.acts', no, yes));
+      const box = h(opt.safe ? 'div.ask.safe' : 'div.ask', { role: 'dialog', 'aria-modal': 'true' }, h('h3', opt.title || ''), opt.body || null,
+        h('div.acts', no, alt, yes));
       const veil = h('div.veil', box);
       const end = (v) => { veil.remove(); document.removeEventListener('keydown', key); done(v); };
       const key = (e) => { if (e.key === 'Escape') end(false); };
@@ -433,7 +486,7 @@
       no.onclick = () => end(false);
       document.addEventListener('keydown', key);
       document.body.appendChild(veil);
-      no.focus();
+      (opt.safe ? yes : no).focus();
     });
   };
 

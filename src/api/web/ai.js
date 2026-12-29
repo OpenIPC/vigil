@@ -5,7 +5,7 @@
 //
 //   Event search     by cameras, kinds, time and (one camera) an area drawn
 //                    on its picture: the events with their pictures; a row
-//                    plays from record.pre_s before, Back up copies it, the
+//                    plays from record.pre_s before, Download saves it, the
 //                    picture the camera sent opens larger
 //   Day summary      a camera's day as a wall of tiles, a person, vehicle,
 //                    face, plate, animal or loitering each, repeats folded
@@ -58,7 +58,7 @@
     }
   }
   // What a recording keeps before and after an event (record.pre_s,
-  // post_s), read as a page opens: Play starts there, Back up spans it.
+  // post_s), read as a page opens: Play starts there, Download spans it.
   let PRE = 5, POST = 10;
   async function recTimes() {
     const r = await VG.api('GET', '/config/record');
@@ -444,20 +444,9 @@
     }
     return im;
   }
-  // The range around one event or plate to the first usable USB disk or
-  // share, as the screen's ui_vbackup_range: no question, a toast.
-  async function backupAround(cam, name, from, to, what) {
-    const d = await VG.api('GET', '/backup/destinations');
-    const dest = d.ok && (d.data.destinations || []).find((x) => x.usable);
-    if (!dest) { VG.toast(T('No USB disk or share to back up to: plug one in'), 'bad'); return; }
-    const r = await VG.api('POST', '/backup/jobs', { spans: [{ camera: cam, from: Math.floor(from), to: Math.ceil(to), stream: 'main' }], dest: dest.id, gaps: 'keep' });
-    const ct = 'CAM ' + cam + (name ? '  ' + name : '');
-    if (!r.ok) VG.toast(r.status === 503 ? T('No recordings to back up here') : VG.why(r) || T('The backup cannot start'), 'bad');
-    else VG.toast(T('Backing up {0} {1} to {2}', ct, what, dest.label), 'ok');
-  }
-  const rowBtns = (onPlay, onBackup, recorded) => {
-    const bb = h('button', { type: 'button', on: { click: (x) => { x.stopPropagation(); onBackup(); } } }, icon('download'), T(' Back up'));
-    bb.disabled = !recorded;
+  const rowBtns = (onPlay, onSave, recorded) => {
+    const bb = h('button', { type: 'button', on: { click: (x) => { x.stopPropagation(); onSave(); } } }, icon('download'), T(' Download'));
+    bb.disabled = !recorded || !VG.can('playback');
     return h('span.ops', h('button', { type: 'button', on: { click: (x) => { x.stopPropagation(); onPlay(); } } }, icon('play'), T(' Play')), bb);
   };
   function resultTable(rows, cols, onRow) {
@@ -579,7 +568,6 @@
 
   async function searchPage(pane) {
     const [chans] = await Promise.all([chanList(), recTimes()]);
-    const names = Object.fromEntries(chans.map((x) => [x.n, x.name]));
     const kinds = chipRow(kindItems(), Q.types);
     const rng = h('select', RANGES.map(([v, t]) => h('option', { value: v }, t)));
     rng.value = Q.range;
@@ -621,8 +609,7 @@
           return h('span', { style: { whiteSpace: 'pre' } }, h('i.dot', { style: { background: colorOf(e.type) } }), ' ', (EV_WORD[e.type] || T('Event')) + dur + '   ',
             h('span.muted', e.source === 'alarm_log' ? T('alarm log only') : e.recorded ? T('recorded') : T('not recorded')));
         }],
-        ['', (e) => rowBtns(() => play(e.camera, e.time), () => backupAround(e.camera, names[e.camera], e.time - PRE, e.time + (e.duration > 0 ? Math.ceil(e.duration) : 1) + POST,
-          T('around the event')), e.recorded)]], (e) => play(e.camera, e.time)));
+        ['', (e) => rowBtns(() => play(e.camera, e.time), () => VG.download([{ camera: e.camera, stream: 'main', from: e.time - PRE, to: e.time + (e.duration > 0 ? Math.ceil(e.duration) : 1) + POST }]), e.recorded)]], (e) => play(e.camera, e.time)));
     }
     go.onclick = async () => {
       Q.range = rng.value;
@@ -645,7 +632,6 @@
   // ---- Licence plates (ui_ai.c plates_open) ----------------------------------------------------
   async function platesPage(pane) {
     const [chans] = await Promise.all([chanList(), recTimes()]);
-    const names = Object.fromEntries(chans.map((x) => [x.n, x.name]));
     const q = h('input', { placeholder: 'A123BC', spellcheck: 'false', autocapitalize: 'characters', maxlength: 20, value: P.text });
     const cams = chipRow(camItems(chans), P.cams);
     const rng = h('select', RANGES.map(([v, t]) => h('option', { value: v }, t)));
@@ -668,7 +654,7 @@
         [T('Plate'), (e) => h('b', { style: { fontSize: '1.25em', letterSpacing: '2px' } }, e.plate)],
         ['', (e) => h('span.muted', { style: { whiteSpace: 'pre' } }, when(e.time) + '   CAM' + e.camera + (e.country ? '   ' + e.country : '') +
           (e.confidence != null ? '   ' + e.confidence + ' %' : '') + '   ' + (e.recorded ? T('recorded') : T('not recorded')))],
-        ['', (e) => rowBtns(() => play(e.camera, e.time), () => backupAround(e.camera, names[e.camera], e.time - PRE, e.time + 1 + POST, T('around the plate')), e.recorded)]],
+        ['', (e) => rowBtns(() => play(e.camera, e.time), () => VG.download([{ camera: e.camera, stream: 'main', from: e.time - PRE, to: e.time + 1 + POST }]), e.recorded)]],
       (e) => play(e.camera, e.time)));
     }
     const run = async () => {

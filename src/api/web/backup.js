@@ -1,27 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // backup.js: Backup (docs/web.md "Settings"), the screen's BACKUP
-// (ui_backup.c): recordings found and copied to a disk or share of the
-// recorder, by jobs that run in vigild (docs/api.md, Video backup).
+// (ui_backup.c): recordings found and downloaded to this computer, or
+// copied to a disk or share of the recorder by jobs that run in vigild
+// (docs/api.md, Video backup).
 //
 //   Search   what to look for: cameras (All, or each), stream, all
 //            recordings or events (of a type), the days on a calendar that
 //            marks those with video (a click a day, a second click the range
 //            to it), the hours; what was found, a row per segment to tick
-//            (each a file of its own), the total, the destination with its
-//            free room, the files' layout, gaps, size, unmount when done;
-//            Back up.
+//            (each a file of its own) or download alone, the total; where
+//            they go: this computer (Download), or a destination with its
+//            free room, the files' layout, gaps, size, unmount when done
+//            (Back up).
 //   Jobs     the backups, newest first: progress, speed, time left, Cancel;
 //            once done the files, Unmount (safe to remove) and Remove.
-//
-// A download to this computer is Playback's (a segment's link).
 'use strict';
 (function () {
   const { h, icon } = VG;
   const EVENTS = [['', T('All recordings')], ['any', T('Events: any')], ['motion', T('Motion')], ['human', T('Human')], ['face', T('Face')], ['vehicle', T('Vehicle')],
     ['line_crossing', T('Line crossing')], ['intrusion', T('Intrusion')], ['video_loss', T('Video loss')], ['tamper', T('Tamper')], ['alarm_input', T('Alarm input')], ['other', T('Other')]];
+  // The names of what a recording may hold: those searched for, and the rest.
+  const EV_NAME = Object.assign(Object.fromEntries(EVENTS.slice(2)), { disk: T('Disk'), plate: T('Plate'), animal: T('Animal'), loitering: T('Loitering') });
+  // A row's last word: for events searched for, which are in it; else how it
+  // was recorded, all the time or for an event (then which).
+  const kindOf = (s, byEvent) => {
+    const names = (s.events || []).map((e) => EV_NAME[e] || e).join(', ');
+    return byEvent || s.kind === 'event' ? names || T('Event') : T('Continuous');
+  };
   const MONTHS = [T('January'), T('February'), T('March'), T('April'), T('May'), T('June'), T('July'), T('August'), T('September'), T('October'), T('November'), T('December')];
   const pad = (n) => String(n).padStart(2, '0');
   const SPANS_MAX = 256;
+  const PC = 'pc';                          // the destination that is this computer, not one of the recorder's
   const mb = (b) => (b >= 1e9 ? T('{0} GB', (b / 1e9).toFixed(1)) : T('{0} MB', (b / 1e6).toFixed(1)));
   const F = VG.fmt, hm = (t) => F.time(t, false), dt = (t) => F.dt(t);
   const len = (s) => { s = Math.max(0, Math.round(s)); return T('{0} min {1} s', (s >= 3600 ? Math.floor(s / 3600) + ' h ' : '') + pad(Math.floor(s / 60) % 60), pad(s % 60)); };
@@ -30,7 +39,7 @@
   // What a search chose stays while the page is open elsewhere, as the
   // screen keeps it (this page's module, not the browser's storage).
   const G = { cams: null, stream: 'main', ev: '', month: null, from: null, to: null, picking: false, fromS: 0, toS: 86340,
-    spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, eject: false, dest: '' };
+    spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, byEvent: false, eject: false, dest: PC, zip: false };
 
   async function searchPage(pane) {
     const st = VG.status || {};
@@ -43,7 +52,7 @@
     if (G.from == null) { G.from = G.to = midnight(today); }
     const left = h('div.bk-left'), right = h('div.bk-right');
     pane.appendChild(h('div.bk', left, right));
-    pane.appendChild(h('p.muted', T('Search finds the recordings: tick the spans, choose where they go, Back up. The backups run in vigild and go on when this page is left.')));
+    pane.appendChild(h('p.muted', T('Search finds the recordings: tick them and download, or back them up to a disk of the recorder.')));
 
     // ---- left: what to look for ----
     const chips = h('div.chpick');
@@ -106,7 +115,7 @@
       h('div.acts', h('span.muted.lab', T('From')), fromL, fromT), h('div.acts', h('span.muted.lab', T('To')), toL, toT), go);
 
     // ---- right: what was found, where it goes ----
-    const found = h('h4', T('Results')), selAll = h('button', { type: 'button' }, T('Choose all'));
+    const found = h('h4', T('Results')), selAll = h('input', { type: 'checkbox' });
     const list = h('div.bk-list'), sum = h('p');
     const dest = h('select'), destNote = h('p.muted');
     const layout = h('select', h('option', { value: 'frag' }, T('Fragmented MP4')));
@@ -120,32 +129,47 @@
     const eject = h('input.switch', { type: 'checkbox' });
     eject.checked = G.eject;
     eject.onchange = () => { G.eject = eject.checked; };
-    const back = h('button.primary', { type: 'button' }, icon('download'), T(' Back up'));
-    right.append(h('div.acts', found, selAll), list, sum, h('div.acts', h('span.muted.lab', T('Copy to')), dest), destNote,
-      h('div.acts', h('span.muted.lab', T('Files')), layout, gaps, split), h('div.acts', h('span.muted.lab', ''), h('label', eject, T(' Unmount when done (safe to remove)'))),
-      h('p.muted', T('CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays on its own (VLC, a browser).')), back);
-    let dests = [];
+    const back = h('button.primary', { type: 'button' });
+    const pack = h('select', h('option', { value: '' }, T('One MP4 per camera')), h('option', { value: 'zip' }, T('ZIP, a file per recording')));
+    pack.value = G.zip ? 'zip' : '';
+    pack.onchange = () => { G.zip = !!pack.value; };
+    const here = h('div.acts', h('span.muted.lab', T('Files')), pack);
+    // What only a copy on the recorder's disk has.
+    const disk = h('div', h('div.acts', h('span.muted.lab', T('Files')), layout, gaps, split), h('div.acts', h('span.muted.lab', ''), h('label', eject, T(' Unmount when done (safe to remove)'))),
+      h('p.muted', T('CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays on its own (VLC, a browser).')));
+    right.append(found, list, sum, h('div.acts', h('span.muted.lab', T('Copy to')), dest), destNote, disk, here, back);
+    // Who may back up but not play has the recorder's disks only.
+    const pc = VG.can('playback');
+    let dests = [], was = null;
+    const span = (s) => ({ camera: s.camera, from: s.from, to: s.to, stream: s.stream || G.stream });
     const chosenBytes = () => G.spans.reduce((a, s, i) => a + (G.ticked.has(i) ? s.bytes || 0 : 0), 0);
     function destSync() {
       const d = dests.find((x) => x.id === dest.value);
-      const need = chosenBytes();
+      const need = chosenBytes(), mine = dest.value === PC;
+      disk.hidden = mine;
+      here.hidden = !mine;
+      if (was !== mine) back.replaceChildren(icon('download'), mine ? T(' Download') : T(' Back up'));
+      was = mine;
       destNote.className = 'muted';
-      if (!dests.length) destNote.textContent = T('No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).');
+      destNote.hidden = mine;
+      if (mine) destNote.textContent = '';
+      else if (!dests.length) destNote.textContent = T('No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).');
       else if (d && !d.usable) { destNote.textContent = d.why || T('not usable'); destNote.className = 'st-warn'; }
       else if (d) {
         destNote.textContent = T('{0} free of {1}{2}{3}', mb(d.available), mb(d.total), d.fs ? ', ' + d.fs : '', d.split_4g ? T('; files under 4 GB (vfat)') : '');
         if (need > d.available) { destNote.textContent += T(': the backup does not fit'); destNote.className = 'st-warn'; }
       }
-      back.disabled = !G.ticked.size || !d || !d.usable;
+      back.disabled = !G.ticked.size || (!mine && (!d || !d.usable));
     }
     async function loadDests() {
       const r = await VG.api('GET', '/backup/destinations');
-      const was = dest.value || G.dest;
+      const sel = dest.value || G.dest;
       dests = r.ok ? r.data.destinations : [];
       dest.textContent = '';
-      if (!dests.length) dest.appendChild(h('option', { value: '' }, T('None')));
+      if (pc) dest.appendChild(h('option', { value: PC }, T('This computer')));
+      else if (!dests.length) dest.appendChild(h('option', { value: '' }, T('None')));
       for (const d of dests) dest.appendChild(h('option', { value: d.id, disabled: !d.usable }, d.label + (d.removable ? ' (USB)' : '') + '  ' + mb(d.available) + T(' free')));
-      if (dests.some((d) => d.id === was)) dest.value = was;
+      if (dests.some((d) => d.id === sel)) dest.value = sel;
       destSync();
     }
     dest.onchange = () => { G.dest = dest.value; destSync(); };
@@ -154,23 +178,26 @@
       if (!G.searched) { list.appendChild(h('p.muted', T('Choose cameras and days, then Search.'))); sum.textContent = ''; destSync(); return; }
       if (!G.spans.length) { list.appendChild(h('p.muted', T('Nothing recorded then.'))); sum.textContent = ''; destSync(); return; }
       found.textContent = T('Results: {0}', G.spans.length);
-      list.appendChild(h('table.t', h('thead', h('tr', ['', T('Camera'), T('Start'), T('End'), T('Length'), T('Size'), ''].map((x) => h('th', x)))),
+      list.appendChild(h('table.t', h('thead', h('tr', [selAll, T('Camera'), T('Start'), T('End'), T('Length'), T('Size'), '', ''].map((x) => h('th', x)))),
         h('tbody', G.spans.map((s, i) => {
           const cb = h('input', { type: 'checkbox' });
           cb.checked = G.ticked.has(i);
           cb.onchange = () => { if (cb.checked) G.ticked.add(i); else G.ticked.delete(i); total(); };
           return h('tr', h('td', cb), h('td', 'CAM' + s.camera), h('td', dt(s.from)), h('td', hm(s.to)), h('td', len(s.to - s.from)), h('td', mb(s.bytes || 0)),
-            h('td.muted', s.kind === 'event' ? (s.events || []).map((e) => (EVENTS.find((x) => x[0] === e) || [e, e])[1]).join(', ') || T('Event') : T('Continuous')));
+            h('td.muted', kindOf(s, G.byEvent)),
+            h('td', pc ? h('button.icon-btn', { type: 'button', title: T('Download'), on: { click: () => VG.download([span(s)]) } }, icon('download')) : null));
         }))));
       total();
     }
     function total() {
       const n = G.ticked.size;
       sum.textContent = T('{0} of {1} chosen, {2}', n, G.spans.length, mb(chosenBytes()));
-      selAll.textContent = n === G.spans.length && n ? T('Choose none') : T('Choose all');
+      selAll.checked = n === G.spans.length;
+      selAll.indeterminate = n > 0 && n < G.spans.length;
+      selAll.title = selAll.checked ? T('Choose none') : T('Choose all');
       destSync();
     }
-    selAll.onclick = () => { if (G.ticked.size === G.spans.length) G.ticked.clear(); else G.ticked = new Set(G.spans.map((_, i) => i)); drawResults(); };
+    selAll.onchange = () => { G.ticked = new Set(selAll.checked ? G.spans.map((_, i) => i) : []); drawResults(); };
     go.onclick = async () => {
       const a = fromT.seconds, b = toT.seconds;
       if (a == null || b == null) { VG.toast(T('Type a time as {0}', F.hint()), 'bad'); return; }
@@ -181,17 +208,31 @@
       if (to <= from) { VG.toast(T('The range ends before it starts'), 'bad'); return; }
       list.textContent = '';
       list.appendChild(h('p.muted', T('Looking up the recordings...')));
-      const r = await VG.api('GET', '/backup/search?cameras=' + [...G.cams].join(',') + '&stream=' + G.stream + '&from=' + from + '&to=' + to + (G.ev ? '&events=' + G.ev : ''));
+      const asked = G.ev;                   // the list may be changed meanwhile
+      const r = await VG.api('GET', '/backup/search?cameras=' + [...G.cams].join(',') + '&stream=' + G.stream + '&from=' + from + '&to=' + to + (asked ? '&events=' + asked : ''));
       G.searched = true;
       if (!r.ok) { list.textContent = ''; list.appendChild(h('p.st-bad', r.status === 503 ? T('The recordings cannot be searched now.') : VG.why(r))); return; }
       G.spans = r.data.spans || [];
+      G.byEvent = !!asked;
       G.ticked = new Set(G.spans.map((_, i) => i));
       drawResults();
     };
     back.onclick = async () => {
-      const spans = G.spans.filter((_, i) => G.ticked.has(i)).map((s) => ({ camera: s.camera, from: s.from, to: s.to, stream: s.stream || G.stream }));
-      // One backup takes at most SPANS_MAX ranges (the API's, bak_jobs.h).
+      const spans = G.spans.filter((_, i) => G.ticked.has(i)).map(span);
+      if (dest.value === PC && !G.zip) {
+        back.disabled = true;
+        await VG.download(spans);
+        destSync();
+        return;
+      }
+      // One backup takes at most SPANS_MAX ranges (the API's, bak_jobs.h), a ZIP too.
       if (spans.length > SPANS_MAX) { VG.toast(T('{0} spans chosen: one backup takes at most {1}. Untick some, or back up fewer days at a time.', spans.length, SPANS_MAX), 'bad'); return; }
+      if (dest.value === PC) {
+        back.disabled = true;
+        await VG.download(spans, true);
+        destSync();
+        return;
+      }
       const body = { spans, stream: G.stream, layout: 'frag', gaps: G.gaps, split_mb: G.split, dest: dest.value, eject: G.eject };
       if (G.ev) { body.events = G.ev === 'any' ? true : [G.ev]; }
       const r = await VG.api('POST', '/backup/jobs', body);

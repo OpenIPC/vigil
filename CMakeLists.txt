@@ -244,6 +244,7 @@ add_library(vigil_core STATIC
   src/core/secret.c
   src/core/sha1.c
   src/core/rec_fmt.c
+  src/core/zip_out.c
   src/core/rec_place.c
   src/core/rec_pool.c
   src/core/rec_read.c

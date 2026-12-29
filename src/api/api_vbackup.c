@@ -10,7 +10,7 @@
  *   GET    /api/v1/backup/jobs/<id>             one, with its files
  *   DELETE /api/v1/backup/jobs/<id>             cancel it, or forget it once ended
  *
- * A download to the browser is GET /api/v1/record/export.mp4 (playback).
+ * A download to the browser is GET /api/v1/record/export.mp4 or .zip (playback).
  * Times are Unix seconds (decimals allowed); cameras 1-based. Jobs run in
  * vigild (bak_jobs.h): a client that goes away changes nothing. */
 #define _DEFAULT_SOURCE

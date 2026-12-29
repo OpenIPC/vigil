@@ -71,6 +71,7 @@
 #include "plate_majestic.h"
 #include "plate_onvif.h"
 #include "vg_qos.h"
+#include "zip_out.h"
 #include "rec_depth.h"
 #include "rec_place.h"
 #include "rec_sched.h"
@@ -11754,6 +11755,42 @@ static void test_rtmp(void)
     }
 }
 
+/* zip_out.c: past 4 GiB the directory carries the offsets as ZIP64. */
+typedef struct { uint8_t b[1024]; size_t n; } zip_cap_t;
+static int zip_keep(void *user, const void *data, size_t len)
+{
+    zip_cap_t *k = user;
+    if (k->n + len > sizeof k->b) return -1;
+    memcpy(k->b + k->n, data, len);
+    k->n += len;
+    return 0;
+}
+
+static int zip_has(const zip_cap_t *k, const char *sig)
+{
+    for (size_t i = 0; i + 4 <= k->n; ++i)
+        if (!memcmp(k->b + i, sig, 4)) return 1;
+    return 0;
+}
+
+static void test_zip_out(void)
+{
+    CHECK(zip_crc32(0, "123456789", 9) == 0xCBF43926u, "zip: the CRC's check value");
+    CHECK(zip_crc32(zip_crc32(0, "12345", 5), "6789", 4) == 0xCBF43926u, "zip: the CRC in two pieces");
+    for (int big = 0; big < 2; ++big) {
+        zip_cap_t k = { { 0 }, 0 };
+        zip_out_t z;
+        zip_init(&z, zip_keep, &k);
+        CHECK(zip_data(&z, "x", 1) < 0, "zip: no data before a file");
+        if (big) z.off = 5ull << 30;
+        CHECK(zip_file(&z, "a.mp4", 1795700000) == 0 && zip_data(&z, "abc", 3) == 0 &&
+              zip_file(&z, "b.mp4", 1795700000) == 0 && zip_end(&z) == 0, "zip: two files");
+        CHECK(zip_has(&k, "PK\6\6") == big && zip_has(&k, "PK\6\7") == big && zip_has(&k, "PK\5\6"),
+              "zip: ZIP64 only past 4 GiB (%d)", big);
+        zip_free(&z);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -11764,6 +11801,7 @@ int main(int argc, char **argv)
     secret_set_key_path(key);
     test_secret_cipher(keydir);
     test_random_pool(keydir);
+    test_zip_out();
     test_export_pieces();
     test_link_late();
     test_sps();

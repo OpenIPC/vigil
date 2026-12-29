@@ -1376,6 +1376,64 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
     return q_plan(p, st_, stream, from, to, max, cont, pl);
 }
 
+static uint64_t piece_start(const rec_piece_t *x) { return x->chunk_start_us + (uint64_t)x->t_ms * 1000; }
+
+int rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, int n, int max, int cont,
+                      rec_plan_t *pl)
+{
+    memset(pl, 0, sizeof *pl);
+    for (int i = 0; i < n && !pl->next_us; ++i) {
+        if (max && pl->n >= max) {
+            pl->next_us = r[i].from_us;
+            break;
+        }
+        rec_plan_t s;
+        if (rec_q_plan(p, cam, stream, r[i].from_us, r[i].to_us, max ? max - pl->n : 0, cont && !i, &s) < 0) {
+            rec_plan_free(pl);
+            return -1;
+        }
+        if (!s.n) {
+            if (s.offline) pl->offline |= REC_PLAN_OFFLINE | (pl->n ? 0 : REC_PLAN_OFFLINE_FIRST);
+            rec_plan_free(&s);
+            continue;
+        }
+        if (!pl->n) {
+            s.offline |= pl->offline;
+            rec_plan_free(pl);
+            *pl = s;
+            continue;
+        }
+        pl->offline |= s.offline ? REC_PLAN_OFFLINE : 0;
+        if (s.init_len != pl->init_len || memcmp(s.init, pl->init, s.init_len)) {
+            pl->format_change = 1;
+            pl->next_us = piece_start(&s.p[0]);     /* a keyframe: the range may start inside its GOP */
+            rec_plan_free(&s);
+            break;
+        }
+        /* A range starting where the one before ended starts at that
+         * one's last keyframe: what is there already is not taken twice. */
+        const rec_piece_t *l = &pl->p[pl->n - 1];
+        uint64_t last = piece_start(l);
+        int k = 0;
+        while (k < s.n && piece_start(&s.p[k]) <= last) ++k;
+        rec_piece_t *np = realloc(pl->p, (size_t)(pl->n + s.n - k) * sizeof *np);
+        if (!np) {
+            rec_plan_free(&s);
+            rec_plan_free(pl);
+            return -1;
+        }
+        pl->p = np;
+        for (; k < s.n; ++k) {
+            pl->p[pl->n++] = s.p[k];
+            pl->bytes += s.p[k].size;
+        }
+        pl->format_change = s.format_change;
+        pl->next_us = s.next_us;
+        rec_plan_free(&s);
+    }
+    return 0;
+}
+
 /* ---- a still -------------------------------------------------------------------------------- */
 
 int rec_q_keyframe(rec_pool_t *p, int cam, int stream, uint64_t at_us, uint64_t within_us, uint8_t **au, size_t *len,
