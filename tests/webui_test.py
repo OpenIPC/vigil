@@ -1172,6 +1172,20 @@ def browser(port, tmp, cfg_path, file_config, shots):
                      " w.querySelector('[data-path=\"cameras.snapshot_port\"]').classList.contains('hidden') && d.placeholder === 'All' && !w.querySelector('.help:not(:empty)') &&"
                      " r.width <= 502 && w.scrollHeight <= w.clientHeight; })()", 5),
               "browser: ... a small window, no hints; Time sync, Events from and Snapshot source in it")
+        src = [open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", f)).read()
+               for f in ("ui/ui_cam_url.c", "api/web/channels.js")]
+        tpls = [re.findall(r"""[{\[] ?["']([^"']+)["'], ["'](/[^"']+)["'], ["'](/[^"']+)["'] ?[}\]]""", s) for s in src]
+        check(len(tpls[0]) > 5 and tpls[0] == tpls[1], "RTSP templates: the web's are the screen's")
+        check(c.js("(() => { const w = document.querySelector('.ask.win'), q = (t) => [...w.querySelectorAll('.row')].find(r => r.querySelector('label').textContent === t),"
+                   " f = (t) => q(t).querySelector('input,select'), put = (t, v, e) => { f(t).value = v; f(t).dispatchEvent(new Event(e)); };"
+                   " const was = f('Protocol').value, port = f('Port').value, dev = f('Device channel').value;"
+                   " put('Protocol', 'rtsp', 'change'); const hid = q('Device channel').classList.contains('hidden');"
+                   " put('Template', 'Dahua', 'change'); put('Device channel', '3', 'input'); const a = f('Main stream').value + ' ' + f('Sub-stream').value;"
+                   " put('Main stream', '/x', 'input'); const t = f('Template').value;"
+                   " put('Main stream', '', 'input'); put('Sub-stream', '', 'input'); f('Device channel').value = dev; put('Protocol', was, 'change'); f('Port').value = port;"
+                   " return [hid, a, t].join('|'); })()") ==
+              "true|/cam/realmonitor?channel=3&subtype=0 /cam/realmonitor?channel=3&subtype=1|",
+              "browser: ... RTSP's Template fills the paths by the device channel; a path typed: Custom")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")

@@ -967,8 +967,6 @@ uw	DSCP per traffic class	DSCP por clase de tráfico	DSCP por classe de tráfego
 uw	DST must start and end in different weeks	El horario de verano debe empezar y terminar en semanas distintas	O horário de verão precisa começar e terminar em semanas diferentes	Начало и конец летнего времени должны быть в разные недели	夏令时开始和结束须在不同的周
 uw	DVR	DVR	DVR	DVR	DVR
 uw	Dahua	Dahua	Dahua	Dahua	Dahua
-w	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)	Dahua (TCP 37777, DHIP)
-w	Dahua RTSP	Dahua RTSP	Dahua RTSP	Dahua RTSP	Dahua RTSP
 uw	Dahua transport	Transporte Dahua	Transporte Dahua	Протокол Dahua	Dahua传输方式
 uw	Dahua's own protocol	Protocolo propio de Dahua	Protocolo próprio da Dahua	Собственный протокол Dahua	Dahua私有协议
 uw	Dahua's protocol	Protocolo de Dahua	Protocolo da Dahua	Протокол Dahua	Dahua协议
@@ -1274,7 +1272,6 @@ u	Gaps kept\nGaps removed\nA file per span	Huecos conservados\nHuecos quitados\n
 w	Gaps removed	Huecos quitados	Remover lacunas	Пропуски убраны	去除空档
 uw	Gateway	Puerta de enlace	Gateway	Шлюз	网关
 uw	General	General	Geral	Общие	常规
-w	Generic RTSP	RTSP genérico	RTSP genérico	Обычный RTSP	通用RTSP
 uw	Get	Obtener	Obter	Получить	获取
 uw	Get the firmware	Obtener el firmware	Obter o firmware	Получить прошивку	获取固件
 uw	GetEventProperties: no topics	GetEventProperties: sin temas	GetEventProperties: sem tópicos	GetEventProperties: нет тем	GetEventProperties：无主题
@@ -1318,7 +1315,6 @@ w	HDMI and VGA. {0}{1}	HDMI y VGA. {0}{1}	HDMI e VGA. {0}{1}	HDMI и VGA. {0}{1}
 uw	HDMI and VGA: standard (as the display starts), bright (more contrast), soft (less contrast, colour and sharpening), vivid (more contrast and colour). Where the board has no such controls it is ignored.	HDMI y VGA: estándar (como arranca la pantalla), brillante (más contraste), suave (menos contraste, color y nitidez), vívido (más contraste y color). Se ignora si la placa no tiene esos controles.	HDMI e VGA: standard (como a tela inicia), bright (mais contraste), soft (menos contraste, cor e nitidez), vivid (mais contraste e cor). Onde a placa não tem esses controles, é ignorado.	HDMI и VGA: стандартный (как при запуске дисплея), яркий (больше контраст), мягкий (меньше контраст, цвет и резкость), насыщенный (больше контраст и цвет). Если у платы нет таких регулировок, игнорируется.	HDMI和VGA：standard（显示启动时的状态）、bright（对比度更高）、soft（对比度、色彩和锐化更低）、vivid（对比度和色彩更强）。主板无此类调节时忽略。
 uw	HDMI mute	Silenciar HDMI	HDMI sem som	Без звука HDMI	HDMI静音
 uw	HDMI volume	Volumen HDMI	Volume do HDMI	Громкость HDMI	HDMI音量
-w	HLS stream (.m3u8)	Flujo HLS (.m3u8)	Stream HLS (.m3u8)	Поток HLS (.m3u8)	HLS流（.m3u8）
 uw	HTTP API	API HTTP	API HTTP	HTTP API	HTTP API
 uw	HTTP Basic authentication: vigil's users (api.users), or the system account. Turning it off lets anyone on the network change the configuration.	Autenticación HTTP Basic: usuarios de vigil (api.users) o la cuenta del sistema. Si se desactiva, cualquiera en la red puede cambiar la configuración.	Autenticação HTTP Basic: os usuários do vigil (api.users) ou a conta do sistema. Desativá-la permite que qualquer pessoa na rede altere a configuração.	HTTP Basic-аутентификация: пользователи vigil (api.users) или системная учётная запись. Если отключить, любой в сети сможет менять конфигурацию.	HTTP基本认证：vigil用户（api.users）或系统账户。关闭后网络上任何人都可更改配置。
 uw	HTTP port	Puerto HTTP	Porta HTTP	HTTP-порт	HTTP端口
@@ -1682,8 +1678,6 @@ u	Moving up	Moviendo arriba	Movendo para cima	Движение вверх	向上
 u	Moving up left	Moviendo arriba a la izquierda	Movendo para cima à esquerda	Движение вверх влево	向左上转动
 u	Moving up right	Moviendo arriba a la derecha	Movendo para cima à direita	Движение вверх вправо	向右上转动
 uw	Music light	Luz musical	Luz musical	В такт музыке	音频灯
-w	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)	NETIP (XMeye)
-u	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\nRTMPS server\nHLS stream (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nRTSP genérico\nServidor RTMP\nServidor RTMPS\nFlujo HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nRTSP genérico\nServidor RTMP\nServidor RTMPS\nStream HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nОбычный RTSP\nСервер RTMP\nСервер RTMPS\nПоток HLS (.m3u8)	NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\n通用RTSP\nRTMP服务器\nRTMPS服务器\nHLS流（.m3u8）
 uw	NETIP server	Servidor NETIP	Servidor NETIP	Сервер NETIP	NETIP服务器
 uw	NETIP's port, 34567 on XM devices.	Puerto de NETIP, 34567 en equipos XM.	Porta do NETIP, 34567 em dispositivos XM.	Порт NETIP, 34567 на устройствах XM.	NETIP端口，XM设备为34567。
 uw	NETIP, Dahua and Hikvision: the channel's stream taken as this camera's main stream; sub leaves it without a sub-stream.	NETIP, Dahua y Hikvision: el flujo del canal que se toma como flujo principal de esta cámara; sub la deja sin subflujo.	NETIP, Dahua e Hikvision: o stream do canal usado como stream principal desta câmera; sub a deixa sem substream.	NETIP, Dahua и Hikvision: поток канала, принимаемый как основной поток этой камеры; sub оставляет её без доп. потока.	NETIP、Dahua和Hikvision：取通道的哪个码流作为本摄像机主码流；选sub则没有子码流。
@@ -2181,9 +2175,7 @@ uw	ROI	ROI	ROI	ROI	ROI
 uw	RPC2_Login: no challenge	RPC2_Login: sin desafío	RPC2_Login: sem desafio	RPC2_Login: нет challenge	RPC2_Login：无质询
 u	RTMP	RTMP	RTMP	RTMP	RTMP
 uw	RTMP push	Envío RTMP	Envio RTMP	RTMP push	RTMP推流
-w	RTMP server	Servidor RTMP	Servidor RTMP	Сервер RTMP	RTMP服务器
 u	RTMPS	RTMPS	RTMPS	RTMPS	RTMPS
-w	RTMPS server	Servidor RTMPS	Servidor RTMPS	Сервер RTMPS	RTMPS服务器
 uw	RTSP and RTMP: the sub-stream's path and query, used in multi-window views (the main stream full screen and for recording). Empty: none, the main stream everywhere. NETIP, Dahua and Hikvision take their channel's sub-stream themselves.	RTSP y RTMP: la ruta y la consulta del subflujo, usado en vistas de varias ventanas (el flujo principal a pantalla completa y para grabar). Vacío: ninguno, el principal en todas partes. NETIP, Dahua y Hikvision toman solos el subflujo de su canal.	RTSP e RTMP: caminho e query do substream, usado nas visualizações com várias janelas (o stream principal, em tela cheia e na gravação). Vazio: nenhum, o stream principal em todo lugar. NETIP, Dahua e Hikvision usam por conta própria o substream do canal.	RTSP и RTMP: путь и запрос доп. потока, который используется в многооконных раскладках (основной поток — на весь экран и для записи). Пусто: нет, везде основной поток. NETIP, Dahua и Hikvision сами берут доп. поток своего канала.	RTSP和RTMP：子码流的路径和查询串，用于多画面视图（主码流用于全屏和录像）。留空：无子码流，处处用主码流。NETIP、Dahua和Hikvision自行取其通道的子码流。
 u	RTSP needs its login on (rtsp_server.auth)	RTSP requiere su inicio de sesión activado (rtsp_server.auth)	O RTSP exige login ativado (rtsp_server.auth)	Для RTSP нужно включить авторизацию (rtsp_server.auth)	RTSP需开启登录（rtsp_server.auth）
 uw	RTSP path	Ruta RTSP	Caminho RTSP	Путь RTSP	RTSP路径
@@ -2635,6 +2627,7 @@ uw	Telegram	Telegram	Telegram	Telegram	Telegram
 uw	Telegram's own, or a Bot API server of your own (telegram-bot-api) where the recorder cannot reach Telegram directly. Over http:// the bot token travels in the clear: only on a network you trust.	El de Telegram, o un servidor Bot API propio (telegram-bot-api) si el grabador no puede acceder a Telegram directamente. Con http:// el token del bot viaja sin cifrar: solo en una red de confianza.	O do próprio Telegram, ou um servidor Bot API seu (telegram-bot-api) quando o gravador não consegue acessar o Telegram diretamente. Por http://, o token do bot trafega em texto claro: só em uma rede em que você confia.	Сервер Telegram или собственный сервер Bot API (telegram-bot-api), если регистратор не может связаться с Telegram напрямую. По http:// токен бота передаётся открытым текстом: только в доверенной сети.	Telegram官方服务器，或在录像机无法直接访问Telegram时使用自建的Bot API服务器(telegram-bot-api)。通过http://时机器人token以明文传输：仅限可信网络。
 uw	Tell a dynamic DNS service this recorder's public address.	Informar a un servicio DNS dinámico de la dirección pública de este grabador.	Informar o endereço público deste gravador a um serviço de DNS dinâmico.	Сообщать службе динамического DNS внешний адрес регистратора.	向动态域名服务上报本录像机的公网地址。
 uw	Temperature	Temperatura	Temperatura	Температура	温度
+uw	Template	Plantilla	Modelo	Шаблон	模板
 uw	Test	Probar	Testar	Тест	测试
 u	Test failed	La prueba falló	O teste falhou	Тест не пройден	测试失败
 uw	Test the buzzer	Probar el zumbador	Testar o buzzer	Проверить зуммер	测试蜂鸣器

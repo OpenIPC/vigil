@@ -4070,8 +4070,13 @@ static void test_cam_url(void)
     CHECK(from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) == 0 && m.kind == UI_MANUAL_DAHUA_TCP, "dahua: sub as main");
     CHECK(from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
                    "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == 0 &&
-              m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
-          "dahua, channel %d", m.dev_channel);
+              m.kind == UI_MANUAL_RTSP && !strcmp(m.sub_path, "/cam/realmonitor?channel=3&subtype=1") && m.port == 554 &&
+              !strcmp(m.user, "op"), "dahua's paths: %s", m.main_path);
+    int tch = 0;
+    CHECK(ui_rtsp_tpl_find("/Streaming/Channels/1201", "/Streaming/Channels/1202", &tch) == 3 && tch == 12 &&
+              ui_rtsp_tpl_find("/Preview_02_main", "/Preview_02_sub", &tch) == 6 && tch == 2 &&
+              ui_rtsp_tpl_find("/Streaming/Channels/101", "/Streaming/Channels/202", &tch) < 0 &&
+              ui_rtsp_tpl_find("/", "", &tch) < 0, "whose paths these are");
     CHECK(from_url("rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=0", "", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_RTSP && !strcmp(m.main_path, "/cam/realmonitor?channel=3&subtype=0"),
           "dahua's path without its sub-stream: plain RTSP, as it is");
@@ -4778,7 +4783,7 @@ static void test_cameras(void)
     int x, y;
     char sel[32] = "";
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "Generic RTSP") && !find("Source URL", 1) &&
+    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "RTSP") && !find("Source URL", 1) &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.10") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
           !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(6)), "/stream1") &&
@@ -5686,10 +5691,9 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
-    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, Hikvision, RTSP, RTMP, RTMPS, HLS. */
-    static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
-                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_HIK] = 4, [UI_MANUAL_RTSP] = 5,
-                                 [UI_MANUAL_HLS] = 8 };
+    /* The list's order: XM, Dahua, Hikvision, ONVIF, RTSP, RTMP, RTMPS, HLS. */
+    static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_DAHUA_TCP] = 1, [UI_MANUAL_HIK] = 2,
+                                 [UI_MANUAL_ONVIF] = 3, [UI_MANUAL_RTSP] = 4, [UI_MANUAL_HLS] = 7 };
     lv_obj_t *dd = dd_near("Protocol");
     if (!dd) return;
     lv_dropdown_set_selected(dd, (uint32_t)index[kind]);
@@ -5738,9 +5742,29 @@ static void test_channels_manual(void)
           find("Transport", 0),
           "Dahua's own protocol: port 37777, a device channel, its transport");
     shot("manual_dahua_tcp");
-    man_proto(UI_MANUAL_DAHUA);
-    CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554"), "Dahua: RTSP port 554");
+    man_proto(UI_MANUAL_RTSP);
+    lv_obj_t *tpl = dd_near("Template");
+    CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554") && tpl && !lv_dropdown_get_selected(tpl) &&
+          !in_window("Device channel"), "RTSP: port 554, no maker's paths yet");
+    for (int i = 0; tpl && ui_rtsp_tpl(i); ++i) {       /* each fills the paths it is known by */
+        int ch = 0;
+        lv_dropdown_set_selected(tpl, (uint32_t)i + 1);
+        lv_obj_send_event(tpl, LV_EVENT_VALUE_CHANGED, NULL);
+        CHECK(ui_rtsp_tpl_find(lv_textarea_get_text(textarea(6)), lv_textarea_get_text(textarea(7)), &ch) == i && ch == 1 &&
+              lv_dropdown_get_selected(tpl) == (uint32_t)i + 1 && in_window("Device channel") == ui_rtsp_tpl_channels(i),
+              "%s: %s, %s", ui_rtsp_tpl(i)->name, lv_textarea_get_text(textarea(6)), lv_textarea_get_text(textarea(7)));
+    }
+    if (tpl) lv_dropdown_set_selected(tpl, 2);
+    if (tpl) lv_obj_send_event(tpl, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_textarea_set_text(textarea(5), "3");
+    CHECK(!strcmp(lv_textarea_get_text(textarea(6)), "/cam/realmonitor?channel=3&subtype=0") &&
+          !strcmp(lv_textarea_get_text(textarea(7)), "/cam/realmonitor?channel=3&subtype=1"), "Dahua, its channel 3: %s",
+          lv_textarea_get_text(textarea(6)));
     shot("manual_dahua");
+    lv_textarea_set_text(textarea(7), "/other");
+    CHECK(tpl && !lv_dropdown_get_selected(tpl) && !in_window("Device channel") &&
+          !strcmp(lv_textarea_get_text(textarea(6)), "/cam/realmonitor?channel=3&subtype=0"), "a path typed: Custom");
+    lv_textarea_set_text(textarea(5), "");
     man_proto(UI_MANUAL_HIK);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554") && find("Device channel", 0) && !find("Main stream", 0) &&
           !find("Transport", 0) && find("HTTP port", 0), "Hikvision: RTSP port 554, a device channel, its HTTP port");
@@ -6241,7 +6265,7 @@ static void test_channel_edit(void)
     click_chan_icon(0, CH_OP, OP_EDIT);
     char sel[48] = "";
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "NETIP (XMeye)") &&
+    CHECK(find("Edit CAM1", 0) && !strcmp(sel, "XM (NETIP)") &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.30") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "34567") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
           !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(5)), "2") &&
@@ -6300,7 +6324,7 @@ static void test_channel_edit(void)
     click_chan_icon(1, CH_OP, OP_EDIT);
     sel[0] = 0;
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM2", 0) && !strcmp(sel, "Dahua RTSP") &&
+    CHECK(find("Edit CAM2", 0) && !strcmp(sel, "RTSP") && dd_near("Template") && lv_dropdown_get_selected(dd_near("Template")) == 2 &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.31") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "op") &&
           !strcmp(lv_textarea_get_text(textarea(5)), "2"), "Dahua: channel 2 of 192.168.1.31");
@@ -6322,7 +6346,7 @@ static void test_channel_edit(void)
     click_chan_icon(2, CH_OP, OP_EDIT);
     sel[0] = 0;
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM3", 0) && !strcmp(sel, "Generic RTSP") && !strcmp(lv_textarea_get_text(textarea(6)), "/main") &&
+    CHECK(find("Edit CAM3", 0) && !strcmp(sel, "RTSP") && dd_near("Template") && !lv_dropdown_get_selected(dd_near("Template")) && !strcmp(lv_textarea_get_text(textarea(6)), "/main") &&
           !lv_textarea_get_text(textarea(7))[0], "a sub-stream elsewhere: none any more");
     lv_textarea_set_text(textarea(6), "/main2");
     click_text(SAVE);

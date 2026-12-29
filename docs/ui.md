@@ -2384,15 +2384,18 @@ each, and which channels using it took the new password
 
 **Manual add** (the "+" of an empty channel, or a camera's edit, in the
 Channels table) opens a window over the page for a camera that the search
-does not find, a field per line and no hints: the protocol (NETIP (XMeye),
-ONVIF, Dahua (TCP 37777, DHIP): Dahua's own protocol, with a Transport of
-Auto, DHIP or DVRIP for its login and calls, Dahua RTSP: its RTSP paths,
-Hikvision: its RTSP paths by channel with events, PTZ and pictures over
-ISAPI on port 80, Generic RTSP, RTMP and RTMPS server, HLS), the address or
-host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
-a change of protocol until edited), user and password (any characters), the
-device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
-device's; not for plain RTSP), and for Generic RTSP the main and optional
+does not find, a field per line and no hints: the protocol (XM (NETIP);
+Dahua (DVRIP, DHIP): Dahua's own, with a Transport of Auto, DHIP or DVRIP
+for its login and calls; Hikvision: its RTSP paths by channel with events,
+PTZ and pictures over ISAPI; ONVIF; RTSP; RTMP; RTMPS; HLS (M3U)), the
+address or host name, the port (34567, 37777, 554, 80, 554 by protocol; it
+follows a change of protocol until edited), user and password (any
+characters), the device's channel (an NVR's or DVR's; empty: all of a NETIP
+or ONVIF device's), and for RTSP a **Template**, a maker's default paths
+(Axis, Dahua, Foscam, Hikvision, Milesight, OpenIPC, Reolink, TP-Link,
+Uniview, its NVRs: `ui_cam_url.c`, `k_tpl`) filled in by the device's
+channel where they name one, or Custom, which a path typed becomes; the
+paths themselves can be edited, the main and the optional
 sub-stream's paths (`/stream1`; an `rtsp://` URL there is taken for its path
 when it is on the same host and port and has no user or password in it).
 **Channel**, only when adding, is a drop-down of every channel but the
@@ -2424,13 +2427,13 @@ on its row), filled in from the camera's fields as the model shows them
 
 | Camera | Window |
 |---|---|
-| `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
-| `protocol: dahua`, `channel` N, `transport` | Dahua (TCP 37777, DHIP), device channel N+1, its Transport |
-| `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua RTSP, device channel N |
+| `protocol: netip`, `channel` N | XM (NETIP), device channel N+1 |
+| `protocol: dahua`, `channel` N, `transport` | Dahua (DVRIP, DHIP), device channel N+1, its Transport |
+| `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | RTSP, the Dahua template, device channel N |
 | `protocol: hikvision`, `channel` N | Hikvision, device channel N+1 |
-| `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
-| any other `protocol: rtsp` | Generic RTSP, the paths |
-| `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
+| `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for RTSP |
+| any other `protocol: rtsp` | RTSP, the paths and the template they are |
+| `capture` | the name and Enable alone |
 
 The channel is the camera's own and not shown (a camera is not moved here).
 The password shows as dots for the stored "***": left so, Test and Save use

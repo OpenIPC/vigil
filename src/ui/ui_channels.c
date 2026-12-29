@@ -3596,12 +3596,10 @@ static void setpw_open(chans_t *c)
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
-static const char *const k_manual_opts =
-    N_("NETIP (XMeye)\nONVIF\nDahua (TCP 37777, DHIP)\nDahua RTSP\nHikvision\nGeneric RTSP\nRTMP server\n"
-    "RTMPS server\nHLS stream (.m3u8)");
-static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
-                                     UI_MANUAL_HIK, UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS,
-                                     UI_MANUAL_HLS };
+static const char *const k_manual_opts =        /* names, the same in every language */
+    "XM (NETIP)\nDahua (DVRIP, DHIP)\nHikvision\nONVIF\nRTSP\nRTMP\nRTMPS\nHLS (M3U)";
+static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK, UI_MANUAL_ONVIF,
+                                     UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS, UI_MANUAL_HLS };
 
 /* Where its events and its snapshots come from (cameras[].events,
  * snapshot_source), in the lists' order. */
@@ -3658,6 +3656,8 @@ typedef struct {
     lv_obj_t      *sync, *row_sync; /* its clock set to the recorder's (cameras[].time_sync) */
     int            was_sync;
     lv_obj_t      *events, *snap, *http;        /* events, snapshot_source, snapshot_port (Hikvision) */
+    lv_obj_t      *tpl, *row_tpl;   /* RTSP: whose paths (0 Custom, else ui_rtsp_tpl + 1) */
+    int            filling;         /* the paths are being set, not typed */
     lv_obj_t      *row_proto, *row_events, *row_snap, *row_http;
     int            snap_set;        /* the snapshot source was chosen: a new protocol leaves it */
     uint32_t       was_events, was_snap;
@@ -3679,6 +3679,8 @@ static void row_shown(lv_obj_t *row, int on)
     else lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
 }
 
+static int man_tpl(man_t *m) { return (int)lv_dropdown_get_selected(m->tpl) - 1; }
+
 /* The rows a protocol has. */
 static void man_rows(man_t *m)
 {
@@ -3694,7 +3696,8 @@ static void man_rows(man_t *m)
     row_shown(m->row_user, !keep && !served);
     row_shown(m->row_pass, !keep && !served);
     row_shown(m->row_http, m->kind == UI_MANUAL_HIK);
-    row_shown(m->row_devch, !keep && !paths);
+    row_shown(m->row_tpl, m->kind == UI_MANUAL_RTSP);
+    row_shown(m->row_devch, !keep && (!paths || (m->kind == UI_MANUAL_RTSP && ui_rtsp_tpl_channels(man_tpl(m)))));
     row_shown(m->row_transport, m->kind == UI_MANUAL_DAHUA_TCP);
     row_shown(m->row_main, paths);
     row_shown(m->row_sub, paths && !hls);
@@ -3702,6 +3705,46 @@ static void man_rows(man_t *m)
     row_shown(m->row_sync, !keep && !served);
     row_shown(m->row_events, !keep && !served);
     row_shown(m->row_snap, !keep && !served);
+}
+
+/* The maker chosen, or its device's channel changed: its paths. */
+static void man_tpl_cb(lv_event_t *e)
+{
+    man_t *m = lv_event_get_user_data(e);
+    const ui_rtsp_tpl_t *t = m->kind == UI_MANUAL_RTSP ? ui_rtsp_tpl(man_tpl(m)) : NULL;
+    if (t && !m->filling) {
+        char p[256];
+        int ch = atoi(lv_textarea_get_text(m->devch));
+        m->filling = 1;
+        ui_rtsp_tpl_path(t->main, ch > 0 ? ch : 1, p, sizeof p);
+        lv_textarea_set_text(m->mainp, p);
+        ui_rtsp_tpl_path(t->sub, ch > 0 ? ch : 1, p, sizeof p);
+        lv_textarea_set_text(m->subp, p);
+        m->filling = 0;
+    }
+    man_rows(m);
+}
+
+/* A path typed, or read: the maker whose it is, else Custom. */
+static void man_path_seen(man_t *m)
+{
+    int ch = 0, i = ui_rtsp_tpl_find(lv_textarea_get_text(m->mainp), lv_textarea_get_text(m->subp), &ch);
+    lv_dropdown_set_selected(m->tpl, (uint32_t)(i + 1));
+    if (ui_rtsp_tpl_channels(i)) {
+        char num[16];
+        snprintf(num, sizeof num, "%d", ch);
+        m->filling = 1;
+        if (atoi(lv_textarea_get_text(m->devch)) != ch) lv_textarea_set_text(m->devch, num);
+        m->filling = 0;
+    }
+}
+
+static void man_path_cb(lv_event_t *e)
+{
+    man_t *m = lv_event_get_user_data(e);
+    if (m->filling || m->kind != UI_MANUAL_RTSP) return;
+    man_path_seen(m);
+    man_rows(m);
 }
 
 static int row_is_shown(const lv_obj_t *row) { return !lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN); }
@@ -3754,6 +3797,7 @@ static void man_proto_cb(lv_event_t *e)
         lv_textarea_set_text(m->port, buf);
     }
     man_snap_usual(m);
+    if (m->kind == UI_MANUAL_RTSP) man_path_seen(m);
     man_rows(m);
 }
 
@@ -3770,6 +3814,7 @@ static void man_read(man_t *m, ui_manual_t *u)
     if (u->dev_channel < 1) u->dev_channel = 0;
     if (m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS ||
         m->kind == UI_MANUAL_HLS) {
+        u->dev_channel = 0;         /* it is in the paths */
         snprintf(u->main_path, sizeof u->main_path, "%s", lv_textarea_get_text(m->mainp));
         if (m->kind != UI_MANUAL_HLS)
             snprintf(u->sub_path, sizeof u->sub_path, "%s", lv_textarea_get_text(m->subp));
@@ -4058,12 +4103,23 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     }
     m->http = win_field(w, _("HTTP port"), &m->row_http, "", 100, 0, "0123456789", 5);
     lv_textarea_set_placeholder_text(m->http, "80");
+    char tpls[256] = "";
+    snprintf(tpls, sizeof tpls, "%s", _("Custom"));
+    for (int i = 0; ui_rtsp_tpl(i); ++i) {
+        size_t l = strlen(tpls);
+        snprintf(tpls + l, sizeof tpls - l, "\n%s", ui_rtsp_tpl(i)->name);
+    }
+    m->tpl = win_choice(w, _("Template"), &m->row_tpl, tpls);
+    lv_obj_add_event_cb(m->tpl, man_tpl_cb, LV_EVENT_VALUE_CHANGED, m);
     m->devch = win_field(w, _("Device channel"), &m->row_devch, "", 100, 0, "0123456789", 3);
     lv_textarea_set_placeholder_text(m->devch, _("All"));
     m->transport = win_choice(w, _("Transport"), &m->row_transport, _("Auto\nDHIP\nDVRIP"));
     m->mainp = win_field(w, _("Main stream"), &m->row_main, "", 0, 0, NULL, 255);
     m->subp = win_field(w, _("Sub-stream"), &m->row_sub, "", 0, 0, NULL, 255);
     lv_textarea_set_placeholder_text(m->subp, _("optional"));
+    lv_obj_add_event_cb(m->devch, man_tpl_cb, LV_EVENT_VALUE_CHANGED, m);
+    lv_obj_add_event_cb(m->mainp, man_path_cb, LV_EVENT_VALUE_CHANGED, m);
+    lv_obj_add_event_cb(m->subp, man_path_cb, LV_EVENT_VALUE_CHANGED, m);
 
     char nm[64] = "";
     if (!edit) {
@@ -4149,6 +4205,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         char num[16];
         m->kind = (int)edit->kind;
         lv_dropdown_set_selected(m->proto, manual_index(m->kind));
+        m->filling = 1;
         lv_textarea_set_text(m->host, edit->host);
         snprintf(num, sizeof num, "%d", edit->port > 0 ? edit->port : manual_port(m->kind));
         lv_textarea_set_text(m->port, num);
@@ -4157,6 +4214,8 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         lv_textarea_set_text(m->mainp, edit->main_path);
         lv_textarea_set_text(m->subp, edit->sub_path);
         lv_dropdown_set_selected(m->transport, !strcmp(edit->transport, "dhip") ? 1 : !strcmp(edit->transport, "dvrip") ? 2 : 0);
+        m->filling = 0;
+        if (m->kind == UI_MANUAL_RTSP) man_path_seen(m);
         man_read(m, &m->orig);
         m->edited = 0;
         m->gen = M()->config_generation ? M()->config_generation() : 0;

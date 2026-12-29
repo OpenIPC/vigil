@@ -5,15 +5,13 @@
  * The window makes a camera of them (discovery.c, disc_manual_addr):
  *
  *   NETIP    protocol netip, channel N-1, stream main (sub-stream derived)
- *   Dahua    protocol rtsp, path /cam/realmonitor?channel=N&subtype=0,
- *            sub_path the same with subtype=1
  *   Dahua's own protocol
  *            protocol dahua, channel N-1, stream main (sub-stream derived)
  *   Hikvision
  *            protocol hikvision, channel N-1, stream main (sub-stream derived)
  *   ONVIF    the stream the device gives (protocol rtsp), its device
  *            service on the same host (onvif_path /onvif/device_service)
- *   RTSP     protocol rtsp, the paths as typed
+ *   RTSP     protocol rtsp, the paths as typed or a maker's (a template)
  *   HLS      protocol hls (http) or hlss (https), the address typed in
  *            its host, port and path
  *
@@ -28,18 +26,48 @@
 
 #include "ui_app.h"
 
-/* Dahua's "/cam/realmonitor?channel=N&subtype=S": N, or -1. */
-static int dahua_channel(const char *path, int subtype)
+/* The makers' RTSP paths, as their manuals give them: "{n}" the device's
+ * channel from 1, "{nn}" the same in two digits. The web's are the same
+ * (channels.js, TEMPLATES). */
+static const ui_rtsp_tpl_t k_tpl[] = {
+    { "Axis", "/axis-media/media.amp", "/axis-media/media.amp?resolution=640x360" },
+    { "Dahua", "/cam/realmonitor?channel={n}&subtype=0", "/cam/realmonitor?channel={n}&subtype=1" },
+    { "Foscam", "/videoMain", "/videoSub" },
+    { "Hikvision", "/Streaming/Channels/{n}01", "/Streaming/Channels/{n}02" },
+    { "Milesight", "/main", "/sub" },
+    { "OpenIPC", "/stream=0", "/stream=1" },
+    { "Reolink", "/Preview_{nn}_main", "/Preview_{nn}_sub" },
+    { "TP-Link", "/stream1", "/stream2" },
+    { "Uniview", "/media/video1", "/media/video2" },
+    { "Uniview NVR", "/unicast/c{n}/s0/live", "/unicast/c{n}/s1/live" },
+};
+#define N_TPL ((int)(sizeof k_tpl / sizeof k_tpl[0]))
+#define TPL_DAHUA 1
+
+const ui_rtsp_tpl_t *ui_rtsp_tpl(int i) { return i >= 0 && i < N_TPL ? &k_tpl[i] : NULL; }
+
+int ui_rtsp_tpl_channels(int i) { return i >= 0 && i < N_TPL && strchr(k_tpl[i].main, '{') != NULL; }
+
+void ui_rtsp_tpl_path(const char *tpl, int ch, char *out, size_t cap)
 {
-    static const char head[] = "/cam/realmonitor?channel=";
-    if (strncmp(path, head, sizeof head - 1)) return -1;
-    const char *d = path + sizeof head - 1;
-    char *end;
-    long n = strtol(d, &end, 10);
-    char tail[16];
-    snprintf(tail, sizeof tail, "&subtype=%d", subtype);
-    if (end == d || *d < '0' || *d > '9' || n < 1 || n > 256 || strcmp(end, tail)) return -1;
-    return (int)n;
+    const char *b = strchr(tpl, '{'), *e = b ? strchr(b, '}') : NULL;
+    if (!e) snprintf(out, cap, "%s", tpl);
+    else snprintf(out, cap, "%.*s%0*d%s", (int)(b - tpl), tpl, (int)(e - b - 1), ch, e + 1);
+}
+
+int ui_rtsp_tpl_find(const char *main_path, const char *sub_path, int *ch)
+{
+    char p[256];
+    for (int i = 0; i < N_TPL; ++i)
+        for (int n = 1; n <= (ui_rtsp_tpl_channels(i) ? 256 : 1); ++n) {
+            ui_rtsp_tpl_path(k_tpl[i].main, n, p, sizeof p);
+            if (strcmp(p, main_path)) continue;
+            ui_rtsp_tpl_path(k_tpl[i].sub, n, p, sizeof p);
+            if (strcmp(p, sub_path)) continue;
+            if (ch) *ch = n;
+            return i;
+        }
+    return -1;
 }
 
 int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
@@ -76,18 +104,13 @@ int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
     }
     if (strcmp(f->protocol, "rtsp")) return -1;                 /* capture, ... */
     m->port = f->port > 0 ? f->port : 554;
-    int dch = dahua_channel(f->path, 0);
-    if (dch > 0 && dahua_channel(f->sub_path, 1) == dch) {
-        m->kind = UI_MANUAL_DAHUA;
-        m->dev_channel = dch;
-        return 0;
-    }
-    /* The paths in any case: Generic RTSP shows them. */
+    /* The paths in any case: RTSP shows them. */
     snprintf(m->main_path, sizeof m->main_path, "%s", f->path[0] ? f->path : "/");
     snprintf(m->sub_path, sizeof m->sub_path, "%s", f->sub_path);
     /* Its ONVIF device service: added over ONVIF (or found so), its
      * streams asked from the device again on a change. */
-    if (f->onvif_path[0] || f->onvif_port) {
+    int dahua = ui_rtsp_tpl_find(m->main_path, m->sub_path, NULL) == TPL_DAHUA;   /* by its paths, whatever its ONVIF */
+    if (!dahua && (f->onvif_path[0] || f->onvif_port)) {
         m->kind = UI_MANUAL_ONVIF;
         m->port = f->onvif_port > 0 ? f->onvif_port : 80;
         m->dev_channel = f->channel + 1;          /* the device's channel it was added as */
