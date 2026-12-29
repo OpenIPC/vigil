@@ -563,6 +563,8 @@ ol.reo li.fixed { cursor: default; opacity: .6; } ol.reo li b { width: 2em; text
 @media (max-width: 720px) { .bk { grid-template-columns: 1fr; } }
 .bk .chpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 6px; }
 .bk .chpick button { padding: 0 4px; min-height: 30px; justify-content: center; } .bk .chpick button:first-child { grid-column: span 2; }
+/* the calendar's days as the camera buttons over them */
+.bk .cal .days { gap: 6px; } .bk .cal .days button, .bk .cal .mon button { min-height: 30px; } .bk .cal .mon { margin-bottom: 6px; }
 .bk-left { display: flex; flex-direction: column; gap: 8px; }
 .bk-right { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .bk-list { max-height: 50vh; overflow: auto; border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); padding: 4px; }
