@@ -565,7 +565,8 @@ over half full, so recording never waits for it. A size cut or a format
 change ends a file at a fragment's start, and the next file starts with
 that fragment (`rec_q_plan`'s `cont`), so the parts hold every frame once.
 Files are `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`. The browser's
-download stays `GET /api/v1/record/export.mp4`.
+download is `GET /api/v1/record/export.mp4` (`ranges=` joins several into one
+file, `rec_q_plan_ranges`), or `export.zip`, a file per range (`src/core/zip_out.c`).
 
 ## The API
 

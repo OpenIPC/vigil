@@ -131,6 +131,10 @@ enum { REC_PLAN_OFFLINE = 1, REC_PLAN_OFFLINE_FIRST = 2 };
 int  rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, int max, int cont,
                 rec_plan_t *pl);
 void rec_plan_free(rec_plan_t *pl);
+/* Several ranges of a stream, in time order, as one plan: what is between
+ * them left out (sent with REC_GAPS_REMOVE: one continuous file). Stops as
+ * rec_q_plan does, at a change of format between them too. */
+int  rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, int n, int max, rec_plan_t *pl);
 
 /* Where a plan's fragments go: 0 to go on, -1 to stop. */
 typedef int (*rec_sink_fn)(void *user, const void *data, size_t len);

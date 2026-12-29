@@ -561,6 +561,8 @@ ol.reo li.fixed { cursor: default; opacity: .6; } ol.reo li b { width: 2em; text
 .bk { display: grid; grid-template-columns: 336px 1fr; gap: 16px; align-items: start; }
 @media (max-width: 480px) { .wform .row { grid-template-columns: 112px minmax(0, 1fr); } .wform .acts > button { flex: 1 1 40%; } .wform .acts > .grow { display: none; } }
 @media (max-width: 720px) { .bk { grid-template-columns: 1fr; } }
+.bk .chpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 6px; }
+.bk .chpick button { padding: 0 4px; min-height: 30px; justify-content: center; } .bk .chpick button:first-child { grid-column: span 2; }
 .bk-left { display: flex; flex-direction: column; gap: 8px; }
 .bk-right { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .bk-list { max-height: 50vh; overflow: auto; border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-sm); padding: 4px; }
@@ -721,6 +723,7 @@ button.evfield .go { color: var(--vg-color-accent); }
 .grid.view { background: #000; } .grid.view .tile { box-shadow: 0 0 0 1px var(--vg-color-line); }
 /* IPC Settings > All channels: a camera a row, its name and the first rows staying */
 .ask.ipcall { width: min(1240px, 97vw); max-width: none; } .ipcall .bar { display: flex; align-items: center; gap: var(--vg-space-sm); margin-bottom: var(--vg-space-sm); }
+.ask.safe { border-color: var(--vg-color-line); } .ask.safe h3 { color: var(--vg-color-text); }
 .ipcall .scroll { overflow: auto; max-height: 62vh; } .ipcall table { border-collapse: separate; border-spacing: 0; width: 100%; margin: 0; }
 .ipcall th, .ipcall td { padding: 3px 4px; border: 0; text-align: left; white-space: nowrap; }
 .ipcall thead { position: sticky; top: 0; z-index: 2; background: var(--vg-color-panel); } .ipcall thead th { font-weight: normal; font-size: .85em; color: var(--vg-color-text2); }

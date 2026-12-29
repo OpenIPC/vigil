@@ -1230,6 +1230,19 @@ def browser(port, tmp, cfg_path, file_config, shots):
         c.js("[...document.querySelectorAll('.bk button')].find(b => b.textContent.trim() === 'Search').click()")
         check(c.wait("document.querySelectorAll('.bk-list tbody tr').length >= 1 && /chosen/.test(document.querySelector('.bk-right').textContent)", 15),
               "browser: ... Search finds today's recordings, every span chosen")
+        check(c.js("(() => { const b = document.querySelector('.bk-right > button.primary'), s = [...document.querySelectorAll('.bk-right select')].map(x => x.value);"
+                   " return b.textContent.trim() === 'Download' && !b.disabled && s[0] === 'pc'; })()"),
+              "browser: ... to this computer unless told otherwise")
+        links = ("new Promise(done => { const got = [], was = HTMLAnchorElement.prototype.click;"
+                 " HTMLAnchorElement.prototype.click = function () { got.push(this.getAttribute('href')); };"
+                 " document.querySelector('.bk-right > button.primary').click();"
+                 " setTimeout(() => { HTMLAnchorElement.prototype.click = was; done(got.map(u => u.replace(/=.*/, '')).join(' ')); }, 4000); })")
+        got = c.js(links)
+        check(got and set(got.split()) == {"/api/v1/record/export.mp4?camera"}, "browser: ... Download: an MP4 per camera (%s)" % got)
+        c.js("(() => { const p = [...document.querySelectorAll('.bk-right select')].find(s => [...s.options].some(o => o.value === 'zip'));"
+             " p.value = 'zip'; p.onchange(); })()")
+        got = c.js(links)
+        check(got == "/api/v1/record/export.zip?spans", "browser: ... or one ZIP (%s)" % got)
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
         # AI, the screen's seven pages (ai.js)
@@ -1281,10 +1294,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
                      " /(not recorded|recorded|alarm log only)$/.test(r.cells[3].textContent) && !/box/.test(r.cells[3].textContent))) ||"
                      " /Nothing in that time/.test(document.querySelector('.pane').textContent)", 15),
               "browser: ... a search answers, the screen's count and rows (recorded or not, no boxes)")
-        check(not c.js("[...document.querySelectorAll('.pane button')].some(b => /Back up/.test(b.textContent) && !b.closest('table'))") and
-              c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const b = [...r.querySelectorAll('button')].find(x => /Back up/.test(x.textContent)),"
+        check(not c.js("[...document.querySelectorAll('.pane button')].some(b => /Download/.test(b.textContent) && !b.closest('table'))") and
+              c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const b = [...r.querySelectorAll('button')].find(x => /Download/.test(x.textContent)),"
                    " t = r.cells[3].textContent; return b && (/alarm log only$/.test(t) || b.disabled === /not recorded$/.test(t)); })"),
-              "browser: ... no Back up of every result; a row's Back up greyed when not recorded")
+              "browser: ... no Download of every result; a row's Download greyed when not recorded")
         check(c.js("[...document.querySelectorAll('.pane table.ai-res tbody tr')].every(r => { const p = r.querySelector('.ai-th'), t = r.cells[3].textContent,"
                    " s = p && p.tagName === 'IMG' ? p.getAttribute('src') : ''; return p && (/ recorded$/.test(t) && !/not recorded$/.test(t) ? s !== '' :"
                    " !/ai\\/thumb/.test(s)); })"),

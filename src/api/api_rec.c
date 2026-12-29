@@ -11,6 +11,7 @@
  *   GET    /api/v1/record/init          the MSE init segment at a time
  *   GET    /api/v1/record/fragments     MSE fragments from a time, re-based
  *   GET    /api/v1/record/export.mp4    a range as one fragmented MP4
+ *   GET    /api/v1/record/export.zip    several ranges, an MP4 each, in one archive
  *   DELETE /api/v1/record/recordings    free the chunks inside a range (storage)
  *   POST   /api/v1/record/takeover      record into another recorder's pool (storage;
  *                                        ?target= one target)
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "civetweb.h"
 #include "cJSON.h"
@@ -36,6 +38,8 @@
 #include "ai_img.h"
 #include "api_int.h"
 #include "aspect.h"
+#include "bak_jobs.h"
+#include "bak_rec.h"
 #include "channel.h"
 #include "hal.h"
 #include "logs.h"
@@ -46,8 +50,10 @@
 #include "rec_read.h"
 #include "rec_store.h"
 #include "sps.h"
+#include "zip_out.h"
 
 #define PLAN_MAX   400000               /* fragments in one export: days of a camera */
+#define RANGES_MAX 256                  /* ranges joined in one export */
 #define FRAGS_MAX  64                   /* fragments in one MSE request */
 
 static int qvar(const struct mg_connection *conn, const char *name, char *out, size_t cap)
@@ -794,11 +800,102 @@ static int h_fragments(struct mg_connection *conn)
     return 200;
 }
 
+/* "ranges=<from>-<to>,...": Unix times in order, joined into one file. How
+ * many (*out malloc'ed), 0 when not asked for, -1 with the answer sent. */
+static int ranges(struct mg_connection *conn, rec_span_t **out, int *rc)
+{
+    const char *q = mg_get_request_info(conn)->query_string;
+    size_t cap = q ? strlen(q) + 1 : 1;
+    char *v = malloc(cap);
+    rec_span_t *r = malloc(RANGES_MAX * sizeof *r);
+    int n = -1;
+    if (!v || !r) {
+        *rc = send_error(conn, 500, "out of memory", NULL);
+        goto bad;
+    }
+    qvar(conn, "ranges", v, cap);
+    n = 0;
+    for (const char *s = v; *s;) {
+        double a, b;
+        int used = 0;
+        if (n == RANGES_MAX || sscanf(s, "%lf-%lf%n", &a, &b, &used) != 2 || (s[used] && s[used] != ',') ||
+            !(a >= 0) || !(b > a) || b > 4e12) {
+            n = -1;
+            break;
+        }
+        r[n].from_us = (uint64_t)llround(a * 1e6);
+        r[n].to_us = (uint64_t)llround(b * 1e6);
+        if (n && r[n].from_us < r[n - 1].to_us) {
+            n = -1;
+            break;
+        }
+        ++n;
+        s += used;
+        if (*s) ++s;
+    }
+    if (n < 0) *rc = send_error(conn, 400, "ranges: <from>-<to>, Unix times in order, a comma between, 256 at most", NULL);
+    if (n > 0) {
+        *out = r;
+        r = NULL;
+    }
+bad:
+    free(v);
+    free(r);
+    return n;
+}
+
+/* A plan as a file to save; frees it. */
+static int export_send(struct mg_connection *conn, rec_pool_t *p, rec_plan_t *pl, int cam, int stream, uint64_t from,
+                       uint64_t to, int mode)
+{
+    int rc;
+    mp4_buf_t init = { 0 };
+    if (!pl->n || rec_q_export_init(pl, from, to, mode, &init) < 0 || rec_q_export_sidx(pl, mode, &init) < 0) {
+        rc = empty_plan(conn, pl, "no video in that range");
+        rec_plan_free(pl);
+        mp4_buf_free(&init);
+        return rc;
+    }
+    video_head(conn, init.len + pl->bytes, pl->codecs);
+    /* Part of the range is on a target that is offline: left out. */
+    if (pl->offline) mg_response_header_add(conn, "X-Vigil-Offline", "1", -1);
+    uint64_t first = (uint64_t)pl->first_tick * 100 / 9;
+    hdr_time(conn, "X-Vigil-Start", first);
+    if (pl->format_change) hdr_time(conn, "X-Vigil-Format-Change", pl->next_us);
+    else if (pl->next_us) hdr_time(conn, "X-Vigil-Truncated", pl->next_us);
+    char disp[96];
+    time_t t = (time_t)(from / 1000000);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d%s_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
+             stream ? "_sub" : "", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    mg_response_header_add(conn, "Content-Disposition", disp, -1);
+    mg_response_header_send(conn);
+    if (!is_head(conn)) {
+        sink_t s = { conn };
+        if (sink(&s, init.p, init.len) == 0) rec_q_send(p, pl, pl->first_tick, mode, 1, sink, &s);
+    }
+    mp4_buf_free(&init);
+    rec_plan_free(pl);
+    return 200;
+}
+
 static int h_export(struct mg_connection *conn)
 {
-    int cam, stream, rc;
+    int cam, stream, rc, nr = 0;
     uint64_t from, to;
-    if (cam_stream(conn, &cam, &stream, &rc) < 0 || range(conn, &from, &to, &rc) < 0) return rc;
+    rec_span_t *rs = NULL;
+    if (cam_stream(conn, &cam, &stream, &rc) < 0 || (nr = ranges(conn, &rs, &rc)) < 0) return rc;
+    if (nr) {
+        rec_plan_t pl;
+        rec_pool_t *p = pool_or_503(conn, &rc);
+        from = rs[0].from_us;
+        to = rs[nr - 1].to_us;
+        if (p) rec_q_plan_ranges(p, cam, stream, rs, nr, PLAN_MAX, &pl);
+        free(rs);
+        return p ? export_send(conn, p, &pl, cam, stream, from, to, REC_GAPS_REMOVE) : rc;
+    }
+    if (range(conn, &from, &to, &rc) < 0) return rc;
     char gaps[12], layout[12];
     qvar(conn, "gaps", gaps, sizeof gaps);
     qvar(conn, "layout", layout, sizeof layout);
@@ -831,35 +928,157 @@ static int h_export(struct mg_connection *conn)
     int mode = !strcmp(gaps, "remove") ? REC_GAPS_REMOVE : REC_GAPS_KEEP;
     rec_plan_t pl;
     rec_q_plan(p, cam, stream, from, to, PLAN_MAX, 0, &pl);
-    mp4_buf_t init = { 0 };
-    if (!pl.n || rec_q_export_init(&pl, from, to, mode, &init) < 0 || rec_q_export_sidx(&pl, mode, &init) < 0) {
-        rc = empty_plan(conn, &pl, "no video in that range");
-        rec_plan_free(&pl);
-        mp4_buf_free(&init);
-        return rc;
-    }
-    video_head(conn, init.len + pl.bytes, pl.codecs);
-    /* Part of the range is on a target that is offline: left out. */
-    if (pl.offline) mg_response_header_add(conn, "X-Vigil-Offline", "1", -1);
-    uint64_t first = (uint64_t)pl.first_tick * 100 / 9;
-    hdr_time(conn, "X-Vigil-Start", first);
-    if (pl.format_change) hdr_time(conn, "X-Vigil-Format-Change", pl.next_us);
-    else if (pl.next_us) hdr_time(conn, "X-Vigil-Truncated", pl.next_us);
-    char disp[96];
-    time_t t = (time_t)(from / 1000000);
+    return export_send(conn, p, &pl, cam, stream, from, to, mode);
+}
+
+/* ---- several ranges in one download (Backup's, in the browser) ---- */
+
+typedef struct {
+    struct mg_connection *conn;
+    zip_out_t   z;
+    int         headed;                 /* the answer begun: with the first file's first bytes */
+    const char *name;                   /* the file to open with its first bytes; NULL: open */
+    time_t      at;
+} zip_dl_t;
+
+static int zip_sink(void *user, const void *data, size_t len)
+{
+    return mg_send_chunk(((zip_dl_t *)user)->conn, data, (unsigned)len) > 0 ? 0 : -1;
+}
+
+static void zip_head(struct mg_connection *conn)
+{
+    char disp[80];
+    time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);
-    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d%s_%04d%02d%02d_%02d%02d%02d.mp4\"", cam,
-             stream ? "_sub" : "", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    strftime(disp, sizeof disp, "attachment; filename=\"recordings_%Y%m%d_%H%M%S.zip\"", &tm);
+    mg_response_header_start(conn, 200);
+    mg_response_header_add(conn, "Content-Type", "application/zip", -1);
+    mg_response_header_add(conn, "Cache-Control", "no-store", -1);
+    mg_response_header_add(conn, "Transfer-Encoding", "chunked", -1);
+    mg_response_header_add(conn, "Connection", "close", -1);
     mg_response_header_add(conn, "Content-Disposition", disp, -1);
     mg_response_header_send(conn);
-    if (!is_head(conn)) {
-        sink_t s = { conn };
-        if (sink(&s, init.p, init.len) == 0) rec_q_send(p, &pl, pl.first_tick, mode, 1, sink, &s);
+}
+
+static int zip_mp4(void *user, const void *data, size_t len)
+{
+    zip_dl_t *d = user;
+    /* The recording first: a download waits while the writer is behind. */
+    unsigned ms = bak_rec_pace();
+    if (ms) usleep(ms * 1000);
+    if (!d->headed) {
+        zip_head(d->conn);
+        d->headed = 1;
     }
-    mp4_buf_free(&init);
-    rec_plan_free(&pl);
-    return 200;
+    if (d->name) {
+        if (zip_file(&d->z, d->name, d->at) < 0) return -1;
+        d->name = NULL;
+    }
+    return zip_data(&d->z, data, len);
+}
+
+/* "<camera>:<main|sub>:<from>:<to>", a comma between. How many, or -1. */
+static int zip_spans(const char *q, bak_item_t *it, int max)
+{
+    int n = 0;
+    while (*q) {
+        char st[5];
+        double a, b;
+        int used = 0;
+        if (n == max || sscanf(q, "%d:%4[a-z]:%lf:%lf%n", &it[n].cam, st, &a, &b, &used) != 4 ||
+            (q[used] && q[used] != ',') || it[n].cam < 1 || it[n].cam > REC_CAMS ||
+            (strcmp(st, "main") && strcmp(st, "sub")) || !(a >= 0) || !(b > a) || b > 4e12)
+            return -1;
+        it[n].stream = !strcmp(st, "sub");
+        it[n].from_us = (uint64_t)llround(a * 1e6);
+        it[n].to_us = (uint64_t)llround(b * 1e6);
+        ++n;
+        q += used;
+        if (*q) ++q;
+    }
+    return n ? n : -1;
+}
+
+/* One range as files: cut under 4 GB (ZIP's and vfat's), and where the
+ * stream changed format, as a backup job does. 0, 1 when part of it could
+ * not be read (`missing` told), -1 when the client went. */
+static int zip_range(zip_dl_t *d, const bak_src_t *src, const bak_item_t *it, const char *cam_name, mp4_buf_t *missing)
+{
+    int bad = 0, cont = 0;
+    for (uint64_t from = it->from_us; from < it->to_us; cont = 1) {
+        uint64_t to = it->to_us, end;
+        if (src->cut(src->user, it->cam, it->stream, from, to, BAK_FAT_SPLIT, &to) < 0 || to <= from) to = it->to_us;
+        char name[96], err[160] = "";
+        bak_file_name(it->cam, cam_name, it->stream, from, to, name, sizeof name);
+        d->name = name;
+        d->at = (time_t)(from / 1000000);
+        bak_export_t x = { it->cam, it->stream, from, to, BAK_LAYOUT_FRAG, BAK_GAPS_KEEP, cont };
+        end = to;
+        int rc = src->export_mp4(src->user, &x, zip_mp4, d, &end, err, sizeof err);
+        if (rc == BAK_ESTOP) return -1;
+        if (rc < 0) {
+            char line[300];
+            mp4_put(missing, line, (size_t)snprintf(line, sizeof line, "%s: %s\r\n", name, err));
+            bad = 1;
+            end = to;
+        }
+        from = end > from ? end : to;
+    }
+    return bad;
+}
+
+static int h_export_zip(struct mg_connection *conn)
+{
+    int rc;
+    const char *q = mg_get_request_info(conn)->query_string;
+    size_t cap = q ? strlen(q) + 1 : 1;
+    char *v = malloc(cap);
+    bak_item_t *it = calloc(BAK_ITEMS_MAX, sizeof *it);
+    vigil_config_t *c = calloc(1, sizeof *c);
+    if (!v || !it || !c) {
+        rc = send_error(conn, 500, "out of memory", NULL);
+        goto out;
+    }
+    qvar(conn, "spans", v, cap);
+    int n = zip_spans(v, it, BAK_ITEMS_MAX);
+    if (n < 0) {
+        rc = send_error(conn, 400, "spans: <camera>:<main|sub>:<from>:<to>, a comma between, 256 at most", NULL);
+        goto out;
+    }
+    if (!pool_or_503(conn, &rc)) goto out;
+    if (is_head(conn)) {
+        zip_head(conn);
+        rc = 200;
+        goto out;
+    }
+    config_get(c);
+    zip_dl_t d = { .conn = conn };
+    zip_init(&d.z, zip_sink, &d);
+    mp4_buf_t missing = { 0 };
+    int gone = 0;
+    for (int i = 0; i < n && !gone; ++i)
+        gone = zip_range(&d, bak_rec_source(), &it[i],
+                         it[i].cam <= c->n_cameras ? c->cameras[it[i].cam - 1].name : "", &missing) < 0;
+    if (!gone && !d.headed) {
+        rc = missing.len ? send_error(conn, 503, "the recordings cannot be read", NULL)
+                         : send_error(conn, 404, "no video in those ranges", NULL);
+    } else {
+        /* What could not be read is said inside, not left to be noticed. */
+        if (!gone && missing.len && !missing.err)
+            gone = zip_file(&d.z, "missing.txt", time(NULL)) < 0 || zip_data(&d.z, missing.p, missing.len) < 0;
+        /* The last chunk only after the directory: a cut download fails in the browser. */
+        if (!gone && zip_end(&d.z) == 0) mg_send_chunk(conn, "", 0);
+        rc = 200;
+    }
+    mp4_buf_free(&missing);
+    zip_free(&d.z);
+out:
+    free(v);
+    free(it);
+    free(c);
+    return rc;
 }
 
 /* ---- lost things (lost_job.h) ---- */
@@ -1010,6 +1229,7 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
         { "status", h_status }, { "depth", h_depth }, { "days", h_days }, { "spans", h_spans },
         { "segments", h_segments }, { "events", h_events },
         { "init", h_init }, { "fragments", h_fragments }, { "export.mp4", h_export },
+        { "export.zip", h_export_zip },
     };
     for (size_t i = 0; i < sizeof GETS / sizeof GETS[0]; ++i)
         if (!strcmp(r, GETS[i].name)) return get ? GETS[i].fn(conn) : method_not_allowed(conn, "GET, HEAD");

@@ -11,6 +11,8 @@ questions -- days, spans, events, status -- and exports across chunks and
 the gaps, checked with ffprobe for their frames, duration and start, and
 the MSE pieces (init, then fragments) decoded with ffmpeg.
 """
+import io
+import zipfile
 import json
 import os
 import shutil
@@ -275,6 +277,35 @@ def run(vigild, data, secs, here, tmp, procs):
     check(st == 404, "a camera with nothing recorded: 404")
     st, _ = api.json("GET", "/api/v1/record/export.mp4?camera=1&from=%.3f&to=%.3f" % (to, frm))
     check(st == 400, "to before from: 400")
+
+    # ---- ranges joined in one file; several files in one archive
+    if len(spans) > 1:
+        a, b = spans[0], spans[1]
+        cuts = [(a["from"], a["from"] + 8), (a["from"] + 8, a["from"] + 14), (b["from"], b["from"] + 6)]
+        st, h, body = api.call("GET", "/api/v1/record/export.mp4?camera=1&ranges=" + ",".join("%.3f-%.3f" % c for c in cuts))
+        out4 = os.path.join(tmp, "ranges.mp4")
+        with open(out4, "wb") as f:
+            f.write(body)
+        p = ffprobe(out4, "stream=nb_read_frames:format=duration")
+        dur4 = float(p.get("format", {}).get("duration", 0))
+        n4 = int((p.get("streams") or [{}])[0].get("nb_read_frames", 0))
+        print("  ranges: %d frames, %.2f s for 20 s asked" % (n4, dur4))
+        check(st == 200 and int(h.get("Content-Length", 0)) == len(body) and not decode_errors(out4) and
+              18 <= dur4 < 32 and abs(n4 / 25.0 - dur4) < 2, "ranges: one continuous file, nothing twice (%.1f s, %d frames)" % (dur4, n4))
+        st, h, body = api.call("GET", "/api/v1/record/export.zip?spans=" + ",".join("1:main:%.3f:%.3f" % c for c in cuts))
+        z = zipfile.ZipFile(io.BytesIO(body))
+        names = z.namelist()
+        check(st == 200 and h.get("Content-Type") == "application/zip" and z.testzip() is None and len(set(names)) == 3 and
+              all(n.startswith("CAM1") and n.endswith(".mp4") for n in names), "export.zip: a file per range (%s)" % names)
+        z.extract(names[-1], tmp)
+        check(not decode_errors(os.path.join(tmp, names[-1])), "export.zip: its last file plays")
+    for q, what in (("export.mp4?camera=1&ranges=5-3", "backwards"), ("export.mp4?camera=1&ranges=5-9,7-12", "overlapping"),
+                    ("export.mp4?camera=1&ranges=1-2x", "junk"), ("export.zip", "no spans"), ("export.zip?spans=0:main:1:2", "camera 0"),
+                    ("export.zip?spans=1:main:1:2,1:auto:3:4", "no such stream")):
+        st, _ = api.json("GET", "/api/v1/record/" + q)
+        check(st == 400, "%s: 400 (%s)" % (what, st))
+    st, _ = api.json("GET", "/api/v1/record/export.zip?spans=3:main:%.3f:%.3f" % (frm, to))
+    check(st == 404, "export.zip of nothing: 404 (%s)" % st)
 
     # ---- the MSE pieces: init, then fragments one request after another
     st, sp2 = api.json("GET", "/api/v1/record/spans?camera=2&from=%.3f&to=%.3f" % (t_start - 60, t_now + 60))

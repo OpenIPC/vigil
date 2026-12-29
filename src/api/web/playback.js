@@ -1100,19 +1100,17 @@
       };
       f.onkeydown = (e) => { if (e.key === 'Enter') f.blur(); };
     }
-    // Start..end of the chosen tile's camera, the stream it plays, to a disk
-    // or a share (as the screen's), or downloaded here.
+    // Start..end of the chosen tile's camera, the stream it plays, downloaded
+    // here; or, where the recorder has a disk or a share for it, there.
     async function doSave() {
       if (!sel.length || clip.a == null || clip.b == null || clip.b <= clip.a) { VG.toast(T('Save: set the start and the end first'), 'bad'); scisShow(true); return; }
       const from = Math.floor(clip.a), to = Math.ceil(clip.b), cam = curCam(), st = curStream();
-      const d = await VG.api('GET', '/backup/destinations');
+      const d = VG.can('backup') ? await VG.api('GET', '/backup/destinations') : { ok: false };
       const dest = d.ok && (d.data.destinations || []).find((x) => x.usable);
-      const href = '/api/v1/record/export.mp4?camera=' + cam + '&stream=' + st + '&from=' + from + '&to=' + to;
-      if (!dest || !VG.can('backup')) { location.href = href; return; }
-      const yes = await VG.ask({ title: T('Save the clip?'), yes: T('Back up'), body: h('div',
-        h('p', T('CAM{0}, {1} to {2}, to {3}.', cam, hms(new Date(from * 1000)), hms(new Date(to * 1000)), dest.label)),
-        h('p', T('Or '), h('a', { href }, T('download it to this computer')), '.')) });
-      if (!yes) return;
+      const how = dest ? await VG.ask({ title: T('Save the clip?'), safe: true, yes: T('Download'), alt: T('Back up to {0}', dest.label),
+        body: h('p', T('CAM{0}, {1} to {2}', cam, hms(new Date(from * 1000)), hms(new Date(to * 1000)))) }) : true;
+      if (!how) return;
+      if (how === true) { VG.download([{ camera: cam, stream: st, from, to }]); return; }
       const r = await VG.api('POST', '/backup/jobs', { cameras: [cam], from, to, stream: st, dest: dest.id });
       VG.toast(r.ok ? T('Backing up a range from here: Backup > Jobs') : T('The backup cannot start: {0}', VG.why(r)), r.ok ? 'ok' : 'bad');
     }
