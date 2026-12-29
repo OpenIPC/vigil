@@ -3655,6 +3655,7 @@ typedef struct {
     int            was_on;
     lv_obj_t      *sync, *row_sync; /* its clock set to the recorder's (cameras[].time_sync) */
     int            onvif_known;     /* an RTSP camera whose ONVIF is set: its clock can be */
+    int            rtsp_port;       /* editing one added over ONVIF: its stream's port */
     int            want_sync;       /* the switch as it was before RTSP greyed it */
     int            was_sync;
     lv_obj_t      *events, *snap, *http;        /* events, snapshot_source, snapshot_port (Hikvision) */
@@ -3792,17 +3793,26 @@ static void man_edited_cb(lv_event_t *e)
     if (!m->saving) man_show(m, "", "", UI_C(TEXT2));
 }
 
+/* The port a protocol starts with: the camera's own where it is known (its
+ * RTSP one too when it was added over ONVIF), else the usual. */
+static int man_port(const man_t *m, int kind)
+{
+    if (m->edit_ch >= 0 && kind == (int)m->orig.kind && m->orig.port > 0) return m->orig.port;
+    if (kind == UI_MANUAL_RTSP && m->rtsp_port > 0) return m->rtsp_port;
+    return manual_port(kind);
+}
+
 static void man_proto_cb(lv_event_t *e)
 {
     man_t *m = lv_event_get_user_data(e);
     int old = m->kind;
     uint32_t sel = lv_dropdown_get_selected(m->proto);
     m->kind = sel < sizeof k_manual_kind / sizeof k_manual_kind[0] ? k_manual_kind[sel] : UI_MANUAL_NETIP;
-    /* A port still at the old protocol's default follows the new one. */
+    /* A port still the old protocol's follows the new one. */
     const char *t = lv_textarea_get_text(m->port);
     char buf[8];
-    if (!*t || atoi(t) == manual_port(old)) {
-        snprintf(buf, sizeof buf, "%d", manual_port(m->kind));
+    if (!*t || atoi(t) == man_port(m, old)) {
+        snprintf(buf, sizeof buf, "%d", man_port(m, m->kind));
         lv_textarea_set_text(m->port, buf);
     }
     man_snap_usual(m);
@@ -3978,7 +3988,7 @@ static void man_test_cb(lv_event_t *e)
  * saved together; -1, said. */
 static int man_settings(man_t *m)
 {
-    slot_set_t set[5];
+    slot_set_t set[7];
     int n = 0;
     int on = lv_obj_has_state(m->enable, LV_STATE_CHECKED), sync = lv_obj_has_state(m->sync, LV_STATE_CHECKED);
     int http = atoi(lv_textarea_get_text(m->http));
@@ -3991,6 +4001,11 @@ static int man_settings(man_t *m)
     if (row_is_shown(m->row_events) && ev != m->was_events) SET("events", "%s", k_ev_vals[ev]);
     if (row_is_shown(m->row_snap) && sn != m->was_snap) SET("snapshot_source", "%s", k_snap_vals[sn]);
     if (row_is_shown(m->row_http) && http != m->was_http) SET("snapshot_port", "%d", http);
+    /* RTSP chosen for one added over ONVIF: it is asked nothing over ONVIF's address any more. */
+    if (m->orig.kind == UI_MANUAL_ONVIF && m->kind == UI_MANUAL_RTSP) {
+        SET("onvif_port", "0");
+        set[n++].key = "onvif_path";
+    }
 #undef SET
     if (!n) return 0;
     ui_errors_t errs;
@@ -4217,6 +4232,8 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         char ov[128] = "", op[16] = "";
         slot_value(c, at, "onvif_path", ov, sizeof ov);
         slot_value(c, at, "onvif_port", op, sizeof op);
+        slot_value(c, at, "port", num, sizeof num);
+        if (m->kind == UI_MANUAL_ONVIF) m->rtsp_port = atoi(num);
         m->onvif_known = m->kind == UI_MANUAL_RTSP && (ov[0] || atoi(op) > 0);
         lv_dropdown_set_selected(m->proto, manual_index(m->kind));
         m->filling = 1;

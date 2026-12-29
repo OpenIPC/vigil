@@ -6374,6 +6374,26 @@ static void test_channel_edit(void)
           !strcmp(c.cameras[3].addr.password, "x"), "moved, still its sub-stream (%s)", c.cameras[3].addr.stream);
     run(VG_DURATION_TOAST);
 
+    /* Added over ONVIF, then RTSP chosen: RTSP from then on, its ONVIF and its clock with it. */
+    static const char ov[] = "[{\"protocol\":\"rtsp\",\"host\":\"192.168.1.60\",\"port\":8554,\"path\":\"/live\",\"onvif_port\":8080,"
+                             "\"onvif_path\":\"/onvif/device_service\",\"time_sync\":\"on\",\"name\":\"Ov\"}]";
+    CHECK(config_put_json("cameras", ov, strlen(ov), &se) == CONFIG_OK, "an ONVIF camera: %s", se.n ? se.e[0].msg : "");
+    run(300);
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    int nth = 0;
+    lv_obj_t *cs = nth_of_in(lv_layer_top(), &lv_switch_class, 0, &nth);
+    CHECK(cs && lv_obj_has_state(cs, LV_STATE_CHECKED) && !lv_obj_has_state(cs, LV_STATE_DISABLED), "ONVIF: its clock set");
+    man_proto(UI_MANUAL_RTSP);
+    CHECK(cs && !lv_obj_has_state(cs, LV_STATE_CHECKED) && lv_obj_has_state(cs, LV_STATE_DISABLED) &&
+          !strcmp(lv_textarea_get_text(textarea(6)), "/live") && !strcmp(lv_textarea_get_text(textarea(1)), "8554"),
+          "RTSP: no clock, its path and RTSP port (%s)", lv_textarea_get_text(textarea(1)));
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!c.cameras[0].addr.onvif_port && c.cameras[0].addr.port == 8554 && !c.cameras[0].addr.onvif_path[0] && !strcmp(c.cameras[0].addr.path, "/live") &&
+          !strcmp(c.cameras[0].name, "Ov"), "saved as RTSP (%d %s)", c.cameras[0].addr.onvif_port, c.cameras[0].addr.onvif_path);
+    run(VG_DURATION_TOAST);
+
     /* A local input: its name and switch alone. */
     static const char local[] = "[{\"protocol\":\"capture\",\"channel\":0,\"name\":\"In\"}]";
     CHECK(config_put_json("cameras", local, strlen(local), &se) == CONFIG_OK, "a local input: %s", se.n ? se.e[0].msg : "");

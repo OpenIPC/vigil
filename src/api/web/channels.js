@@ -588,7 +588,10 @@
       let old = 'netip', wantClk = false;
       const syncRows = () => {
         const k = kind();
-        if (!keep && (!port.value || Number(port.value) === (MANUAL.find((x) => x[0] === old) || [])[2])) port.value = (MANUAL.find((x) => x[0] === k) || [])[2];
+        // The port a protocol starts with: the camera's own where it is known
+        // (its RTSP one too when it was added over ONVIF), else the usual.
+        const usual = (x) => (ed && ed.protocol === x && ed.port) || (ed && ed.protocol === 'onvif' && x === 'rtsp' && was.port) || (MANUAL.find((y) => y[0] === x) || [])[2];
+        if (!keep && (!port.value || Number(port.value) === usual(old))) port.value = usual(k);
         old = k;
         // a camera added: XM's give their sub-stream's size as a snapshot, the recorder's own picture
         if (!ed && !snapSet) snap.value = k === 'netip' ? 'nvr' : 'auto';
@@ -690,6 +693,8 @@
         set('ev', 'events', evs.value, was.events || 'auto');
         set('snap', 'snapshot_source', snap.value, was.snapshot_source || 'auto');
         set('http', 'snapshot_port', Number(http.value) || 0, was.snapshot_port || 0);
+        // RTSP chosen for one added over ONVIF: it is asked nothing over ONVIF's address any more
+        if (ed && ed.protocol === 'onvif' && kind() === 'rtsp') { o.onvif_port = 0; o.onvif_path = ''; }
         return o;
       };
       save.onclick = async () => {
