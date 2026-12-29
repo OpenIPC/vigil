@@ -891,7 +891,12 @@ static int h_export(struct mg_connection *conn)
         rec_pool_t *p = pool_or_503(conn, &rc);
         from = rs[0].from_us;
         to = rs[nr - 1].to_us;
-        if (p) rec_q_plan_ranges(p, cam, stream, rs, nr, PLAN_MAX, &pl);
+        long cont;
+        if (qint(conn, "cont", 0, 0, 1, &cont) < 0) {
+            free(rs);
+            return send_error(conn, 400, "cont: 0 or 1", NULL);
+        }
+        if (p) rec_q_plan_ranges(p, cam, stream, rs, nr, PLAN_MAX, (int)cont, &pl);
         free(rs);
         return p ? export_send(conn, p, &pl, cam, stream, from, to, REC_GAPS_REMOVE) : rc;
     }
@@ -1047,10 +1052,18 @@ static int h_export_zip(struct mg_connection *conn)
         rc = send_error(conn, 400, "spans: <camera>:<main|sub>:<from>:<to>, a comma between, 256 at most", NULL);
         goto out;
     }
-    if (!pool_or_503(conn, &rc)) goto out;
+    rec_pool_t *p = pool_or_503(conn, &rc);
+    if (!p) goto out;
     if (is_head(conn)) {
-        zip_head(conn);
-        rc = 200;
+        int any = 0;
+        for (int i = 0; i < n && !any; ++i) {
+            rec_plan_t pl;
+            rec_q_plan(p, it[i].cam, it[i].stream, it[i].from_us, it[i].to_us, 1, 0, &pl);
+            any = pl.n;
+            rec_plan_free(&pl);
+        }
+        rc = any ? 200 : send_error(conn, 404, "no video in those ranges", NULL);
+        if (any) zip_head(conn);
         goto out;
     }
     config_get(c);

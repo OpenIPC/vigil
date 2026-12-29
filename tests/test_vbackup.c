@@ -189,6 +189,15 @@ static void test_search(void)
     n = bak_search(&q, &r);
     CHECK(n == 2, "any type: %d (the one in the gap has no video)", n);
     free(r);
+    /* One window over two recordings: each has its own events only. */
+    g_f.n_ev = 3;
+    g_f.ev[0].cam = 1, g_f.ev[0].e = (bak_event_t){ AT(10) - S(10), 1000, 1 };
+    g_f.ev[1].cam = 1, g_f.ev[1].e = (bak_event_t){ AT(10) - S(2), 602000, 7 };
+    g_f.ev[2].cam = 1, g_f.ev[2].e = (bak_event_t){ AT(20) + S(5), 1000, 2 };
+    n = bak_search(&q, &r);
+    CHECK(n == 2 && r[0].events == ((1u << 1) | (1u << 7)) && r[1].events == ((1u << 2) | (1u << 7)),
+          "a row's events are those in it (%d: %x, %x)", n, n > 0 ? r[0].events : 0, n > 1 ? r[1].events : 0);
+    free(r);
     uint32_t days;
     CHECK(bak_days(3, 0, 2026, 11, &days) == 0 && days == 1u << 27, "days: %x", days);
 }

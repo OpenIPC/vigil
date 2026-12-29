@@ -198,6 +198,7 @@ static int search_cam(const bak_src_t *src, const bak_query_t *q, int cam, rows_
                          : 0;
     if (ne < 0) ne = 0;
     for (int e = 0; e < ne && !rc;) {
+        int e0 = e;
         uint64_t a = ev[e].at_us > pre ? ev[e].at_us - pre : 0;
         uint64_t b = ev[e].at_us + (uint64_t)ev[e].dur_ms * 1000 + post;
         unsigned types = ev[e].type > 0 && ev[e].type < 32 ? 1u << ev[e].type : 0;
@@ -213,7 +214,14 @@ static int search_cam(const bak_src_t *src, const bak_query_t *q, int cam, rows_
         for (int i = 0; i < n && !rc; ++i) {
             uint64_t x = sp[i].from_us > a ? sp[i].from_us : a, y = sp[i].to_us < b ? sp[i].to_us : b;
             if (y <= x) continue;
-            bak_row_t r = { cam, q->stream, x, y, part_bytes(&sp[i], x, y), types, sp[i].seg_us, sp[i].event };
+            /* The window's events in this recording: the others are in the
+             * one beside it. None (a row of only the time around one): the window's. */
+            unsigned in = 0;
+            for (int k = e0; k < e; ++k)
+                if (ev[k].at_us < y && ev[k].at_us + (uint64_t)ev[k].dur_ms * 1000 >= x && ev[k].type > 0 &&
+                    ev[k].type < 32)
+                    in |= 1u << ev[k].type;
+            bak_row_t r = { cam, q->stream, x, y, part_bytes(&sp[i], x, y), in ? in : types, sp[i].seg_us, sp[i].event };
             rc = rows_add(v, &r);
         }
     }

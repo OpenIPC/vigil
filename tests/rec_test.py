@@ -297,6 +297,12 @@ def run(vigild, data, secs, here, tmp, procs):
         names = z.namelist()
         check(st == 200 and h.get("Content-Type") == "application/zip" and z.testzip() is None and len(set(names)) == 3 and
               all(n.startswith("CAM1") and n.endswith(".mp4") for n in names), "export.zip: a file per range (%s)" % names)
+        # ranges closer together than a keyframe is to the next: the later one's pictures still decode
+        near = [(a["from"] + 1 + 3 * k, a["from"] + 2.2 + 3 * k) for k in range(4)]
+        st, h, body = api.call("GET", "/api/v1/record/export.mp4?camera=1&ranges=" + ",".join("%.3f-%.3f" % c for c in near))
+        with open(out4, "wb") as f:
+            f.write(body)
+        check(st == 200 and not decode_errors(out4), "ranges close together decode")
         z.extract(names[-1], tmp)
         check(not decode_errors(os.path.join(tmp, names[-1])), "export.zip: its last file plays")
     for q, what in (("export.mp4?camera=1&ranges=5-3", "backwards"), ("export.mp4?camera=1&ranges=5-9,7-12", "overlapping"),
@@ -305,7 +311,9 @@ def run(vigild, data, secs, here, tmp, procs):
         st, _ = api.json("GET", "/api/v1/record/" + q)
         check(st == 400, "%s: 400 (%s)" % (what, st))
     st, _ = api.json("GET", "/api/v1/record/export.zip?spans=3:main:%.3f:%.3f" % (frm, to))
-    check(st == 404, "export.zip of nothing: 404 (%s)" % st)
+    st2, _, _ = api.call("HEAD", "/api/v1/record/export.zip?spans=3:main:%.3f:%.3f" % (frm, to))
+    st3, _, _ = api.call("HEAD", "/api/v1/record/export.zip?spans=3:main:%.3f:%.3f,1:main:%.3f:%.3f" % (frm, to, frm, frm + 5))
+    check((st, st2, st3) == (404, 404, 200), "export.zip of nothing: 404, asked with HEAD too (%s, %s, %s)" % (st, st2, st3))
 
     # ---- the MSE pieces: init, then fragments one request after another
     st, sp2 = api.json("GET", "/api/v1/record/spans?camera=2&from=%.3f&to=%.3f" % (t_start - 60, t_now + 60))

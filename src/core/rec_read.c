@@ -1378,7 +1378,8 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
 
 static uint64_t piece_start(const rec_piece_t *x) { return x->chunk_start_us + (uint64_t)x->t_ms * 1000; }
 
-int rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, int n, int max, rec_plan_t *pl)
+int rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, int n, int max, int cont,
+                      rec_plan_t *pl)
 {
     memset(pl, 0, sizeof *pl);
     for (int i = 0; i < n && !pl->next_us; ++i) {
@@ -1387,7 +1388,7 @@ int rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, i
             break;
         }
         rec_plan_t s;
-        if (rec_q_plan(p, cam, stream, r[i].from_us, r[i].to_us, max ? max - pl->n : 0, 0, &s) < 0) {
+        if (rec_q_plan(p, cam, stream, r[i].from_us, r[i].to_us, max ? max - pl->n : 0, cont && !i, &s) < 0) {
             rec_plan_free(pl);
             return -1;
         }
@@ -1405,7 +1406,7 @@ int rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, i
         pl->offline |= s.offline ? REC_PLAN_OFFLINE : 0;
         if (s.init_len != pl->init_len || memcmp(s.init, pl->init, s.init_len)) {
             pl->format_change = 1;
-            pl->next_us = piece_start(&s.p[0]) > r[i].from_us ? piece_start(&s.p[0]) : r[i].from_us;
+            pl->next_us = piece_start(&s.p[0]);     /* a keyframe: the range may start inside its GOP */
             rec_plan_free(&s);
             break;
         }

@@ -1253,6 +1253,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " p.value = 'zip'; p.onchange(); })()")
         got = c.js(links)
         check(got == "/api/v1/record/export.zip?spans", "browser: ... or one ZIP (%s)" % got)
+        # a camera whose video changes format in the second of three ranges: two files, nothing left out
+        got = c.js("(async () => { const raw = VG.raw, was = HTMLAnchorElement.prototype.click, got = [];"
+                   " VG.raw = async (m, u) => ({ ok: true, status: 200, headers: new Headers(/ranges=100-/.test(u) ? { 'X-Vigil-Format-Change': '250.123' } : {}) });"
+                   " HTMLAnchorElement.prototype.click = function () { got.push(this.getAttribute('href').replace(/.*ranges=/, '')); };"
+                   " await VG.download([{ camera: 1, stream: 'main', from: 100, to: 150 }, { camera: 1, stream: 'main', from: 200, to: 300 }, { camera: 1, stream: 'main', from: 400, to: 450 }]);"
+                   " VG.raw = raw; HTMLAnchorElement.prototype.click = was; return got.join(' '); })()")
+        check(got == "100-150,200-300,400-450 250.123-300,400-450&cont=1", "browser: ... a format change: the rest in a second file (%s)" % got)
         # events searched for: the rows say which, not how they were recorded
         c.js("(() => { const was = VG.api; VG.api = async (m, p, b) => p.startsWith('/backup/search') ? (window.__q = p, { ok: true, status: 200, data: { spans: ["
              " { camera: 2, stream: 'main', from: 1000, to: 1050, bytes: 1e6, kind: 'continuous', events: ['human', 'plate'] }] } }) : was(m, p, b);"

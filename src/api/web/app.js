@@ -266,14 +266,18 @@
         by.set(k, l);
       }
       for (const [k, all] of by) {
-        for (let l = all; l.length;) {
+        for (let l = all, cont = ''; l.length;) {
           const part = l.slice(0, 256), rest = l.slice(256);
-          const u = '/record/export.mp4?' + k + '&ranges=' + part.map((x) => t3(x[0]) + '-' + t3(x[1])).join(',');
+          const u = '/record/export.mp4?' + k + '&ranges=' + part.map((x) => t3(x[0]) + '-' + t3(x[1])).join(',') + cont;
           const r = await VG.raw('HEAD', u);
           if (!r || (!r.ok && r.status !== 404)) return no(r);
           if (r.ok) urls.push(u);
-          const next = r.ok ? Number(r.headers.get('X-Vigil-Format-Change') || r.headers.get('X-Vigil-Truncated') || 0) : 0;
-          l = (next > part[0][0] ? part.filter((x) => x[1] > next).map((x) => [Math.max(x[0], next), x[1]]) : []).concat(rest);
+          const fc = r.ok ? Number(r.headers.get('X-Vigil-Format-Change') || 0) : 0;
+          const next = fc || (r.ok ? Number(r.headers.get('X-Vigil-Truncated') || 0) : 0);
+          if (next && next <= part[0][0]) return no({});     // no further: said, not left out
+          l = (next ? part.filter((x) => x[1] > next).map((x) => [Math.max(x[0], next), x[1]]) : []).concat(rest);
+          // From the change itself: without the old format's last GOP, whose end may round past it.
+          cont = fc && l.length && l[0][0] === fc ? '&cont=1' : '';
           // A browser keeps six connections to a server: more files at once
           // would leave none for the pages.
           if (urls.length > 5) { VG.toast(T('More than 5 files at once: choose fewer cameras, or ZIP.'), 'bad'); return false; }

@@ -1163,6 +1163,17 @@ static void test_sub_streams(void)
     rec_plan_t pl;
     CHECK(rec_q_plan(&p, 1, 1, t_change - 30000000, t, 0, 0, &pl) == 0 && pl.n > 0 && pl.format_change &&
           !strncmp(pl.codecs, "avc1", 4), "a sub-stream plan stops at the change (%d, %s)", pl.n, pl.codecs);
+    /* Ranges joined stop there too; from there on (the time an answer's
+     * header carries, whole ms) with `cont`, nothing of the old format. */
+    uint64_t ch = pl.next_us / 1000 * 1000;
+    rec_plan_free(&pl);
+    rec_span_t two[2] = { { t_change - 30000000, t_change - 20000000 }, { t_change - 10000000, t } };
+    CHECK(rec_q_plan_ranges(&p, 1, 1, two, 2, 0, 0, &pl) == 0 && pl.n > 0 && pl.format_change &&
+          pl.next_us / 1000 * 1000 == ch && !strncmp(pl.codecs, "avc1", 4), "joined ranges stop at the change");
+    rec_plan_free(&pl);
+    rec_span_t rest = { ch, t };
+    CHECK(rec_q_plan_ranges(&p, 1, 1, &rest, 1, 0, 1, &pl) == 0 && pl.n > 0 && !pl.format_change &&
+          !strncmp(pl.codecs, "hvc1", 4) && pl.p[0].key, "... and go on from it in the new format (%s)", pl.codecs);
     rec_plan_free(&pl);
     CHECK(rec_q_plan(&p, 1, 1, t_change + 2000000, t, 0, 0, &pl) == 0 && pl.n > 0 && !strncmp(pl.codecs, "hvc1", 4),
           "and the H.265 part plays from there (%s)", pl.codecs);
