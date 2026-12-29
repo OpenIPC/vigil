@@ -3654,6 +3654,8 @@ typedef struct {
     lv_obj_t      *enable;          /* editing: the camera on or off */
     int            was_on;
     lv_obj_t      *sync, *row_sync; /* its clock set to the recorder's (cameras[].time_sync) */
+    int            onvif_known;     /* an RTSP camera whose ONVIF is set: its clock can be */
+    int            want_sync;       /* the switch as it was before RTSP greyed it */
     int            was_sync;
     lv_obj_t      *events, *snap, *http;        /* events, snapshot_source, snapshot_port (Hikvision) */
     lv_obj_t      *tpl, *row_tpl;   /* RTSP: whose paths (0 Custom, else ui_rtsp_tpl + 1) */
@@ -3703,6 +3705,13 @@ static void man_rows(man_t *m)
     row_shown(m->row_sub, paths && !hls);
     lv_textarea_set_placeholder_text(m->mainp, hls ? "https://.../stream.m3u8" : "/stream1");
     row_shown(m->row_sync, !keep && !served);
+    /* RTSP has no way to set a clock: the switch off and grey, back as it was with another protocol. */
+    int no_clock = m->kind == UI_MANUAL_RTSP && !m->onvif_known;
+    if (no_clock != lv_obj_has_state(m->sync, LV_STATE_DISABLED)) {
+        if (no_clock) m->want_sync = lv_obj_has_state(m->sync, LV_STATE_CHECKED);
+        lv_obj_set_state(m->sync, LV_STATE_CHECKED, !no_clock && m->want_sync);
+        lv_obj_set_state(m->sync, LV_STATE_DISABLED, no_clock);
+    }
     row_shown(m->row_events, !keep && !served);
     row_shown(m->row_snap, !keep && !served);
 }
@@ -3977,7 +3986,8 @@ static int man_settings(man_t *m)
     memset(set, 0, sizeof set);
 #define SET(k, ...) (set[n].key = k, snprintf(set[n++].val, sizeof set[0].val, __VA_ARGS__))
     if (on != m->was_on) SET("enabled", "%d", on);
-    if (row_is_shown(m->row_sync) && sync != m->was_sync) SET("time_sync", "%s", sync ? "on" : "off");
+    int has_sync = row_is_shown(m->row_sync) && !lv_obj_has_state(m->sync, LV_STATE_DISABLED);
+    if (has_sync && sync != m->was_sync) SET("time_sync", "%s", sync ? "on" : "off");
     if (row_is_shown(m->row_events) && ev != m->was_events) SET("events", "%s", k_ev_vals[ev]);
     if (row_is_shown(m->row_snap) && sn != m->was_snap) SET("snapshot_source", "%s", k_snap_vals[sn]);
     if (row_is_shown(m->row_http) && http != m->was_http) SET("snapshot_port", "%d", http);
@@ -3989,7 +3999,7 @@ static int man_settings(man_t *m)
         return -1;
     }
     m->was_on = on;
-    if (row_is_shown(m->row_sync)) m->was_sync = sync;
+    if (has_sync) m->was_sync = sync;
     if (row_is_shown(m->row_events)) m->was_events = ev;
     if (row_is_shown(m->row_snap)) m->was_snap = sn;
     if (row_is_shown(m->row_http)) m->was_http = http;
@@ -4204,6 +4214,10 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     if (edit) {
         char num[16];
         m->kind = (int)edit->kind;
+        char ov[128] = "", op[16] = "";
+        slot_value(c, at, "onvif_path", ov, sizeof ov);
+        slot_value(c, at, "onvif_port", op, sizeof op);
+        m->onvif_known = m->kind == UI_MANUAL_RTSP && (ov[0] || atoi(op) > 0);
         lv_dropdown_set_selected(m->proto, manual_index(m->kind));
         m->filling = 1;
         lv_textarea_set_text(m->host, edit->host);

@@ -585,7 +585,7 @@
         clk: F.row(T('Time sync'), clk, null, 'cameras.time_sync'),
       };
       const keep = !!ed && ed.protocol === 'keep', kind = () => (keep ? 'keep' : proto.value);
-      let old = 'netip';
+      let old = 'netip', wantClk = false;
       const syncRows = () => {
         const k = kind();
         if (!keep && (!port.value || Number(port.value) === (MANUAL.find((x) => x[0] === old) || [])[2])) port.value = (MANUAL.find((x) => x[0] === k) || [])[2];
@@ -608,6 +608,13 @@
         rows.pass.classList.toggle('hidden', keep || RTMP(k));
         // a server's stream has no camera behind it whose clock to set
         rows.clk.classList.toggle('hidden', keep || RTMP(k));
+        // RTSP has no way to set a clock (unless the camera's ONVIF is known): off and grey
+        const no = k === 'rtsp' && !(ed && ed.protocol === 'rtsp' && (was.onvif_port || was.onvif_path));
+        if (no !== clk.disabled) {
+          if (no) wantClk = clk.checked;
+          clk.checked = !no && wantClk;
+          clk.disabled = no;
+        }
       };
       if (keep) old = 'keep';
       else if (ed) {
@@ -677,7 +684,7 @@
       const save = h('button.primary', { type: 'button' }, T('Save'));
       // Editing: the settings that are not the connection's, those changed.
       const changed = () => {
-        const o = {}, set = (row, k, v, w0) => { if (!rows[row].classList.contains('hidden') && v !== w0) o[k] = v; };
+        const o = {}, set = (row, k, v, w0) => { if (!rows[row].classList.contains('hidden') && !rows[row].querySelector(':disabled') && v !== w0) o[k] = v; };
         if (en.checked !== (was.enabled !== false)) o.enabled = en.checked;
         set('clk', 'time_sync', clk.checked ? 'on' : 'off', was.time_sync || 'off');
         set('ev', 'events', evs.value, was.events || 'auto');

@@ -4795,7 +4795,8 @@ static void test_cameras(void)
           !find("More settings...", 1), "its clock's switch, where its events (%s) and snapshots (%s) come from", evs, sn);
     int seen = 0;
     lv_obj_t *clk = nth_of_in(lv_layer_top(), &lv_switch_class, 0, &seen);
-    CHECK(clk && !lv_obj_has_state(clk, LV_STATE_CHECKED), "Time sync: off");
+    CHECK(clk && !lv_obj_has_state(clk, LV_STATE_CHECKED) && lv_obj_has_state(clk, LV_STATE_DISABLED),
+          "Time sync: off and grey, RTSP cannot set a clock");
     if (clk) click_obj(clk);
     shot("channel_edit_rtsp");
     lv_obj_t *name = textarea(8);
@@ -4805,8 +4806,8 @@ static void test_cameras(void)
     run(400);
     vigil_config_t c;
     config_get(&c);
-    CHECK(!strcmp(c.cameras[0].time_sync, "on") && !strcmp(c.cameras[0].events, "auto"),
-          "its clock to the recorder's, saved (%s)", c.cameras[0].time_sync);
+    CHECK(!strcmp(c.cameras[0].time_sync, "off") && !strcmp(c.cameras[0].events, "auto"),
+          "its clock left alone (%s)", c.cameras[0].time_sync);
     CHECK(g_de_n == 1 && g_de_ch == 1 && g_de_keep && !strcmp(c.cameras[0].name, "Front gate") &&
           !strcmp(cam_s(&c.cameras[0].addr), "rtsp://admin:secret@192.168.1.10/stream1") && find("Search settings", 1),
           "name saved, the URL and password kept (%s); the window closes", cam_s(&c.cameras[0].addr));
@@ -5780,7 +5781,10 @@ static void test_channels_manual(void)
     CHECK(find("Main stream", 0) && !find("Device channel", 0), "RTSP: the paths, no channel");
     int seen = 0;
     lv_obj_t *clk = nth_of_in(lv_layer_top(), &lv_switch_class, 0, &seen);
-    if (clk) click_obj(clk);
+    CHECK(clk && lv_obj_has_state(clk, LV_STATE_DISABLED) && !lv_obj_has_state(clk, LV_STATE_CHECKED), "RTSP: no clock to set");
+    man_proto(UI_MANUAL_ONVIF);
+    CHECK(clk && !lv_obj_has_state(clk, LV_STATE_DISABLED) && lv_obj_has_state(clk, LV_STATE_CHECKED), "ONVIF: on again");
+    man_proto(UI_MANUAL_RTSP);
     lv_textarea_set_text(textarea(3), "pw");
     lv_textarea_set_text(textarea(6), "/live/main");
     lv_textarea_set_text(textarea(7), "/live/sub");
@@ -5790,7 +5794,7 @@ static void test_channels_manual(void)
     CHECK(g_dj_manual_ch == 3 && !g_dj_manual_replace && g_dj_manual.kind == UI_MANUAL_RTSP &&
           !strcmp(g_dj_manual.main_path, "/live/main") && !strcmp(g_dj_manual.sub_path, "/live/sub") &&
           !strcmp(g_dj_manual.events, "onvif") && !strcmp(g_dj_manual.snapshot, "auto") && !g_dj_manual.http_port &&
-          !g_dj_manual.time_sync && !ui_popup_is_open() && find("Search settings", 1), "Save: channel 3, the paths, its clock left alone as switched off; the window closes");
+          !g_dj_manual.time_sync && !ui_popup_is_open() && find("Search settings", 1), "Save: channel 3, the paths, its clock left alone; the window closes");
     click_chan_icon(3, CH_OP, 1);
     lv_obj_t *dd = dd_near("Channel");
     if (dd) {
@@ -11763,7 +11767,7 @@ static void test_keyboard_settings(void)
     key(KEY_ENTER);
     CHECK(sw && lv_obj_has_state(sw, LV_STATE_CHECKED) == on, "Enter toggles it back");
     key(KEY_UP);
-    CHECK(focused() && focused() == ta_near("Name"), "Up: the field above");
+    CHECK(focused() && focused() == dd_near("Snapshot source"), "Up: the field above");
     key(KEY_ESC);
     CHECK(find("Search settings", 1) && !ui_popup_is_open(), "Esc: unchanged, back on the Channels page");
     key(KEY_DELETE);

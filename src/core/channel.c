@@ -1778,7 +1778,8 @@ static void events_apply(channel_t *c, ch_events_mode_t mode, unsigned ai, int t
     cam_addr_onvif_url(&c->cam, onvif_url, sizeof onvif_url);
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->time_sync = time_sync;
     int by_onvif = !c->self_displayed && c->cam.host[0] && cam_by_onvif(&c->cam);
-    onvif_time_set(c->idx, time_sync && by_onvif ? &c->cam : NULL, onvif_url);
+    /* RTSP itself cannot set a clock: only where the camera's ONVIF is known, never guessed. */
+    onvif_time_set(c->idx, time_sync && by_onvif && onvif_url[0] ? &c->cam : NULL, onvif_url);
     /* The AI pictures: the main session's NETIP connection asks for them. */
     if (c->s[S_MAIN].src) c->s[S_MAIN].src->ai = c->self_displayed ? 0 : ai;
     int changed = c->ev_mode != mode || strcmp(c->onvif_url, onvif_url) != 0;

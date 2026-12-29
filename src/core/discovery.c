@@ -1162,8 +1162,9 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
     /* A camera added has its clock set to the recorder's, unless told not
-     * to; a stream a server plays has none. */
-    if (time_sync && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
+     * to; a stream a server plays has none, and RTSP alone cannot set it. */
+    int rtsp_only = cam_is(a, "rtsp") && !a->onvif_path[0] && !a->onvif_port;
+    if (time_sync && !rtsp_only && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
         cJSON_AddStringToObject(cam, "time_sync", "on");
     /* XM's cameras give their sub-stream's size as their own snapshot
      * (seen on XM NVR-paired cameras in the field, and others may do the

@@ -608,6 +608,13 @@ static void test_devices(void)
               "an RTSP camera added: its snapshot source left to the default (%s)", t ? t : "");
         cJSON_Delete(arr);
         free(t);
+        t = disc_cameras_with("[]", 1, &ra, "R", 1, NULL);
+        CHECK(t && !strstr(t, "time_sync"), "... no clock to set over RTSP alone: %s", t);
+        free(t);
+        ra.onvif_port = 80;
+        t = disc_cameras_with("[]", 1, &ra, "R", 1, NULL);
+        CHECK(t && strstr(t, "time_sync"), "... over its ONVIF: %s", t);
+        free(t);
         t = disc_cameras_with("[]", 1, &ra, "R", 0, NULL);
         CHECK(t && !strstr(t, "time_sync"), "... its clock left alone when told so: %s", t);
         free(t);

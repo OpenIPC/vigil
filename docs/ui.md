@@ -2404,7 +2404,8 @@ channel the window was opened for); an occupied one is asked about in the
 window, "Channel 1 has a camera. Replace it?", Save then being **Replace**.
 **Time sync** (`cameras[].time_sync`; on for a camera being added, by hand or from a
 search) sets the camera's
-clock to the recorder's; an RTMP server's stream and HLS have none. **Test**
+clock to the recorder's; off and grey for RTSP, which cannot set it (unless the
+camera's ONVIF is known); an RTMP server's stream and HLS have none. **Test**
 connects as a channel would and says "OK: H.264 1920x1080", or why not in
 the tiles' words (Authentication error, Offline, Unsupported codec, No
 video, Not an ONVIF device) with the device's message under it. **Save**

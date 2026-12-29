@@ -1179,12 +1179,12 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.js("(() => { const w = document.querySelector('.ask.win'), q = (t) => [...w.querySelectorAll('.row')].find(r => r.querySelector('label').textContent === t),"
                    " f = (t) => q(t).querySelector('input,select'), put = (t, v, e) => { f(t).value = v; f(t).dispatchEvent(new Event(e)); };"
                    " const was = f('Protocol').value, port = f('Port').value, dev = f('Device channel').value;"
-                   " put('Protocol', 'rtsp', 'change'); const hid = q('Device channel').classList.contains('hidden');"
+                   " put('Protocol', 'rtsp', 'change'); const hid = q('Device channel').classList.contains('hidden') + ',' + f('Time sync').disabled + ',' + f('Time sync').checked;"
                    " put('Template', 'Dahua', 'change'); put('Device channel', '3', 'input'); const a = f('Main stream').value + ' ' + f('Sub-stream').value;"
                    " put('Main stream', '/x', 'input'); const t = f('Template').value;"
                    " put('Main stream', '', 'input'); put('Sub-stream', '', 'input'); f('Device channel').value = dev; put('Protocol', was, 'change'); f('Port').value = port;"
                    " return [hid, a, t].join('|'); })()") ==
-              "true|/cam/realmonitor?channel=3&subtype=0 /cam/realmonitor?channel=3&subtype=1|",
+              "true,true,false|/cam/realmonitor?channel=3&subtype=0 /cam/realmonitor?channel=3&subtype=1|",
               "browser: ... RTSP's Template fills the paths by the device channel; a path typed: Custom")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
