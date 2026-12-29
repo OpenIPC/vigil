@@ -1233,6 +1233,16 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.js("(() => { const b = document.querySelector('.bk-right > button.primary'), s = [...document.querySelectorAll('.bk-right select')].map(x => x.value);"
                    " return b.textContent.trim() === 'Download' && !b.disabled && s[0] === 'pc'; })()"),
               "browser: ... to this computer unless told otherwise")
+        head = "document.querySelector('.bk-list thead input')"
+        rows = "[...document.querySelectorAll('.bk-list tbody input')].filter(x => x.checked).length"
+        n = c.js(rows)
+        c.js(head + ".click()")
+        none = c.js(rows)
+        c.js("document.querySelector('.bk-list tbody input').click()")
+        some = c.js("[" + rows + ", " + head + ".checked, " + head + ".indeterminate].join()")
+        c.js(head + ".click()")
+        check(n and none == 0 and c.js(rows) == n and (n == 1 or some == "1,false,true"),
+              "browser: ... the header's box ticks all or none (%s, %s, %s)" % (n, none, some))
         links = ("new Promise(done => { const got = [], was = HTMLAnchorElement.prototype.click;"
                  " HTMLAnchorElement.prototype.click = function () { got.push(this.getAttribute('href')); };"
                  " document.querySelector('.bk-right > button.primary').click();"

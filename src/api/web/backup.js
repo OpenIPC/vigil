@@ -107,7 +107,7 @@
       h('div.acts', h('span.muted.lab', T('From')), fromL, fromT), h('div.acts', h('span.muted.lab', T('To')), toL, toT), go);
 
     // ---- right: what was found, where it goes ----
-    const found = h('h4', T('Results')), selAll = h('button', { type: 'button' }, T('Choose all'));
+    const found = h('h4', T('Results')), selAll = h('input', { type: 'checkbox' });
     const list = h('div.bk-list'), sum = h('p');
     const dest = h('select'), destNote = h('p.muted');
     const layout = h('select', h('option', { value: 'frag' }, T('Fragmented MP4')));
@@ -129,7 +129,7 @@
     // What only a copy on the recorder's disk has.
     const disk = h('div', h('div.acts', h('span.muted.lab', T('Files')), layout, gaps, split), h('div.acts', h('span.muted.lab', ''), h('label', eject, T(' Unmount when done (safe to remove)'))),
       h('p.muted', T('CAM<n>_<name>_<start>-<end>.mp4 in vigil-backup on the destination; each file plays on its own (VLC, a browser).')));
-    right.append(h('div.acts', found, selAll), list, sum, h('div.acts', h('span.muted.lab', T('Copy to')), dest), destNote, disk, here, back);
+    right.append(found, list, sum, h('div.acts', h('span.muted.lab', T('Copy to')), dest), destNote, disk, here, back);
     // Who may back up but not play has the recorder's disks only.
     const pc = VG.can('playback');
     let dests = [], was = null;
@@ -170,7 +170,7 @@
       if (!G.searched) { list.appendChild(h('p.muted', T('Choose cameras and days, then Search.'))); sum.textContent = ''; destSync(); return; }
       if (!G.spans.length) { list.appendChild(h('p.muted', T('Nothing recorded then.'))); sum.textContent = ''; destSync(); return; }
       found.textContent = T('Results: {0}', G.spans.length);
-      list.appendChild(h('table.t', h('thead', h('tr', ['', T('Camera'), T('Start'), T('End'), T('Length'), T('Size'), '', ''].map((x) => h('th', x)))),
+      list.appendChild(h('table.t', h('thead', h('tr', [selAll, T('Camera'), T('Start'), T('End'), T('Length'), T('Size'), '', ''].map((x) => h('th', x)))),
         h('tbody', G.spans.map((s, i) => {
           const cb = h('input', { type: 'checkbox' });
           cb.checked = G.ticked.has(i);
@@ -184,10 +184,12 @@
     function total() {
       const n = G.ticked.size;
       sum.textContent = T('{0} of {1} chosen, {2}', n, G.spans.length, mb(chosenBytes()));
-      selAll.textContent = n === G.spans.length && n ? T('Choose none') : T('Choose all');
+      selAll.checked = n === G.spans.length;
+      selAll.indeterminate = n > 0 && n < G.spans.length;
+      selAll.title = selAll.checked ? T('Choose none') : T('Choose all');
       destSync();
     }
-    selAll.onclick = () => { if (G.ticked.size === G.spans.length) G.ticked.clear(); else G.ticked = new Set(G.spans.map((_, i) => i)); drawResults(); };
+    selAll.onchange = () => { G.ticked = new Set(selAll.checked ? G.spans.map((_, i) => i) : []); drawResults(); };
     go.onclick = async () => {
       const a = fromT.seconds, b = toT.seconds;
       if (a == null || b == null) { VG.toast(T('Type a time as {0}', F.hint()), 'bad'); return; }
