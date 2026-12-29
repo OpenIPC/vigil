@@ -1253,6 +1253,15 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " p.value = 'zip'; p.onchange(); })()")
         got = c.js(links)
         check(got == "/api/v1/record/export.zip?spans", "browser: ... or one ZIP (%s)" % got)
+        # events searched for: the rows say which, not how they were recorded
+        c.js("(() => { const was = VG.api; VG.api = async (m, p, b) => p.startsWith('/backup/search') ? (window.__q = p, { ok: true, status: 200, data: { spans: ["
+             " { camera: 2, stream: 'main', from: 1000, to: 1050, bytes: 1e6, kind: 'continuous', events: ['human', 'plate'] }] } }) : was(m, p, b);"
+             " const e = [...document.querySelectorAll('.bk-left select')][1]; e.value = 'any'; e.onchange();"
+             " [...document.querySelectorAll('.bk button')].find(b => b.textContent.trim() === 'Search').click(); setTimeout(() => { VG.api = was; }, 500); })()")
+        check(c.wait("/&events=any/.test(window.__q || '') && /Human, Plate/.test(document.querySelector('.bk-list tbody').textContent) &&"
+                     " !/Continuous/.test(document.querySelector('.bk-list tbody').textContent)", 5),
+              "browser: ... Events: a row says which events, not Continuous")
+        c.js("(() => { const e = [...document.querySelectorAll('.bk-left select')][1]; e.value = ''; e.onchange(); })()")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
         # AI, the screen's seven pages (ai.js)

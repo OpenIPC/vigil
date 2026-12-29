@@ -19,6 +19,14 @@
   const { h, icon } = VG;
   const EVENTS = [['', T('All recordings')], ['any', T('Events: any')], ['motion', T('Motion')], ['human', T('Human')], ['face', T('Face')], ['vehicle', T('Vehicle')],
     ['line_crossing', T('Line crossing')], ['intrusion', T('Intrusion')], ['video_loss', T('Video loss')], ['tamper', T('Tamper')], ['alarm_input', T('Alarm input')], ['other', T('Other')]];
+  // The names of what a recording may hold: those searched for, and the rest.
+  const EV_NAME = Object.assign(Object.fromEntries(EVENTS.slice(2)), { disk: T('Disk'), plate: T('Plate'), animal: T('Animal'), loitering: T('Loitering') });
+  // A row's last word: for events searched for, which are in it; else how it
+  // was recorded, all the time or for an event (then which).
+  const kindOf = (s, byEvent) => {
+    const names = (s.events || []).map((e) => EV_NAME[e] || e).join(', ');
+    return byEvent || s.kind === 'event' ? names || T('Event') : T('Continuous');
+  };
   const MONTHS = [T('January'), T('February'), T('March'), T('April'), T('May'), T('June'), T('July'), T('August'), T('September'), T('October'), T('November'), T('December')];
   const pad = (n) => String(n).padStart(2, '0');
   const SPANS_MAX = 256;
@@ -31,7 +39,7 @@
   // What a search chose stays while the page is open elsewhere, as the
   // screen keeps it (this page's module, not the browser's storage).
   const G = { cams: null, stream: 'main', ev: '', month: null, from: null, to: null, picking: false, fromS: 0, toS: 86340,
-    spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, eject: false, dest: PC, zip: false };
+    spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, byEvent: false, eject: false, dest: PC, zip: false };
 
   async function searchPage(pane) {
     const st = VG.status || {};
@@ -176,7 +184,7 @@
           cb.checked = G.ticked.has(i);
           cb.onchange = () => { if (cb.checked) G.ticked.add(i); else G.ticked.delete(i); total(); };
           return h('tr', h('td', cb), h('td', 'CAM' + s.camera), h('td', dt(s.from)), h('td', hm(s.to)), h('td', len(s.to - s.from)), h('td', mb(s.bytes || 0)),
-            h('td.muted', s.kind === 'event' ? (s.events || []).map((e) => (EVENTS.find((x) => x[0] === e) || [e, e])[1]).join(', ') || T('Event') : T('Continuous')),
+            h('td.muted', kindOf(s, G.byEvent)),
             h('td', pc ? h('button.icon-btn', { type: 'button', title: T('Download'), on: { click: () => VG.download([span(s)]) } }, icon('download')) : null));
         }))));
       total();
@@ -200,10 +208,12 @@
       if (to <= from) { VG.toast(T('The range ends before it starts'), 'bad'); return; }
       list.textContent = '';
       list.appendChild(h('p.muted', T('Looking up the recordings...')));
-      const r = await VG.api('GET', '/backup/search?cameras=' + [...G.cams].join(',') + '&stream=' + G.stream + '&from=' + from + '&to=' + to + (G.ev ? '&events=' + G.ev : ''));
+      const asked = G.ev;                   // the list may be changed meanwhile
+      const r = await VG.api('GET', '/backup/search?cameras=' + [...G.cams].join(',') + '&stream=' + G.stream + '&from=' + from + '&to=' + to + (asked ? '&events=' + asked : ''));
       G.searched = true;
       if (!r.ok) { list.textContent = ''; list.appendChild(h('p.st-bad', r.status === 503 ? T('The recordings cannot be searched now.') : VG.why(r))); return; }
       G.spans = r.data.spans || [];
+      G.byEvent = !!asked;
       G.ticked = new Set(G.spans.map((_, i) => i));
       drawResults();
     };
