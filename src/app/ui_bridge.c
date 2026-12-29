@@ -730,6 +730,9 @@ static void manual_to_core(const ui_manual_t *u, disc_manual_t *m)
     m->stored = u->stored;
     snprintf(m->transport, sizeof m->transport, "%s", u->transport);
     m->time_sync = u->time_sync;
+    snprintf(m->extra.events, sizeof m->extra.events, "%s", u->events);
+    snprintf(m->extra.snapshot, sizeof m->extra.snapshot, "%s", u->snapshot);
+    m->extra.http_port = u->http_port;
 }
 
 static int disc_test_ui(const ui_manual_t *u, char *err, size_t cap)

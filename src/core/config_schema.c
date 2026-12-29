@@ -757,8 +757,8 @@ static const schema_field_t camera_fields[] = {
       .label = "AI pictures",
       .help = "A netip camera's AI detections with their pictures (the whole frame and the plate, the "
               "person or the face), asked for over its NETIP connection (OPIntelAnalysePushImg) and kept in "
-              "the images share (record.images_pct). auto: licence plates and people, where the camera "
-              "pushes them; plates; people; faces; all (plates, people, faces); off. A kind the camera "
+              "the images share (record.images_pct). auto: licence plates, people and faces, those "
+              "the camera pushes; plates; people; faces; all (as auto); off. A kind the camera "
               "refuses is asked again an hour later." },
     { .key = "time_sync", ENUM(config_camera_t, time_sync, off_on), .def_str = "off", .live = 1,
       .label = "Time sync",

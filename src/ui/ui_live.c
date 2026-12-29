@@ -2198,6 +2198,15 @@ static int channel_at(const lv_point_t *at)
     return L.sel_ch;
 }
 
+/* The camera has said it has no PTZ. Asking also starts finding out: the
+ * first menu over a camera still offers it. */
+static int has_no_ptz(int ch)
+{
+    static ui_ptz_t p;                          /* the UI's thread only */
+    if (ch < 0 || ch >= n_channels() || !ui_channel(ch)->configured || ui_chan_lacks(ch, UI_CAP_PTZ, NULL, 0)) return 0;
+    return ui_model()->ptz_info(ch, &p) == 0 && p.state == UI_PTZ_NONE;
+}
+
 /* Main menu, Channels, Playback, Record, PTZ, Display, Split, Exit: nothing
  * else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button; a camera's snapshot, quick
@@ -2212,7 +2221,8 @@ void ui_live_context_menu(const lv_point_t *at)
     if (ui_play_source()) menu_item(panel, LV_SYMBOL_PLAY, _("Playback"), ACT_PLAYBACK, L.menu_ch);
     else menu_item_later(panel, LV_SYMBOL_PLAY, _("Playback"));
     if (section_of("record") >= 0) menu_item(panel, LV_SYMBOL_SAVE, _("Record"), ACT_RECORD, -1);
-    if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
+    if (ui_model()->ptz_info && has_no_ptz(L.menu_ch)) (void)0;
+    else if (ui_model()->ptz_info) menu_item(panel, LV_SYMBOL_GPS, "PTZ", ACT_PTZ, L.menu_ch);
     else menu_item_later(panel, LV_SYMBOL_GPS, "PTZ");
     /* An analog camera whose decoder chip can: its own menu and lens up
      * the coax, its picture in the chip. Not there for other channels. */

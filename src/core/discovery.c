@@ -1129,6 +1129,7 @@ static int put_addr(cJSON *cam, const cam_addr_t *a, int onvif)
     rc |= jset(cam, "password", cJSON_CreateString(a->password));
     rc |= jset(cam, "channel", cJSON_CreateNumber(a->channel));
     rc |= jset(cam, "stream", cJSON_CreateString(cam_stream_sub(a) ? "sub" : "main"));
+    rc |= jset(cam, "transport", cJSON_CreateString(a->transport[0] ? a->transport : "auto"));
     rc |= jset(cam, "path", cJSON_CreateString(a->path));
     rc |= jset(cam, "sub_path", cJSON_CreateString(a->sub_path));
     if (onvif) {
@@ -1138,7 +1139,8 @@ static int put_addr(cJSON *cam, const cam_addr_t *a, int onvif)
     return rc ? -1 : 0;
 }
 
-char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync)
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync,
+                        const disc_extra_t *x)
 {
     if (ch < 1 || ch > CHANNEL_MAX) return NULL;
     cJSON *arr = cameras && *cameras ? cJSON_Parse(cameras) : cJSON_CreateArray();
@@ -1160,14 +1162,18 @@ char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const 
     cJSON_AddStringToObject(cam, "name", name ? name : "");
     cJSON_AddBoolToObject(cam, "enabled", 1);
     /* A camera added has its clock set to the recorder's, unless told not
-     * to; a stream a server plays has none. */
-    if (time_sync && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
+     * to; a stream a server plays has none, and RTSP alone cannot set it. */
+    int rtsp_only = cam_is(a, "rtsp") && !a->onvif_path[0] && !a->onvif_port;
+    if (time_sync && !rtsp_only && !cam_is(a, "rtmp") && !cam_is(a, "rtmps") && !cam_is(a, "hls") && !cam_is(a, "hlss"))
         cJSON_AddStringToObject(cam, "time_sync", "on");
     /* XM's cameras give their sub-stream's size as their own snapshot
      * (seen on XM NVR-paired cameras in the field, and others may do the
      * same): the recorder's own picture (the main stream's) first, the
      * camera's still taken when the recorder has none. */
-    if (cam_is(a, "netip")) cJSON_AddStringToObject(cam, "snapshot_source", "nvr");
+    if (x && x->snapshot[0]) cJSON_AddStringToObject(cam, "snapshot_source", x->snapshot);
+    else if (cam_is(a, "netip")) cJSON_AddStringToObject(cam, "snapshot_source", "nvr");
+    if (x && x->events[0]) cJSON_AddStringToObject(cam, "events", x->events);
+    if (x && x->http_port > 0) cJSON_AddNumberToObject(cam, "snapshot_port", x->http_port);
     /* What the channel was set to before its camera (its Record Mode,
      * kept in its empty slot) goes with the camera. */
     cJSON *was = cJSON_GetArrayItem(arr, ch - 1), *wp = cJSON_GetObjectItemCaseSensitive(was, "protocol");
@@ -1394,7 +1400,7 @@ static int add_more(vigil_config_t *c, const disc_device_t *d, unsigned proto, i
         }
         char name[32];
         channel_name(d, NULL, &a, name, sizeof name);
-        char *t = disc_cameras_with(*cams, at, &a, name, 1);
+        char *t = disc_cameras_with(*cams, at, &a, name, 1, NULL);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -1461,7 +1467,7 @@ static void run_assign(job_args_t *a)
     channel_name(&d, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
     /* Where its events are (onvif_port, onvif_path), while discovery knows. */
-    text = cams ? disc_cameras_with(cams, ch, &addr, name, 1) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, 1, NULL) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
@@ -1548,7 +1554,7 @@ static void run_autoadd(job_args_t *a)
             proto = r.proto;
             first = first_empty(c, 0);
             channel_name(d, NULL, &addr, name, sizeof name);
-            char *t = disc_cameras_with(cams, first, &addr, name, 1);
+            char *t = disc_cameras_with(cams, first, &addr, name, 1, NULL);
             if (!t) {
                 wipe(&addr, sizeof addr);
                 r.rc = DISC_EPROTO;
@@ -2064,7 +2070,7 @@ static int manual_more(vigil_config_t *c, const disc_manual_t *m, const cam_addr
         manual_onvif(m, &a);
         /* No name asked for: a NETIP channel shows the title it gives when
          * it connects, and asking each would hold the job a login apiece */
-        char *t = disc_cameras_with(*cams, at, &a, "", m->time_sync);
+        char *t = disc_cameras_with(*cams, at, &a, "", m->time_sync, &m->extra);
         if (!t) {
             wipe(&a, sizeof a);
             appendf(notes, ncap, "; out of memory");
@@ -2117,7 +2123,7 @@ static void run_assign_manual(job_args_t *a)
     char name[32];
     channel_name(NULL, a->name, &addr, name, sizeof name);
     cams = config_get_json("cameras", 0);
-    text = cams ? disc_cameras_with(cams, ch, &addr, name, a->manual.time_sync) : NULL;
+    text = cams ? disc_cameras_with(cams, ch, &addr, name, a->manual.time_sync, &a->manual.extra) : NULL;
     if (!text) {
         r.rc = DISC_EPROTO;
         snprintf(r.msg, sizeof r.msg, "out of memory");
@@ -2215,6 +2221,10 @@ disc_rc_t disc_edit_camera(const disc_manual_t *m, int channel, const char *name
         /* ONVIF sets its device service as adding does; the others keep
          * theirs (on the camera's host, wherever that is now). */
         manual_onvif(mm, &addr);
+        /* Its sub-stream taken as its main one is not the window's to
+         * show: kept while the protocol is the same. */
+        if (cam_stream_sub(&cam->addr) && cam_is(&cam->addr, addr.protocol))
+            snprintf(addr.stream, sizeof addr.stream, "sub");
     }
     cams = config_get_json("cameras", 0);
     text = cams ? disc_cameras_edit(cams, channel, mm ? &addr : NULL, name ? name : cam->name,

@@ -486,4 +486,14 @@ typedef struct {
  * camera whose main stream is its sub-stream): the camera form edits it. */
 int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m);
 
+/* The makers' default RTSP paths, to fill the window's two (ui_cam_url.c). */
+typedef struct {
+    const char *name, *main, *sub;
+} ui_rtsp_tpl_t;
+const ui_rtsp_tpl_t *ui_rtsp_tpl(int i);                /* NULL past the last */
+int  ui_rtsp_tpl_channels(int i);                       /* its paths name the device's channel */
+void ui_rtsp_tpl_path(const char *tpl, int ch, char *out, size_t cap);
+/* Whose paths these are (the channel, from 1, into *ch), or -1. */
+int  ui_rtsp_tpl_find(const char *main_path, const char *sub_path, int *ch);
+
 #endif /* UI_APP_H */

@@ -542,6 +542,7 @@
     let talk = null;           // the one talk going on from this page
     let listen = null;         // the one tile heard from this page ({t, l})
     const talkCaps = {};       // camera -> GET .../talk's answer
+    const noPtz = new Set();   // the cameras that said they have no PTZ (GET .../ptz)
 
     const grid = h('div.grid');
     // the screen's bar (ui_live.c): the layouts, each drawn as its grid, the pages
@@ -626,7 +627,7 @@
       // PTZ on the enlarged (or full-screen) tile, its pad only when asked.
       // its sound, one tile at a time, as on the recorder's screen
       const au = h('button.au', { title: T('Sound'), on: { click: (e) => { e.stopPropagation(); listenToggle(t); } } }, icon('volume'));
-      const pz = big && VG.can('ptz') && !VG.lacks(cam, 'ptz')
+      const pz = t.pz = big && VG.can('ptz') && !VG.lacks(cam, 'ptz')
         ? h('button', { title: T('PTZ: pan, tilt, zoom'), on: { click: (e) => { e.stopPropagation(); ptzToggle(t); } } }, icon('ptz'))
         : null;
       // Quick playback, as the tile toolbar's: the camera's last five
@@ -764,6 +765,18 @@
         : T('Connecting to CAM{0}…', x.cam);
       t.talkBar.lastChild.firstChild.style.width = Math.min(100, Math.round(Math.sqrt(x.level || 0) * 140)) + '%';
     }
+    // The PTZ button goes when the camera says it has none.
+    function ptzProbe(t) {
+      if (!t.pz) return;
+      t.pz.classList.toggle('hidden', noPtz.has(t.cam));
+      VG.api('GET', '/channels/' + t.cam + '/ptz?wait=3000').then((r) => { if (r.ok) ptzSeen(t, r.data); });
+    }
+    function ptzSeen(t, d) {
+      const none = d.state === 'none' || d.state === 'off';
+      noPtz[none ? 'add' : 'delete'](t.cam);
+      if (t.pz) t.pz.classList.toggle('hidden', none);
+    }
+
     // Which cameras take talk: the button shows where they may.
     function talkProbe(t) {
       if (!t.mic) return;
@@ -802,7 +815,7 @@
         t.el.style.gridRow = `${cy + 1} / span ${chh}`;
         t.el.style.setProperty('--shape', `${cw * 16} / ${chh * 9}`);        // a phone's column of tiles (app.css)
         grid.appendChild(t.el);
-        if (t.cam) { paint(t); if (wanted(chan(t.cam))) talkProbe(t); }
+        if (t.cam) { paint(t); if (wanted(chan(t.cam))) { talkProbe(t); ptzProbe(t); } }
       }
       mark();
       backBtn.classList.toggle('hidden', !big);
@@ -875,7 +888,7 @@
         item('cctv', T('Channels'), () => VG.go('#/settings/camera/channels'), need('cameras')),
         item('play', T('Playback'), () => VG.go(cam && c.status !== 'empty' ? '#/playback/' + cam + '/' + (Math.floor(Date.now() / 1000) - 300) : '#/playback'), need('playback')),
         item('floppy', T('Record'), () => VG.go('#/settings/storage/basic'), need('storage'))];
-      if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz')) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
+      if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz') && !noPtz.has(cam)) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
       items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));
@@ -997,6 +1010,7 @@
       if (VG.lacks(cam, 'ptz')) return;      // an analog input: no PTZ over a protocol
       const r = await VG.api('GET', '/channels/' + cam + '/ptz?wait=3000');
       if (big !== cam || !t.el.isConnected) return;
+      if (r.ok) ptzSeen(t, r.data);
       if (!r.ok || r.data.state !== 'ready') {
         VG.toast('CAM' + cam + ': PTZ ' + (r.ok ? T('not ready ({0}{1})', r.data.state || '?', r.data.error ? ': ' + r.data.error : '')
                                                 : VG.why(r)), 'warn');

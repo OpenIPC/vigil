@@ -23,9 +23,32 @@
   const F = VG.set;
   const PROTOS = [['netip', 'NETIP'], ['onvif', 'ONVIF'], ['dhip', T('DHIP (Dahua)')], ['sadp', T('SADP (Hikvision)')]];
   const PROTO_WORD = { netip: 'NETIP', onvif: 'ONVIF', dhip: 'DHIP', sadp: 'SADP', rtsp: 'RTSP', dahua: T('Dahua'), hikvision: T('Hikvision'), rtmp: 'RTMP', rtmps: 'RTMPS', hls: 'HLS', hlss: 'HLS', capture: T('Local') };
-  const MANUAL = [['netip', T('NETIP (XMeye)'), 34567], ['onvif', 'ONVIF', 80], ['dahua_tcp', T('Dahua (TCP 37777, DHIP)'), 37777],
-    ['dahua', T('Dahua RTSP'), 554], ['hikvision', T('Hikvision'), 554], ['rtsp', T('Generic RTSP'), 554],
-    ['rtmp', T('RTMP server'), 1935], ['rtmps', T('RTMPS server'), 443], ['hls', T('HLS stream (.m3u8)'), 443]];
+  const MANUAL = [['netip', 'XM (NETIP)', 34567], ['dahua_tcp', 'Dahua (DVRIP, DHIP)', 37777], ['hikvision', 'Hikvision', 554],
+    ['onvif', 'ONVIF', 80], ['rtsp', 'RTSP', 554],
+    ['rtmp', 'RTMP', 1935], ['rtmps', 'RTMPS', 443], ['hls', 'HLS (M3U)', 443]];
+  // The makers' RTSP paths, main and sub, as the screen's (ui_cam_url.c, k_tpl):
+  // {n} the device's channel from 1, {nn} the same in two digits.
+  const TEMPLATES = [
+    ['Axis', '/axis-media/media.amp', '/axis-media/media.amp?resolution=640x360'],
+    ['Dahua', '/cam/realmonitor?channel={n}&subtype=0', '/cam/realmonitor?channel={n}&subtype=1'],
+    ['Foscam', '/videoMain', '/videoSub'],
+    ['Hikvision', '/Streaming/Channels/{n}01', '/Streaming/Channels/{n}02'],
+    ['Milesight', '/main', '/sub'],
+    ['OpenIPC', '/stream=0', '/stream=1'],
+    ['Reolink', '/Preview_{nn}_main', '/Preview_{nn}_sub'],
+    ['TP-Link', '/stream1', '/stream2'],
+    ['Uniview', '/media/video1', '/media/video2'],
+    ['Uniview NVR', '/unicast/c{n}/s0/live', '/unicast/c{n}/s1/live'],
+  ];
+  const tplPath = (t, n) => t.replace('{nn}', String(n).padStart(2, '0')).replace('{n}', n);
+  const tplChannels = (t) => !!t && t[1].includes('{');
+  // Whose paths these are: [template, channel], or null.
+  function tplFind(main, sub) {
+    for (const t of TEMPLATES)
+      for (let n = 1; n <= (tplChannels(t) ? 256 : 1); ++n)
+        if (tplPath(t[1], n) === main && tplPath(t[2], n) === sub) return [t, n];
+    return null;
+  }
   // RTSP and the RTMP servers: paths, no device channel; an RTMP server no login.
   // HLS: its address alone, pasted whole (the camera: hls over http, hlss over https).
   const HLS = (k) => k === 'hls' || k === 'hlss';
@@ -372,9 +395,8 @@
     // the camera checked first, else the first there is
     const ipcBtn = h('button', { type: 'button', on: { click: () => VG.camset(([...S.chk].filter((i) => { const c = S.cams[i] || {}; return c.protocol && c.protocol !== 'capture'; }).sort((a, b) => a - b)[0] + 1) || 0) } }, icon('settings'), ' ', T('IPC Settings'));
     bot.appendChild(h('div.phead', h('h3', icon('cctv'), T('Channels')), h('span.muted', T('Bandwidth')), bw, chint, clrBtn, delBtn, ttlBtn, roBtn, ipcBtn));
-    const chBox = h('div.scroll'), editor = h('div');
+    const chBox = h('div.scroll');
     bot.appendChild(chBox);
-    bot.appendChild(editor);
     function where(c, i) {
       if (!c.protocol) return '';
       if (c.protocol === 'capture') {
@@ -413,8 +435,9 @@
         const cb = h('input', { type: 'checkbox', title: T('Check CAM{0}', i + 1) });
         cb.checked = S.chk.has(i);
         cb.onchange = () => { if (cb.checked) S.chk.add(i); else S.chk.delete(i); sync(); all.checked = S.chk.size === n; };
-        const ops = ana ? h('span.muted', { title: T('An analog input stays where the Mode puts it') }, T('Mode')) : h('span.ops',
+        const ops = h('span.ops',
           h('button.icon-btn', { type: 'button', title: (c.protocol ? T('Edit') : T('Add')) + ' CAM' + (i + 1), on: { click: () => editCam(i) } }, icon(c.protocol ? 'pencil' : 'plus')),
+          ana ? h('span.muted', { title: T('An analog input stays where the Mode puts it') }, T('Mode')) :
           c.protocol ? h('button.icon-btn.bad', { type: 'button', title: T('Delete CAM{0}', i + 1), on: { click: () => remove([i]) } }, icon('trash')) : null);
         const en = h('input.switch', { type: 'checkbox', title: T('Enable CAM{0}', i + 1) });
         en.checked = c.enabled !== false;
@@ -477,21 +500,17 @@
       VG.toast(T('CAM{0} moved to {1}', i + 1, j + 1), 'ok');
     }
 
-    // Manual add, and Edit: the screen's window (Test, Save, More settings...).
+    // Manual add, and Edit: the screen's window (Test, Save).
     function editCam(i) {
       const c = S.cams[i] || {};
       if (!c.protocol) return manual(i, null);
-      const m = fromFields(c);
-      if (!m) return moreSettings(i);
-      manual(i, m);
+      manual(i, fromFields(c) || { protocol: 'keep' });
     }
     // A camera's settings back into the window's fields (ui_cam_url.c); null:
-    // the window cannot show it (capture, a main stream that is the sub).
+    // the window has no fields for its connection (a local input): the rest alone.
     function fromFields(c) {
       const m = { host: c.host || '', user: c.user || '', password: c.password || '', channel: 1 };
-      if (!m.host) return null;
       if (['netip', 'dahua', 'hikvision'].includes(c.protocol)) {
-        if ((c.stream || '')[0] === 's') return null;
         m.protocol = c.protocol === 'netip' ? 'netip' : c.protocol === 'hikvision' ? 'hikvision' : 'dahua_tcp';
         m.port = c.port || (m.protocol === 'netip' ? 34567 : m.protocol === 'hikvision' ? 554 : 37777);
         m.channel = (c.channel || 0) + 1;
@@ -515,12 +534,10 @@
       }
       if (c.protocol !== 'rtsp') return null;
       m.port = c.port || 554;
-      const dh = (p, s) => { const x = /^\/cam\/realmonitor\?channel=(\d+)&subtype=(\d)$/.exec(p || ''); return x && Number(x[2]) === s ? Number(x[1]) : -1; };
-      const d0 = dh(c.path, 0);
-      if (d0 > 0 && dh(c.sub_path, 1) === d0) { m.protocol = 'dahua'; m.channel = d0; return m; }
       m.main = c.path || '/';
       m.sub = c.sub_path || '';
-      if (c.onvif_path || c.onvif_port) { m.protocol = 'onvif'; m.port = c.onvif_port || 80; m.channel = (c.channel || 0) + 1; } else m.protocol = 'rtsp';
+      const dahua = (tplFind(m.main, m.sub) || [[]])[0][0] === 'Dahua';     // by its paths, whatever its ONVIF
+      if (!dahua && (c.onvif_path || c.onvif_port)) { m.protocol = 'onvif'; m.port = c.onvif_port || 80; m.channel = (c.channel || 0) + 1; } else m.protocol = 'rtsp';
       return m;
     }
     function manual(at, ed) {
@@ -535,6 +552,8 @@
       const devch = h('input', { type: 'number', min: 1, max: 256, placeholder: T('All') });
       const tr = h('select', [['auto', T('Auto')], ['dhip', 'DHIP'], ['dvrip', 'DVRIP']].map(([v, t]) => h('option', { value: v }, t)));
       const mainp = h('input', { placeholder: '/stream1', spellcheck: 'false' }), subp = h('input', { placeholder: T('optional'), spellcheck: 'false' });
+      const tpl = h('select', h('option', { value: '' }, T('Custom')), TEMPLATES.map((t) => h('option', { value: t[0] }, t[0])));
+      const tplNow = () => TEMPLATES.find((t) => t[0] === tpl.value);
       const target = h('select');
       let first = -1;
       // an analog input is not a place for a camera: the Mode puts it on its channel
@@ -549,30 +568,59 @@
       const was = ed ? S.cams[at] || {} : {};
       en.checked = was.enabled !== false;
       clk.checked = !ed || was.time_sync === 'on';
+      // Where its events and snapshots come from; Hikvision's HTTP port (ISAPI).
+      const pick = (opts) => h('select', opts.map(([v, t]) => h('option', { value: v }, t)));
+      const evs = pick([['auto', T('Auto')], ['netip', 'NETIP'], ['onvif', 'ONVIF'], ['majestic', 'Majestic'], ['off', T('Off')]]);
+      const snap = pick([['auto', T('Auto')], ['camera', T('Camera')], ['nvr', T('Recorder')]]);
+      const http = h('input', { type: 'number', min: 1, max: 65535, placeholder: '80', value: was.snapshot_port || '' });
+      let snapSet = false;
+      evs.value = was.events || 'auto';
+      snap.value = was.snapshot_source || 'auto';
+      snap.onchange = () => { snapSet = true; };
       const rows = {
-        devch: F.row(T('Device channel'), devch), tr: F.row(T('Transport'), tr), host: F.row(T('Address'), host), port: F.row(T('Port'), port),
+        proto: F.row(T('Protocol'), proto), http: F.row(T('HTTP port'), http, null, 'cameras.snapshot_port'),
+        ev: F.row(T('Events from'), evs, null, 'cameras.events'), snap: F.row(T('Snapshot source'), snap, null, 'cameras.snapshot_source'),
+        tpl: F.row(T('Template'), tpl), devch: F.row(T('Device channel'), devch), tr: F.row(T('Transport'), tr), host: F.row(T('Address'), host), port: F.row(T('Port'), port),
         main: F.row(T('Main stream'), mainp), sub: F.row(T('Sub-stream'), subp), user: F.row(T('User'), u), pass: F.row(T('Password'), p),
         clk: F.row(T('Time sync'), clk, null, 'cameras.time_sync'),
       };
-      const kind = () => proto.value;
-      let old = 'netip';
+      const keep = !!ed && ed.protocol === 'keep', kind = () => (keep ? 'keep' : proto.value);
+      let old = 'netip', wantClk = false;
       const syncRows = () => {
         const k = kind();
-        if (!port.value || Number(port.value) === (MANUAL.find((x) => x[0] === old) || [])[2]) port.value = (MANUAL.find((x) => x[0] === k) || [])[2];
+        // The port a protocol starts with: the camera's own where it is known
+        // (its RTSP one too when it was added over ONVIF), else the usual.
+        const usual = (x) => (ed && ed.protocol === x && ed.port) || (ed && ed.protocol === 'onvif' && x === 'rtsp' && was.port) || (MANUAL.find((y) => y[0] === x) || [])[2];
+        if (!keep && (!port.value || Number(port.value) === usual(old))) port.value = usual(k);
         old = k;
-        rows.devch.classList.toggle('hidden', PATHS(k));
+        // a camera added: XM's give their sub-stream's size as a snapshot, the recorder's own picture
+        if (!ed && !snapSet) snap.value = k === 'netip' ? 'nvr' : 'auto';
+        rows.proto.classList.toggle('hidden', keep);
+        rows.http.classList.toggle('hidden', k !== 'hikvision');
+        rows.ev.classList.toggle('hidden', keep || RTMP(k));
+        rows.snap.classList.toggle('hidden', keep || RTMP(k));
+        rows.tpl.classList.toggle('hidden', k !== 'rtsp');
+        rows.devch.classList.toggle('hidden', keep || (PATHS(k) && !(k === 'rtsp' && tplChannels(tplNow()))));
         rows.tr.classList.toggle('hidden', k !== 'dahua_tcp');
         rows.main.classList.toggle('hidden', !PATHS(k));
         rows.sub.classList.toggle('hidden', !PATHS(k) || HLS(k));
-        rows.host.classList.toggle('hidden', HLS(k));
-        rows.port.classList.toggle('hidden', HLS(k));
+        rows.host.classList.toggle('hidden', keep || HLS(k));
+        rows.port.classList.toggle('hidden', keep || HLS(k));
         mainp.placeholder = HLS(k) ? 'https://.../stream.m3u8' : '/stream1';
-        rows.user.classList.toggle('hidden', RTMP(k));
-        rows.pass.classList.toggle('hidden', RTMP(k));
+        rows.user.classList.toggle('hidden', keep || RTMP(k));
+        rows.pass.classList.toggle('hidden', keep || RTMP(k));
         // a server's stream has no camera behind it whose clock to set
-        rows.clk.classList.toggle('hidden', RTMP(k));
+        rows.clk.classList.toggle('hidden', keep || RTMP(k));
+        // RTSP has no way to set a clock (unless the camera's ONVIF is known): off and grey
+        const no = k === 'rtsp' && !(ed && ed.protocol === 'rtsp' && (was.onvif_port || was.onvif_path));
+        if (no !== clk.disabled) {
+          if (no) wantClk = clk.checked;
+          clk.checked = !no && wantClk;
+          clk.disabled = no;
+        }
       };
-      if (ed) {
+      if (keep) old = 'keep';
+      else if (ed) {
         proto.value = ed.protocol;
         old = ed.protocol;
         host.value = ed.host;
@@ -585,13 +633,30 @@
         port.value = 34567;
         if (at >= 0) target.value = String(at + 1); else if (first > 0) target.value = String(first);
       }
-      proto.onchange = syncRows;
+      // The maker chosen (or its device's channel changed) fills the paths; a
+      // path typed says whose it is, else Custom.
+      const tplFill = () => {
+        const t = kind() === 'rtsp' && tplNow(), n = Number(devch.value) || 1;
+        if (t) { mainp.value = tplPath(t[1], n); subp.value = tplPath(t[2], n); show('', ''); }
+        syncRows();
+      };
+      const pathSeen = () => {
+        if (kind() !== 'rtsp') return;
+        const f = tplFind(mainp.value, subp.value);
+        tpl.value = f ? f[0][0] : '';
+        if (f && tplChannels(f[0])) devch.value = f[1];
+      };
+      tpl.onchange = tplFill;
+      devch.addEventListener('input', tplFill);
+      for (const x of [mainp, subp]) x.addEventListener('input', () => { pathSeen(); syncRows(); });
+      proto.onchange = () => { pathSeen(); syncRows(); };
+      pathSeen();
       syncRows();
       const ttl = () => { w.title.textContent = ed ? T('Edit CAM{0}', at + 1) : T('Add channel {0}', target.value); };
       target.onchange = ttl;
       ttl();
-      w.body.appendChild(h('div.panel', F.row(T('Protocol'), proto), rows.host, rows.port, rows.user, rows.pass, rows.devch, rows.tr,
-        rows.main, rows.sub, ed ? null : F.row(T('Channel'), target), F.row(T('Name'), name), rows.clk, ed ? F.row(T('Enable'), en) : null));
+      w.body.appendChild(h('div.panel', rows.proto, rows.host, rows.port, rows.user, rows.pass, rows.http, rows.tpl, rows.devch, rows.tr,
+        rows.main, rows.sub, ed ? null : F.row(T('Channel'), target), F.row(T('Name'), name), rows.clk, rows.ev, rows.snap, ed ? F.row(T('Enable'), en) : null));
       const result = h('span'), detail = h('div.help'), clock = () => clk.checked && !RTMP(kind());
       const read = () => {
         const m = { protocol: kind(), address: host.value.trim(), port: Number(port.value) || undefined, user: u.value, password: p.value };
@@ -600,7 +665,12 @@
         if (PATHS(kind())) { m.main = mainp.value; m.sub = subp.value; }
         if (HLS(kind())) { m.address = m.user = m.password = m.sub = ''; m.port = undefined; }
         if (kind() === 'dahua_tcp') m.transport = tr.value;
-        if (ed) m.stored = at + 1; else m.time_sync = clock();
+        if (ed) m.stored = at + 1;
+        else {
+          m.time_sync = clock();
+          if (!RTMP(kind())) { m.events = evs.value; m.snapshot_source = snap.value; }
+          if (kind() === 'hikvision') m.snapshot_port = Number(http.value) || 0;
+        }
         return m;
       };
       const show = (word, det, cls) => { result.textContent = word; result.className = cls || ''; detail.textContent = det || ''; };
@@ -615,14 +685,26 @@
         else show(T('Error'), x.message || j.message || '', 'st-bad');
       };
       const save = h('button.primary', { type: 'button' }, T('Save'));
+      // Editing: the settings that are not the connection's, those changed.
+      const changed = () => {
+        const o = {}, set = (row, k, v, w0) => { if (!rows[row].classList.contains('hidden') && !rows[row].querySelector(':disabled') && v !== w0) o[k] = v; };
+        if (en.checked !== (was.enabled !== false)) o.enabled = en.checked;
+        set('clk', 'time_sync', clk.checked ? 'on' : 'off', was.time_sync || 'off');
+        set('ev', 'events', evs.value, was.events || 'auto');
+        set('snap', 'snapshot_source', snap.value, was.snapshot_source || 'auto');
+        set('http', 'snapshot_port', Number(http.value) || 0, was.snapshot_port || 0);
+        // RTSP chosen for one added over ONVIF: it is asked nothing over ONVIF's address any more
+        if (ed && ed.protocol === 'onvif' && kind() === 'rtsp') { o.onvif_port = 0; o.onvif_path = ''; }
+        return o;
+      };
       save.onclick = async () => {
-        if (!(HLS(kind()) ? mainp : host).value.trim()) { show(T('Check the values'), T('an address'), 'st-bad'); return; }
+        if (!keep && !(HLS(kind()) ? mainp : host).value.trim()) { show(T('Check the values'), T('an address'), 'st-bad'); return; }
         const ch = ed ? at + 1 : Number(target.value);
         show(T('Saving...'), '', 'muted');
         let r;
         if (ed) {
           const m = read(), o = Object.assign({}, ed, { stored: at + 1 });
-          const same = m.protocol === o.protocol && m.address === o.host && (m.port || 0) === (o.port || 0) && m.user === o.user && m.password === o.password &&
+          const same = keep || m.protocol === o.protocol && m.address === o.host && (m.port || 0) === (o.port || 0) && m.user === o.user && m.password === o.password &&
             (m.channel || 1) === (o.channel || 1) && (m.main || '') === (o.main || '') && (m.sub || '') === (o.sub || '') && (m.transport || '') === (o.transport || '');
           r = await VG.api('POST', '/channels/' + ch + '/edit', { manual: same ? null : m, name: name.value });
         } else {
@@ -635,53 +717,19 @@
         const j = await follow(r);
         const x = (j.results || [])[0] || {};
         if (j.failed || x.ok === false || (!r.ok && r.status !== 202)) { show(T('Not saved'), x.message || j.message || errText(r), 'st-bad'); return; }
-        if (ed && (en.checked !== (was.enabled !== false) || clk.checked !== (was.time_sync === 'on'))) {
+        const o = ed ? changed() : {};
+        if (Object.keys(o).length) {
           await reload();
           // saveList has said why and reloaded: the window stays open to try again
-          if (!await saveList((l) => { l[at] = Object.assign({}, l[at], { enabled: en.checked, time_sync: clk.checked ? 'on' : 'off' }); })) return;
+          if (!await saveList((l) => { l[at] = Object.assign({}, l[at], o); })) return;
         }
         VG.toast(T('Saved'), 'ok');
         w.close();
       };
-      const more = h('button', { type: 'button', on: { click: () => { w.close(); moreSettings(ed ? at : Number(target.value) - 1); } } }, T('More settings...'));
       w.body.appendChild(h('p.wres', { role: 'status' }, result, detail));
-      w.body.appendChild(h('div.acts', test, more, h('span.grow'), h('button', { type: 'button', on: { click: w.close } }, T('Cancel')), save));
-      host.focus();
+      w.body.appendChild(h('div.acts', keep ? null : test, h('span.grow'), h('button', { type: 'button', on: { click: w.close } }, T('Cancel')), save));
+      (keep ? name : host).focus();
     }
-    // More settings...: the whole camera form (the schema's), under the table.
-    const uses = {
-      host: (p) => p && p !== 'capture', port: (p) => p && p !== 'capture', user: (p) => p && p !== 'capture' && !RTMP(p), password: (p) => p && p !== 'capture' && !RTMP(p),
-      channel: (p) => ['netip', 'dahua', 'hikvision', 'capture'].includes(p), stream: (p) => ['netip', 'dahua', 'hikvision'].includes(p),
-      transport: (p) => p === 'dahua', path: (p) => PATHS(p), sub_path: (p) => PATHS(p) && !HLS(p),
-    };
-    function moreSettings(i) {
-      editor.textContent = '';
-      const s = secs.cameras;
-      const doc = Object.assign({}, S.cams[i] || {});
-      if (!S.cams[i] || !S.cams[i].protocol) {
-        for (const f of s.fields) doc[f.key] = f.default;
-        doc.time_sync = 'on';             // a camera added, as the window's
-      }
-      const f = F.objForm(s, doc);
-      for (const r of f.el.querySelectorAll('.row')) r.dataset.path = r.dataset.path.replace('[]', '[' + i + ']');
-      const proto = f.el.querySelector('.row[data-path="cameras[' + i + '].protocol"] select');
-      const sync = () => {
-        for (const r of f.el.querySelectorAll('.row')) {
-          const k = r.dataset.path.replace(/^.*\./, '');
-          if (uses[k]) r.classList.toggle('hidden', !uses[k](proto ? proto.value : ''));
-        }
-      };
-      if (proto) proto.addEventListener('change', sync);
-      sync();
-      editor.appendChild(h('h4', T('CAM{0}: every setting', i + 1)));
-      editor.appendChild(f.el);
-      editor.appendChild(h('div.acts', h('button', { type: 'button', on: { click: () => { editor.textContent = ''; } } }, icon('x'), T('Close')),
-        h('button.primary', { type: 'button', on: { click: async () => {
-          if (await saveList((l) => { while (l.length < i) l.push({ protocol: '' }); l[i] = f.collect(); })) { editor.textContent = ''; VG.toast(T('Saved'), 'ok'); }
-        } } }, icon('floppy'), T('Save'))));
-      editor.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-
     // Title: every channel's name, the cameras' own titles where they can
     // be set (read from each camera first; the others greyed).
     async function titles() {

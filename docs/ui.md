@@ -1846,7 +1846,7 @@ same way:
   for the camera (off: not looked for). Each page's note says so.
 - **Under the rows:** Camera events, nothing but a note for an analog
   input or an empty channel (where a camera's events come from is its own
-  setting: Channels, a camera's More settings..., Events from; whether they take
+  setting: Channels, a camera's edit icon, Events from; whether they take
   pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
   Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
   while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
@@ -2384,15 +2384,18 @@ each, and which channels using it took the new password
 
 **Manual add** (the "+" of an empty channel, or a camera's edit, in the
 Channels table) opens a window over the page for a camera that the search
-does not find, a field per line and no hints: the protocol (NETIP (XMeye),
-ONVIF, Dahua (TCP 37777, DHIP): Dahua's own protocol, with a Transport of
-Auto, DHIP or DVRIP for its login and calls, Dahua RTSP: its RTSP paths,
-Hikvision: its RTSP paths by channel with events, PTZ and pictures over
-ISAPI on port 80, Generic RTSP, RTMP and RTMPS server, HLS), the address or
-host name, the port (34567, 80, 37777, 554, 554, 554 by protocol; it follows
-a change of protocol until edited), user and password (any characters), the
-device's channel (an NVR's or DVR's; empty: all of a NETIP or ONVIF
-device's; not for plain RTSP), and for Generic RTSP the main and optional
+does not find, a field per line and no hints: the protocol (XM (NETIP);
+Dahua (DVRIP, DHIP): Dahua's own, with a Transport of Auto, DHIP or DVRIP
+for its login and calls; Hikvision: its RTSP paths by channel with events,
+PTZ and pictures over ISAPI; ONVIF; RTSP; RTMP; RTMPS; HLS (M3U)), the
+address or host name, the port (34567, 37777, 554, 80, 554 by protocol; it
+follows a change of protocol until edited), user and password (any
+characters), the device's channel (an NVR's or DVR's; empty: all of a NETIP
+or ONVIF device's), and for RTSP a **Template**, a maker's default paths
+(Axis, Dahua, Foscam, Hikvision, Milesight, OpenIPC, Reolink, TP-Link,
+Uniview, its NVRs: `ui_cam_url.c`, `k_tpl`) filled in by the device's
+channel where they name one, or Custom, which a path typed becomes; the
+paths themselves can be edited, the main and the optional
 sub-stream's paths (`/stream1`; an `rtsp://` URL there is taken for its path
 when it is on the same host and port and has no user or password in it).
 **Channel**, only when adding, is a drop-down of every channel but the
@@ -2401,14 +2404,20 @@ channel the window was opened for); an occupied one is asked about in the
 window, "Channel 1 has a camera. Replace it?", Save then being **Replace**.
 **Time sync** (`cameras[].time_sync`; on for a camera being added, by hand or from a
 search) sets the camera's
-clock to the recorder's; an RTMP server's stream and HLS have none. **Test**
+clock to the recorder's; off and grey for RTSP, which cannot set it (unless the
+camera's ONVIF is known); an RTMP server's stream and HLS have none. RTSP
+chosen for a camera added over ONVIF drops its ONVIF address and takes its
+stream's own port. **Test**
 connects as a channel would and says "OK: H.264 1920x1080", or why not in
 the tiles' words (Authentication error, Offline, Unsupported codec, No
 video, Not an ONVIF device) with the device's message under it. **Save**
 puts the camera there (for ONVIF with the stream URIs the camera gives then)
-and closes the window. **More settings...** opens the camera form for the
-channel chosen instead, for what the window does not show, Events from among
-it. The title says what Save does: "Add channel 3", following the channel
+and closes the window. **Events from** and **Snapshot source** say where the
+camera's events and pictures come from (`cameras[].events`,
+`snapshot_source`; a NETIP camera gets the recorder's own pictures unless
+another is chosen), **HTTP port** is Hikvision's alone (`snapshot_port`). Its
+sound, PTZ, talk and AI pictures are not asked for: the camera says what it
+has (the file and the API still set them). The title says what Save does: "Add channel 3", following the channel
 chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
@@ -2421,13 +2430,13 @@ on its row), filled in from the camera's fields as the model shows them
 
 | Camera | Window |
 |---|---|
-| `protocol: netip`, `channel` N | NETIP (XMeye), device channel N+1 |
-| `protocol: dahua`, `channel` N, `transport` | Dahua (TCP 37777, DHIP), device channel N+1, its Transport |
-| `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | Dahua RTSP, device channel N |
+| `protocol: netip`, `channel` N | XM (NETIP), device channel N+1 |
+| `protocol: dahua`, `channel` N, `transport` | Dahua (DVRIP, DHIP), device channel N+1, its Transport |
+| `protocol: rtsp`, `path` `/cam/realmonitor?channel=N&subtype=0` and `sub_path` the same with `subtype=1` | RTSP, the Dahua template, device channel N |
 | `protocol: hikvision`, `channel` N | Hikvision, device channel N+1 |
-| `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for Generic RTSP |
-| any other `protocol: rtsp` | Generic RTSP, the paths |
-| `capture`, a NETIP or Dahua camera whose main is its sub-stream (`stream: sub`), no host | not the window: the camera form |
+| `protocol: rtsp` with `onvif_port` or `onvif_path` set | ONVIF, the port its device service's; the paths kept for RTSP |
+| any other `protocol: rtsp` | RTSP, the paths and the template they are |
+| `capture` | the name and Enable alone |
 
 The channel is the camera's own and not shown (a camera is not moved here).
 The password shows as dots for the stored "***": left so, Test and Save use
@@ -2444,7 +2453,8 @@ audio, PTZ, talk, metadata, snapshot, recording the sub-stream) is kept,
 and its ONVIF device service and snapshot, being on the camera's host,
 follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
-elsewhere meanwhile". **More settings...** opens the camera form for it.
+elsewhere meanwhile". An analog input's window has its name and Enable
+alone.
 **Enable**, only when editing, switches the camera off or on, as the
 channel table's switch does.
 
@@ -3055,7 +3065,7 @@ cameras (named, recording, one with motion, one connecting, one failing;
 `live-navbar.png`, `live-overlays.png`, `live-focus.png`,
 `context-menu.png`, `context-split.png`, `context-split-16.png`,
 `menu-p1.png`, `menu-focus.png`, `not-available.png`, `cameras.png`,
-`camera-form.png`, `camera-form-keyboard.png`, `confirm-discard.png`,
+`confirm-discard.png`,
 the settings screens (`network-*.png`, `storage-*.png`, `system-*.png`,
 `account-*.png`, `settings-discard.png`: every sub-page, the Ethernet
 question and error, the format panel, a painted schedule, a custom time

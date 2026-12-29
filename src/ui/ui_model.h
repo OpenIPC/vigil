@@ -472,7 +472,9 @@ typedef struct {
  * HLS: a stream's address (.m3u8), whole, in main_path. */
 typedef enum {
     UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA, UI_MANUAL_RTSP, UI_MANUAL_DAHUA_TCP, UI_MANUAL_HIK,
-    UI_MANUAL_RTMP, UI_MANUAL_RTMPS, UI_MANUAL_HLS
+    UI_MANUAL_RTMP, UI_MANUAL_RTMPS, UI_MANUAL_HLS,
+    UI_MANUAL_KEEP                  /* editing: a connection the window has no fields for (a local
+                                     * input), left as it is; the window's own, never the core's */
 } ui_manual_kind_t;
 
 typedef struct {
@@ -486,6 +488,10 @@ typedef struct {
                                      * its camera's stored one; 0: adding */
     char transport[8];              /* DAHUA_TCP: "auto", "dvrip", "dhip" */
     int  time_sync;                 /* adding: its clock set to the recorder's */
+    /* Adding, cameras[]'s own values ("", 0: the usual ones). */
+    char events[12];                /* events */
+    char snapshot[8];               /* snapshot_source */
+    int  http_port;                 /* snapshot_port */
 } ui_manual_t;
 
 
