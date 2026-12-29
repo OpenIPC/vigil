@@ -19,8 +19,8 @@
  *
  * Read back here from what the model shows (the password as "***", which
  * the window keeps as "the stored one"), they are those fields again:
- * 0. What the window cannot show (capture, a NETIP or Dahua camera whose
- * main stream is its sub-stream) is -1: the camera form edits it. */
+ * 0. A connection the window has no fields for (a local input) is -1: it
+ * shows the rest. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,15 +45,11 @@ static int dahua_channel(const char *path, int subtype)
 int ui_manual_from_fields(const ui_cam_fields_t *f, ui_manual_t *m)
 {
     memset(m, 0, sizeof *m);
-    if (!f->host[0]) return -1;
     snprintf(m->host, sizeof m->host, "%s", f->host);
     snprintf(m->user, sizeof m->user, "%s", f->user);
     snprintf(m->pass, sizeof m->pass, "%s", f->pass);
     m->dev_channel = 1;
-    int sub_main = f->stream[0] == 's';
     if (!strcmp(f->protocol, "netip") || !strcmp(f->protocol, "dahua") || !strcmp(f->protocol, "hikvision")) {
-        /* Its sub-stream as its main one: the window has no field for it. */
-        if (sub_main) return -1;
         int netip = !strcmp(f->protocol, "netip"), hik = !strcmp(f->protocol, "hikvision");
         m->kind = netip ? UI_MANUAL_NETIP : hik ? UI_MANUAL_HIK : UI_MANUAL_DAHUA_TCP;
         m->port = f->port > 0 ? f->port : netip ? 34567 : hik ? 554 : 37777;

@@ -3736,6 +3736,9 @@ static lv_obj_t *find(const char *text, int contains)
     return o ? o : find_in(front(), text, contains);
 }
 
+/* A row of the window open over the page, not the page's own words. */
+static int in_window(const char *text) { return find_in(lv_layer_top(), text, 0) != NULL; }
+
 /* The nth (0-based) visible label with exactly this text, in tree order. */
 static lv_obj_t *nth_in(lv_obj_t *o, const char *text, int *n)
 {
@@ -4059,12 +4062,12 @@ static void test_cam_url(void)
     CHECK(from_url("netip://cam.local/", "", NULL, &m) == 0 && m.kind == UI_MANUAL_NETIP && m.port == 34567 &&
               !m.user[0] && !m.pass[0] && m.dev_channel == 1,
           "netip, nothing but the host");
-    CHECK(from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) < 0, "netip: extra as main");
+    CHECK(from_url("netip://h/?ch=0&stream=extra", "", NULL, &m) == 0 && m.kind == UI_MANUAL_NETIP, "netip: extra as main");
     CHECK(from_url("dahua://op:***@192.168.1.60:37777/?ch=2&stream=main", "", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_DAHUA_TCP && !strcmp(m.host, "192.168.1.60") && m.port == 37777 &&
               !strcmp(m.user, "op") && m.dev_channel == 3,
           "dahua: %s:%d ch %d", m.host, m.port, m.dev_channel);
-    CHECK(from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) < 0, "dahua: sub as main");
+    CHECK(from_url("dahua://h/?ch=0&stream=sub", "", NULL, &m) == 0 && m.kind == UI_MANUAL_DAHUA_TCP, "dahua: sub as main");
     CHECK(from_url("rtsp://op:***@nvr:554/cam/realmonitor?channel=3&subtype=0",
                    "rtsp://op:***@nvr/cam/realmonitor?channel=3&subtype=1", NULL, &m) == 0 &&
               m.kind == UI_MANUAL_DAHUA && m.dev_channel == 3 && m.port == 554 && !strcmp(m.user, "op"),
@@ -4778,15 +4781,19 @@ static void test_cameras(void)
     CHECK(find("Edit CAM1", 0) && !strcmp(sel, "Generic RTSP") && !find("Source URL", 1) &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.10") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
-          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(5)), "/stream1") &&
+          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(6)), "/stream1") &&
           ui_popup_is_open(), "edit: the window, filled from the URL, the password as ***");
-    CHECK(!find("Events from", 0) && find("Time sync", 0), "its clock's switch; the rest is in More settings");
+    char evs[16] = "", sn[16] = "";
+    if (dd_near("Events from")) lv_dropdown_get_selected_str(dd_near("Events from"), evs, sizeof evs);
+    if (dd_near("Snapshot source")) lv_dropdown_get_selected_str(dd_near("Snapshot source"), sn, sizeof sn);
+    CHECK(!strcmp(evs, "Auto") && !strcmp(sn, "Auto") && find("Time sync", 0) && !find("HTTP port", 0) &&
+          !find("More settings...", 1), "its clock's switch, where its events (%s) and snapshots (%s) come from", evs, sn);
     int seen = 0;
     lv_obj_t *clk = nth_of_in(lv_layer_top(), &lv_switch_class, 0, &seen);
     CHECK(clk && !lv_obj_has_state(clk, LV_STATE_CHECKED), "Time sync: off");
     if (clk) click_obj(clk);
     shot("channel_edit_rtsp");
-    lv_obj_t *name = textarea(7);
+    lv_obj_t *name = textarea(8);
     lv_textarea_set_text(name, "Front gate");
     g_de_n = 0;
     click_text(SAVE);
@@ -4801,7 +4808,7 @@ static void test_cameras(void)
 
     /* A change, then back: nothing saved. */
     click_chan_icon(0, CH_OP, OP_EDIT);
-    lv_textarea_set_text(textarea(7), "Changed");
+    lv_textarea_set_text(textarea(8), "Changed");
     button(BTN_RIGHT);
     run(100);
     config_get(&c);
@@ -5679,9 +5686,10 @@ static void pick(lv_obj_t *pk, int sel)
 
 static void man_proto(int kind)
 {
-    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, Hikvision, RTSP. */
+    /* The list's order: NETIP, ONVIF, Dahua DVRIP (TCP 37777), Dahua RTSP, Hikvision, RTSP, RTMP, RTMPS, HLS. */
     static const int index[] = { [UI_MANUAL_NETIP] = 0, [UI_MANUAL_ONVIF] = 1, [UI_MANUAL_DAHUA_TCP] = 2,
-                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_HIK] = 4, [UI_MANUAL_RTSP] = 5 };
+                                 [UI_MANUAL_DAHUA] = 3, [UI_MANUAL_HIK] = 4, [UI_MANUAL_RTSP] = 5,
+                                 [UI_MANUAL_HLS] = 8 };
     lv_obj_t *dd = dd_near("Protocol");
     if (!dd) return;
     lv_dropdown_set_selected(dd, (uint32_t)index[kind]);
@@ -5695,11 +5703,14 @@ static void test_channels_manual(void)
     click_text("CAMERA");
     click_chan_icon(2, CH_OP, 1);               /* the + of the empty channel 3 */
     CHECK(find("Add channel 3", 0) && find("Device channel", 0) && !find("Main stream", 0) &&
-          textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567") && find("More settings...", 1),
+          textarea(1) && !strcmp(lv_textarea_get_text(textarea(1)), "34567") && !find("More settings...", 1),
           "Manual add: \"Add channel 3\", NETIP, port 34567");
     char sel[32] = "";
     if (dd_near("Channel")) lv_dropdown_get_selected_str(dd_near("Channel"), sel, sizeof sel);
     CHECK(!strcmp(sel, "D03  empty"), "the first empty channel chosen: %s", sel);
+    if (dd_near("Snapshot source")) lv_dropdown_get_selected_str(dd_near("Snapshot source"), sel, sizeof sel);
+    CHECK(!strcmp(sel, "Recorder") && find("Events from", 0) && !find("HTTP port", 0),
+          "NETIP: the recorder's own snapshots (%s)", sel);
     lv_textarea_set_text(textarea(0), "192.168.1.30");
     shot("manual_netip");
     click_text("Test");
@@ -5732,21 +5743,29 @@ static void test_channels_manual(void)
     shot("manual_dahua");
     man_proto(UI_MANUAL_HIK);
     CHECK(!strcmp(lv_textarea_get_text(textarea(1)), "554") && find("Device channel", 0) && !find("Main stream", 0) &&
-          !find("Transport", 0), "Hikvision: RTSP port 554, a device channel");
+          !find("Transport", 0) && find("HTTP port", 0), "Hikvision: RTSP port 554, a device channel, its HTTP port");
+    if (dd_near("Snapshot source")) lv_dropdown_get_selected_str(dd_near("Snapshot source"), sel, sizeof sel);
+    CHECK(!strcmp(sel, "Auto"), "... the camera's own snapshots first (%s)", sel);
+    lv_textarea_set_text(ta_near("HTTP port"), "8000");
     shot("manual_hikvision");
+    man_proto(UI_MANUAL_HLS);
+    CHECK(!in_window("Events from") && !in_window("Snapshot source") && !in_window("Time sync") && !in_window("HTTP port"),
+          "an HLS stream: no camera to ask");
     man_proto(UI_MANUAL_RTSP);
+    lv_dropdown_set_selected(dd_near("Events from"), 2);
     CHECK(find("Main stream", 0) && !find("Device channel", 0), "RTSP: the paths, no channel");
     int seen = 0;
     lv_obj_t *clk = nth_of_in(lv_layer_top(), &lv_switch_class, 0, &seen);
     if (clk) click_obj(clk);
     lv_textarea_set_text(textarea(3), "pw");
-    lv_textarea_set_text(textarea(5), "/live/main");
-    lv_textarea_set_text(textarea(6), "/live/sub");
+    lv_textarea_set_text(textarea(6), "/live/main");
+    lv_textarea_set_text(textarea(7), "/live/sub");
     shot("manual_rtsp");
     click_text(LV_SYMBOL_SAVE "  Save");
     run(400);
     CHECK(g_dj_manual_ch == 3 && !g_dj_manual_replace && g_dj_manual.kind == UI_MANUAL_RTSP &&
           !strcmp(g_dj_manual.main_path, "/live/main") && !strcmp(g_dj_manual.sub_path, "/live/sub") &&
+          !strcmp(g_dj_manual.events, "onvif") && !strcmp(g_dj_manual.snapshot, "auto") && !g_dj_manual.http_port &&
           !g_dj_manual.time_sync && !ui_popup_is_open() && find("Search settings", 1), "Save: channel 3, the paths, its clock left alone as switched off; the window closes");
     click_chan_icon(3, CH_OP, 1);
     lv_obj_t *dd = dd_near("Channel");
@@ -6146,7 +6165,7 @@ static void test_same_redacted_urls(void)
     click_text("Main menu");
     click_text("CAMERA");
     click_chan_icon(1, CH_OP, OP_EDIT);
-    lv_textarea_set_text(textarea(7), "B2");
+    lv_textarea_set_text(textarea(8), "B2");
     click_text(SAVE);
     run(400);
     vigil_config_t c;
@@ -6157,7 +6176,7 @@ static void test_same_redacted_urls(void)
     /* A field the URL comes from changed, the password left "***": its
      * own stored password in the new URL, not the other camera's. */
     click_chan_icon(1, CH_OP, OP_EDIT);
-    lv_textarea_set_text(textarea(5), "/s2");
+    lv_textarea_set_text(textarea(6), "/s2");
     click_text(SAVE);
     run(400);
     config_get(&c);
@@ -6170,7 +6189,7 @@ static void test_same_redacted_urls(void)
      * of the API's change lost, back to the (current) list. */
     run(VG_DURATION_TOAST + 500);               /* the last toast gone */
     click_chan_icon(1, CH_OP, OP_EDIT);
-    lv_textarea_set_text(textarea(7), "B3");
+    lv_textarea_set_text(textarea(8), "B3");
     static const char cams2[] = "[{\"url\":\"rtsp://admin:two@192.168.1.20/s\",\"name\":\"B\"}]";
     CHECK(config_put_json("cameras", cams2, strlen(cams2), &se) == CONFIG_OK, "API change");
     click_text(SAVE);
@@ -6186,7 +6205,7 @@ static void test_same_redacted_urls(void)
  * other setting kept, a new address refused until the password is typed
  * again (then its ONVIF device service follows, being on its host); a
  * Dahua one; one whose older sub_url was elsewhere (dropped when it was
- * read); one the window cannot show (the camera form); More settings...
+ * read); its sub-stream as the main one; a local input.
  * The cameras are put as older URLs (the API's deprecated keys). */
 static void cam_get(int ch, const char *key, char *buf, size_t cap)
 {
@@ -6225,8 +6244,8 @@ static void test_channel_edit(void)
     CHECK(find("Edit CAM1", 0) && !strcmp(sel, "NETIP (XMeye)") &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.30") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "34567") && !strcmp(lv_textarea_get_text(textarea(2)), "admin") &&
-          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(4)), "2") &&
-          !strcmp(lv_textarea_get_text(textarea(7)), "Gate") && !find("Main stream", 0),
+          !strcmp(lv_textarea_get_text(textarea(3)), "***") && !strcmp(lv_textarea_get_text(textarea(5)), "2") &&
+          !strcmp(lv_textarea_get_text(textarea(8)), "Gate") && !find("Main stream", 0),
           "NETIP: protocol, address, port, user, *** password, device channel 2, name");
     shot("channel_edit_netip");
     click_text("Test");
@@ -6234,7 +6253,7 @@ static void test_channel_edit(void)
     CHECK(find("OK: H.265", 1) && g_dj_manual.stored == 1 && !strcmp(g_dj_manual.pass, "***") &&
           !strcmp(g_dj_manual.host, "192.168.1.30"), "Test, the password untouched: the stored one (channel %d)",
           g_dj_manual.stored);
-    lv_textarea_set_text(textarea(7), "Gate 2");
+    lv_textarea_set_text(textarea(8), "Gate 2");
     click_text(SAVE);
     run(400);
     vigil_config_t c;
@@ -6284,25 +6303,28 @@ static void test_channel_edit(void)
     CHECK(find("Edit CAM2", 0) && !strcmp(sel, "Dahua RTSP") &&
           !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.31") &&
           !strcmp(lv_textarea_get_text(textarea(1)), "554") && !strcmp(lv_textarea_get_text(textarea(2)), "op") &&
-          !strcmp(lv_textarea_get_text(textarea(4)), "2"), "Dahua: channel 2 of 192.168.1.31");
+          !strcmp(lv_textarea_get_text(textarea(5)), "2"), "Dahua: channel 2 of 192.168.1.31");
     shot("channel_edit_dahua");
-    /* More settings...: the camera form, in place of the window. */
-    click_text("More settings...");
-    run(100);
-    CHECK(find("Cameras: 2", 0) && find("RTSP path", 1) && find("Events from", 1),
-          "More settings...: the camera form for CAM2");
-    button(BTN_RIGHT);
-    run(100);
-    CHECK(find("Search settings", 1), "Back: Channels");
+    /* Where its events and snapshots come from, saved together; the rest kept. */
+    lv_dropdown_set_selected(dd_near("Events from"), 2);
+    lv_dropdown_set_selected(dd_near("Snapshot source"), 2);
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(g_de_keep && !strcmp(c.cameras[1].events, "onvif") && !strcmp(c.cameras[1].snapshot_source, "nvr") &&
+          !strcmp(c.cameras[1].name, "Yard") && c.cameras[1].enabled && !strcmp(c.cameras[0].events, "onvif") &&
+          !strcmp(c.cameras[1].addr.password, "dsecret") && find("Search settings", 1),
+          "events from ONVIF, snapshots the recorder's (%s, %s)", c.cameras[1].events, c.cameras[1].snapshot_source);
+    run(VG_DURATION_TOAST);
 
     /* An older sub_url on another device: dropped when it was read, the
      * camera's own stream everywhere. */
     click_chan_icon(2, CH_OP, OP_EDIT);
     sel[0] = 0;
     if (dd_near("Protocol")) lv_dropdown_get_selected_str(dd_near("Protocol"), sel, sizeof sel);
-    CHECK(find("Edit CAM3", 0) && !strcmp(sel, "Generic RTSP") && !strcmp(lv_textarea_get_text(textarea(5)), "/main") &&
-          !lv_textarea_get_text(textarea(6))[0], "a sub-stream elsewhere: none any more");
-    lv_textarea_set_text(textarea(5), "/main2");
+    CHECK(find("Edit CAM3", 0) && !strcmp(sel, "Generic RTSP") && !strcmp(lv_textarea_get_text(textarea(6)), "/main") &&
+          !lv_textarea_get_text(textarea(7))[0], "a sub-stream elsewhere: none any more");
+    lv_textarea_set_text(textarea(6), "/main2");
     click_text(SAVE);
     run(400);
     config_get(&c);
@@ -6311,15 +6333,35 @@ static void test_channel_edit(void)
           "a new path, its stored password (%s)", cam_s(&c.cameras[2].addr));
     run(VG_DURATION_TOAST);
 
-    /* NETIP's extra stream as the main one: the camera form. */
-    char host[256];
-    cam_get(3, "host", host, sizeof host);
+    /* NETIP's extra stream as the main one: in the window as any, kept so
+     * at a new address. */
+    CHECK(!strcmp(c.cameras[3].addr.stream, "sub"), "the sub-stream as the main one (%s)", c.cameras[3].addr.stream);
     click_chan_icon(3, CH_OP, OP_EDIT);
-    run(100);
-    CHECK(find("Cameras: 4", 0) && find("RTSP path", 1) && !strcmp(host, "192.168.1.50"),
-          "a camera the window cannot show: the camera form (%s)", host);
-    button(BTN_RIGHT);
-    run(100);
+    CHECK(find("Edit CAM4", 0) && !strcmp(lv_textarea_get_text(textarea(0)), "192.168.1.50"), "it is in the window");
+    lv_textarea_set_text(textarea(0), "192.168.1.51");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[3].addr.host, "192.168.1.51") && !strcmp(c.cameras[3].addr.stream, "sub") &&
+          !strcmp(c.cameras[3].addr.password, "x"), "moved, still its sub-stream (%s)", c.cameras[3].addr.stream);
+    run(VG_DURATION_TOAST);
+
+    /* A local input: its name and switch alone. */
+    static const char local[] = "[{\"protocol\":\"capture\",\"channel\":0,\"name\":\"In\"}]";
+    CHECK(config_put_json("cameras", local, strlen(local), &se) == CONFIG_OK, "a local input: %s", se.n ? se.e[0].msg : "");
+    run(300);
+    click_chan_icon(0, CH_OP, OP_EDIT);
+    CHECK(ui_popup_is_open() && in_window("Name") && in_window("Enable") && !in_window("Protocol") && !in_window("Address") &&
+          !in_window("Password") && !in_window("Time sync") && !in_window("Events from") && !in_window("Test"),
+          "a local input: its name, on or off");
+    shot("channel_edit_local");
+    lv_textarea_set_text(textarea(8), "Input");
+    click_text(SAVE);
+    run(400);
+    config_get(&c);
+    CHECK(!strcmp(c.cameras[0].name, "Input") && !strcmp(c.cameras[0].addr.protocol, "capture"), "renamed (%s)",
+          c.cameras[0].name);
+    run(VG_DURATION_TOAST);
 
     static const char back[] = "[{\"url\":\"rtsp://admin:two@192.168.1.20/s\",\"name\":\"B\"}]";
     CHECK(config_put_json("cameras", back, strlen(back), &se) == CONFIG_OK, "the camera before");
@@ -11685,12 +11727,6 @@ static void test_keyboard_settings(void)
           "E: the camera in the add window, the focus on its first field");
     key(KEY_TAB);
     CHECK(focused() == textarea(0), "Tab: Address");
-    lv_obj_t *more = find("More settings...", 1);
-    more = more ? lv_obj_get_parent(more) : NULL;
-    for (int i = 0; i < 20 && more && focused() != more; ++i) key(KEY_TAB);
-    CHECK(more && focused() == more, "Tab: on to More settings...");
-    key(KEY_ENTER);
-    CHECK(find("Cameras: 1", 0), "Enter: the camera's form, for what the window does not show");
     lv_obj_t *sw = NULL;
     for (int i = 0; i < 20 && !(sw && lv_obj_check_type(sw, &lv_switch_class)); ++i) {
         key(KEY_TAB);
@@ -11762,7 +11798,9 @@ static int osk_key(lv_obj_t *kb, const char *text)
 
 static lv_obj_t *osk(void)
 {
-    lv_obj_t *kb = lv_obj_get_child(lv_screen_active(), -1);
+    /* A window's own is over it; else the page's. */
+    lv_obj_t *kb = ui_popup_is_open() ? first_of(lv_layer_top(), &lv_keyboard_class) : NULL;
+    if (!kb) kb = lv_obj_get_child(lv_screen_active(), -1);
     return kb && lv_obj_check_type(kb, &lv_keyboard_class) ? kb : NULL;
 }
 
@@ -11800,20 +11838,12 @@ static void test_empty_slot(void)
     CHECK(find("Add channel 4", 0) && !strcmp(sel, "D04  empty"), "+: Add channel 4 (%s)", sel);
     button(BTN_RIGHT);
     run(100);
-    /* Its edit icon: the window as well; More settings... the camera
-     * form for a new camera there. */
+    /* Its edit icon: the window as well; a camera typed with the mouse. */
     click_chan_icon(3, CH_OP, OP_EDIT);
     run(100);
     CHECK(find("Add channel 4", 0), "edit on an empty channel: Add channel 4");
-    click_text("More settings...");
-    run(100);
-    CHECK(find("Cameras 4: new", 0), "More settings...: the form for a camera on channel 4");
-    lv_obj_t *proto = dd_row("Protocol");
-    if (proto) {
-        lv_dropdown_set_selected(proto, 1);         /* rtsp */
-        lv_obj_send_event(proto, LV_EVENT_VALUE_CHANGED, NULL);
-    }
-    lv_obj_t *url = ta_near("Host");
+    man_proto(UI_MANUAL_RTSP);
+    lv_obj_t *url = ta_near("Address");
     center_of(url, &x, &y);
     click_at(x, y);
     lv_obj_t *kb = osk();
@@ -11829,7 +11859,7 @@ static void test_empty_slot(void)
     CHECK(!strcmp(lv_textarea_get_text(url), "10.1.1.4"), "typed with the mouse: %s", lv_textarea_get_text(url));
     osk_key(kb, LV_SYMBOL_OK);
     CHECK(kb && !visible(kb), "done: closed");
-    lv_obj_t *path = ta_near("RTSP path");
+    lv_obj_t *path = ta_near("Main stream");
     center_of(path, &x, &y);
     click_at(x, y);
     kb = osk();
@@ -11843,13 +11873,23 @@ static void test_empty_slot(void)
     osk_key(kb, "x");
     CHECK(!strcmp(lv_textarea_get_text(path), "/Cam?x"), "the path, symbols too: %s", lv_textarea_get_text(path));
     osk_key(kb, LV_SYMBOL_OK);
-    click_text(SAVE);
+    shot("osk_window");
+    click_text(LV_SYMBOL_SAVE "  Save");
+    run(400);
+    CHECK(g_dj_manual_ch == 4 && !strcmp(g_dj_manual.host, "10.1.1.4") && !strcmp(g_dj_manual.main_path, "/Cam?x"),
+          "saved to channel 4: %s%s", g_dj_manual.host, g_dj_manual.main_path);
+    /* The fake adds nothing: the camera there, as the core adds it, 2 and 3
+     * empty (the tests after this one use it). */
+    cam_addr_t na = cam_url("rtsp://10.1.1.4/Cam?x");
+    char *was = config_get_json("cameras", 0), *now = was ? disc_cameras_with(was, 4, &na, "", 0, NULL) : NULL;
+    schema_errors_t nse = { 0 };
+    CHECK(now && config_put_json("cameras", now, strlen(now), &nse) == CONFIG_OK, "a camera at channel 4");
+    free(was);
+    free(now);
+    run(300);
     config_get(&c);
-    CHECK(c.n_cameras == 4 && !c.cameras[1].addr.protocol[0] && !c.cameras[2].addr.protocol[0] &&
-          !strcmp(cam_s(&c.cameras[3].addr), "rtsp://10.1.1.4/Cam?x"), "a camera at channel 4, 2 and 3 empty (%d)",
+    CHECK(c.n_cameras == 4 && !c.cameras[1].addr.protocol[0] && !c.cameras[2].addr.protocol[0], "2 and 3 empty (%d)",
           c.n_cameras);
-    button(BTN_RIGHT);
-    run(VG_DURATION_TOAST);
     CHECK(find("Search settings", 1) && find("10.1.1.4", 0), "back on Channels, its camera there");
     button(BTN_RIGHT);
     run(100);
@@ -13690,9 +13730,6 @@ static int shots_4(void)
     run(VG_DURATION_TOAST + 100);
     click_chan_icon(0, CH_OP, OP_EDIT);
     shot("camera-edit");                        /* Manual add's window, filled in */
-    click_text("More settings...");
-    run(100);
-    shot("camera-form");
     lv_obj_t *url = textarea(0);
     if (url) {
         center_of(url, &x, &y);
@@ -13708,17 +13745,6 @@ static int shots_4(void)
         osk_key(kb, "abc");
     }
     button(BTN_RIGHT);                          /* the on-screen keyboard */
-    lv_obj_t *name = textarea(1);
-    if (name) {
-        center_of(name, &x, &y);
-        click_at(x, y);
-    }
-    shot("camera-form-keyboard");
-    button(BTN_RIGHT);
-    if (name) lv_textarea_set_text(name, "Front gate 2");
-    button(BTN_RIGHT);
-    shot("confirm-discard");
-    click_text("Discard");
     button(BTN_RIGHT);
     open_form("record");
     shot("record");
@@ -13727,6 +13753,7 @@ static int shots_4(void)
     click_text(SAVE);
     shot("validation-error");
     button(BTN_RIGHT);
+    shot("confirm-discard");
     click_text("Discard");
     quiet();
     click_text("NETWORK");

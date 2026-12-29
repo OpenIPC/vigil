@@ -125,8 +125,7 @@ unsigned config_ai_push(const char *mode, const char *protocol)
     if (!strcmp(mode, "plates")) return AI_SUB_PLATE;
     if (!strcmp(mode, "people")) return AI_SUB_HUMAN;
     if (!strcmp(mode, "faces")) return AI_SUB_FACE;
-    if (!strcmp(mode, "all")) return AI_SUB_PLATE | AI_SUB_HUMAN | AI_SUB_FACE;
-    return AI_SUB_PLATE | AI_SUB_HUMAN;
+    return AI_SUB_PLATE | AI_SUB_HUMAN | AI_SUB_FACE;       /* all, auto */
 }
 
 void config_to_channels(const vigil_config_t *c, channels_config_t *cc)

@@ -185,6 +185,14 @@ typedef enum {
     DISC_MANUAL_HIK, DISC_MANUAL_RTMP, DISC_MANUAL_RTMPS, DISC_MANUAL_HLS
 } disc_manual_kind_t;
 
+/* The settings of a camera added that are not its connection, cameras[]'s
+ * own values; "" and 0: the usual ones. */
+typedef struct {
+    char events[12];                /* cameras[].events */
+    char snapshot[8];               /* cameras[].snapshot_source */
+    int  http_port;                 /* cameras[].snapshot_port */
+} disc_extra_t;
+
 typedef struct {
     disc_manual_kind_t kind;
     char host[128];                 /* IPv4 address or host name */
@@ -200,6 +208,7 @@ typedef struct {
                                      * screen shows the stored one so) is its camera's; 0: none */
     char transport[8];              /* DAHUA_TCP: "auto" ("": the same), "dvrip", "dhip" (cam_addr.h) */
     int  time_sync;                 /* adding: its clock set to the recorder's (cameras[].time_sync) */
+    disc_extra_t extra;             /* adding: its other settings */
 } disc_manual_t;
 
 /* The protocol's default port: NETIP 34567, ONVIF 80, Dahua 554 (RTSP),
@@ -272,8 +281,10 @@ int disc_plan(const char *start, const char *mask, int n, int (*used)(const char
  * ...). `cameras` is the current section as JSON text (unredacted). An
  * empty slot's Record Mode (record_main, record_sub, snapshots: set
  * before the camera) is kept. `time_sync`: its clock set to the
- * recorder's (nothing for an RTMP server's or HLS stream). */
-char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync);
+ * recorder's (nothing for an RTMP server's or HLS stream). `x` (may be
+ * NULL): its other settings. */
+char *disc_cameras_with(const char *cameras, int ch, const cam_addr_t *a, const char *name, int time_sync,
+                        const disc_extra_t *x);
 
 /* The same with channel `ch`'s camera changed in place: its address and
  * login from `a` (NULL: kept; its onvif_port and onvif_path only when

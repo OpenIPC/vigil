@@ -1168,9 +1168,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Edit CAM1, the Manual add window filled (NETIP)")
         check(c.wait("(() => { const w = document.querySelector('.ask.win'), t = [...w.querySelectorAll('.row label')].map(l => l.textContent).join(),"
                      " d = w.querySelector('input[type=number][max=\"256\"]'), r = w.getBoundingClientRect();"
-                     " return /Time sync/.test(t) && !/Events from|Channel,/.test(t) && d.placeholder === 'All' && !w.querySelector('.help:not(:empty)') &&"
+                     " return /Time sync,Events from,Snapshot source/.test(t) && !/Channel,/.test(t) &&"
+                     " w.querySelector('[data-path=\"cameras.snapshot_port\"]').classList.contains('hidden') && d.placeholder === 'All' && !w.querySelector('.help:not(:empty)') &&"
                      " r.width <= 502 && w.scrollHeight <= w.clientHeight; })()", 5),
-              "browser: ... a small window, no hints; Time sync in it, Events from in More settings")
+              "browser: ... a small window, no hints; Time sync, Events from and Snapshot source in it")
         c.js("[...document.querySelectorAll('.ask.win button')].find(b => b.textContent === 'Test').click()")
         check(c.wait("/H\\.26[45]/.test(document.querySelector('.ask.win').textContent)", 20),
               "browser: ... Test with the stored password connects")

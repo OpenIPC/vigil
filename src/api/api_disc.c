@@ -400,7 +400,8 @@ static int do_password(struct mg_connection *conn)
 
 /* A device described by hand: {"protocol", "address", "port", "user",
  * "password", "channel", "main", "sub", "transport" (dahua_tcp: auto,
- * dvrip, dhip)}. 0, or -1 (malformed). */
+ * dvrip, dhip)}, and for one added "time_sync", "events",
+ * "snapshot_source", "snapshot_port". 0, or -1 (malformed). */
 static int manual_from(const cJSON *o, disc_manual_t *m)
 {
     memset(m, 0, sizeof *m);
@@ -434,6 +435,17 @@ static int manual_from(const cJSON *o, disc_manual_t *m)
     const cJSON *ts = cJSON_GetObjectItemCaseSensitive(o, "time_sync");
     if (ts && !cJSON_IsBool(ts)) return -1;
     m->time_sync = !cJSON_IsFalse(ts);      /* a camera added: on unless told not to */
+    /* A camera added: its other settings, cameras[]'s own names (their
+     * values are checked with the section, as it is saved). */
+    const cJSON *ev = cJSON_GetObjectItemCaseSensitive(o, "events"), *sn = cJSON_GetObjectItemCaseSensitive(o, "snapshot_source"),
+                *hp = cJSON_GetObjectItemCaseSensitive(o, "snapshot_port");
+    if ((ev && (!cJSON_IsString(ev) || strlen(ev->valuestring) >= sizeof m->extra.events)) ||
+        (sn && (!cJSON_IsString(sn) || strlen(sn->valuestring) >= sizeof m->extra.snapshot)) ||
+        (hp && (!cJSON_IsNumber(hp) || hp->valuedouble < 0 || hp->valuedouble > 65535)))
+        return -1;
+    if (ev) snprintf(m->extra.events, sizeof m->extra.events, "%s", ev->valuestring);
+    if (sn) snprintf(m->extra.snapshot, sizeof m->extra.snapshot, "%s", sn->valuestring);
+    m->extra.http_port = hp ? (int)hp->valuedouble : 0;
     m->stored = st ? (int)st->valuedouble : 0;
     /* A camera's own password left out: the stored one, as "***". */
     if (m->stored && !cJSON_GetObjectItemCaseSensitive(o, "password")) snprintf(m->pass, sizeof m->pass, "%s", SCHEMA_REDACTED);

@@ -788,12 +788,17 @@ static void plus_on(chans_t *c, int ch)
 
 /* The cameras section saved again, with the channels in `clear` emptied
  * (their slots stay: the cameras after them keep their channels) and
- * channel `set_ch`'s field `key` set to `val` (-1: none). */
-static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const char *key, const char *val,
+ * channel `set_ch`'s fields `set` (`n_set` of them) set. */
+typedef struct {
+    const char *key;
+    char        val[16];
+} slot_set_t;
+
+static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const slot_set_t *set, int n_set,
                                ui_errors_t *errs)
 {
     const ui_section_t *s = &M()->sections[c->sec];
-    int n = M()->item_count(c->sec), fset = key ? field_of(c->sec, key) : -1;
+    int n = M()->item_count(c->sec);
     memset(errs, 0, sizeof *errs);
     if (n > UI_MAX_ITEMS) return UI_SAVE_FAILED;
     char **v = calloc((size_t)(n * s->n_fields) + 1, sizeof *v);
@@ -805,8 +810,9 @@ static ui_save_rc_t slots_save(chans_t *c, const char *clear, int set_ch, const 
         origin[i] = gone ? -1 : i;
         for (int f = 0; f < s->n_fields; ++f) {
             if (gone) snprintf(buf, sizeof buf, "%s", f == 0 || !s->fields[f].def ? "" : s->fields[f].def);
-            else if (i == set_ch && f == fset) snprintf(buf, sizeof buf, "%s", val);
             else M()->get_value(c->sec, i, f, buf, sizeof buf);
+            for (int k = 0; !gone && i == set_ch && k < n_set; ++k)
+                if (!strcmp(s->fields[f].key, set[k].key)) snprintf(buf, sizeof buf, "%s", set[k].val);
             if (!(v[i * s->n_fields + f] = strdup(buf))) ok = 0;
         }
     }
@@ -855,7 +861,7 @@ static void rm_now(void *u)
     rm_t *k = u;
     chans_t *c = k->c;
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, NULL, &errs);
+    ui_save_rc_t rc = slots_save(c, k->ch, -1, NULL, 0, &errs);
     if (rc == UI_SAVE_OK) {
         for (int ch = 0; ch < UI_MAX_CHANNELS; ++ch)
             if (k->ch[ch]) c->ch_checked[ch] = 0;
@@ -971,7 +977,9 @@ static void down_cb(lv_event_t *e) { move_ch(lv_event_get_user_data(e), btn_ch(e
 static void enable_set(chans_t *c, int ch, int on)
 {
     ui_errors_t errs;
-    ui_save_rc_t rc = slots_save(c, NULL, ch, "enabled", on ? "1" : "0", &errs);
+    slot_set_t set = { "enabled", "" };
+    snprintf(set.val, sizeof set.val, "%d", on);
+    ui_save_rc_t rc = slots_save(c, NULL, ch, &set, 1, &errs);
     if (rc == UI_SAVE_OK) ui_toast(UI_TOAST_OK, _("Channel %d %s"), ch + 1, on ? _("enabled") : _("disabled"));
     else if (rc == UI_SAVE_STALE) ui_toast(UI_TOAST_WARN, _("Not changed: the channels changed meanwhile"));
     else ui_toast(UI_TOAST_BAD, _("Not changed: %s"), errs.n ? ui_tm(errs.e[0].msg) : _("error"));
@@ -1098,14 +1106,13 @@ static void chans_build(chans_t *c)
             }
         }
         lv_obj_t *op = icon_col(r, OP_COL);
-        /* An analog input is the Mode's (Operation > Mode): no address
-         * to edit, nothing to delete. */
+        /* An analog input is the Mode's (Operation > Mode): its name and
+         * switch to edit, nothing to delete. */
         int local = !strcmp(url, "capture");
-        lv_obj_t *eb = ibtn(op, &ui_icon_row_edit, VG_COLOR_TEXT, edit_cb, c, ch);
+        ibtn(op, &ui_icon_row_edit, VG_COLOR_TEXT, edit_cb, c, ch);
         if (empty) ibtn(op, &ui_icon_row_add, VG_COLOR_ACCENT, plus_cb, c, ch);
         else if (local) lv_obj_add_state(ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch), LV_STATE_DISABLED);
         else ibtn(op, &ui_icon_row_delete, VG_COLOR_BAD, x_cb, c, ch);
-        if (local) lv_obj_add_state(eb, LV_STATE_DISABLED);
         tcell(r, empty ? "-" : scheme_word(url), 78, empty ? UI_C(TEXT2) : UI_C(TEXT));
         c->state_cell[ch] = tcell(r, empty ? "-" : ui_chan_status_word(st), 150, empty ? UI_C(TEXT2) : state_color(st));
         lv_obj_set_width(c->state_cell[ch], state_px());
@@ -3582,9 +3589,10 @@ static void setpw_open(chans_t *c)
  * not moved here), the password is the stored one as "***" until typed
  * over (the model takes the stored one for it: Test and Save work
  * untouched), Save changes the address only when a field changed, and the
- * name, and keeps the camera's every other setting. "More settings..."
- * opens the camera form for the rest (events, audio, PTZ...). A camera the
- * window cannot show (capture, ...) opens the camera form at once. */
+ * name, and keeps the camera's every other setting. What its connection
+ * has no fields for (a local input) shows the rest alone
+ * (UI_MANUAL_KEEP). Its sound, PTZ, talk and AI pictures are not asked
+ * for: the camera says what it has. */
 
 /* The protocols in the order the list offers them (ui_manual_kind_t's
  * order is the API's). */
@@ -3594,6 +3602,22 @@ static const char *const k_manual_opts =
 static const int k_manual_kind[] = { UI_MANUAL_NETIP, UI_MANUAL_ONVIF, UI_MANUAL_DAHUA_TCP, UI_MANUAL_DAHUA,
                                      UI_MANUAL_HIK, UI_MANUAL_RTSP, UI_MANUAL_RTMP, UI_MANUAL_RTMPS,
                                      UI_MANUAL_HLS };
+
+/* Where its events and its snapshots come from (cameras[].events,
+ * snapshot_source), in the lists' order. */
+static const char *const k_ev_opts = N_("Auto\nNETIP\nONVIF\nMajestic\nOff");
+static const char *const k_ev_vals[] = { "auto", "netip", "onvif", "majestic", "off" };
+static const char *const k_snap_opts = N_("Auto\nCamera\nRecorder");
+static const char *const k_snap_vals[] = { "auto", "camera", "nvr" };
+#define SNAP_AUTO 0
+#define SNAP_REC  2
+
+static uint32_t val_index(const char *const *vals, int n, const char *v)
+{
+    for (int i = 0; i < n; ++i)
+        if (!strcmp(vals[i], v)) return (uint32_t)i;
+    return 0;
+}
 
 static uint32_t manual_index(int kind)
 {
@@ -3627,13 +3651,17 @@ typedef struct {
     int            edit_ch;         /* editing this channel's camera (0-based); -1: adding */
     ui_manual_t    orig;            /* editing: the fields as filled, to tell a change */
     unsigned       gen;             /* editing: the configuration's generation they came from */
-    lv_obj_t      *more;
     int            pass_kept;       /* the password shown is "***", the stored one */
     int            asking;          /* Save asked "Replace it?": pressed again, it replaces */
     lv_obj_t      *enable;          /* editing: the camera on or off */
     int            was_on;
     lv_obj_t      *sync, *row_sync; /* its clock set to the recorder's (cameras[].time_sync) */
     int            was_sync;
+    lv_obj_t      *events, *snap, *http;        /* events, snapshot_source, snapshot_port (Hikvision) */
+    lv_obj_t      *row_proto, *row_events, *row_snap, *row_http;
+    int            snap_set;        /* the snapshot source was chosen: a new protocol leaves it */
+    uint32_t       was_events, was_snap;
+    int            was_http;
 } man_t;
 
 static void man_gone_cb(lv_event_t *e)
@@ -3645,39 +3673,48 @@ static void man_gone_cb(lv_event_t *e)
     lv_free(m);
 }
 
-/* The rows a protocol has: an NVR's channel except for plain RTSP, the
- * paths only for it. */
+static void row_shown(lv_obj_t *row, int on)
+{
+    if (on) lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* The rows a protocol has. */
 static void man_rows(man_t *m)
 {
-    int hls = m->kind == UI_MANUAL_HLS;
-    int rtsp = m->kind == UI_MANUAL_RTSP || m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS || hls;
-    if (rtsp) lv_obj_add_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(m->row_devch, LV_OBJ_FLAG_HIDDEN);
-    if (m->kind == UI_MANUAL_DAHUA_TCP) lv_obj_remove_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(m->row_transport, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t *paths[] = { m->row_main, m->row_sub };
-    for (int i = 0; i < 2; ++i) {
-        if (rtsp && !(hls && i)) lv_obj_remove_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(paths[i], LV_OBJ_FLAG_HIDDEN);
-    }
-    /* An RTMP server takes no login (a token goes in the path). */
-    int rtmp = m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS || hls;
+    int keep = m->kind == UI_MANUAL_KEEP, hls = m->kind == UI_MANUAL_HLS;
+    int rtmp = m->kind == UI_MANUAL_RTMP || m->kind == UI_MANUAL_RTMPS;
+    int served = rtmp || hls;       /* a server's stream: no camera behind it to ask or set */
+    int paths = m->kind == UI_MANUAL_RTSP || served;
+    row_shown(m->row_proto, !keep);
     /* An HLS stream is its address alone, pasted whole. */
-    lv_obj_t *where[] = { m->row_host, m->row_port };
-    for (int i = 0; i < 2; ++i) {
-        if (hls) lv_obj_add_flag(where[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(where[i], LV_OBJ_FLAG_HIDDEN);
-    }
-    /* A server's stream has no camera behind it whose clock to set. */
-    if (rtmp) lv_obj_add_flag(m->row_sync, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(m->row_sync, LV_OBJ_FLAG_HIDDEN);
+    row_shown(m->row_host, !keep && !hls);
+    row_shown(m->row_port, !keep && !hls);
+    /* An RTMP server takes no login (a token goes in the path). */
+    row_shown(m->row_user, !keep && !served);
+    row_shown(m->row_pass, !keep && !served);
+    row_shown(m->row_http, m->kind == UI_MANUAL_HIK);
+    row_shown(m->row_devch, !keep && !paths);
+    row_shown(m->row_transport, m->kind == UI_MANUAL_DAHUA_TCP);
+    row_shown(m->row_main, paths);
+    row_shown(m->row_sub, paths && !hls);
     lv_textarea_set_placeholder_text(m->mainp, hls ? "https://.../stream.m3u8" : "/stream1");
-    lv_obj_t *login[] = { m->row_user, m->row_pass };
-    for (int i = 0; i < 2; ++i) {
-        if (rtmp) lv_obj_add_flag(login[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(login[i], LV_OBJ_FLAG_HIDDEN);
-    }
+    row_shown(m->row_sync, !keep && !served);
+    row_shown(m->row_events, !keep && !served);
+    row_shown(m->row_snap, !keep && !served);
 }
+
+static int row_is_shown(const lv_obj_t *row) { return !lv_obj_has_flag(row, LV_OBJ_FLAG_HIDDEN); }
+
+/* A camera added: the snapshot source its protocol usually wants (XM's
+ * cameras give their sub-stream's size: the recorder's own picture). */
+static void man_snap_usual(man_t *m)
+{
+    if (m->edit_ch < 0 && !m->snap_set)
+        lv_dropdown_set_selected(m->snap, m->kind == UI_MANUAL_NETIP ? SNAP_REC : SNAP_AUTO);
+}
+
+static void man_snap_cb(lv_event_t *e) { ((man_t *)lv_event_get_user_data(e))->snap_set = 1; }
 
 static void man_show(man_t *m, const char *word, const char *detail, lv_color_t col);
 
@@ -3716,6 +3753,7 @@ static void man_proto_cb(lv_event_t *e)
         snprintf(buf, sizeof buf, "%d", manual_port(m->kind));
         lv_textarea_set_text(m->port, buf);
     }
+    man_snap_usual(m);
     man_rows(m);
 }
 
@@ -3743,9 +3781,13 @@ static void man_read(man_t *m, ui_manual_t *u)
         snprintf(u->transport, sizeof u->transport, "%s", tr[i < 3 ? i : 0]);
     }
     u->stored = m->edit_ch >= 0 ? m->edit_ch + 1 : 0;
-    /* Editing, the switch is a setting of its own (man_save). */
-    u->time_sync = m->edit_ch < 0 && !lv_obj_has_flag(m->row_sync, LV_OBJ_FLAG_HIDDEN) &&
-                   lv_obj_has_state(m->sync, LV_STATE_CHECKED);
+    if (m->edit_ch >= 0) return;    /* the rest are settings of their own then (man_settings) */
+    u->time_sync = row_is_shown(m->row_sync) && lv_obj_has_state(m->sync, LV_STATE_CHECKED);
+    if (row_is_shown(m->row_events))
+        snprintf(u->events, sizeof u->events, "%s", k_ev_vals[lv_dropdown_get_selected(m->events)]);
+    if (row_is_shown(m->row_snap))
+        snprintf(u->snapshot, sizeof u->snapshot, "%s", k_snap_vals[lv_dropdown_get_selected(m->snap)]);
+    if (row_is_shown(m->row_http)) u->http_port = atoi(lv_textarea_get_text(m->http));
 }
 
 /* The channel Save puts the camera on (1-based), 0: none. */
@@ -3878,17 +3920,34 @@ static void man_test_cb(lv_event_t *e)
     man_show(m, _(LV_SYMBOL_REFRESH " Connecting..."), "", UI_C(TEXT2));
 }
 
-/* A switch's setting saved when it was moved; -1, said. */
-static int man_switch(man_t *m, lv_obj_t *sw, int *was, const char *key, const char *yes, const char *no)
+/* Editing: the settings that are not the connection's, those changed
+ * saved together; -1, said. */
+static int man_settings(man_t *m)
 {
-    int on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    slot_set_t set[5];
+    int n = 0;
+    int on = lv_obj_has_state(m->enable, LV_STATE_CHECKED), sync = lv_obj_has_state(m->sync, LV_STATE_CHECKED);
+    int http = atoi(lv_textarea_get_text(m->http));
+    uint32_t ev = lv_dropdown_get_selected(m->events), sn = lv_dropdown_get_selected(m->snap);
+    memset(set, 0, sizeof set);
+#define SET(k, ...) (set[n].key = k, snprintf(set[n++].val, sizeof set[0].val, __VA_ARGS__))
+    if (on != m->was_on) SET("enabled", "%d", on);
+    if (row_is_shown(m->row_sync) && sync != m->was_sync) SET("time_sync", "%s", sync ? "on" : "off");
+    if (row_is_shown(m->row_events) && ev != m->was_events) SET("events", "%s", k_ev_vals[ev]);
+    if (row_is_shown(m->row_snap) && sn != m->was_snap) SET("snapshot_source", "%s", k_snap_vals[sn]);
+    if (row_is_shown(m->row_http) && http != m->was_http) SET("snapshot_port", "%d", http);
+#undef SET
+    if (!n) return 0;
     ui_errors_t errs;
-    if (on == *was) return 0;
-    if (slots_save(m->c, NULL, m->edit_ch, key, on ? yes : no, &errs) != UI_SAVE_OK) {
+    if (slots_save(m->c, NULL, m->edit_ch, set, n, &errs) != UI_SAVE_OK) {
         man_show(m, _("Not saved"), errs.n ? errs.e[0].msg : "error", UI_C(BAD));
         return -1;
     }
-    *was = on;
+    m->was_on = on;
+    if (row_is_shown(m->row_sync)) m->was_sync = sync;
+    if (row_is_shown(m->row_events)) m->was_events = ev;
+    if (row_is_shown(m->row_snap)) m->was_snap = sn;
+    if (row_is_shown(m->row_http)) m->was_http = http;
     /* What comes after it starts from the settings as they are now. */
     if (M()->config_generation) m->gen = m->c->gen = M()->config_generation();
     return 0;
@@ -3908,10 +3967,9 @@ static void man_save(man_t *m, int replace)
         ui_popup_close();
         return;
     }
-    /* On or off, and the clock, first, through the cameras section; the
-     * edit after it keeps every other setting, these too. */
-    if (m->edit_ch >= 0 && (man_switch(m, m->enable, &m->was_on, "enabled", "1", "0") < 0 ||
-                            man_switch(m, m->sync, &m->was_sync, "time_sync", "on", "off") < 0)) {
+    /* The settings first, through the cameras section; the edit after it
+     * keeps every other setting, these too. */
+    if (m->edit_ch >= 0 && man_settings(m) < 0) {
         memset(&u, 0, sizeof u);
         return;
     }
@@ -3919,8 +3977,8 @@ static void man_save(man_t *m, int replace)
         /* Nothing the URLs come from changed: they stay exactly as they
          * are (an ONVIF camera is not asked again, a URL read back with
          * defaults filled in is not rewritten). */
-        int same = !memcmp(&u, &m->orig, sizeof u);
-        id = M()->disc_edit_manual(same ? NULL : &u, ch, name, err, sizeof err);
+        int same = m->kind == UI_MANUAL_KEEP || !memcmp(&u, &m->orig, sizeof u);
+        id = M()->disc_edit_manual ? M()->disc_edit_manual(same ? NULL : &u, ch, name, err, sizeof err) : -1;
     } else {
         id = M()->disc_assign_manual ? M()->disc_assign_manual(&u, ch, name, replace, err, sizeof err) : -1;
     }
@@ -3949,17 +4007,6 @@ static void man_save_cb(lv_event_t *e)
     }
     man_ask(m, 0);
     man_save(m, replace);
-}
-
-/* The camera form for the channel, for what this window does not show
- * (events, audio, PTZ, ...): in place of the window. */
-static void man_more_cb(lv_event_t *e)
-{
-    man_t *m = lv_event_get_user_data(e);
-    int sec = m->c->sec, ch = man_channel(m);
-    if (!ch) return;
-    ui_popup_close();
-    ui_form_open_slot(sec, ch - 1);
 }
 
 /* A password field still "***" stands for the stored one: the first
@@ -3998,7 +4045,7 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     creds(c, &user, &pass);
     if (edit) user = edit->user, pass = edit->pass;
 
-    m->proto = win_choice(w, _("Protocol"), NULL, _(k_manual_opts));
+    m->proto = win_choice(w, _("Protocol"), &m->row_proto, _(k_manual_opts));
     lv_obj_add_event_cb(m->proto, man_proto_cb, LV_EVENT_VALUE_CHANGED, m);
     m->host = win_field(w, _("Address"), &m->row_host, "", 0, 0, NULL, 127);
     lv_textarea_set_placeholder_text(m->host, "192.168.1.10");
@@ -4009,6 +4056,8 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         m->pass_kept = 1;
         lv_obj_add_event_cb(m->pass, man_pass_cb, LV_EVENT_VALUE_CHANGED, m);
     }
+    m->http = win_field(w, _("HTTP port"), &m->row_http, "", 100, 0, "0123456789", 5);
+    lv_textarea_set_placeholder_text(m->http, "80");
     m->devch = win_field(w, _("Device channel"), &m->row_devch, "", 100, 0, "0123456789", 3);
     lv_textarea_set_placeholder_text(m->devch, _("All"));
     m->transport = win_choice(w, _("Transport"), &m->row_transport, _("Auto\nDHIP\nDVRIP"));
@@ -4056,7 +4105,20 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     if (edit) slot_value(c, at, "time_sync", v, sizeof v);
     m->was_sync = !strcmp(v, "on");
     m->sync = win_switch(w, _("Time sync"), &m->row_sync, m->was_sync);
+    m->events = win_choice(w, _("Events from"), &m->row_events, _(k_ev_opts));
+    m->snap = win_choice(w, _("Snapshot source"), &m->row_snap, _(k_snap_opts));
+    lv_obj_add_event_cb(m->snap, man_snap_cb, LV_EVENT_VALUE_CHANGED, m);
     if (edit) {
+        char t[16] = "";
+        slot_value(c, at, "events", t, sizeof t);
+        m->was_events = val_index(k_ev_vals, 5, t);
+        lv_dropdown_set_selected(m->events, m->was_events);
+        slot_value(c, at, "snapshot_source", t, sizeof t);
+        m->was_snap = val_index(k_snap_vals, 3, t);
+        lv_dropdown_set_selected(m->snap, m->was_snap);
+        slot_value(c, at, "snapshot_port", t, sizeof t);
+        m->was_http = atoi(t);
+        if (m->was_http > 0) lv_textarea_set_text(m->http, t);
         /* Off: the channel keeps the camera and its settings, its tile
          * empty, until it is on again. */
         slot_value(c, at, "enabled", v, sizeof v);
@@ -4074,7 +4136,6 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
     lv_obj_add_flag(m->detail, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *r = row_box(w->panel, VG_SPACE_SM);
     m->test = win_btn(r, NULL, _("Test"), man_test_cb, m);
-    m->more = win_btn(r, NULL, _("More settings..."), man_more_cb, m);
     win_gap(r);
     win_btn(r, NULL, TR(S_CANCEL), win_cancel_cb, NULL);
     m->save = win_btn(r, LV_SYMBOL_SAVE, _("Save"), man_save_cb, m);
@@ -4100,18 +4161,19 @@ static void man_open(chans_t *c, int at, const ui_manual_t *edit)
         m->edited = 0;
         m->gen = M()->config_generation ? M()->config_generation() : 0;
     }
+    man_snap_usual(m);
     man_rows(m);
     man_title(m);
+    if (m->kind == UI_MANUAL_KEEP) lv_obj_add_flag(m->test, LV_OBJ_FLAG_HIDDEN);
     m->timer = lv_timer_create(man_poll_cb, POLL_MS, m);
-    ui_popup_focus_obj(m->proto);
+    ui_popup_focus_obj(m->kind == UI_MANUAL_KEEP ? m->name : m->proto);
     ui_popup_place(NULL);
 }
 
 static void manual_open(chans_t *c, int at) { man_open(c, at, NULL); }
 
-/* A channel's edit icon, E: its camera in the window, filled in; one it
- * cannot show (capture:N, ...), and a build without the model's editing,
- * in the camera form. An empty channel: the window adding one there. */
+/* A channel's edit icon, E: its camera in the window, filled in. An empty
+ * channel: the window adding one there. */
 static void edit_open(chans_t *c, int ch)
 {
     if (slot_empty(c, ch)) {
@@ -4138,12 +4200,11 @@ static void edit_open(chans_t *c, int ch)
     slot_value(c, ch, "onvif_port", num, sizeof num);
     f.onvif_port = atoi(num);
     ui_manual_t u;
-    int fit = ui_manual_from_fields(&f, &u);
-    memset(&f, 0, sizeof f);
-    if (fit < 0 || !M()->disc_edit_manual) {
-        ui_form_open_slot(c->sec, ch);
-        return;
+    if (ui_manual_from_fields(&f, &u) < 0) {
+        memset(&u, 0, sizeof u);
+        u.kind = UI_MANUAL_KEEP;
     }
+    memset(&f, 0, sizeof f);
     scan_out_of_the_way(c);
     man_open(c, ch, &u);
     memset(&u, 0, sizeof u);

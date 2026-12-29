@@ -583,7 +583,7 @@ static void test_devices(void)
 
     cam_addr_t na = cam_url("netip://u:p@h/");
     snprintf(na.password, sizeof na.password, "%s", odd);
-    char *t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"name\":\"A\"}]", 3, &na, "C", 1);
+    char *t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"name\":\"A\"}]", 3, &na, "C", 1, NULL);
     cJSON *arr = t ? cJSON_Parse(t) : NULL, *c2 = cJSON_GetArrayItem(arr, 2);
     CHECK(cJSON_GetArraySize(arr) == 3 &&
           !strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "host")->valuestring, "a") &&
@@ -602,17 +602,27 @@ static void test_devices(void)
     free(t);
     {
         cam_addr_t ra = cam_url("rtsp://h/live");
-        t = disc_cameras_with("[]", 1, &ra, "R", 1);
+        t = disc_cameras_with("[]", 1, &ra, "R", 1, NULL);
         arr = t ? cJSON_Parse(t) : NULL;
         CHECK(arr && !cJSON_GetObjectItem(cJSON_GetArrayItem(arr, 0), "snapshot_source"),
               "an RTSP camera added: its snapshot source left to the default (%s)", t ? t : "");
         cJSON_Delete(arr);
         free(t);
-        t = disc_cameras_with("[]", 1, &ra, "R", 0);
+        t = disc_cameras_with("[]", 1, &ra, "R", 0, NULL);
         CHECK(t && !strstr(t, "time_sync"), "... its clock left alone when told so: %s", t);
         free(t);
+        disc_extra_t x = { "onvif", "camera", 8000 };
+        t = disc_cameras_with("[]", 1, &na, "R", 1, &x);
+        CHECK(t && strstr(t, "\"events\":\"onvif\"") && strstr(t, "\"snapshot_source\":\"camera\"") &&
+              strstr(t, "\"snapshot_port\":8000"), "a camera added with its settings: %s", t);
+        free(t);
+        cam_addr_t da = cam_url("dahua://h/");
+        snprintf(da.transport, sizeof da.transport, "dvrip");
+        t = disc_cameras_with("[]", 1, &da, "R", 1, NULL);
+        CHECK(t && strstr(t, "\"transport\":\"dvrip\""), "Dahua's transport as chosen: %s", t);
+        free(t);
         ra = cam_url("rtmp://h/live/cam1");
-        t = disc_cameras_with("[]", 1, &ra, "R", 1);
+        t = disc_cameras_with("[]", 1, &ra, "R", 1, NULL);
         CHECK(t && !strstr(t, "time_sync"), "an RTMP server's stream has no clock to set: %s", t);
         free(t);
     }
@@ -620,7 +630,7 @@ static void test_devices(void)
     na.onvif_port = 8899;
     snprintf(na.onvif_path, sizeof na.onvif_path, "/onvif/device_service");
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\"},{\"protocol\":\"rtsp\",\"host\":\"b\"}]", 1,
-                          &na, "N", 0);
+                          &na, "N", 0, NULL);
     CHECK(t && strstr(t, "\"host\":\"h\"") && !strstr(t, "\"host\":\"a\"") && strstr(t, "\"host\":\"b\"") &&
               strstr(t, "\"onvif_port\":8899") && strstr(t, "\"onvif_path\":\"/onvif/device_service\""),
           "replace, with the ONVIF device service %s", t);
@@ -629,7 +639,7 @@ static void test_devices(void)
      * camera replaced takes nothing of the one before. */
     t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"},"
                           "{\"protocol\":\"\",\"record_sub\":\"auto\",\"record_main\":\"manual\","
-                          "\"snapshots\":\"off\"}]", 2, &na, "N", 1);
+                          "\"snapshots\":\"off\"}]", 2, &na, "N", 1, NULL);
     arr = t ? cJSON_Parse(t) : NULL;
     cJSON *slot2 = cJSON_GetArrayItem(arr, 1), *s2 = cJSON_GetObjectItem(slot2, "record_sub"),
           *m2 = cJSON_GetObjectItem(slot2, "record_main"), *n2 = cJSON_GetObjectItem(slot2, "snapshots");
@@ -638,11 +648,11 @@ static void test_devices(void)
           "an empty slot's Record Mode kept: %s", t);
     cJSON_Delete(arr);
     free(t);
-    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N", 1);
+    t = disc_cameras_with("[{\"protocol\":\"rtsp\",\"host\":\"a\",\"record_sub\":\"on\"}]", 1, &na, "N", 1, NULL);
     CHECK(t && !strstr(t, "record_sub"), "a camera replaced: its record_sub not taken over: %s", t);
     free(t);
-    CHECK(!disc_cameras_with("{}", 1, &na, "", 1) && !disc_cameras_with("[]", 0, &na, "", 1) &&
-          !disc_cameras_with("[]", 999, &na, "", 1), "cameras_with refuses");
+    CHECK(!disc_cameras_with("{}", 1, &na, "", 1, NULL) && !disc_cameras_with("[]", 0, &na, "", 1, NULL) &&
+          !disc_cameras_with("[]", 999, &na, "", 1, NULL), "cameras_with refuses");
 
     CHECK(disc_proto_bits("all") == DISC_ALL && disc_proto_bits("netip, dhip") == (DISC_NETIP | DISC_DHIP) &&
           disc_proto_bits("netip,ftp") == 0, "proto bits");

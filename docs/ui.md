@@ -1846,7 +1846,7 @@ same way:
   for the camera (off: not looked for). Each page's note says so.
 - **Under the rows:** Camera events, nothing but a note for an analog
   input or an empty channel (where a camera's events come from is its own
-  setting: Channels, a camera's More settings..., Events from; whether they take
+  setting: Channels, a camera's edit icon, Events from; whether they take
   pictures is its Snapshot week's, Storage > Schedule); Recorder events, how often the camera is looked at (**Looks**: Low 1/s,
   Normal 4/s, High 8/s, `cameras[].rec_detect`; "Off: no kind switched on"
   while none is), its **Sensitivity** (`rec_sensitivity`) and what it gets
@@ -2406,9 +2406,12 @@ connects as a channel would and says "OK: H.264 1920x1080", or why not in
 the tiles' words (Authentication error, Offline, Unsupported codec, No
 video, Not an ONVIF device) with the device's message under it. **Save**
 puts the camera there (for ONVIF with the stream URIs the camera gives then)
-and closes the window. **More settings...** opens the camera form for the
-channel chosen instead, for what the window does not show, Events from among
-it. The title says what Save does: "Add channel 3", following the channel
+and closes the window. **Events from** and **Snapshot source** say where the
+camera's events and pictures come from (`cameras[].events`,
+`snapshot_source`; a NETIP camera gets the recorder's own pictures unless
+another is chosen), **HTTP port** is Hikvision's alone (`snapshot_port`). Its
+sound, PTZ, talk and AI pictures are not asked for: the camera says what it
+has (the file and the API still set them). The title says what Save does: "Add channel 3", following the channel
 chosen.
 
 ![Manual add, tested](../tests/ui/manual_test_ok.png)
@@ -2444,7 +2447,8 @@ audio, PTZ, talk, metadata, snapshot, recording the sub-stream) is kept,
 and its ONVIF device service and snapshot, being on the camera's host,
 follow it to a new one. Saved after the settings changed
 elsewhere (the API), it is refused: "Not saved: the settings were changed
-elsewhere meanwhile". **More settings...** opens the camera form for it.
+elsewhere meanwhile". An analog input's window has its name and Enable
+alone.
 **Enable**, only when editing, switches the camera off or on, as the
 channel table's switch does.
 
@@ -3055,7 +3059,7 @@ cameras (named, recording, one with motion, one connecting, one failing;
 `live-navbar.png`, `live-overlays.png`, `live-focus.png`,
 `context-menu.png`, `context-split.png`, `context-split-16.png`,
 `menu-p1.png`, `menu-focus.png`, `not-available.png`, `cameras.png`,
-`camera-form.png`, `camera-form-keyboard.png`, `confirm-discard.png`,
+`confirm-discard.png`,
 the settings screens (`network-*.png`, `storage-*.png`, `system-*.png`,
 `account-*.png`, `settings-discard.png`: every sub-page, the Ethernet
 question and error, the format panel, a painted schedule, a custom time
