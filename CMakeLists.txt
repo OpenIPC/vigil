@@ -174,6 +174,7 @@ add_library(vigil_core STATIC
   src/core/camset.c
   src/core/camset_enc.c
   src/core/link_late.c
+  src/core/qr.c
   src/core/camset_netip.c
   src/core/camset_dahua.c
   src/core/camset_onvif.c

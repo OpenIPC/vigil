@@ -440,7 +440,6 @@ w	ARGB8888 (32 bits)	ARGB8888 (32 bits)	ARGB8888 (32 bits)	ARGB8888 (32 бита
 uw	ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display's memory reads for the UI (about 200 MB/s less at 1080p60) and 4 MB less video memory, for a picture that tears or drops out under load; the UI is opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.	ARGB8888: bordes suaves y tonos translúcidos sobre el vídeo. ARGB1555: la mitad de las lecturas de memoria de pantalla para la interfaz (unos 200 MB/s menos en 1080p60) y 4 MB menos de memoria de vídeo, para una imagen que se corta o falla con carga; la interfaz es opaca o un hueco sobre el vídeo, los bordes del texto son más duros y los colores con tramado. Se aplica tras reiniciar.	ARGB8888: bordas suaves e tons translúcidos sobre o vídeo. ARGB1555: metade das leituras de memória do display para a interface (cerca de 200 MB/s a menos em 1080p60) e 4 MB a menos de memória de vídeo, para uma imagem que rasga ou some sob carga; a interface é opaca ou um furo sobre o vídeo, as bordas do texto são mais duras e as cores, pontilhadas. Vale após uma reinicialização.	ARGB8888: сглаженные края и полупрозрачность поверх видео. ARGB1555: вдвое меньше чтения памяти при выводе интерфейса (экономия около 200 МБ/с при 1080p60) и на 4 МБ меньше видеопамяти — если под нагрузкой изображение рвётся или пропадает; интерфейс либо непрозрачен, либо полностью прозрачен, края текста грубее, цвета с дизерингом. Действует после перезагрузки.	ARGB8888：在视频上可显示平滑边缘和半透明阴影。ARGB1555：界面占用的显存读取减半（1080p60时约减少200 MB/s），并省4 MB视频内存，适用于高负载下画面撕裂或丢帧的情况；界面在视频上只能不透明或镂空，文字边缘较硬，颜色经抖动处理。重启后生效。
 u	AUTO	AUTO	AUTO	АВТО	自动
 uw	Abort the test	Cancelar la prueba	Cancelar o teste	Прервать тест	中止测试
-uw	Access from outside	Acceso desde fuera	Acesso de fora	Доступ извне	外部访问
 uw	Account	Cuenta	Conta	Учётная запись	账户
 uw	Accounts file	Archivo de cuentas	Arquivo de contas	Файл учётных записей	账户文件
 u	Accounts need vigild built with the HTTP API	Las cuentas requieren vigild compilado con la API HTTP	As contas exigem um vigild compilado com a API HTTP	Для учётных записей нужен vigild, собранный с HTTP API	账户功能需要编译时带HTTP API的vigild
@@ -527,8 +526,6 @@ w	All recordings	Todas las grabaciones	Todas as gravações	Все записи	
 u	All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\nIntrusion\nVideo loss\nTamper\nAlarm input\nOther	Todas las grabaciones\nEventos: cualquiera\nMovimiento\nPersona\nRostro\nVehículo\nCruce de línea\nIntrusión\nPérdida de vídeo\nSabotaje\nEntrada de alarma\nOtro	Todas as gravações\nEventos: qualquer\nMovimento\nPessoa\nRosto\nVeículo\nCruzamento de linha\nIntrusão\nPerda de vídeo\nViolação\nEntrada de alarme\nOutro	Все записи\nСобытия: любые\nДвижение\nЧеловек\nЛицо\nТранспорт\nПересечение линии\nВторжение\nПотеря видео\nЗакрытие объектива\nТревожный вход\nДругое	全部录像\n事件：任意\n移动侦测\n人形\n人脸\n车辆\n越界侦测\n区域入侵\n视频丢失\n遮挡报警\n报警输入\n其他
 u	All types	Todos los tipos	Todos os tipos	Все типы	所有类型
 w	All {0} cameras	Todas las {0} cámaras	Todas as {0} câmeras	Все камеры ({0})	全部{0}台摄像机
-uw	Allow changes	Permitir cambios	Permitir alterações	Разрешить изменения	允许更改
-uw	Allowed users	Usuarios permitidos	Usuários permitidos	Кому можно	允许的用户
 uw	Also ask addresses	Preguntar también	Perguntar também a	Также опросить адреса	同时探询地址
 uw	Also in System, General: the UI's dates everywhere.	También en Sistema, General: las fechas de la interfaz en todas partes.	Também em Sistema, Geral: as datas da interface em todo lugar.	Также в «Система, Общие»: даты во всём интерфейсе.	也在系统、常规中设置：界面各处的日期格式。
 uw	Also record cameras	Grabar también las cámaras	Gravar também as câmeras	Записывать и камеры	同时录制摄像机
@@ -1267,6 +1264,7 @@ uw	From	Desde	De	С	从
 uw	From a USB stick or disk	Desde una memoria o disco USB	De um pendrive ou disco USB	С USB-флешки или диска	从U盘或硬盘
 uw	From what each recorded stream brings in now (over about 5 minutes), as if recorded all the time: motion-only hours keep more.	Según lo que entra ahora de cada flujo grabado (unos 5 minutos), como si se grabara todo el tiempo: las horas solo de movimiento conservan más.	Pelo que cada stream gravado traz agora (em cerca de 5 minutos), como se gravasse o tempo todo: horas só com movimento guardam mais.	По текущему битрейту каждого записываемого потока (примерно за 5 минут), как при постоянной записи: при записи только по движению срок хранения больше.	按各录制码流当前的数据量（约5分钟内）估算，按全天录制计：仅移动录像时可保留更久。
 uw	Ftp	Ftp	Ftp	Ftp	FTP
+w	Full	Completo	Completo	Полный	完全
 uw	Full screen	Pantalla completa	Tela cheia	Полный экран	全屏
 uw	Full screen for (s)	Pantalla completa durante (s)	Tela cheia por (s)	Полный экран на (с)	全屏时长（秒）
 w	Full size	Tamaño completo	Tamanho real	Полный размер	原始大小
@@ -2002,6 +2000,7 @@ uw	Of the recorder's own pictures (a camera's JPEG is kept as it comes).	De las 
 uw	Off	No	Desativado	Выкл.	关
 u	Off\nPAL\nNTSC	No\nPAL\nNTSC	Desativado\nPAL\nNTSC	Выкл.\nPAL\nNTSC	关\nPAL\nNTSC
 u	Off\nStandard (RFC 4594)\nCustom	No\nEstándar (RFC 4594)\nPersonalizado	Desativado\nPadrão (RFC 4594)\nPersonalizado	Выкл.\nСтандартный (RFC 4594)\nСвой	关\n标准（RFC 4594）\n自定义
+u	Off\nView only\nFull	No\nSolo ver\nCompleto	Desativado\nSó ver\nCompleto	Выкл.\nТолько просмотр\nПолный	关\n仅查看\n完全
 uw	Off hides it. The navigation bar has its own.	No lo oculta. La barra de navegación tiene el suyo.	Desativado o oculta. A barra de navegação tem o seu próprio.	«Выкл.» скрывает часы. У панели навигации свои.	选“关”即隐藏。导航栏有自己的设置。
 uw	Off: api.listen is empty (System -> HTTP API).	No: api.listen está vacío (Sistema -> API HTTP).	Desativado: api.listen está vazio (Sistema -> API HTTP).	Выкл.: api.listen пуст (Система -> HTTP API).	关：api.listen为空（系统 -> HTTP API）。
 uw	Off: no kind switched on	No: ningún tipo activado	Desativado: nenhum tipo ativado	Выкл.: не включён ни один тип	关：未开启任何类型
@@ -2009,7 +2008,6 @@ uw	Off: not looked for	No: no se busca	Desativado: não é procurado	Выкл.: 
 u	Off: nothing is announced.	No: no se anuncia nada.	Desativado: nada é anunciado.	Выкл.: ничего не объявляется.	关：不发送任何通告。
 uw	Off: nothing is sent to it, whatever the rules say.	No: no se le envía nada, digan lo que digan las reglas.	Desativado: nada é enviado para ele, digam o que disserem as regras.	Выкл.: туда ничего не отправляется независимо от правил.	关：无论规则如何，都不向其发送。
 uw	Off: shown and listed only	No: solo se muestra y lista	Desativado: só mostrado e listado	Выкл.: только показ и список	关：仅显示和列出
-uw	Off: they only watch.	No: solo miran.	Não: só assistem.	Выкл.: только просмотр.	关：只能观看。
 uw	Off: this alarm does nothing (for this camera, when the rule is a camera's own); it is still shown and listed. For the recorder's own detection (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) it is also whether the recorder looks for that kind on the camera.	No: esta alarma no hace nada (para esta cámara, si la regla es propia de una cámara); sigue mostrándose y listándose. Para la detección propia del grabador (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) indica además si el grabador busca ese tipo en la cámara.	Desativado: este alarme não faz nada (para esta câmera, quando a regra é de uma câmera); ele ainda é mostrado e listado. Para a detecção do próprio gravador (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate), também define se o gravador procura esse tipo na câmera.	Выкл.: эта тревога не выполняет действий (для этой камеры, если это правило самой камеры); она всё равно показывается и попадает в список. Для собственного обнаружения регистратора (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) это также определяет, ищет ли регистратор объекты этого вида на камере.	关：此报警不执行任何动作（规则属于某摄像机时针对该摄像机）；仍会显示和列出。对录像机自身侦测（rec_human、rec_vehicle、rec_animal、rec_face、rec_plate），它还决定录像机是否在该摄像机上侦测该类型。
 u	Off: this recorder keeps its own name.	No: este grabador conserva su propio nombre.	Desativado: este gravador mantém o próprio nome.	Выкл.: регистратор сохраняет своё имя.	关：本录像机保留自己的名称。
 uw	Off: web.listen is empty (System -> Zero channel).	No: web.listen está vacío (Sistema -> Canal cero).	Desativado: web.listen está vazio (Sistema -> Canal zero).	Выкл.: web.listen пуст (Система -> Нулевой канал).	关：web.listen为空（系统 -> 零通道）。
@@ -2034,7 +2032,6 @@ u	One file (vigil-config-<name>-<date>.tar) with vigil's settings (the cameras, 
 uw	Online	En línea	Online	В сети	在线
 u	Only shown tiles decode: %s.	Solo se decodifican las celdas visibles: %s.	Só os quadros visíveis são decodificados: %s.	Декодируются только видимые ячейки: %s.	仅解码显示中的画面：%s。
 w	Only shown tiles decode: {0}.	Solo se decodifican las celdas visibles: {0}.	Só os quadros visíveis são decodificados: {0}.	Декодируются только видимые ячейки: {0}.	仅解码显示中的画面：{0}。
-uw	Only they may log in through the plugin.	Solo ellos pueden entrar por el complemento.	Só eles podem entrar pelo plugin.	Только они могут войти через плагин.	只有他们可以通过插件登录。
 uw	Onvif	Onvif	Onvif	Onvif	ONVIF
 w	Open the iris	Abrir el iris	Abrir a íris	Открыть диафрагму	光圈开大
 w	Open {0}	Abrir {0}	Abrir {0}	Открыть {0}	打开 {0}
@@ -2609,6 +2606,7 @@ uw	Synchronise with NTP	Sincronizar con NTP	Sincronizar com NTP	Синхрони
 w	Syslog	Syslog	Syslog	Syslog	Syslog
 uw	System	Sistema	Sistema	Система	系统
 u	System (syslog)\nKernel (dmesg)	Sistema (syslog)\nNúcleo (dmesg)	Sistema (syslog)\nKernel (dmesg)	Система (syslog)\nЯдро (dmesg)	系统(syslog)\n内核(dmesg)
+uw	System account	Cuenta del sistema	Conta do sistema	Системная учётная запись	系统账户
 uw	System account password	Contraseña de la cuenta del sistema	Senha da conta do sistema	Пароль системной учётной записи	系统账户密码
 uw	System alarms	Alarmas del sistema	Alarmes do sistema	Системные тревоги	系统报警
 uw	System information; update, configuration import and export.	Información del sistema; actualización, importación y exportación de la configuración.	Informações do sistema; atualização, importação e exportação da configuração.	Сведения о системе; обновление, импорт и экспорт конфигурации.	系统信息；升级、配置导入和导出。
@@ -2804,7 +2802,7 @@ w	The player stopped: {0}	El reproductor se detuvo: {0}	O player parou: {0}	Пл
 u	The plugin does not run	El complemento no está en marcha	O plugin não está em execução	Плагин не работает	插件未运行
 uw	The plugin's own settings, a JSON object. Sealed in this file, as they may hold passwords (docs/security.md); shown as ***, and kept when sent back so.	Los ajustes propios del complemento, un objeto JSON. Cifrados en este archivo, pues pueden tener contraseñas (docs/security.md); se muestran como *** y se conservan si se devuelven así.	As configurações do próprio plugin, um objeto JSON. Cifradas neste arquivo, pois podem ter senhas (docs/security.md); mostradas como *** e mantidas se devolvidas assim.	Собственные настройки плагина, объект JSON. В файле зашифрованы: в них могут быть пароли (docs/security.md); показываются как *** и сохраняются, если прислать так же.	插件自己的设置，一个 JSON 对象。因可能含有密码，在此文件中加密保存（docs/security.md）；显示为 ***，原样发回则保持不变。
 uw	The plugin: its directory's name.	El complemento: el nombre de su directorio.	O plugin: o nome do seu diretório.	Плагин: имя его каталога.	插件：其目录名。
-uw	The plugins set up (docs/plugins.md): programs of their own, each run by vigild. Nothing gets in through one until users allows somebody.	Los complementos configurados (docs/plugins.md): programas aparte que ejecuta vigild. Nadie entra por uno hasta que users permita a alguien.	Os plugins configurados (docs/plugins.md): programas à parte que o vigild executa. Ninguém entra por um até que users permita alguém.	Настроенные плагины (docs/plugins.md): отдельные программы, которые запускает vigild. Через плагин никто не войдёт, пока кто-нибудь не указан в users.	已设置的插件（docs/plugins.md）：由 vigild 运行的独立程序。users 未允许任何人之前，谁也不能通过插件进入。
+uw	The plugins set up (docs/plugins.md): programs of their own, each run by vigild. Who may come in through one is among the groups' rights (Account > Groups).	Los complementos configurados (docs/plugins.md): programas propios, cada uno ejecutado por vigild. Quién puede entrar por uno está entre los derechos de los grupos (Cuenta > Grupos).	Os plugins configurados (docs/plugins.md): programas próprios, cada um executado pelo vigild. Quem pode entrar por um está entre os direitos dos grupos (Conta > Grupos).	Настроенные плагины (docs/plugins.md): отдельные программы, каждую запускает vigild. Кто может войти через плагин, указано среди прав групп (Учётные записи > Группы).	已设置的插件（docs/plugins.md）：独立的程序，各由 vigild 运行。谁可以通过插件进入，见用户组的权限（账户 > 用户组）。
 uw	The pool's files, all this size, each one camera's stream for a while (256 MB: about 8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own.	Los archivos del pool, todos de este tamaño, cada uno con el flujo de una cámara durante un tiempo (256 MB: unos 8 minutos a 4 Mbit/s). Se define al crear el pool; cada pool mantiene el suyo.	Os arquivos do pool, todos deste tamanho, cada um com o stream de uma câmera por um tempo (256 MB: cerca de 8 minutos a 4 Mbit/s). Definido quando o pool é criado; um pool mantém o seu.	Файлы пула, все этого размера, каждый — поток одной камеры за некоторое время (256 МБ: около 8 минут при 4 Мбит/с). Задаётся при создании пула; пул сохраняет своё значение.	录像池文件，大小均相同，每个保存一路摄像机一段时间的码流（256MB：4Mbit/s时约8分钟）。创建录像池时确定；各录像池保持自己的值。
 uw	The preset's id (NETIP: 1..255; ONVIF: its token).	El id del preajuste (NETIP: 1..255; ONVIF: su token).	O ID do preset (NETIP: 1..255; ONVIF: o token dele).	Идентификатор предустановки (NETIP: 1..255; ONVIF: её токен).	预置点ID（NETIP：1..255；ONVIF：其token）。
 uw	The quota needs a name	La cuota necesita un nombre	A cota precisa de um nome	Квоте нужно имя	请填写配额名称
@@ -2939,7 +2937,6 @@ u	This vigild makes no day summaries.	Este vigild no hace resúmenes del día.	E
 u	This vigild searches no recordings for lost things.	Este vigild no busca objetos ausentes en las grabaciones.	Este vigild não procura objetos sumidos nas gravações.	Эта сборка vigild не поддерживает поиск пропавших предметов в записях.	此vigild不支持在录像中查找丢失物品。
 u	This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts file.	Este vigild se compiló sin ella (-DVIGIL_API=OFF), y con ella sin su archivo de cuentas.	Este vigild foi compilado sem ela (-DVIGIL_API=OFF), e portanto sem o arquivo de contas dela.	Этот vigild собран без API (-DVIGIL_API=OFF), а значит, и без файла учётных записей.	此vigild编译时未包含该功能(-DVIGIL_API=OFF)，账户文件也随之没有。
 u	This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts.	Este vigild se compiló sin ella (-DVIGIL_API=OFF), y con ella sin sus cuentas.	Este vigild foi compilado sem ela (-DVIGIL_API=OFF), e portanto sem as contas dela.	Этот vigild собран без API (-DVIGIL_API=OFF), а значит, и без учётных записей.	此vigild编译时未包含该功能(-DVIGIL_API=OFF)，账户功能也随之没有。
-uw	Those users may change settings through it, not only watch.	Esos usuarios pueden cambiar ajustes por él, no solo mirar.	Esses usuários podem alterar configurações por ele, não só assistir.	Эти пользователи могут через него и менять настройки, а не только смотреть.	这些用户可以通过它更改设置，而不仅是观看。
 uw	Thresh	Lím.	Lim.	Порог	阈值
 uw	Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.	Mediante Red > SMTP, a las direcciones de Acciones; las alarmas simultáneas van en un solo correo.	Por Rede > SMTP, para os endereços em Ações; alarmes simultâneos vão em um só e-mail.	Через Сеть > SMTP на адреса из «Действий»; одновременные тревоги идут одним письмом.	通过“网络 > SMTP”发送到“动作”中的地址；同时发生的报警合并为一封邮件。
 uw	Through Network > Telegram's bot: the alarm, a picture of the camera and a clip, as set there.	Mediante el bot de Red > Telegram: la alarma, una imagen de la cámara y un clip, según lo definido allí.	Pelo bot de Rede > Telegram: o alarme, uma imagem da câmera e um clipe, conforme definido lá.	Через бота из Сеть > Telegram: тревога, снимок камеры и клип, как там задано.	通过“网络 > Telegram”的机器人发送：报警、摄像机画面和短片，按该处设置。
@@ -3092,6 +3089,7 @@ uw	Video: channels	Vídeo: canales	Vídeo: canais	Видео: каналы	录�
 uw	Video: events	Vídeo: eventos	Vídeo: eventos	Видео: события	录像：事件
 uw	View	Vista	Visualização	Вид	视图
 u	View %d	Vista %d	Visualização %d	Вид %d	视图 %d
+w	View only	Solo ver	Só ver	Только просмотр	仅查看
 w	View {0}	Vista {0}	Visualização {0}	Вид {0}	视图 {0}
 uw	View, search and play back smart events.	Ver, buscar y reproducir eventos inteligentes.	Ver, buscar e reproduzir eventos inteligentes.	Просмотр, поиск и воспроизведение интеллектуальных событий.	查看、搜索和回放智能事件。
 uw	View, search and play recorded video.	Ver, buscar y reproducir el vídeo grabado.	Ver, buscar e reproduzir vídeo gravado.	Просмотр, поиск и воспроизведение записанного видео.	查看、搜索和播放录像。
@@ -3161,7 +3159,6 @@ uw	While the alarm lasts, at most the time set in Actions.	Mientras dura la alar
 uw	While the channel records.	Mientras el canal graba.	Enquanto o canal grava.	Пока канал записывает.	通道录像期间。
 uw	White balance	Balance de blancos	Balanço de branco	Баланс белого	白平衡
 uw	Who	Quién	Quem	Кто	操作者
-uw	Who may log in through it, separated by commas; empty: nobody. Their permissions stay their own.	Quién puede entrar por él, separados por comas; vacío: nadie. Cada uno conserva sus permisos.	Quem pode entrar por ele, separados por vírgulas; vazio: ninguém. Cada um mantém as suas permissões.	Кто может войти через него, через запятую; пусто: никто. Права у каждого остаются свои.	谁可以通过它登录，用逗号分隔；空：无人。各人的权限不变。
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Discos inteiros; o menor define o tamanho de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Imagem inteira	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi

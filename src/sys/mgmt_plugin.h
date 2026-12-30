@@ -26,6 +26,7 @@
 #define PLUGIN_FIELDS   16
 #define PLUGIN_OPTIONS  8
 #define PLUGIN_VALUE    128
+#define PLUGIN_RIGHTS   4
 #define PLUGIN_ROOT     "/usr/lib/vigil/plugins"
 #define PLUGIN_DISK_DIR "vigil-plugins"
 #define PLUGIN_API      1           /* plugin.json's "api" */
@@ -34,6 +35,8 @@ typedef enum {
     PLUGIN_F_BOOL = 0, PLUGIN_F_TEXT, PLUGIN_F_PASSWORD, PLUGIN_F_NUMBER, PLUGIN_F_LIST,
     PLUGIN_F_STATE,                 /* shown, not set: the plugin says it */
     PLUGIN_F_BUTTON,
+    PLUGIN_F_QR,                    /* a state, shown as a QR code and as text; also while it is off */
+    PLUGIN_F_BLOCK,                 /* a heading: the fields after it are its own */
 } plugin_ftype_t;
 
 const char *plugin_ftype_name(plugin_ftype_t t);    /* "bool", "text", ... */
@@ -45,6 +48,7 @@ typedef struct {
     int            min, max;                /* a number's range; a text's longest */
     char           def[PLUGIN_VALUE];
     char           show_if[24];             /* shown while this switch is on; "" always */
+    char           right[24];               /* a switch right of its own that it takes to see and set; "" none */
     int            n_opt;
     struct { char value[32], label[48]; } opt[PLUGIN_OPTIONS];
     char           value[PLUGIN_VALUE];     /* as set ("***" for a password there is), or the state */
@@ -63,12 +67,11 @@ const char *plugin_state_name(plugin_state_t s);
 
 typedef struct {
     char           id[24], name[48], version[16], about[200];
-    int            enabled, changes;
-    char           users[160];
+    int            enabled;
     plugin_state_t state;
     char           message[160];
     int            pid, restarts, retry_in;
-    int            remote;          /* it brings clients: users and changes matter */
+    int            remote;          /* it brings clients */
     int            n_fields;
     plugin_field_t field[PLUGIN_FIELDS];
 } mgmt_plugin_t;
@@ -77,15 +80,24 @@ typedef struct {
  * `lang` ("en", "ru", ...; NULL: English). */
 int mgmt_plugins(mgmt_plugin_t *out, int max, const char *lang);
 
+/* The rights the installed plugins bring, for the accounts to give
+ * (users.h): "<plugin>.<key>". One of `clients` says who comes in through
+ * the plugin, vigild asks for it at their login; a switch is the
+ * plugin's own, asked for at its fields. */
+typedef struct {
+    char id[48], plugin[48], label[64];     /* in the language asked for */
+    int  clients;                           /* off, view, full; else off and on */
+} mgmt_right_t;
+int mgmt_plugin_rights(mgmt_right_t *out, int max, const char *lang);
+
 /* How many are installed or set up. */
 int mgmt_plugin_count(void);
 
 /* Change plugin `id`'s entry: what is NULL (or < 0) stays. `n` of its
  * own settings by key, as texts ("1"/"0" a switch, "***" keeps a
- * password). Errors at "users", or the setting's key. */
+ * password). Errors at the setting's key. */
 typedef struct {
-    int         enabled, changes;   /* -1: as it is */
-    const char *users;
+    int         enabled;            /* -1: as it is */
     int         n;
     const char *key[PLUGIN_FIELDS], *value[PLUGIN_FIELDS];
 } mgmt_plugin_set_t;
@@ -96,19 +108,19 @@ int mgmt_plugin_press(const char *id, const char *key);
 
 /* Who takes the clients a plugin brings (netip_srv.h; main.c sets them,
  * before mgmt_start). `take` owns `fd` when it returns 0; `drop` closes
- * every connection of plugin `slot` (it stopped, or its rules changed). */
+ * every connection of plugin `slot` (it stopped). */
 typedef struct {
     int         slot;               /* 1 .. CONFIG_PLUGINS */
     const char *plugin;             /* its name, English */
     const char *path;               /* "p2p", "relay" or "remote" */
     const char *client;             /* an IPv4 address, or "" unknown */
-    const char *users;
-    int         changes;
+    const char *right;              /* "<plugin>.<key>": who may (users.h) */
 } plugin_client_t;
 typedef struct {
     int  (*take)(int fd, const plugin_client_t *c);
     void (*drop)(int slot);
     int  (*port)(void);             /* the NETIP server's, 0 while it is off */
+    void (*recheck)(void);          /* called often: the accounts' rights may have changed */
 } plugin_hooks_t;
 void mgmt_plugin_hooks(const plugin_hooks_t *h);
 

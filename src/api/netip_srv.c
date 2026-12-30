@@ -179,8 +179,8 @@ typedef struct {
     uint32_t        peer;               /* IPv4, host order; 0 a plugin's client whose address is not known */
     char            peer_s[48];         /* ... and how it came: "198.51.100.7 (P2P)" */
     int             via;                /* 0 to our own port; the plugin that brought it (netip_origin_t) */
-    int             via_changes;
-    char            via_users[160];     /* who may log in through it */
+    int             via_level;          /* the account's right to it: RIGHT_VIEW, RIGHT_FULL */
+    char            via_right[USERS_RIGHT_MAX];
     atomic_int      kill;
     time_t          since, last_rx;
     /* Under g_lock (other connections look them up). */
@@ -847,7 +847,8 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     char why[200] = "";
     oplog_actor("", "netip", c->peer_s);
     int ok = 0;
-    if (c->via && !config_plugin_user(c->via_users, user)) snprintf(why, sizeof why, "not allowed from outside");
+    int level = c->via ? users_right(user, c->via_right) : 0;
+    if (c->via && !level) snprintf(why, sizeof why, "not allowed from outside");
     else ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
         oplog_login(user, 0, 0, 0);
@@ -875,8 +876,11 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     }
     c->session = s;
     c->perms = perms;
+    c->via_level = level;
     snprintf(c->user, sizeof c->user, "%s", user);
     pthread_mutex_unlock(&g_lock);
+    /* Changed as it logged in: netip_server_recheck may have looked before there was a session. */
+    if (c->via && users_right(user, c->via_right) != level) return -1;
     vg_log("netip server: %s: %s logged in", c->peer_s, c->user);
     cJSON *o = answer(c, "", 100);
     if (!o) return -1;
@@ -2139,6 +2143,7 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
                     if (&g_conn[i] != c && g_conn[i].used && g_conn[i].ai_claim && g_conn[i].owner == s) g_conn[i].ai_claim = 0;
                 c->owner = s;
                 c->perms = o->perms;
+                c->via_level = o->via_level;
                 c->ai_claim = 1;
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
@@ -2601,6 +2606,7 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             else {
                 c->owner = s;
                 c->perms = o->perms;
+                c->via_level = o->via_level;
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
         }
@@ -3706,6 +3712,7 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             else {
                 c->owner = s;
                 c->perms = o->perms;
+                c->via_level = o->via_level;
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
         }
@@ -4029,6 +4036,7 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             else {
                 c->owner = s;
                 c->perms = o->perms;
+                c->via_level = o->via_level;
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
         }
@@ -4424,7 +4432,7 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     } else if (h->msgid == NETIP_LOGOUT) {
         reply_ret(c, h, "", 100);
         rc = -1;
-    } else if (c->via && !c->via_changes && (is_change(h->msgid) || is_write(h->msgid))) {
+    } else if (c->via && c->via_level != RIGHT_FULL && (is_change(h->msgid) || is_write(h->msgid))) {
         rc = reply_ret(c, h, name ? name : "", 107);
     } else if (is_change(h->msgid) && !changes_on()) {
         tell_once(h->msgid, name ? name : "", "refused: netip_server.changes is off (107)");
@@ -4680,8 +4688,7 @@ int netip_server_take(int fd, const netip_origin_t *o)
             struct in_addr ip;
             c->peer = inet_pton(AF_INET, o->client, &ip) == 1 ? ntohl(ip.s_addr) : 0;
             snprintf(c->peer_s, sizeof c->peer_s, "%s (%.16s %s)", c->peer ? o->client : "?", o->plugin, o->path);
-            c->via_changes = o->changes;
-            snprintf(c->via_users, sizeof c->via_users, "%s", o->users);
+            snprintf(c->via_right, sizeof c->via_right, "%s", o->right);
             c->fd = fd;
             rc = conn_start(c);
         }
@@ -4699,6 +4706,32 @@ void netip_server_drop(int via)
             shutdown(g_conn[i].fd, SHUT_RDWR);
         }
     pthread_mutex_unlock(&g_lock);
+}
+
+void netip_server_recheck(void)
+{
+    static atomic_uint seen;
+    unsigned gen = users_generation();
+    if (atomic_exchange(&seen, gen) == gen) return;
+    for (int i = 0; i < CONN_MAX; ++i) {
+        char user[sizeof g_conn[0].user], right[USERS_RIGHT_MAX];
+        pthread_mutex_lock(&g_lock);
+        const conn_t *c = &g_conn[i];
+        uint32_t s = c->used && !c->done && c->via ? c->session : 0;
+        int level = c->via_level;
+        memcpy(user, c->user, sizeof user);
+        memcpy(right, c->via_right, sizeof right);
+        pthread_mutex_unlock(&g_lock);
+        if (!s || users_right(user, right) == level) continue;
+        vg_log("netip server: %s: its right to come in from outside changed", user);
+        pthread_mutex_lock(&g_lock);
+        for (int k = 0; k < CONN_MAX; ++k)
+            if (g_conn[k].used && !g_conn[k].done && g_conn[k].fd >= 0 && (g_conn[k].session == s || g_conn[k].owner == s)) {
+                atomic_store(&g_conn[k].kill, 1);
+                shutdown(g_conn[k].fd, SHUT_RDWR);
+            }
+        pthread_mutex_unlock(&g_lock);
+    }
 }
 
 int netip_server_remotes(netip_remote_t *out, int max)

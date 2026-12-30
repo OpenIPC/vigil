@@ -8,12 +8,14 @@
   - found, off, its texts in a language; bad settings refused; its
     password never shown; one others may write to is not run;
   - on: gets its settings, says its state; a button; the cameras' events;
-  - a client through it: nobody allowed, then one user, not another; no
-    changes until allowed; the logs name the way; a guesser locked out
+  - its rights in the accounts, off until given; its QR code while it is
+    off;
+  - a client through it: nobody allowed, then one group, not another; no
+    changes until it has all of the right; the logs name the way; a guesser locked out
     there, not the LAN;
   - every sub-stream at once, then every main stream, by both ways;
   - its page in a browser, where there is one;
-  - its rules changed: its clients end; it dies: started again; off: gone.
+  - its right changed: its clients end; it dies: started again; off: gone.
 """
 import http.client
 import json
@@ -102,18 +104,32 @@ def page(exe, tmp, wport, api, plugin):
             ok = c.wait("[...document.querySelectorAll('.pane h4')].some((x) => /%s 1.0/.test(x.textContent))" %
                         ("Test gate" if lang == "en" else "Тестовый шлюз"), 10)
             check(ok, "browser, %s: the plugin's page" % lang)
+            check(c.wait("!!document.querySelector('.qrbox canvas') && /gate-/.test(document.querySelector('.qrbox').textContent)", 5) and
+                  not c.js("/Cannot show|Не удалось/.test(document.querySelector('.pane').textContent)"), "browser, %s: its QR code" % lang)
             time.sleep(0.5)
             if shots:
                 c.shot("%s/web-%s.png" % (shots, lang))
             bad = [x for x in c.js(F.FIT) if x["kind"] != "format"]     # the date's form is webui_fit's own set-up
             check(not bad, "browser, %s: its texts fit (%s)" % (lang, bad))
             if lang == "en":
-                c.js("document.querySelector('.pane [data-path=note] input').value = 'from the web'; "
-                     "[...document.querySelectorAll('.pane [data-path=users] label')].find((x) => /other/.test(x.textContent))"
-                     ".querySelector('input').click(); document.querySelector('.acts.sticky button.primary').click()")
-                check(wait(lambda: plugin()["users"] == "viewer,other"), "browser: saved (%s)" % plugin()["users"])
+                c.js("document.querySelector('.pane [data-path=note] input').value = 'from the web'; document.querySelector('.acts.sticky button.primary').click()")
+                check(wait(lambda: "from the web" in json.dumps(plugin())), "browser: saved")
                 f = {x["key"]: x["value"] for x in plugin()["fields"] if "value" in x}
-                check(f["note"] == "from the web" and f["secret"] == "***" and f["loud"] is True, "... its settings too")
+                check(f["note"] == "from the web" and f["secret"] == "***" and f["loud"] is True, "... its other settings as they were")
+            c.js("location.hash = '#/settings/account/groups'")
+            ok = c.wait("[...document.querySelectorAll('.pane h4')].some((x) => /%s/.test(x.textContent))" %
+                        ("Test gate: Access" if lang == "en" else "Тестовый шлюз: Доступ"), 10)
+            check(ok, "browser, %s: its rights at the groups" % lang)
+            time.sleep(0.3)
+            if shots:
+                c.shot("%s/web-groups-%s.png" % (shots, lang))
+            bad = [x for x in c.js(F.FIT) if x["kind"] != "format"]
+            check(not bad, "browser, %s: they fit (%s)" % (lang, bad))
+            if lang == "en":
+                c.js("(() => { const r = [...document.querySelectorAll('.pane .panel .row')].find((x) => /^all/.test(x.textContent));"
+                     "r.querySelector('select').value = 'view'; document.querySelector('.acts.sticky button.primary').click(); })()")
+                check(wait(lambda: api("GET", "/rights")[1]["groups"]["all"]["gate.in"] == "view"), "browser: given")
+                api("PUT", "/rights", {"groups": {"all": {"gate.in": "off"}}})
         finally:
             c.close()
 
@@ -138,10 +154,10 @@ def run(vigild, clip, tmp, procs):
     with open(tmp + "/shadow", "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
     with open(tmp + "/users.yaml", "w") as f:
-        f.write("groups:\n  - name: all\n    live: true\n    cameras: true\nusers:\n")
-        for u in ("viewer", "other"):
-            f.write("  - name: %s\n    group: all\n    password: \"%s\"\n    netip_password: \"%s\"\n"
-                    % (u, HASH, sofia("secret")))
+        f.write("groups:\n" + "".join("  - name: %s\n    live: true\n    cameras: true\n" % g for g in ("seeing", "all")) + "users:\n")
+        for u, g in (("viewer", "seeing"), ("other", "all")):
+            f.write("  - name: %s\n    group: %s\n    password: \"%s\"\n    netip_password: \"%s\"\n"
+                    % (u, g, HASH, sofia("secret")))
     os.chmod(tmp + "/users.yaml", 0o600)
     with open(tmp + "/a.yaml", "w") as f:
         f.write("cameras:\n" + "  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n" % cam * CAMS +
@@ -166,6 +182,9 @@ def run(vigild, clip, tmp, procs):
         return
     api = Api(aport)
 
+    def rights(b):
+        return api("PUT", "/rights", b)
+
     def plugin(path="/plugins/gate"):
         return api("GET", path)[1]
 
@@ -174,8 +193,26 @@ def run(vigild, clip, tmp, procs):
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 8 and f["loud"]["value"] is True,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 9 and "loud" not in f,
           "found, off, its texts translated where it has them")
+    f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
+    check(f.get("value", "").startswith("gate-") and len(f["qr"]) == 25 and all(len(r) == 25 for r in f["qr"]) and
+          f["qr"][0].startswith("11111110"), "its QR code while it is off")
+    runs = len(plog())
+    time.sleep(3)
+    check(len(plog()) == runs == 1 and plugin()["state"] == "off" and not plugin().get("pid"), "asked once, not running")
+    # a switch of its own rights: seen and set by who has it
+    check(api("PUT", "/plugins/gate", {"settings": {"loud": False}})[0] == 400, "a field without its right: refused")
+    st, d = api("GET", "/rights?lang=ru")
+    check(st == 200 and [(x["id"], x["type"], x["label"]) for x in d["rights"]] ==
+          [("gate.in", "clients", "Доступ"), ("gate.loud", "switch", "Loudness")] and
+          d["groups"]["admin"] == {"gate.in": "off", "gate.loud": False} and d["system"]["gate.in"] == "off",
+          "its rights, off for everyone")
+    st, d = rights({"system": {"gate.loud": True}})
+    check(st == 200 and d["system"]["gate.loud"] is True and "loud" in [x["key"] for x in plugin()["fields"]], "given: it is there")
+    for b in ({"system": {"gate.in": "all"}}, {"groups": {"admin": {"gate.none": True}}}, {"groups": {"admin": {"gate.in": True}}}):
+        check(rights(b)[0] == 400, "refused: %s" % b)
+    check(rights({"groups": {"none": {"gate.in": "view"}}})[0] == 404, "an unknown group: 404")
     check(by["open"]["state"] == "error" and "write" in by["open"]["message"], "one others may write to: %s" %
           by["open"]["message"])
     for body, where in (({"settings": {"port": 70000}}, "port"), ({"settings": {"way": "tunnel"}}, "way"),
@@ -196,7 +233,7 @@ def run(vigild, clip, tmp, procs):
     check(wait(lambda: plugin()["state"] == "online"), "online")
     d = plugin("/plugins/gate?lang=ru")
     f = {x["key"]: x for x in d["fields"]}
-    check(d["message"] == "Готов" and f["address"]["value"] == "gate:%d" % gate, "its state and values")
+    check(d["message"] == "Готов" and f["address"]["value"] == "Готов, gate:%d" % gate, "its state and values")
     m = plog()[0]
     check(m["settings"] == {"port": str(gate), "way": "relay", "secret": "hush-hush", "note": "", "loud": "1"} and
           m["netip_port"] == port and "address" not in m["settings"], "it got its settings")
@@ -219,10 +256,9 @@ def run(vigild, clip, tmp, procs):
     c = Conn(gate)
     check(c.login("viewer", "secret")[1].get("Ret") == 203, "nobody allowed: the right password is refused")
     c.close()
-    api("PUT", "/plugins/gate", {"users": "viewer"})
-    time.sleep(1)
+    rights({"groups": {"seeing": {"gate.in": "view"}}})
     c = Conn(gate)
-    check(c.login("other", "secret")[1].get("Ret") == 203, "a user not on the list is refused")
+    check(c.login("other", "secret")[1].get("Ret") == 203, "one of a group without it is refused")
     c.close()
     c = Conn(gate)
     check(c.login("viewer", "secret")[1].get("Ret") == 100, "the allowed one logs in")
@@ -242,8 +278,8 @@ def run(vigild, clip, tmp, procs):
     r = x.reply(1413, V.monitor_req(lan.session, "Claim", 0, "Extra1"))[1].get("Ret")
     check(r == 105, "a LAN session's media claimed from outside: refused (%s)" % r)
     x.close()
-    api("PUT", "/plugins/gate", {"changes": True})
-    check(closed(c, 5), "its rules changed: its clients end")
+    rights({"groups": {"seeing": {"gate.in": "full"}}})
+    check(closed(c, 5), "its right changed: its clients end")
     check(lan.get(1048, "ChannelTitle")[1].get("Ret") == 100, "... the LAN's do not")
     c = Conn(gate)
     c.login("viewer", "secret")

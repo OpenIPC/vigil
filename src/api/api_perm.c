@@ -81,6 +81,7 @@ unsigned api_perm_needed(const char *method, const char *uri)
     /* Their tests send a picture there too. */
     if (at(uri, "/api/v1/network/telegram") || at(uri, "/api/v1/network/hooks")) return PERM_NETWORK | PERM_SYSTEM;
     if (at(uri, "/api/v1/plugins")) return PERM_NETWORK | PERM_USERS;
+    if (at(uri, "/api/v1/rights")) return PERM_USERS;
     if (at(uri, "/api/v1/network")) return PERM_NETWORK;
     /* The whole configuration, the accounts with it, in or out; a reset
      * removes every user. */

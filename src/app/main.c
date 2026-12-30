@@ -1210,7 +1210,7 @@ static void tell_mode(const vigil_config_t *c)
 static int plugin_take(int fd, const plugin_client_t *c)
 {
     netip_origin_t o = { .via = c->slot, .plugin = c->plugin, .path = c->path, .client = c->client,
-                         .users = c->users, .changes = c->changes };
+                         .right = c->right };
     return netip_server_take(fd, &o);
 }
 
@@ -1514,7 +1514,8 @@ int main(int argc, char **argv)
         /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
         nas_up_apply(running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
-        static const plugin_hooks_t plugin_hooks = { plugin_take, netip_server_drop, netip_server_port };
+        static const plugin_hooks_t plugin_hooks = { plugin_take, netip_server_drop, netip_server_port,
+                                                      netip_server_recheck };
         mgmt_plugin_hooks(&plugin_hooks);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);

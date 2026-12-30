@@ -34,6 +34,7 @@
 #include <sys/wait.h>
 #include <linux/input.h>
 
+#include "qr.h"
 #include "schema.h"
 #include "lvgl.h"
 #include "src/misc/lv_event_private.h"     /* lv_event_dsc_t's filter, for the gap check */
@@ -2479,7 +2480,7 @@ static int fm_p2p_states(ui_p2p_state_t *o, int max)
 }
 /* Plugins: none unless g_mg_plugins; then a gateway that runs, saved here,
  * and one that is broken. */
-static int         g_mg_plugins, g_pl_saves, g_pl_press;
+static int         g_mg_plugins, g_pl_saves, g_pl_press, g_pl_qr;     /* g_pl_qr: its page begins with a QR code */
 static ui_plugin_t g_plug[2];
 static void pl_field(ui_plugin_t *p, int type, const char *key, const char *label, const char *value)
 {
@@ -2498,10 +2499,19 @@ static void fm_plugins_init(void)
     snprintf(p->name, sizeof p->name, "Gateway");
     snprintf(p->version, sizeof p->version, "1.0");
     snprintf(p->about, sizeof p->about, "Watching from outside, through a server.");
-    snprintf(p->message, sizeof p->message, "server.example.org");
-    snprintf(p->users, sizeof p->users, "nobody-now");
+    snprintf(p->message, sizeof p->message, "%s", g_pl_qr ? "" : "server.example.org");
     p->enabled = p->clients = 1;
     p->state = UI_PLUGIN_ONLINE;
+    if (g_pl_qr) {
+        pl_field(p, UI_PLUGIN_QR, "me", "ID", "0123456789abcdef");
+        pl_field(p, UI_PLUGIN_BLOCK, "b1", "Direct", "");
+        pl_field(p, UI_PLUGIN_BOOL, "direct", "Enabled", "1");
+        pl_field(p, UI_PLUGIN_STATE, "direct_now", "State", "online, 203.0.113.9");
+        pl_field(p, UI_PLUGIN_BLOCK, "b2", "Relay", "");
+        pl_field(p, UI_PLUGIN_BOOL, "relay", "Enabled", "1");
+        pl_field(p, UI_PLUGIN_STATE, "relay_now", "State", "online, 203.0.113.17");
+        return;
+    }
     pl_field(p, UI_PLUGIN_BOOL, "relay", "Relay", "1");
     pl_field(p, UI_PLUGIN_NUMBER, "port", "Port", "6000");
     snprintf(p->field[1].show_if, sizeof p->field[1].show_if, "relay");
@@ -2541,8 +2551,8 @@ static int fm_plugin_press(const char *id, const char *key)
     g_pl_press += !strcmp(id, "gate") && !strcmp(key, "test");
     return 0;
 }
-static int fm_plugin_save(const char *id, int enabled, const char *users, int changes, int n, const char *const *key,
-                          const char *const *value, char *field, size_t fcap, char *err, size_t cap)
+static int fm_plugin_save(const char *id, int enabled, int n, const char *const *key, const char *const *value,
+                          char *field, size_t fcap, char *err, size_t cap)
 {
     if (strcmp(id, "gate")) return -1;
     for (int i = 0; i < n; ++i)
@@ -2552,13 +2562,32 @@ static int fm_plugin_save(const char *id, int enabled, const char *users, int ch
             return -1;
         }
     g_plug[0].enabled = enabled;
-    g_plug[0].changes = changes;
-    snprintf(g_plug[0].users, sizeof g_plug[0].users, "%s", users);
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < g_plug[0].n_fields; ++k)
             if (!strcmp(g_plug[0].field[k].key, key[i]))
                 snprintf(g_plug[0].field[k].value, sizeof g_plug[0].field[k].value, "%s", value[i]);
     ++g_pl_saves;
+    return 0;
+}
+/* The rights they bring: who comes in, a switch; those of admin, user, a
+ * third group and the system account. */
+#define RT_SYS 3
+static int g_rt[2][RT_SYS + 1];
+static int fm_rights(ui_right_t *o, int max, const char *lang)
+{
+    (void)lang;
+    if (!g_mg_plugins || max < 2) return 0;
+    o[0] = (ui_right_t){ "gate.in", "Gateway", "Access from outside", 1 };
+    o[1] = (ui_right_t){ "gate.push", "Gateway", "Test sending", 0 };
+    return 2;
+}
+static int rt_group(const char *g) { return !g ? RT_SYS : !strcmp(g, "admin") ? 0 : !strcmp(g, "user") ? 1 : 2; }
+static int fm_right_of(const char *g, const char *r) { return g_rt[!strcmp(r, "gate.push")][rt_group(g)]; }
+static int fm_rights_set(const ui_right_set_t *s, int n, char *err, size_t cap)
+{
+    (void)err;
+    (void)cap;
+    for (int i = 0; i < n; ++i) g_rt[!strcmp(s[i].right, "gate.push")][rt_group(s[i].group)] = s[i].level;
     return 0;
 }
 /* RTMP: "youtube..." live, "lab" refused by its server, the others
@@ -3723,6 +3752,10 @@ static void fake_mgmt(ui_model_t *m)
     g_mg.plugin_clients = fm_plugin_clients;
     g_mg.plugin_press = fm_plugin_press;
     g_mg.plugin_save = fm_plugin_save;
+    g_mg.rights = fm_rights;
+    g_mg.qr = qr_encode;
+    g_mg.right_of = fm_right_of;
+    g_mg.rights_set = fm_rights_set;
     g_mg.rtmp_states = fm_rtmp_states;
     g_mg.rtmp_caps = fm_rtmp_caps;
     g_mg.lldp = fm_lldp;
@@ -7773,12 +7806,11 @@ static void test_plugins_page(void)
     run(100);
     CHECK(!g_pl_saves && find("Port: ", 1), "refused: said with its name");
     lv_textarea_set_text(row_ctl("Port", &lv_textarea_class), "7000");
-    press_btn(row_ctl("Allow changes", &lv_switch_class));
     click_text(SAVE);
     run(100);
-    CHECK(g_pl_saves == 1 && g_plug[0].changes && !strcmp(g_plug[0].field[1].value, "7000") &&
-              !strcmp(g_plug[0].field[2].value, "b") && !strcmp(g_plug[0].field[3].value, "***") && !g_plug[0].users[0],
-          "saved, its password as it was, a user that is gone left out");
+    CHECK(g_pl_saves == 1 && !strcmp(g_plug[0].field[1].value, "7000") &&
+              !strcmp(g_plug[0].field[2].value, "b") && !strcmp(g_plug[0].field[3].value, "***"),
+          "saved, its password as it was");
     press_btn(button_near("Send a test", 0));
     CHECK(g_pl_press == 1, "its button");
     lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
@@ -7790,7 +7822,49 @@ static void test_plugins_page(void)
     CHECK(find("error: others than root may write to its files", 0), "the other one");
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
-    g_mg_plugins = 0;
+
+    /* one whose page begins with a QR code: no State row while nothing is wrong */
+    g_pl_qr = 1;
+    fm_plugins_init();
+    g_mg_plugins = 1;
+    click_text("NETWORK");
+    nav_to("Plugins");
+    lv_obj_t *id = find("0123456789abcdef", 0), *on = row_ctl("Enabled", &lv_switch_class);
+    CHECK(id && on && find("online, 203.0.113.9", 0) && find("online, 203.0.113.17", 0) && !find("online", 0),
+          "its ID, its blocks");
+    lv_area_t a, b;
+    if (id && on) {
+        lv_obj_get_coords(id, &a);
+        lv_obj_get_coords(on, &b);
+        CHECK(a.y2 < b.y1, "the switch under the ID");
+    }
+    nas_shot("network_plugin_qr");
+    g_plug[0].state = UI_PLUGIN_ERROR;
+    snprintf(g_plug[0].message, sizeof g_plug[0].message, "exit status 3");
+    run(1200);
+    CHECK(find("error: exit status 3", 0) != NULL, "what is wrong is said");
+    button(BTN_RIGHT);
+
+    /* Account > Groups: who may, a switch; the system account too */
+    memset(g_rt, 0, sizeof g_rt);
+    click_text("ACCOUNT");
+    click_text("Groups");
+    run(200);
+    lv_obj_t *who = find("Gateway: Access from outside", 0);
+    CHECK(who && find("Gateway: Test sending", 0) && find("System account", 0), "the plugins' rights");
+    lv_dropdown_set_selected(nth_of(&lv_dropdown_class, 1), 1);
+    lv_dropdown_set_selected(nth_of(&lv_dropdown_class, 2), 2);
+    press_btn(nth_of(&lv_switch_class, 0));
+    if (who) lv_obj_scroll_to_view_recursive(who, LV_ANIM_OFF);
+    nas_shot("account_plugin_rights");
+    CHECK(!g_rt[0][1], "not before Save");
+    click_text(SAVE);
+    run(100);
+    CHECK(!g_rt[0][0] && g_rt[0][1] == UI_RIGHT_VIEW && g_rt[0][RT_SYS] == UI_RIGHT_FULL && g_rt[1][0] == UI_RIGHT_FULL &&
+              !g_rt[1][1], "given (%d %d %d, %d %d)", g_rt[0][0], g_rt[0][1], g_rt[0][RT_SYS], g_rt[1][0], g_rt[1][1]);
+    button(BTN_RIGHT);
+    CHECK(find("Main menu", 0), "back in the menu, nothing asked");
+    g_mg_plugins = g_pl_qr = 0;
 }
 
 static void test_p2p_page(void)

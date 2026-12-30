@@ -138,12 +138,13 @@ entry: the sealed copy is not used, and RTSP, ONVIF and NETIP refuse
 to the API, the web page or the screen, which seals it again.
 
 **From outside.** A plugin ([plugins.md](plugins.md)) may bring NETIP
-clients over a cloud or a tunnel. NETIP's hash is short and unsalted, and
-the connection is not encrypted by vigil: whoever runs the servers between
-can read it. So such a client is never taken for one of the local network:
-only the accounts named for that plugin may log in through it, it changes
-nothing unless that is allowed, and guesses lock out that way alone. Give
-it an account of its own with a long password and only the rights it needs.
+clients over a cloud or a tunnel. NETIP's hash is short and unsalted,
+and the connection is not encrypted by vigil: whoever runs the servers
+between can read it. So such a client is never taken for one of the
+local network: only accounts given that right (Account > Groups) may log
+in through it, it changes nothing unless that is allowed, and guesses
+lock out that way alone. Give it an account of its own with a long
+password and only the rights it needs.
 
 ## Migration
 

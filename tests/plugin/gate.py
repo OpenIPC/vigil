@@ -41,6 +41,9 @@ while True:
             m = json.loads(msg)
             print(json.dumps(m, sort_keys=True), flush=True)
             if m["op"] == "settings":
+                if not m["enabled"]:            # off: only the QR code's text is asked for
+                    tell({"op": "state", "values": {"me": "gate-" + m["mac"]}})
+                    sys.exit(0)
                 way = m["settings"]["way"]
                 if listener:
                     sel.unregister(listener)
@@ -48,7 +51,8 @@ while True:
                 listener = socket.create_server(("127.0.0.1", int(m["settings"]["port"])), backlog=128)
                 sel.register(listener, selectors.EVENT_READ, "accept")
                 tell({"op": "state", "online": True, "message": "Ready",
-                      "values": {"address": "gate:%s" % m["settings"]["port"], "nonsense": "x"}})
+                      "values": {"address": {"text": "Ready", "detail": "gate:%s" % m["settings"]["port"]},
+                                 "me": "gate-" + m["mac"], "nonsense": "x"}})
             elif m["op"] == "button" and m["key"] == "die":
                 sys.exit(3)
         elif key.data == "accept":

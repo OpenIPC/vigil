@@ -35,9 +35,14 @@ Installing one is trusting whoever wrote it.
   "version": "1.0",
   "about": "Carries clients from its own port.",
   "program": "gate.py",
-  "clients": true,
   "events": true,
+  "permissions": [
+    {"key": "in", "type": "clients", "label": "Access"},
+    {"key": "loud", "type": "switch", "label": "Loudness"}
+  ],
   "fields": [
+    {"key": "me", "type": "qr", "label": "ID"},
+    {"key": "gate", "type": "block", "label": "Gate"},
     {"key": "port", "type": "number", "label": "Port", "min": 1, "max": 65535, "default": 1},
     {"key": "address", "type": "state", "label": "Address"},
     {"key": "ping", "type": "button", "label": "Send a test"}
@@ -51,14 +56,15 @@ Installing one is trusting whoever wrote it.
 | `api` | `1`, this page's interface. |
 | `name`, `version`, `about` | Shown on its page. |
 | `program` | A file in the plugin's directory. |
-| `clients` | It brings clients: its page then has who may log in, and whether they may change anything. |
 | `events` | It is told of the cameras' events. |
+| `permissions` | The rights it adds to the accounts, up to 4: [Rights](#rights). |
 | `fields` | Its settings and states, up to 16, shown in this order. |
 | `i18n` | Per language (`es`, `pt`, `ru`, `zh`) the English text and its translation: labels, hints, options, and the states and messages it sends. A text without one is shown as it is. |
 
 A field has a `key` (up to 23), a `type`, a `label`, and where it applies a
 `hint`, a `default`, and `show_if`, the key of a `bool` field that must be
-on for this one to be shown. The types:
+on for this one to be shown, and `permission`, the key of a `switch` of its
+own `permissions` that an account needs to see and set it. The types:
 
 | `type` | |
 |---|---|
@@ -68,8 +74,34 @@ on for this one to be shown. The types:
 | `list` | One of `options` (up to 8): `{"value", "label"}`. |
 | `state` | A text the plugin sends; read only. |
 | `button` | Tells the plugin it was pressed. |
+| `qr` | A `state` shown as a QR code with the text under it (up to 152 bytes). The first one opens the page, the plugin's own switch under it; the State row is then shown only when something is wrong. |
+| `block` | A heading; the fields after it stand under it. |
 
-There are no pictures, tables or lists of cameras among them yet.
+A plugin of the firmware image that has a `qr` field is run for a moment
+while it is off, once, to say that field's text, so that the code is there
+before anybody switches it on. It is told so (`"enabled": false`), may bring
+no clients, and is ended after 3 s if it does not end itself. One on a disk
+is not run before it is switched on.
+
+There are no other pictures, tables or lists of cameras among them yet.
+
+## Rights
+
+What a plugin adds to the accounts is in its `permissions`, not in vigil:
+each has a `key` (up to 20), a `label` and a `type`.
+
+| `type` | |
+|---|---|
+| `clients` | Who may come in through it: **Off**, **View only** or **Full** (then the account's own permissions decide). vigild asks for it at the login. One at most; a plugin without one brings no clients. |
+| `switch` | A right of the plugin's own: the fields that name it are shown to and taken from those who have it only. |
+
+They are given in Account > Groups, or through the
+[API](api.md#plugins), to each group and to the system account (which only
+itself can change, as its password). Every one is **Off** until given, for
+the admin group and the system account too. A plugin cannot ask for one of
+vigil's own permissions, nor give any. They are kept in the accounts' file
+as `plugins: "gate.in=view,gate.loud=full"`, also while the plugin is not
+installed.
 
 ## The program
 
@@ -85,7 +117,7 @@ From vigild:
 
 | `op` | |
 |---|---|
-| `settings` | First, and whenever they change: `settings` (each field's value as text, a switch `"1"` or `"0"`), `mac` (the first Ethernet interface's), `netip_port` (0: the NETIP server is off). |
+| `settings` | First, and whenever they change: `settings` (each field's value as text, a switch `"1"` or `"0"`), `mac` (the first Ethernet interface's), `netip_port` (0: the NETIP server is off), `enabled` (`false`: it is off, only its `qr` texts are asked for). |
 | `event` | `event` (`motion`, `human`, `vehicle`, ..., the names of [the alarm rules](api.md#alarms)), `channel` (from 0), `active` (it starts, or ends), `time` (Unix time). |
 | `button` | `key`. |
 
@@ -95,7 +127,7 @@ To vigild:
 
 | `op` | |
 |---|---|
-| `state` | `online`, `message` (why not, in a few words), `values` (its `state` fields' texts by key). |
+| `state` | `online`, `message` (why not, in a few words), `values` (its `state` and `qr` fields' texts by key; `{"text", "detail"}` where a part of it, an address, is not to be translated: shown as "text, detail"). |
 | `client` | A client, its connection sent with the packet (`SCM_RIGHTS`): `service` (`netip`), `path` (`p2p`: straight from the client; `relay`: through someone else's server; anything else is shown as `remote`), `client` (its IPv4 address, empty when not known). |
 
 ## Clients
@@ -108,16 +140,17 @@ the plugin carries over its transport. It goes to the
 
 vigild knows such a client for one from outside:
 
-- Only the accounts chosen on the plugin's page may log in; none are at
-  first.
-- It may look and play, but change nothing (Ret 107) unless the page's
-  switch allows it; then the account's own permissions decide.
+- Only accounts with the plugin's `clients` right may log in; none have it
+  at first.
+- With View only it may look and play, but change nothing (Ret 107); with
+  Full the account's own permissions decide.
 - Wrong passwords lock out the address on that way (5), and the whole way
   after 20, whoever they come from. The local network is not affected.
 - A stream is only claimed for a session that came the same way.
 - The log, the accounts' sessions and the plugin's page name the way:
   `198.51.100.7 (Test gate relay)`.
-- Switching the plugin off, or changing who may come in, ends its clients.
+- Switching the plugin off ends its clients; a changed right, those of the
+  accounts it changed for.
 
 There is no limit on streams: every camera's main or sub-stream may be
 watched at once, and the pictures are shared with the local viewers of the

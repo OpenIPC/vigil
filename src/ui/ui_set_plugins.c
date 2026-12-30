@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_plugins.c — Network > Plugins (docs/plugins.md): the programs of
  * their own installed on this recorder. Which one, whether it runs, its
- * own settings and states as its plugin.json describes them, who may come
- * in through it and who is. In the list only while one is installed. */
+ * own settings and states as its plugin.json describes them, who is
+ * connected through it (who may: Account > Groups). In the list only
+ * while one is installed. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui_app.h"
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
-
-#define USERS 32
 
 static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
 
@@ -19,17 +19,18 @@ typedef struct {
     ui_set_t   *s;
     ui_plugin_t all[UI_PLUGINS];
     int         n, sel;
-    lv_obj_t   *state, *on, *changes, *who;
+    lv_obj_t   *state, *on, *who;
     lv_obj_t   *ctl[UI_PLUGIN_FIELDS], *row[UI_PLUGIN_FIELDS];
-    int         n_users;
-    char        user[USERS][32];
-    lv_obj_t   *user_sw[USERS];
     lv_timer_t *timer;
+    /* the QR code: its modules, drawn by qr_draw */
+    uint8_t     qr[UI_QR_MAX * UI_QR_MAX];
+    int         qr_n, quiet;            /* quiet: the State row only where something is wrong */
+    lv_obj_t   *qr_box, *main;
 } page_t;
 
 static char g_last[24], g_want[24];     /* the one shown, kept over a rebuild; the one asked for */
 
-static const char *lang(void)
+const char *ui_plugins_lang(void)
 {
     for (int i = 0; ui_i18n_code(i); ++i)
         if (!ui_i18n_other(ui_i18n_code(i))) return ui_i18n_code(i);
@@ -37,19 +38,6 @@ static const char *lang(void)
 }
 
 static int is_on(lv_obj_t *o) { return o && lv_obj_has_state(o, LV_STATE_CHECKED); }
-
-/* Is `name` in the comma-separated `list`? */
-static int listed(const char *list, const char *name)
-{
-    size_t n = strlen(name);
-    for (const char *p = list; *p;) {
-        p += strspn(p, ", ");
-        size_t l = strcspn(p, ", ");
-        if (l == n && !strncmp(p, name, n)) return 1;
-        p += l;
-    }
-    return 0;
-}
 
 /* Field `f`'s value as its widget has it, a text. */
 static void value(const page_t *p, int f, char *out, size_t cap)
@@ -64,16 +52,8 @@ static void value(const page_t *p, int f, char *out, size_t cap)
     } else snprintf(out, cap, "%s", lv_textarea_get_text(c));
 }
 
-static int setting(const ui_plugin_field_t *x) { return x->type != UI_PLUGIN_STATE && x->type != UI_PLUGIN_BUTTON; }
-
-static void users_text(const page_t *p, char *out, size_t cap)
-{
-    size_t l = 0;
-    out[0] = 0;
-    for (int i = 0; i < p->n_users; ++i)
-        if (is_on(p->user_sw[i]) && l + strlen(p->user[i]) + 2 < cap)
-            l += (size_t)snprintf(out + l, cap - l, "%s%s", l ? "," : "", p->user[i]);
-}
+static int setting(const ui_plugin_field_t *x) { return x->type < UI_PLUGIN_STATE; }
+static int is_state(const ui_plugin_field_t *x) { return x->type == UI_PLUGIN_STATE || x->type == UI_PLUGIN_QR; }
 
 /* The rows that go with a switch of the plugin's. */
 static void follow(page_t *p)
@@ -91,6 +71,13 @@ static void follow(page_t *p)
 
 static void follow_cb(lv_event_t *e) { follow(lv_event_get_user_data(e)); }
 
+/* The code's side: whole pixels a module, four modules of margin around. */
+static int32_t qr_side(int n)
+{
+    int m = (n ? n : 21) + 8;
+    return LV_MAX(UI_PX(260) / m, 2) * m;
+}
+
 /* What changes by itself: the state, its values, who is connected. */
 static void show(page_t *p)
 {
@@ -104,6 +91,11 @@ static void show(page_t *p)
         snprintf(t + l, sizeof t - (size_t)l, _("(again in %d s)"), g->retry_in);
     }
     lv_label_set_text(p->state, t);
+    lv_obj_t *row = lv_obj_get_parent(lv_obj_get_parent(p->state));
+    while (lv_obj_get_parent(row) != p->main) row = lv_obj_get_parent(row);
+    if (p->quiet && !g->message[0] && g->state != UI_PLUGIN_ERROR && g->state != UI_PLUGIN_MISSING)
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_style_text_color(p->state,
                                 g->state == UI_PLUGIN_ONLINE                                   ? UI_C(OK)
                                 : g->state == UI_PLUGIN_OFF || g->state == UI_PLUGIN_STARTING  ? UI_C(TEXT2)
@@ -111,7 +103,13 @@ static void show(page_t *p)
                                                                                                : UI_C(BAD), 0);
     for (int i = 0; i < g->n_fields; ++i) {
         if (!p->ctl[i]) continue;
-        if (g->field[i].type == UI_PLUGIN_STATE)
+        if (g->field[i].type == UI_PLUGIN_QR) {
+            int n = MG()->qr ? MG()->qr(g->field[i].value, p->qr) : 0;
+            if (n != p->qr_n) lv_obj_set_size(p->qr_box, qr_side(n), qr_side(n));
+            p->qr_n = n;
+            lv_obj_invalidate(p->qr_box);
+        }
+        if (is_state(&g->field[i]))
             lv_label_set_text(p->ctl[i], g->field[i].value[0] ? g->field[i].value : "-");
         if (g->field[i].type == UI_PLUGIN_BUTTON) {
             if (g->state >= UI_PLUGIN_STARTING && g->state <= UI_PLUGIN_ONLINE)
@@ -135,7 +133,7 @@ static void tick(lv_timer_t *t)
     page_t *p = lv_timer_get_user_data(t);
     ui_plugin_t *now = calloc(UI_PLUGINS, sizeof *now);
     if (!now) return;
-    int n = MG()->plugins(now, UI_PLUGINS, lang());
+    int n = MG()->plugins(now, UI_PLUGINS, ui_plugins_lang());
     ui_plugin_t *g = &p->all[p->sel];
     for (int i = 0; i < n; ++i) {
         if (strcmp(now[i].id, g->id)) continue;
@@ -143,7 +141,7 @@ static void tick(lv_timer_t *t)
         g->retry_in = now[i].retry_in;
         memcpy(g->message, now[i].message, sizeof g->message);
         for (int k = 0; k < g->n_fields && k < now[i].n_fields; ++k)
-            if (g->field[k].type == UI_PLUGIN_STATE && !strcmp(g->field[k].key, now[i].field[k].key))
+            if (is_state(&g->field[k]) && !strcmp(g->field[k].key, now[i].field[k].key))
                 memcpy(g->field[k].value, now[i].field[k].value, sizeof g->field[k].value);
     }
     free(now);
@@ -177,6 +175,66 @@ static void press_cb(lv_event_t *e)
         if (MG()->plugin_press && MG()->plugin_press(g->id, g->field[i].key) == 0) ui_toast(UI_TOAST_OK, "%s", _("Sent"));
         else ui_toast(UI_TOAST_BAD, "%s", _("The plugin does not run"));
     }
+}
+
+/* May who is at the screen see it? One that names a right of the
+ * plugin's takes it (everyone, while the screen asks for no login). */
+static int may(const ui_plugin_t *g, const ui_plugin_field_t *x)
+{
+    char r[48];
+    if (!x->right[0] || !ui_login_required() || !MG()->right_user) return 1;
+    snprintf(r, sizeof r, "%s.%s", g->id, x->right);
+    return MG()->right_user(ui_session_user(), r) != UI_RIGHT_OFF;
+}
+
+/* The code on white, dark modules as runs of a line, whatever the theme:
+ * a phone reads dark on light. */
+static void qr_draw(lv_event_t *e)
+{
+    const page_t *p = lv_event_get_user_data(e);
+    lv_obj_t *o = lv_event_get_current_target(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    if (!p->qr_n) return;
+    int px = lv_area_get_width(&a) / (p->qr_n + 8), at = (lv_area_get_width(&a) - px * p->qr_n) / 2;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_black();
+    for (int y = 0; y < p->qr_n; ++y)
+        for (int x = 0, to; x < p->qr_n; x = to + 1) {
+            const uint8_t *l = p->qr + y * p->qr_n;
+            for (to = x; to < p->qr_n && l[to]; ++to) {}
+            if (to == x) continue;
+            lv_area_t r = { a.x1 + at + x * px, a.y1 + at + y * px, a.x1 + at + to * px - 1, a.y1 + at + (y + 1) * px - 1 };
+            lv_draw_rect(layer, &d, &r);
+        }
+}
+
+static void qr(page_t *p, lv_obj_t *sect, int i)
+{
+    lv_obj_t *c = lv_obj_create(sect);
+    ui_plain(c);
+    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(c, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_ver(c, VG_SPACE_SM, 0);
+    lv_obj_set_style_pad_row(c, VG_SPACE_SM, 0);
+    p->qr_box = lv_obj_create(c);
+    ui_plain(p->qr_box);
+    lv_obj_set_style_bg_opa(p->qr_box, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(p->qr_box, lv_color_white(), 0);
+    lv_obj_set_size(p->qr_box, qr_side(0), qr_side(0));
+    lv_obj_add_event_cb(p->qr_box, qr_draw, LV_EVENT_DRAW_MAIN_END, p);
+    lv_obj_t *t = lv_obj_create(c);
+    ui_plain(t);
+    lv_obj_set_size(t, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(t, LV_LAYOUT_FLEX);
+    lv_obj_set_style_pad_column(t, VG_SPACE_SM, 0);
+    ui_label(t, p->all[p->sel].field[i].label, VG_FONT_MD_LV, UI_C(TEXT2));
+    p->ctl[i] = ui_label(t, "-", VG_FONT_MD_LV, UI_C(TEXT));
+    p->row[i] = c;
 }
 
 static void field(page_t *p, lv_obj_t *sect, int i)
@@ -213,29 +271,13 @@ static void field(page_t *p, lv_obj_t *sect, int i)
     }
 }
 
-static void access_rows(page_t *p, lv_obj_t *pane)
-{
-    const ui_plugin_t *g = &p->all[p->sel];
-    ui_user_t *u = calloc(USERS, sizeof *u);
-    int n = u && MG()->users ? MG()->users(u, USERS - 1) : 0;
-    lv_obj_t *sect = ui_set_section(pane, _("Access from outside"));
-    for (int i = 0; i < n; ++i) memcpy(p->user[p->n_users++], u[i].name, sizeof p->user[0]);
-    free(u);
-    if (MG()->system_user) MG()->system_user(p->user[p->n_users++], sizeof p->user[0]);
-    ui_set_note(sect, _("Only they may log in through the plugin."), UI_C(TEXT2));
-    for (int i = 0; i < p->n_users; ++i)
-        p->user_sw[i] = ui_set_switch(p->s, ui_set_row(sect, p->user[i], NULL), listed(g->users, p->user[i]));
-    p->changes = ui_set_switch(p->s, ui_set_row(sect, _("Allow changes"), _("Off: they only watch.")), g->changes);
-    p->who = ui_set_note(ui_set_section(pane, _("Connected")), "", UI_C(TEXT));
-}
-
 void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
 {
     if (!MG() || !MG()->plugins) return NULL;
     page_t *p = calloc(1, sizeof *p);
     if (!p) return NULL;
     p->s = s;
-    p->n = MG()->plugins(p->all, UI_PLUGINS, lang());
+    p->n = MG()->plugins(p->all, UI_PLUGINS, ui_plugins_lang());
     if (!p->n) {
         ui_set_note(pane, _("No plugins."), UI_C(TEXT2));
         ui_set_hide_actions(s);
@@ -253,13 +295,23 @@ void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
     }
     char head[80];
     snprintf(head, sizeof head, "%s %s", g->name, g->version);
-    lv_obj_t *sect = ui_set_section(pane, head);
-    if (g->about[0]) ui_set_note(sect, g->about, UI_C(TEXT2));
-    p->state = ui_set_info(sect, _("State"), "");
+    lv_obj_t *sect = p->main = ui_set_section(pane, head);
+    /* A QR code, what one comes to the page for, goes first, the switch
+     * under it; its blocks say how each part does. */
+    int q = 0;
+    while (q < g->n_fields && g->field[q].type != UI_PLUGIN_QR) ++q;
+    p->quiet = q < g->n_fields;
+    if (p->quiet) qr(p, sect, q);
+    else if (g->about[0]) ui_set_note(sect, g->about, UI_C(TEXT2));
     p->on = ui_set_switch(s, ui_set_row(sect, _("Enabled"), NULL), g->enabled);
-    for (int i = 0; i < g->n_fields; ++i) field(p, sect, i);
+    p->state = ui_set_info(sect, _("State"), "");
+    for (int i = 0; i < g->n_fields; ++i) {
+        if (i == q || g->field[i].type == UI_PLUGIN_QR || !may(g, &g->field[i])) continue;
+        if (g->field[i].type == UI_PLUGIN_BLOCK) sect = ui_set_section(pane, g->field[i].label);
+        else field(p, sect, i);
+    }
     follow(p);
-    if (g->clients) access_rows(p, pane);
+    if (g->clients) p->who = ui_set_note(ui_set_section(pane, _("Connected")), "", UI_C(TEXT));
     show(p);
     p->timer = lv_timer_create(tick, 1000, p);
     return p;
@@ -271,12 +323,9 @@ int ui_plugins_dirty(void *st)
     if (!p || !p->n) return 0;
     const ui_plugin_t *g = &p->all[p->sel];
     if (is_on(p->on) != !!g->enabled) return 1;
-    for (int i = 0; i < p->n_users; ++i)
-        if (is_on(p->user_sw[i]) != listed(g->users, p->user[i])) return 1;
-    if (p->changes && is_on(p->changes) != !!g->changes) return 1;
     for (int i = 0; i < g->n_fields; ++i) {
         char v[128];
-        if (!setting(&g->field[i])) continue;
+        if (!setting(&g->field[i]) || !p->ctl[i]) continue;
         value(p, i, v, sizeof v);
         if (strcmp(v, g->field[i].value)) return 1;
     }
@@ -288,19 +337,17 @@ int ui_plugins_save(void *st)
     page_t *p = st;
     if (!p || !p->n || !MG()->plugin_save) return 0;
     ui_plugin_t *g = &p->all[p->sel];
-    char v[UI_PLUGIN_FIELDS][128], users[160], field_[32] = "", err[160] = "";
+    char v[UI_PLUGIN_FIELDS][128], field_[32] = "", err[160] = "";
     const char *key[UI_PLUGIN_FIELDS], *val[UI_PLUGIN_FIELDS];
     int n = 0;
     for (int i = 0; i < g->n_fields; ++i) {
-        if (!setting(&g->field[i])) continue;
+        if (!setting(&g->field[i]) || !p->ctl[i]) continue;
         value(p, i, v[n], sizeof v[n]);
         key[n] = g->field[i].key;
         val[n] = v[n];
         ++n;
     }
-    users_text(p, users, sizeof users);
-    int rc = MG()->plugin_save(g->id, is_on(p->on), g->clients ? users : NULL, g->clients ? is_on(p->changes) : -1, n,
-                               key, val, field_, sizeof field_, err, sizeof err);
+    int rc = MG()->plugin_save(g->id, is_on(p->on), n, key, val, field_, sizeof field_, err, sizeof err);
     memset(v, 0, sizeof v);
     if (rc < 0) {
         const char *label = "";

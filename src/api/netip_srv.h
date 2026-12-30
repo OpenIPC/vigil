@@ -43,20 +43,22 @@ int  netip_server_listening(char *listen, size_t cap, char *why, size_t wcap);
 
 /* A client that comes from outside, brought by a plugin (mgmt_plugin.h):
  * `fd`, a stream socket, carries its NETIP as if it had connected here.
- * It is never taken for one of the LAN: only `users` may log in, `changes`
- * says whether they may change anything, wrong logins are counted apart,
- * and the logs name the way it came. 0 (the socket is the server's), or
+ * It is never taken for one of the LAN: only accounts that have `right`
+ * (users.h) may log in, and change something only with all of it; wrong
+ * logins are counted apart, and the logs name the way it came. 0 (the socket is the server's), or
  * -1. Any thread. */
 typedef struct {
     int         via;                /* the plugin, > 0 */
     const char *plugin, *path;      /* "XM cloud", "p2p" */
     const char *client;             /* its IPv4 address, "" not known */
-    const char *users;              /* names, comma separated; "" nobody */
-    int         changes;
+    const char *right;              /* "xmpl.access" */
 } netip_origin_t;
 int  netip_server_take(int fd, const netip_origin_t *o);
 /* Every connection plugin `via` brought ends (soon). */
 void netip_server_drop(int via);
+/* The accounts changed, perhaps: those through a plugin whose right is no
+ * longer what they logged in with end. Cheap when nothing did. */
+void netip_server_recheck(void);
 
 /* Who is logged in through the plugins: at most `max`, their count. */
 typedef struct {

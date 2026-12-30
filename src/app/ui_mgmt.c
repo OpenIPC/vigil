@@ -39,6 +39,7 @@
 #include "netip_srv.h"
 #include "onvif.h"
 #include "rtsp_server.h"
+#include "qr.h"
 #include "users.h"
 #include "web.h"
 #endif
@@ -1424,8 +1425,9 @@ static int p2p_states(ui_p2p_state_t *out, int max)
 
 static int plugins_(ui_plugin_t *out, int max, const char *lang)
 {
-    _Static_assert((int)UI_PLUGIN_BUTTON == (int)PLUGIN_F_BUTTON && (int)UI_PLUGIN_ERROR == (int)PLUGIN_ERROR &&
+    _Static_assert((int)UI_PLUGIN_BLOCK == (int)PLUGIN_F_BLOCK && (int)UI_PLUGIN_ERROR == (int)PLUGIN_ERROR &&
                    UI_PLUGIN_FIELDS >= PLUGIN_FIELDS && UI_PLUGIN_OPTS >= PLUGIN_OPTIONS, "ui_model.h's as mgmt_plugin.h's");
+    _Static_assert(UI_QR_MAX == QR_MAX, "ui_model.h's as qr.h's");
     mgmt_plugin_t *p = calloc(CONFIG_PLUGINS, sizeof *p);
     if (!p) return 0;
     int n = mgmt_plugins(p, max < CONFIG_PLUGINS ? max : CONFIG_PLUGINS, lang);
@@ -1437,9 +1439,7 @@ static int plugins_(ui_plugin_t *out, int max, const char *lang)
         CP(o->version, p[i].version);
         CP(o->about, p[i].about);
         CP(o->message, p[i].message);
-        CP(o->users, p[i].users);
         o->enabled = p[i].enabled;
-        o->changes = p[i].changes;
         o->clients = p[i].remote;
         o->state = (int)p[i].state;
         o->retry_in = p[i].retry_in;
@@ -1452,6 +1452,7 @@ static int plugins_(ui_plugin_t *out, int max, const char *lang)
             CP(u->hint, f->hint);
             CP(u->value, f->value);
             CP(u->show_if, f->show_if);
+            CP(u->right, f->right);
             u->type = (int)f->type;
             u->min = f->min;
             u->max = f->max;
@@ -1478,10 +1479,10 @@ static int plugin_clients(ui_plugin_client_t *out, int max)
     return n;
 }
 
-static int plugin_save(const char *id, int enabled, const char *users, int changes, int n, const char *const *key,
-                       const char *const *value, char *field, size_t fcap, char *err, size_t cap)
+static int plugin_save(const char *id, int enabled, int n, const char *const *key, const char *const *value, char *field,
+                       size_t fcap, char *err, size_t cap)
 {
-    mgmt_plugin_set_t s = { .enabled = enabled, .changes = changes, .users = users };
+    mgmt_plugin_set_t s = { .enabled = enabled };
     schema_errors_t e;
     memset(&e, 0, sizeof e);
     for (; s.n < n && s.n < PLUGIN_FIELDS; ++s.n) {
@@ -1495,7 +1496,39 @@ static int plugin_save(const char *id, int enabled, const char *users, int chang
     return -1;
 }
 
+/* ---- the plugins' rights ---- */
+
+static int rights_(ui_right_t *out, int max, const char *lang)
+{
+    _Static_assert((int)UI_RIGHT_FULL == (int)RIGHT_FULL && (int)UI_RIGHT_VIEW == (int)RIGHT_VIEW, "ui_model.h's as users.h's");
+    mgmt_right_t r[UI_RIGHTS];
+    int n = mgmt_plugin_rights(r, max < UI_RIGHTS ? max : UI_RIGHTS, lang);
+    for (int i = 0; i < n; ++i) {
+        CP(out[i].id, r[i].id);
+        CP(out[i].plugin, r[i].plugin);
+        CP(out[i].label, r[i].label);
+        out[i].clients = r[i].clients;
+    }
+    return n;
+}
+
+static int rights_set(const ui_right_set_t *s, int n, char *err, size_t cap)
+{
+    users_err_t e = { 0 };
+    users_right_set_t *t = calloc((size_t)n + 1, sizeof *t);
+    if (!t) {
+        snprintf(err, cap, "out of memory");
+        return -1;
+    }
+    for (int i = 0; i < n; ++i) t[i] = (users_right_set_t){ s[i].group, s[i].right, s[i].level };
+    users_rc_t rc = users_rights_set(t, n, &e);
+    free(t);
+    if (rc) snprintf(err, cap, "%s", e.msg);
+    return rc ? -1 : 0;
+}
+
 static const ui_mgmt_t g_mgmt = {
+    .qr = qr_encode, .rights = rights_, .right_of = users_right_of, .right_user = users_right, .rights_set = rights_set,
     .plugin_count = mgmt_plugin_count, .plugins = plugins_, .plugin_clients = plugin_clients,
     .plugin_save = plugin_save, .plugin_press = mgmt_plugin_press,
     .managed = managed,

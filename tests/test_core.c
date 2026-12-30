@@ -100,6 +100,7 @@
 #include "view_mem.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
+#include "qr.h"
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
@@ -11332,14 +11333,27 @@ static void test_analog_worker(void)
 
 /* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
  * 802.1 PVID; the shutdown frame; malformed ones refused. */
-/* The plugins set up (docs/plugins.md): the users let in through one, the settings' form. */
+/* QR codes (qr.h): one as another encoder writes it (byte mode, M), by
+ * its rows' sum; the limits. */
+static void test_qr(void)
+{
+    static uint8_t m[QR_MAX * QR_MAX];
+    int n = qr_encode("0123456789abcdef", m);
+    unsigned h = 2166136261u;
+    for (int i = 0; i < n * n; ++i) h = (h ^ m[i]) * 16777619u;
+    CHECK(n == 25 && h == 3423000079u, "a 16 character ID: %d, %u", n, h);
+    char t[QR_CHARS + 2];
+    memset(t, 'a', sizeof t);
+    t[QR_CHARS] = 0;
+    CHECK(qr_encode(t, m) == QR_MAX, "the longest");
+    t[QR_CHARS] = 'a';
+    t[QR_CHARS + 1] = 0;
+    CHECK(!qr_encode(t, m) && !qr_encode("", m), "too long, nothing: none");
+}
+
+/* The plugins set up (docs/plugins.md): the settings' form. */
 static void test_plugins_config(void)
 {
-    CHECK(config_plugin_user("viewer", "viewer") && config_plugin_user("a, viewer ,b", "viewer") &&
-              config_plugin_user("a,b", "b"), "a user of the list");
-    CHECK(!config_plugin_user("", "viewer") && !config_plugin_user("viewer", "") && !config_plugin_user("viewer2", "viewer") &&
-              !config_plugin_user("view", "viewer") && !config_plugin_user("a b", "a") && !config_plugin_user(",, ,", " "),
-          "nobody else: part of a name, an empty one, an empty list");
     static vigil_config_t c;
     schema_errors_t e;
     memset(&c, 0, sizeof c);
@@ -12041,6 +12055,7 @@ int main(int argc, char **argv)
     test_lldp();
     test_hook_tmpl();
     test_plugins_config();
+    test_qr();
     test_yolo();
     test_models_catalogue();
     test_models_why();

@@ -38,6 +38,7 @@
 #define LOG_KEEP  (64 * 1024)
 #define FILE_MAX  (32 * 1024)       /* a plugin.json */
 #define PKT_MAX   (16 * 1024)       /* a packet from a plugin */
+#define PEEK_MS   3000              /* one that is off, asked for its QR code's text */
 #define PKTS      32                /* ... read a turn, from each */
 
 typedef struct {
@@ -53,7 +54,9 @@ typedef struct {
     int           stopping, fails, restarts, online, said;
     long long     kill_at, next_start, up_at;
     char          message[160];
-    struct { char key[24], value[PLUGIN_VALUE]; } state[PLUGIN_FIELDS];
+    struct { char key[24], value[PLUGIN_VALUE], detail[64]; } state[PLUGIN_FIELDS];
+    int           peek;             /* it runs only to say its QR code's text */
+    time_t        peeked;           /* ... the plugin.json that was done for */
 } slot_t;
 
 static pthread_mutex_t L = PTHREAD_MUTEX_INITIALIZER;     /* the slots; not held in hooks.take and .drop */
@@ -65,7 +68,7 @@ static plugin_hooks_t  g_hooks;
 
 const char *plugin_ftype_name(plugin_ftype_t t)
 {
-    static const char *const n[] = { "bool", "text", "password", "number", "list", "state", "button" };
+    static const char *const n[] = { "bool", "text", "password", "number", "list", "state", "button", "qr", "block" };
     return (unsigned)t < sizeof n / sizeof n[0] ? n[t] : "?";
 }
 
@@ -133,9 +136,18 @@ static int safe(const struct stat *st)
 
 static plugin_ftype_t ftype_of(const char *s)
 {
-    for (int t = 0; t <= PLUGIN_F_BUTTON; ++t)
+    for (int t = 0; t <= PLUGIN_F_BLOCK; ++t)
         if (!strcmp(plugin_ftype_name((plugin_ftype_t)t), s)) return (plugin_ftype_t)t;
     return (plugin_ftype_t)-1;
+}
+
+/* Its permission `key` (NULL: any) of the kind, or NULL. */
+static const cJSON *right_of(const cJSON *man, const char *key, int clients)
+{
+    const cJSON *r;
+    cJSON_ArrayForEach(r, cJSON_GetObjectItemCaseSensitive(man, "permissions"))
+        if ((!key || !strcmp(str(r, "key"), key)) && !strcmp(str(r, "type"), clients ? "clients" : "switch")) return r;
+    return NULL;
 }
 
 /* `<dir>/<id>`'s plugin.json, checked; NULL with `why`. */
@@ -169,14 +181,26 @@ static cJSON *manifest(const char *dir, char *prog, size_t cap, time_t *mtime, c
     else if (num(o, "api", 0) != PLUGIN_API) bad = "made for another version of vigil";
     else if (!str(o, "name")[0]) bad = "plugin.json gives no name";
     else if (!pr[0] || strchr(pr, '/') || pr[0] == '.') bad = "plugin.json names no program in its directory";
-    int k = 0;
+    int k = 0, nr = 0, nc = 0;
     const cJSON *f;
+    cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(o, "permissions")) {
+        const char *key = str(f, "key");
+        size_t l = strspn(key, "abcdefghijklmnopqrstuvwxyz0123456789-_");
+        int clients = !strcmp(str(f, "type"), "clients");
+        if (bad) break;
+        nc += clients;
+        if (++nr > PLUGIN_RIGHTS || nc > 1) bad = "plugin.json has too many permissions";
+        else if (!l || key[l] || l > 20 || !str(f, "label")[0] || (!clients && strcmp(str(f, "type"), "switch")))
+            bad = "a permission of plugin.json is not understood";
+    }
     cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(o, "fields")) {
         const char *key = str(f, "key");
         if (bad) break;
         if (++k > PLUGIN_FIELDS) bad = "plugin.json has too many fields";
         else if (!key[0] || strlen(key) > 23 || (int)ftype_of(str(f, "type")) < 0 || !str(f, "label")[0])
             bad = "a field of plugin.json is not understood";
+        else if (str(f, "permission")[0] && !right_of(o, str(f, "permission"), 0))
+            bad = "a field of plugin.json names no switch of its permissions";
     }
     if (!bad) {
         snprintf(prog, cap, "%s/%s", dir, pr);
@@ -287,7 +311,26 @@ static const cJSON *field_of(const cJSON *man, const char *key)
     return NULL;
 }
 
-static int is_setting(plugin_ftype_t t) { return t != PLUGIN_F_STATE && t != PLUGIN_F_BUTTON; }
+static int is_setting(plugin_ftype_t t) { return t < PLUGIN_F_STATE; }
+static int is_state(plugin_ftype_t t) { return t == PLUGIN_F_STATE || t == PLUGIN_F_QR; }
+
+static int has_qr(const cJSON *man)
+{
+    const cJSON *f;
+    cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(man, "fields"))
+        if (ftype_of(str(f, "type")) == PLUGIN_F_QR) return 1;
+    return 0;
+}
+
+/* What it said is forgotten, but the QR codes' texts: they are shown
+ * while it is off too. */
+static void forget(slot_t *s)
+{
+    for (int i = 0; i < PLUGIN_FIELDS; ++i) {
+        const cJSON *f = field_of(s->man, s->state[i].key);
+        if (!f || ftype_of(str(f, "type")) != PLUGIN_F_QR) memset(&s->state[i], 0, sizeof s->state[i]);
+    }
+}
 
 /* A field's default, or what is stored, as a text. */
 static void value_of(const cJSON *f, const cJSON *set, char *out, size_t cap)
@@ -350,6 +393,7 @@ static void tell_settings(slot_t *s)
     own_mac(mac);
     cJSON_AddStringToObject(o, "mac", mac);
     cJSON_AddNumberToObject(o, "netip_port", g_hooks.port ? g_hooks.port() : 0);
+    cJSON_AddBoolToObject(o, "enabled", !s->peek);
     tell(s, o);
 }
 
@@ -374,7 +418,7 @@ static void start(slot_t *s, long long now)
     log_name(s, lf, sizeof lf);
     s->said = s->online = 0;
     s->message[0] = 0;
-    memset(s->state, 0, sizeof s->state);
+    forget(s);
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sp) < 0) {
         failed(s, "no socket for it", now);
         return;
@@ -395,7 +439,7 @@ static void start(slot_t *s, long long now)
     s->stopping = 0;
     s->up_at = now;
     s->run = s->want;
-    vg_log("plugin %s: started (pid %d)", s->id, (int)pid);
+    if (!s->peek) vg_log("plugin %s: started (pid %d)", s->id, (int)pid);
     tell_settings(s);
 }
 
@@ -423,7 +467,13 @@ static int reap(slot_t *s, long long now)
     s->fd = -1;
     s->pid = 0;
     s->online = s->said = 0;
-    memset(s->state, 0, sizeof s->state);
+    forget(s);
+    if (s->peek) {
+        s->peek = s->stopping = s->fails = 0;
+        s->next_start = 0;
+        s->message[0] = 0;
+        return 0;
+    }
     if (s->stopping) {
         s->stopping = 0;
         s->fails = 0;
@@ -462,7 +512,7 @@ static void clean(char *t)
 static void on_state(slot_t *s, const cJSON *o)
 {
     const cJSON *v;
-    int was = s->online, first = !s->said;
+    int was = s->online, first = !s->said && !s->peek;
     s->online = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "online"));
     s->said = 1;
     snprintf(s->message, sizeof s->message, "%s", str(o, "message"));
@@ -471,12 +521,16 @@ static void on_state(slot_t *s, const cJSON *o)
         vg_log("plugin %s: %s%s%s", s->id, s->online ? "online" : "offline", s->message[0] ? ": " : "", s->message);
     cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(o, "values")) {
         const cJSON *f = field_of(s->man, v->string);
-        if (!cJSON_IsString(v) || !f || ftype_of(str(f, "type")) != PLUGIN_F_STATE) continue;
+        /* a text, or {"text", "detail"}: the detail (an address) is no language's */
+        const char *t = cJSON_IsString(v) ? v->valuestring : str(v, "text");
+        if (!f || !is_state(ftype_of(str(f, "type")))) continue;
         for (int i = 0; i < PLUGIN_FIELDS; ++i) {
             if (s->state[i].key[0] && strcmp(s->state[i].key, v->string)) continue;
             snprintf(s->state[i].key, sizeof s->state[i].key, "%s", v->string);
-            snprintf(s->state[i].value, sizeof s->state[i].value, "%s", v->valuestring);
+            snprintf(s->state[i].value, sizeof s->state[i].value, "%s", t);
             clean(s->state[i].value);
+            snprintf(s->state[i].detail, sizeof s->state[i].detail, "%s", str(v, "detail"));
+            clean(s->state[i].detail);
             break;
         }
     }
@@ -487,7 +541,7 @@ static void on_state(slot_t *s, const cJSON *o)
 static void on_client(int i, const cJSON *o, int fd)
 {
     static const char *const paths[] = { "p2p", "relay" };
-    char name[48] = "", client[INET_ADDRSTRLEN] = "", users[160];
+    char name[48] = "", client[INET_ADDRSTRLEN] = "", right[48] = "";
     const char *path = "remote", *a = str(o, "client");
     struct in_addr ip;
     for (size_t k = 0; k < sizeof paths / sizeof paths[0]; ++k)
@@ -495,13 +549,14 @@ static void on_client(int i, const cJSON *o, int fd)
     if (inet_pton(AF_INET, a, &ip) == 1 && ip.s_addr) snprintf(client, sizeof client, "%s", a);
     pthread_mutex_lock(&L);
     slot_t *s = &g_slot[i];
-    int ok = s->pid > 0 && !s->stopping && s->man && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s->man, "clients"));
-    if (ok) snprintf(name, sizeof name, "%s", str(s->man, "name"));
-    snprintf(users, sizeof users, "%s", s->run.users);
-    int changes = s->run.changes;
+    const cJSON *r = right_of(s->man, NULL, 1);
+    int ok = s->pid > 0 && !s->stopping && !s->peek && r;
+    if (ok) {
+        snprintf(name, sizeof name, "%s", str(s->man, "name"));
+        snprintf(right, sizeof right, "%s.%s", s->id, str(r, "key"));
+    }
     pthread_mutex_unlock(&L);
-    plugin_client_t c = { .slot = i + 1, .plugin = name, .path = path, .client = client, .users = users,
-                          .changes = changes };
+    plugin_client_t c = { .slot = i + 1, .plugin = name, .path = path, .client = client, .right = right };
     if (fd < 0) return;
     if (!ok || strcmp(str(o, "service"), "netip") || !g_hooks.take || g_hooks.take(fd, &c) < 0) close(fd);
 }
@@ -552,7 +607,7 @@ static void on_event(void *user, const cam_event_t *ev)
     pthread_mutex_lock(&L);
     for (int i = 0; i < CONFIG_PLUGINS; ++i) {
         slot_t *s = &g_slot[i];
-        if (s->pid <= 0 || s->stopping || !s->man ||
+        if (s->pid <= 0 || s->stopping || s->peek || !s->man ||
             !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s->man, "events")))
             continue;
         cJSON *o = cJSON_CreateObject();
@@ -582,9 +637,14 @@ static void take_config(const vigil_config_t *c)
     pthread_mutex_unlock(&L);
 }
 
-static int same_rules(const config_plugin_t *a, const config_plugin_t *b)
+/* One that is off, and whose page begins with a QR code: run for the
+ * moment it takes to say its text. Only the firmware's own: what lies on
+ * a disk does not run before somebody switches it on. */
+static int to_peek(const slot_t *s)
 {
-    return !strcmp(a->users, b->users) && a->changes == b->changes;
+    char root[300];
+    size_t n = strlen(sys_path(root, sizeof root, PLUGIN_ROOT));
+    return s->man && s->peeked != s->mtime && !strncmp(s->dir, root, n) && s->dir[n] == '/' && has_qr(s->man);
 }
 
 static void step(long long now)
@@ -597,17 +657,20 @@ static void step(long long now)
         if (s->pid > 0) {
             if (reap(s, now)) {
                 drop |= 1u << i;
-            } else if (!s->want.enabled || !s->man) {
+            } else if (s->peek ? s->want.enabled || !s->man || now - s->up_at >= PEEK_MS : !s->want.enabled || !s->man) {
                 stop_now(s, now);
-            } else if (!s->stopping) {
-                /* Its own settings it takes as it runs; another set of
-                 * users starts its clients anew. */
-                if (!same_rules(&s->run, &s->want)) drop |= 1u << i;
+            } else if (!s->stopping && !s->peek) {
+                /* Its own settings it takes as it runs. */
                 if (strcmp(s->run.settings, s->want.settings)) tell_settings(s);
                 s->run = s->want;
             }
         }
-        if (s->pid <= 0 && s->want.enabled && s->man && now >= s->next_start) start(s, now);
+        if (s->pid <= 0 && s->man && (s->want.enabled ? now >= s->next_start : to_peek(s))) {
+            s->peek = !s->want.enabled;
+            s->peeked = s->mtime;
+            start(s, now);
+            if (s->pid <= 0) s->peek = 0;
+        }
         if (s->pid <= 0 && !s->want.enabled) {
             s->fails = s->restarts = 0;
             s->next_start = 0;
@@ -621,6 +684,7 @@ static void step(long long now)
     pthread_mutex_unlock(&L);
     for (int i = 0; i < CONFIG_PLUGINS; ++i)
         if (drop >> i & 1 && g_hooks.drop) g_hooks.drop(i + 1);
+    if (g_hooks.recheck) g_hooks.recheck();
 }
 
 static void *thread_main(void *arg)
@@ -756,11 +820,9 @@ static void fill(const slot_t *s, mgmt_plugin_t *o, const char *lang, long long 
     snprintf(o->name, sizeof o->name, "%s", s->man ? tr(s->man, lang, str(s->man, "name")) : s->id);
     snprintf(o->version, sizeof o->version, "%s", str(s->man, "version"));
     snprintf(o->about, sizeof o->about, "%s", tr(s->man, lang, str(s->man, "about")));
-    o->remote = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s->man, "clients"));
+    o->remote = right_of(s->man, NULL, 1) != NULL;
     o->enabled = s->want.enabled;
-    o->changes = s->want.changes;
-    snprintf(o->users, sizeof o->users, "%s", s->want.users);
-    o->pid = (int)s->pid;
+    o->pid = s->peek ? 0 : (int)s->pid;
     o->restarts = s->restarts;
     snprintf(o->message, sizeof o->message, "%s", tr(s->man, lang, s->message));
     if (!s->man) {
@@ -784,6 +846,7 @@ static void fill(const slot_t *s, mgmt_plugin_t *o, const char *lang, long long 
         snprintf(p->label, sizeof p->label, "%s", tr(s->man, lang, str(f, "label")));
         snprintf(p->hint, sizeof p->hint, "%s", tr(s->man, lang, str(f, "hint")));
         snprintf(p->show_if, sizeof p->show_if, "%s", str(f, "show_if"));
+        snprintf(p->right, sizeof p->right, "%s", str(f, "permission"));
         p->min = num(f, "min", 0);
         p->max = num(f, "max", p->type == PLUGIN_F_NUMBER ? 65535 : PLUGIN_VALUE - 1);
         if (p->type != PLUGIN_F_NUMBER && (p->max < 1 || p->max > PLUGIN_VALUE - 1)) p->max = PLUGIN_VALUE - 1;
@@ -799,10 +862,11 @@ static void fill(const slot_t *s, mgmt_plugin_t *o, const char *lang, long long 
                 wipe(p->value, sizeof p->value);
                 snprintf(p->value, sizeof p->value, "%s", SCHEMA_REDACTED);
             }
-        } else if (p->type == PLUGIN_F_STATE) {
+        } else if (is_state(p->type)) {
             for (int i = 0; i < PLUGIN_FIELDS; ++i)
                 if (!strcmp(s->state[i].key, p->key))
-                    snprintf(p->value, sizeof p->value, "%s", tr(s->man, lang, s->state[i].value));
+                    snprintf(p->value, sizeof p->value, "%s%s%s", tr(s->man, lang, s->state[i].value),
+                             s->state[i].detail[0] ? ", " : "", s->state[i].detail);
         }
     }
     cJSON_Delete(set);
@@ -815,6 +879,25 @@ int mgmt_plugins(mgmt_plugin_t *out, int max, const char *lang)
     pthread_mutex_lock(&L);
     for (int i = 0; i < CONFIG_PLUGINS && n < max; ++i)
         if (g_slot[i].used) fill(&g_slot[i], &out[n++], lang, now);
+    pthread_mutex_unlock(&L);
+    return n;
+}
+
+int mgmt_plugin_rights(mgmt_right_t *out, int max, const char *lang)
+{
+    int n = 0;
+    pthread_mutex_lock(&L);
+    for (int i = 0; i < CONFIG_PLUGINS; ++i) {
+        const slot_t *s = &g_slot[i];
+        const cJSON *r;
+        cJSON_ArrayForEach(r, cJSON_GetObjectItemCaseSensitive(s->used ? s->man : NULL, "permissions")) {
+            if (n == max) break;
+            snprintf(out[n].id, sizeof out[n].id, "%s.%s", s->id, str(r, "key"));
+            snprintf(out[n].plugin, sizeof out[n].plugin, "%s", tr(s->man, lang, str(s->man, "name")));
+            snprintf(out[n].label, sizeof out[n].label, "%s", tr(s->man, lang, str(r, "label")));
+            out[n++].clients = !strcmp(str(r, "type"), "clients");
+        }
+    }
     pthread_mutex_unlock(&L);
     return n;
 }
@@ -834,7 +917,7 @@ int mgmt_plugin_press(const char *id, const char *key)
     slot_t *s = slot_of(id);
     const cJSON *f = s && s->man ? field_of(s->man, key) : NULL;
     int rc = -1;
-    if (f && s->pid > 0 && !s->stopping && ftype_of(str(f, "type")) == PLUGIN_F_BUTTON) {
+    if (f && s->pid > 0 && !s->stopping && !s->peek && ftype_of(str(f, "type")) == PLUGIN_F_BUTTON) {
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "op", "button");
         cJSON_AddStringToObject(o, "key", key);
@@ -893,15 +976,6 @@ config_rc_t mgmt_plugin_save(const char *id, const mgmt_plugin_set_t *w, schema_
         config_plugin_t *p = &c->plugins[k];
         int bad = 0;
         if (w->enabled >= 0) p->enabled = w->enabled;
-        if (w->changes >= 0) p->changes = w->changes;
-        if (w->users) {
-            if (strlen(w->users) >= sizeof p->users) {
-                schema_error(errs, "users", "too many");
-                bad = 1;
-            } else {
-                snprintf(p->users, sizeof p->users, "%s", w->users);
-            }
-        }
         cJSON *set = p->settings[0] ? cJSON_Parse(p->settings) : NULL;
         if (!cJSON_IsObject(set)) {
             cJSON_Delete(set);

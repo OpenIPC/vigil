@@ -578,7 +578,38 @@
     title(pane, T('Groups'), T('What each group\'s users may do. admin has every permission; user cannot be removed.'));
     const box = h('div.scroll');
     pane.appendChild(box);
-    let list = [], boxes = {};
+    const extra = h('div');                 // what the plugins let each group do
+    pane.appendChild(extra);
+    let list = [], boxes = {}, picks = [];
+    async function drawRights() {
+      const d = await VG.get('/rights?lang=' + T.lang);
+      extra.textContent = '';
+      picks = [];
+      for (const r of d.rights) {
+        const pick = (who, label, value, off) => {
+          const el = r.type === 'clients' ? h('select', { disabled: off }, [['off', T('Off')], ['view', T('View only')], ['full', T('Full')]].map(([v, l]) => h('option', { value: v }, l)))
+            : h('input', { type: 'checkbox', disabled: off });
+          if (r.type === 'clients') el.value = value; else el.checked = value;
+          picks.push([who, r.id, () => (r.type === 'clients' ? el.value : el.checked), value]);
+          return row(label, el);
+        };
+        extra.appendChild(h('h4', r.plugin + ': ' + r.label));
+        extra.appendChild(h('div.panel', Object.keys(d.groups).map((g) => pick(g, g, d.groups[g][r.id], false)),
+          pick(null, T('System account'), d.system[r.id], !d.system_editable)));
+      }
+    }
+    async function saveRights() {
+      const body = {};
+      for (const [who, id, get, was] of picks) {
+        if (get() === was) continue;
+        const at = who === null ? (body.system = body.system || {}) : ((body.groups = body.groups || {})[who] = body.groups[who] || {});
+        at[id] = get();
+      }
+      if (!Object.keys(body).length) return true;
+      const r = await VG.api('PUT', '/rights', body);
+      if (!r.ok) VG.toast(VG.why(r), 'bad');
+      return r.ok;
+    }
     async function draw() {
       list = await VG.get('/groups');
       boxes = {};
@@ -595,6 +626,7 @@
           VG.toast(r.ok ? T('Removed') : VG.why(r), r.ok ? 'ok' : 'bad');
           draw();
         } } }, T('Remove'))))))));
+      await drawRights();
     }
     const nn = h('input', { placeholder: T('new group'), autocapitalize: 'none', spellcheck: 'false' });
     pane.appendChild(h('div.acts', nn, h('button', { type: 'button', on: { click: async () => {
@@ -614,6 +646,7 @@
         const r = await VG.api('PUT', '/groups/' + encodeURIComponent(g.name), { permissions: p });
         if (!r.ok) { VG.toast(g.name + ': ' + VG.why(r), 'bad'); return; }
       }
+      if (!await saveRights()) return;
       VG.toast(T('Saved'), 'ok');
       draw();
     }, () => draw()));

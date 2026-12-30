@@ -31,6 +31,7 @@
 #define ENC_MAX  SECRET_SEALED_SIZE(PASS_MAX)
 #define KEY_MAX  176                    /* base64 of a password of 128 bytes, and the NUL */
 #define NETIP_HASH 16                   /* Xiongmai's hash is 8 characters */
+#define RIGHTS_MAX 384                  /* "xmpl.access=view,..." */
 
 const char *const users_perm_names[PERM_N] = {
     "live", "playback", "ptz", "cameras", "storage", "network", "system", "users", "remote", "backup", "talk",
@@ -48,6 +49,7 @@ unsigned users_perm_bit(const char *name)
 typedef struct {
     char name[USERS_NAME_MAX];
     int  perm[PERM_N];
+    char rights[RIGHTS_MAX];            /* the plugins' */
 } group_rec_t;
 
 /* A user. `password_enc` is the password itself, sealed (secret.h): every
@@ -81,6 +83,7 @@ typedef struct {
 typedef struct {
     char password_enc[ENC_MAX];
     char shadow[40];
+    char rights[RIGHTS_MAX];
     char netip[NETIP_HASH];
     char digest[33], admin_digest[33];
 } system_rec_t;
@@ -119,6 +122,9 @@ static int check_user_name(const char *v, char *msg, size_t cap)
     return 0;
 }
 
+#define RIGHTS_HELP "What the plugins (docs/plugins.md) let them do, as plugin.right=view or =full, " \
+                    "separated by commas; nothing for what is not listed."
+
 #define PERM_FIELD(I, K, L) { .key = K, .type = SCHEMA_BOOL, .off = offsetof(group_rec_t, perm[I]), \
                               .label = L }
 
@@ -136,6 +142,8 @@ static const schema_field_t group_fields[] = {
     PERM_FIELD(8, "remote", "The zero channel: the screen, mouse and keyboard from a browser"),
     PERM_FIELD(9, "backup", "Video backup: copying recordings to a USB disk or a share on the recorder"),
     PERM_FIELD(10, "talk", "Talking to the cameras' speakers (two-way audio)"),
+    { .key = "plugins", .type = SCHEMA_STRING, .off = offsetof(group_rec_t, rights), .size = RIGHTS_MAX,
+      .def_str = "", .label = "Plugins' rights", .help = RIGHTS_HELP },
 };
 
 #define OLD_HELP "From an older vigild; left out once the sealed password replaces it."
@@ -174,6 +182,8 @@ static const schema_field_t system_fields[] = {
       .def_str = "", .label = "Shadow entry",
       .help = "Which password that was (an MD5 of the account's shadow hash): one changed "
               "elsewhere (passwd) is not used." },
+    { .key = "plugins", .type = SCHEMA_STRING, .off = offsetof(system_rec_t, rights), .size = RIGHTS_MAX,
+      .def_str = "", .label = "Plugins' rights", .help = RIGHTS_HELP },
     { .key = "netip_password", .type = SCHEMA_STRING, .off = offsetof(system_rec_t, netip), .size = NETIP_HASH,
       .def_str = "", .secret = SCHEMA_SECRET, .label = "NETIP password", .help = OLD_HELP },
     { .key = "digest", .type = SCHEMA_STRING, .off = offsetof(system_rec_t, digest), .size = 33,
@@ -181,7 +191,7 @@ static const schema_field_t system_fields[] = {
     { .key = "admin_digest", .type = SCHEMA_STRING, .off = offsetof(system_rec_t, admin_digest), .size = 33,
       .def_str = "", .secret = SCHEMA_SECRET, .label = "RTSP password hash as admin", .help = OLD_HELP },
 };
-#define SYSTEM_FIELDS_NOW 2
+#define SYSTEM_FIELDS_NOW 3
 
 #define N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
@@ -256,8 +266,10 @@ static void builtins(users_db_t *db)
     group_rec_t *adm = &out.groups[out.n_groups++];
     snprintf(adm->name, sizeof adm->name, "admin");
     rec_set_perms(adm, PERM_ALL);
+    group_rec_t *had = find_group(db, "admin");
+    if (had) memcpy(adm->rights, had->rights, sizeof adm->rights);
     group_rec_t *usr = &out.groups[out.n_groups++];
-    group_rec_t *had = find_group(db, "user");
+    had = find_group(db, "user");
     if (had) *usr = *had;
     else {
         snprintf(usr->name, sizeof usr->name, "user");
@@ -792,6 +804,103 @@ users_rc_t users_group_set(const char *name, unsigned perms, int create, users_e
             vg_log("users: group %s %s: %s", name, create ? "added" : "changed", list[0] ? list : "nothing");
             oplog_pushf(NULL, NULL, create ? "group_added" : "group_changed", "%s: %s", name, list[0] ? list : "nothing");
         }
+    }
+    pthread_mutex_unlock(&g_lock);
+    wipe(&db, sizeof db);
+    return rc;
+}
+
+/* ---- the plugins' rights ---------------------------------------------------------------- */
+
+static int right_ok(const char *r)
+{
+    size_t n = strspn(r, "abcdefghijklmnopqrstuvwxyz0123456789-_.");
+    return n && !r[n] && n < USERS_RIGHT_MAX;
+}
+
+/* `right`'s place in "a.b=view,c.d=full", its length in *l; NULL: not there. */
+static const char *right_at(const char *list, const char *right, size_t *l)
+{
+    size_t n = strlen(right);
+    for (const char *p = list; *p;) {
+        p += strspn(p, ", ");
+        *l = strcspn(p, ", ");
+        if (*l > n && p[n] == '=' && !strncmp(p, right, n)) return p;
+        p += *l;
+    }
+    return NULL;
+}
+
+static int right_in(const char *list, const char *right)
+{
+    size_t l = 0, n = strlen(right) + 1;
+    const char *p = right_at(list, right, &l);
+    if (!p) return RIGHT_OFF;
+    return l == n + 4 && !strncmp(p + n, "full", 4) ? RIGHT_FULL : l == n + 4 && !strncmp(p + n, "view", 4) ? RIGHT_VIEW
+                                                                                                          : RIGHT_OFF;
+}
+
+/* 0, or -1: no room. */
+static int right_put(char list[RIGHTS_MAX], const char *right, int level)
+{
+    char out[RIGHTS_MAX + USERS_RIGHT_MAX + 8];
+    size_t l = 0;
+    const char *p = right_at(list, right, &l);
+    int n = p ? snprintf(out, sizeof out, "%.*s%s", (int)(p - list), list, p + l + strspn(p + l, ", "))
+              : snprintf(out, sizeof out, "%s", list);
+    while (n && strchr(", ", out[n - 1])) out[--n] = 0;
+    if (level != RIGHT_OFF)
+        n += snprintf(out + n, sizeof out - (size_t)n, "%s%s=%s", n ? "," : "", right,
+                      level == RIGHT_FULL ? "full" : "view");
+    if (n >= RIGHTS_MAX) return -1;
+    memcpy(list, out, (size_t)n + 1);
+    return 0;
+}
+
+int users_right_of(const char *group, const char *right)
+{
+    pthread_mutex_lock(&g_lock);
+    load();
+    const group_rec_t *g = group ? find_group(&g_db, group) : NULL;
+    int r = group ? (g ? right_in(g->rights, right) : RIGHT_OFF) : right_in(g_db.system.rights, right);
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
+int users_right(const char *name, const char *right)
+{
+    int sys = users_is_system(name), r = RIGHT_OFF;
+    pthread_mutex_lock(&g_lock);
+    load();
+    const user_rec_t *u = find_user(&g_db, name);
+    const group_rec_t *g = u && u->enabled && u->password[0] ? find_group(&g_db, u->group) : NULL;
+    if (g) r = right_in(g->rights, right);
+    else if (!u && sys) r = right_in(g_db.system.rights, right);
+    pthread_mutex_unlock(&g_lock);
+    return r;
+}
+
+users_rc_t users_rights_set(const users_right_set_t *s, int n, users_err_t *e)
+{
+    memset(e, 0, sizeof *e);
+    users_rc_t rc = USERS_OK;
+    pthread_mutex_lock(&g_lock);
+    load();
+    users_db_t db = g_db;
+    for (int i = 0; i < n && !rc; ++i) {
+        group_rec_t *g = s[i].group ? find_group(&db, s[i].group) : NULL;
+        if (!right_ok(s[i].right) || s[i].level < RIGHT_OFF || s[i].level > RIGHT_FULL)
+            rc = fail(e, USERS_EINVAL, "right", "%sno such right", "");
+        else if (s[i].group && !g) rc = fail(e, USERS_ENOENT, "group", "no group '%s'", s[i].group);
+        else if (right_put(g ? g->rights : db.system.rights, s[i].right, s[i].level) < 0)
+            rc = fail(e, USERS_EINVAL, "right", "%stoo many plugins' rights", "");
+    }
+    if (!rc && n) rc = save_locked(&db, e);
+    for (int i = 0; i < n && !rc; ++i) {
+        const char *who = s[i].group ? s[i].group : "the system account";
+        const char *lv = s[i].level == RIGHT_FULL ? "full" : s[i].level == RIGHT_VIEW ? "view" : "off";
+        vg_log("users: %s: %s %s", who, s[i].right, lv);
+        oplog_pushf(NULL, NULL, s[i].group ? "group_changed" : "user_changed", "%s: %s %s", who, s[i].right, lv);
     }
     pthread_mutex_unlock(&g_lock);
     wipe(&db, sizeof db);

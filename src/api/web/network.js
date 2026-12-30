@@ -903,6 +903,19 @@
   // Plugins (GET /plugins; docs/plugins.md), as the screen's Network >
   // Plugins: which one, on or off, who may come in through it, its own
   // settings and states as it describes them, who is connected.
+  // A QR code from its rows of 0 and 1, dark on white whatever the theme, with the margin a reader needs.
+  function drawQr(box, rows) {
+    box.textContent = '';
+    if (!rows || !rows.length) return;
+    const n = rows.length + 8, px = Math.max(2, Math.floor(200 / n)), c = h('canvas', { width: n * px, height: n * px });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, n * px, n * px);
+    g.fillStyle = '#000';
+    rows.forEach((r, y) => { for (let x = 0; x < r.length; ++x) if (r[x] === '1') g.fillRect((x + 4) * px, (y + 4) * px, px, px); });
+    box.appendChild(c);
+  }
+
   async function pluginsPage(pane, args) {
     const load = () => VG.get('/plugins?lang=' + T.lang);
     let d = await load();
@@ -916,12 +929,22 @@
     }
     const box = (v) => { const el = h('input', { type: 'checkbox' }); el.checked = !!v; return el; };
     const on = box(p.enabled), state = h('span'), rows = {}, get = {}, shows = {};
-    const main = h('div.panel', h('div.row.ro', h('label', T('State')), h('div.ctl', state)), row(T('Enabled'), on, null, 'enabled'));
+    // A QR code, what one comes to the page for, goes first, the switch under it; its blocks say how each part does.
+    const qr = p.fields.find((f) => f.type === 'qr'), pic = h('div.qr'), idText = h('b');
+    const stateRow = h('div.row.ro', h('label', T('State')), h('div.ctl', state));
+    const main = h('div.panel', qr ? h('div.qrbox', pic, h('div', h('span.muted', qr.label + ' '), idText)) : null, row(T('Enabled'), on, null, 'enabled'), stateRow);
+    let into = main;
     pane.appendChild(h('h4', p.name + (p.version ? ' ' + p.version : '')));
-    if (p.about) pane.appendChild(h('p.help', p.about));
+    if (p.about && !qr) pane.appendChild(h('p.help', p.about));
     pane.appendChild(main);
     for (const f of p.fields) {
       let el;
+      if (f.type === 'qr') continue;
+      if (f.type === 'block') {
+        pane.appendChild(h('h4', f.label));
+        pane.appendChild(into = h('div.panel'));
+        continue;
+      }
       if (f.type === 'state') {
         el = shows[f.key] = h('span', f.value || '—');
         rows[f.key] = h('div.row.ro', h('label', f.label), h('div.ctl', el));
@@ -939,26 +962,18 @@
         else { el = h('input', { type: f.type === 'password' ? 'password' : 'text', maxlength: f.max, value: f.value, autocomplete: 'new-password', spellcheck: 'false' }); get[f.key] = () => el.value; }
         rows[f.key] = row(f.label, el, f.hint, f.key);
       }
-      main.appendChild(rows[f.key]);
+      into.appendChild(rows[f.key]);
     }
     const hide = () => { for (const f of p.fields) if (f.show_if && get[f.show_if]) rows[f.key].classList.toggle('hidden', !get[f.show_if]()); };
-    main.addEventListener('change', hide);
+    pane.addEventListener('change', hide);
     hide();
-    let users = () => p.users, changes = () => p.changes, who = null;
+    let who = null;
     if (p.clients) {
-      const names = p.users.split(',').map((x) => x.trim()).filter(Boolean);
-      const all = [...new Set(d.accounts.concat(names))];
-      const ticks = all.map((n) => [n, box(names.includes(n))]), ch = box(p.changes);
-      users = () => ticks.filter((t) => t[1].checked).map((t) => t[0]).join(',');
-      changes = () => ch.checked;
-      pane.appendChild(h('h4', T('Access from outside')));
-      pane.appendChild(h('div.panel', row(T('Users'), h('div', ticks.map(([n, el]) => h('label.chk', el, ' ' + n))), T('Only they may log in through the plugin.'), 'users'),
-        row(T('Allow changes'), ch, T('Off: they only watch.'), 'changes')));
       who = h('div.scroll');
       pane.appendChild(h('h4', T('Connected')));
       pane.appendChild(who);
     }
-    const now = () => { const o = { enabled: on.checked, users: users(), changes: changes(), settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
+    const now = () => { const o = { enabled: on.checked, settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
     let was = JSON.stringify(now());
     pane.vgDirty = () => JSON.stringify(now()) !== was;
     pane.appendChild(saveBar(async () => {
@@ -975,7 +990,12 @@
       const S = { off: ['none', T('off')], missing: ['bad', T('not installed')], starting: ['none', T('starting...')], offline: ['bad', T('offline')], online: ['ok', T('online')], error: ['bad', T('error')] };
       const [dot, text] = S[x ? x.state : 'missing'];
       state.appendChild(h('span', h('span.dot.' + dot), text + (x && x.message ? ': ' + x.message : '') + (x && x.retry_in ? ' ' + T('(again in {0} s)', x.retry_in) : '')));
+      stateRow.classList.toggle('hidden', !!qr && !!x && !x.message && x.state !== 'error' && x.state !== 'missing');
       for (const f of x ? x.fields : []) {
+        if (f.type === 'qr' && f === x.fields.find((q) => q.type === 'qr') && idText.textContent !== (f.value || '—')) {
+          idText.textContent = f.value || '—';
+          drawQr(pic, f.qr);
+        }
         if (f.type === 'state') shows[f.key].textContent = f.value || '—';
         if (f.type === 'button') shows[f.key].disabled = !x.pid;
       }

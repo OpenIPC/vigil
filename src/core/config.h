@@ -532,8 +532,6 @@ typedef struct {
 typedef struct {
     char id[24];                    /* its directory's name */
     int  enabled;
-    char users[160];                /* who may log in through it, comma separated; "": nobody */
-    int  changes;                   /* ... and change settings */
     char settings[1024];            /* its own, a JSON object of texts (sealed in the file) */
 } config_plugin_t;
 
@@ -695,8 +693,6 @@ int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs);
 /* plugins: ids unique, the settings a JSON object. */
 int config_check_plugins(const vigil_config_t *c, schema_errors_t *errs);
 
-/* Is `user` one of an entry's `users`? */
-int config_plugin_user(const char *users, const char *user);
 /* The RTMP pushes: unique names, an address that parses with its key,
  * a key sent for each new one. 0, or -1 with errs. */
 int config_check_rtmp(const vigil_config_t *c, schema_errors_t *errs);
