@@ -1216,6 +1216,7 @@ static int plugin_take(int fd, const plugin_client_t *c)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], PLUGIN_EXEC)) return mgmt_plugin_exec(argc, argv);
     const char *cfg_path = CONFIG_DEFAULT_PATH, *rec_dir = NULL, *seg = NULL, *keep = NULL;
     const char *write_path = NULL;
     const char *audio_wav = NULL;

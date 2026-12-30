@@ -200,7 +200,7 @@ def run(vigild, clip, tmp, procs):
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 9 and "loud" not in f,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 10 and "loud" not in f,
           "found, off, its texts translated where it has them")
     f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
     check(f.get("value", "").startswith("gate-") and len(f["qr"]) == 25 and all(len(r) == 25 for r in f["qr"]) and
@@ -342,6 +342,15 @@ def run(vigild, clip, tmp, procs):
             ctl.close()
             wait(lambda: not api("GET", "/plugins")[1]["clients"])
 
+    # ---- not allowed, again and again: that is no guessing
+    for _ in range(25):
+        c = Conn(gate)
+        c.login("other", "secret")
+        c.close()
+    c = Conn(gate)
+    check(c.login("viewer", "secret")[1].get("Ret") == 100, "25 logins of one not allowed: nobody is locked out")
+    c.close()
+
     # ---- a guesser
     for _ in range(5):
         c = Conn(gate)
@@ -357,11 +366,25 @@ def run(vigild, clip, tmp, procs):
     check(c.login("viewer", "secret")[1].get("Ret") == 100, "... not the LAN")
     c.close()
 
+    # ---- its limits
+    pid = plugin()["pid"]
+    with open("/proc/%d/oom_score_adj" % pid) as f:
+        adj = f.read().strip()
+    data = [x.split() for x in open("/proc/%d/limits" % pid) if x.startswith("Max data size")][0]
+    nnp = [x.split()[1] for x in open("/proc/%d/status" % pid) if x.startswith("NoNewPrivs")][0]
+    check(adj == "1000" and data[3] == str(128 << 20) and nnp == "1" and os.getpriority(os.PRIO_PROCESS, pid) >= 5,
+          "it runs after the recorder: first to go (%s), %s bytes, no way to more rights (%s)" % (adj, data[3], nnp))
+    api("POST", "/plugins/gate/button", {"key": "eat"})
+    check(wait(lambda: "no 200 MB" in open(root + "/tmp/vigil-plugin-gate.log").read(), 4), "200 MB at once: refused it")
+    check(wait(lambda: "more than 64 MB" in plugin()["message"], 12), "too much memory: ended, said (%s)" % plugin()["message"])
+    check(wait(lambda: plugin()["state"] == "online"), "... and started again")
+    restarts = plugin()["restarts"]
+
     # ---- its end
     pid = plugin()["pid"]
     api("POST", "/plugins/gate/button", {"key": "die"})
     check(wait(lambda: plugin()["state"] == "error") and "exit status 3" in plugin()["message"], "it ended: said")
-    check(wait(lambda: plugin()["state"] == "online") and plugin()["pid"] != pid and plugin()["restarts"] == 1,
+    check(wait(lambda: plugin()["state"] == "online") and plugin()["pid"] != pid and plugin()["restarts"] == restarts + 1,
           "started again")
     pid = plugin()["pid"]
     api("PUT", "/plugins/gate", {"enabled": False})

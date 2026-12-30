@@ -5,6 +5,7 @@
   "about": "Carries clients from its own port.",
   "program": "gate.py",
   "events": true,
+  "memory": 64,
   "permissions": [
     {"key": "in", "type": "clients", "label": "Access"},
     {"key": "loud", "type": "switch", "label": "Loudness"}
@@ -20,7 +21,8 @@
     {"key": "loud", "type": "bool", "label": "Loud", "default": true, "permission": "loud"},
     {"key": "address", "type": "state", "label": "Address"},
     {"key": "ping", "type": "button", "label": "Send a test"},
-    {"key": "die", "type": "button", "label": "End"}
+    {"key": "die", "type": "button", "label": "End"},
+    {"key": "eat", "type": "button", "label": "Eat"}
   ],
   "i18n": {"ru": {"Port": "Порт", "Test gate": "Тестовый шлюз", "Ready": "Готов", "Access": "Доступ"}}
 }

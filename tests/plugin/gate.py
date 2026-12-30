@@ -55,6 +55,12 @@ while True:
                                  "me": "gate-" + m["mac"], "nonsense": "x"}})
             elif m["op"] == "button" and m["key"] == "die":
                 sys.exit(3)
+            elif m["op"] == "button" and m["key"] == "eat":
+                try:
+                    bytearray(200 << 20)
+                except MemoryError:
+                    print("no 200 MB", flush=True)
+                eaten = [b"x" * (1 << 20) for _ in range(80)]
         elif key.data == "accept":
             c, _ = s.accept()
             o = {"op": "client", "service": "netip", "path": way, "client": "198.51.100.7"}

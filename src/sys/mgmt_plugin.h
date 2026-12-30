@@ -127,6 +127,12 @@ typedef struct {
 } plugin_hooks_t;
 void mgmt_plugin_hooks(const plugin_hooks_t *h);
 
+/* vigild started as `vigild PLUGIN_EXEC <root 0|1> <MB> <program>`, by
+ * itself: gives up root (unless 1), takes its limits and becomes the
+ * plugin. Returns, with an exit status, only when it cannot. */
+#define PLUGIN_EXEC "--run-plugin"
+int mgmt_plugin_exec(int argc, char **argv);
+
 int  mgmt_plugin_init(void);
 void mgmt_plugin_shutdown(void);
 

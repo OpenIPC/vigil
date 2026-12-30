@@ -21,10 +21,17 @@ the directories are looked at every 10 s. A new one is **off** until it is
 switched on in Network > Plugins (the page is there while a plugin is) or
 through the [API](api.md#plugins).
 
-A plugin runs as vigild does, as root. So the directory, `plugin.json` and
-the program must belong to root (or vigild's own user) and be writable by
-nobody else; otherwise the plugin is listed with the error and not run.
-Installing one is trusting whoever wrote it.
+The directory, `plugin.json` and the program must belong to root (or
+vigild's own user) and be writable by nobody else; otherwise the plugin is
+listed with the error and not run.
+
+A plugin runs as `nobody`, without a way to more rights, unless its
+`plugin.json` asks for `root`. So `nobody` must be able to read the
+directory and run the program. It is also kept behind the recording: a
+lower priority, the first to be ended by the kernel when the memory is
+gone, and ended by vigild (and started again) when it uses more than its
+`memory`. Still, installing one is trusting whoever wrote it: it can reach
+the network, and what its rights and `events` give it.
 
 ## plugin.json
 
@@ -56,6 +63,8 @@ Installing one is trusting whoever wrote it.
 | `api` | `1`, this page's interface. |
 | `name`, `version`, `about` | Shown on its page. |
 | `program` | A file in the plugin's directory. |
+| `root` | `true`: it runs as root. Only for what cannot be done otherwise. |
+| `memory` | What it may use, MB: 4 to 256, 32 without it. |
 | `events` | It is told of the cameras' events. |
 | `permissions` | The rights it adds to the accounts, up to 4: [Rights](#rights). |
 | `fields` | Its settings and states, up to 16, shown in this order. |
@@ -146,6 +155,8 @@ vigild knows such a client for one from outside:
   at first is the plugin's `default`.
 - With View only it may look and play, but change nothing (Ret 107); with
   Full the account's own permissions decide.
+- An account without the right is refused before its password is looked
+  at, which locks nobody out.
 - Wrong passwords lock out the address on that way (5), and the whole way
   after 20, whoever they come from. The local network is not affected.
 - A stream is only claimed for a session that came the same way.

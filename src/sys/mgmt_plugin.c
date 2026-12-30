@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <ifaddrs.h>
 #include <linux/if_packet.h>
 #include <net/if.h>
@@ -16,6 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -38,6 +41,10 @@
 #define LOG_KEEP  (64 * 1024)
 #define FILE_MAX  (32 * 1024)       /* a plugin.json */
 #define PKT_MAX   (16 * 1024)       /* a packet from a plugin */
+#define NOBODY    65534
+#define MEM_MB    32                /* what one may use unless plugin.json says more */
+#define MEM_MAX   256
+#define MEM_MS    5000              /* how often that is looked at */
 #define PEEK_MS   3000              /* one that is off, asked for its QR code's text */
 #define PKTS      32                /* ... read a turn, from each */
 
@@ -55,6 +62,8 @@ typedef struct {
     long long     kill_at, next_start, up_at;
     char          message[160];
     struct { char key[24], value[PLUGIN_VALUE], detail[64]; } state[PLUGIN_FIELDS];
+    long long     mem_at;           /* its memory looked at next */
+    int           fat;              /* ended for using too much */
     int           peek;             /* it runs only to say its QR code's text */
     time_t        peeked;           /* ... the plugin.json that was done for */
 } slot_t;
@@ -191,6 +200,7 @@ static cJSON *manifest(const char *dir, char *prog, size_t cap, time_t *mtime, c
     else if (num(o, "api", 0) != PLUGIN_API) bad = "made for another version of vigil";
     else if (!str(o, "name")[0]) bad = "plugin.json gives no name";
     else if (!pr[0] || strchr(pr, '/') || pr[0] == '.') bad = "plugin.json names no program in its directory";
+    else if (num(o, "memory", MEM_MB) < 4 || num(o, "memory", MEM_MB) > MEM_MAX) bad = "plugin.json asks for too much memory";
     int k = 0, nr = 0, nc = 0;
     const cJSON *f;
     cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(o, "permissions")) {
@@ -421,6 +431,47 @@ static void failed(slot_t *s, const char *why, long long now)
     vg_log("plugin %s: %s; again in %.1f s", s->id, why, (double)d / 1000);
 }
 
+/* vigild's own program, started again for a moment to become the plugin
+ * (mgmt_plugin.h): what is done to a process before it runs somebody
+ * else's code cannot safely be done in a fork of one with threads. */
+int mgmt_plugin_exec(int argc, char **argv)
+{
+    if (argc != 5) return 2;
+    int root = atoi(argv[2]);
+    rlim_t mem = (rlim_t)atoi(argv[3]) << 20;
+    /* The recording goes first: the plugin has what is left of the CPU,
+     * and is what the kernel ends when the memory is gone. */
+    if (setpriority(PRIO_PROCESS, 0, 5) < 0) perror("priority");
+    int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || write(fd, "1000", 4) != 4) perror("oom_score_adj");
+    if (fd >= 0) close(fd);
+    /* A stop to one that takes it all at once; what it really uses is
+     * looked at by vigild. Twice as much: threads' stacks count whole. */
+    struct rlimit r = { .rlim_cur = 2 * mem, .rlim_max = 2 * mem };
+    if (setrlimit(RLIMIT_DATA, &r) < 0) perror("memory limit");
+    if (!root && geteuid() == 0 && (setgroups(0, NULL) < 0 || setgid(NOBODY) < 0 || setuid(NOBODY) < 0)) {
+        perror("cannot become nobody");
+        return 126;
+    }
+    if (!root) prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    char *av[] = { argv[4], NULL };
+    execv(argv[4], av);
+    fprintf(stderr, "%s cannot be run%s: %s\n", argv[4], root ? "" : " by nobody", strerror(errno));
+    return 127;
+}
+
+/* What it uses of its own, bytes; 0 not known. */
+static long long memory_of(pid_t pid)
+{
+    char p[40];
+    long all, held, shared;
+    snprintf(p, sizeof p, "/proc/%d/statm", (int)pid);
+    FILE *f = fopen(p, "re");
+    int n = f ? fscanf(f, "%ld %ld %ld", &all, &held, &shared) : 0;
+    if (f) fclose(f);
+    return n == 3 ? (long long)(held - shared) * sysconf(_SC_PAGESIZE) : 0;
+}
+
 static void start(slot_t *s, long long now)
 {
     int sp[2];
@@ -433,7 +484,10 @@ static void start(slot_t *s, long long now)
         failed(s, "no socket for it", now);
         return;
     }
-    const char *argv[] = { s->prog, NULL };
+    char mem[16];
+    snprintf(mem, sizeof mem, "%d", num(s->man, "memory", MEM_MB));
+    const char *argv[] = { "/proc/self/exe", PLUGIN_EXEC, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s->man, "root")) ? "1" : "0",
+                           mem, s->prog, NULL };
     pid_t pid = sys_ops()->spawn_fd(argv, lf, sp[1]);
     int e = errno;
     close(sp[1]);
@@ -448,6 +502,8 @@ static void start(slot_t *s, long long now)
     s->pid = pid;
     s->stopping = 0;
     s->up_at = now;
+    s->mem_at = now + MEM_MS;
+    s->fat = 0;
     s->run = s->want;
     if (!s->peek) vg_log("plugin %s: started (pid %d)", s->id, (int)pid);
     tell_settings(s);
@@ -495,7 +551,8 @@ static int reap(slot_t *s, long long now)
     if (now - s->up_at >= g_reset_ms) s->fails = 0;
     ++s->restarts;
     char how[64];
-    if (WIFSIGNALED(status)) snprintf(how, sizeof how, "ended (signal %d)", WTERMSIG(status));
+    if (s->fat) snprintf(how, sizeof how, "ended: it used more than %d MB", num(s->man, "memory", MEM_MB));
+    else if (WIFSIGNALED(status)) snprintf(how, sizeof how, "ended (signal %d)", WTERMSIG(status));
     else snprintf(how, sizeof how, "ended (exit status %d)", WEXITSTATUS(status));
     failed(s, how, now);
     return 1;
@@ -672,6 +729,12 @@ static void step(long long now)
                 drop |= 1u << i;
             } else if (s->peek ? s->want.enabled || !s->man || now - s->up_at >= PEEK_MS : !s->want.enabled || !s->man) {
                 stop_now(s, now);
+            } else if (now >= s->mem_at && !s->stopping && !s->fat) {
+                s->mem_at = now + MEM_MS;
+                if (memory_of(s->pid) > (long long)num(s->man, "memory", MEM_MB) << 20) {
+                    s->fat = 1;
+                    kill(s->pid, SIGKILL);
+                }
             } else if (!s->stopping && !s->peek) {
                 /* Its own settings it takes as it runs. */
                 if (strcmp(s->run.settings, s->want.settings)) tell_settings(s);

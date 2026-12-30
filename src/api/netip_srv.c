@@ -853,7 +853,9 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     else ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
         oplog_login(user, 0, 0, 0);
-        if (login_result(c, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
+        /* Not allowed in is no guess at a password: none was looked at, and
+         * an app that tries again and again would shut the way for others. */
+        if ((!c->via || level) && login_result(c, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
         vg_log("netip server: %s: login as '%.31s' refused%s%s", c->peer_s, user, why[0] ? ": " : "", why);
         reply_ret(c, h, "", 203);
         return -1;                          /* as XM devices: the connection ends */
