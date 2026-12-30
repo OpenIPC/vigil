@@ -1,6 +1,6 @@
 # Molchip FY01 (MC6830 NVR, MC6630 DVR): network cameras decoded into HDMI
 # tiles by the shared HiSilicon HAL, whose API the FY01 SDK follows with
-# other names (src/platform/hisilicon/fy01/include). Kernel modules: the
+# other names (src/platform/molchip/include). Kernel modules: the
 # firmware's load_fullhan.
 #
 #   FY01_SDK=<sdk root>   the MC6630 SDK V1.3.0 (the directory holding
@@ -8,7 +8,7 @@
 #
 # Its archives were built against uClibc for the hard-float ABI; the
 # firmware is musl and soft-float (softfp). They are linked in copies with
-# the calls that differ renamed (fy01/uclibc_abi.c), and without
+# the calls that differ renamed (molchip/uclibc_abi.c), and without
 # .ARM.attributes, whose only news is that ABI, which ld refuses to mix.
 set(FY01_SDK "" CACHE PATH "MC6630 SDK V1.3.0: see cmake/platforms/fy01.cmake")
 if(NOT FY01_SDK AND NOT "$ENV{FY01_SDK}" STREQUAL "")
@@ -22,7 +22,7 @@ if(NOT EXISTS "${_inc}/mpi_vdec.h" OR NOT EXISTS "${_inc}/fy_type.h")
 endif()
 
 # What the archives call outside themselves, checked against what was
-# audited for uClibc -> musl (fy01/uclibc_abi.c), as for hi3536cv100:
+# audited for uClibc -> musl (molchip/uclibc_abi.c), as for hi3536cv100:
 # another SDK drop that calls anything else stops the build here.
 set(_uc_audited
   _GLOBAL_OFFSET_TABLE_ __aeabi_uldivmod __aeabi_unwind_cpp_pr1 __assert __ctype_b __ctype_toupper __errno_location
@@ -79,7 +79,7 @@ list(REMOVE_ITEM _uc_und ${_uc_audited})
 if(_uc_und)
   string(REPLACE ";" " " _new "${_uc_und}")
   message(FATAL_ERROR "the FY01 SDK's archives call what was not audited for uClibc -> musl "
-                      "(fy01/uclibc_abi.c, cmake/platforms/fy01.cmake): ${_new}")
+                      "(molchip/uclibc_abi.c, cmake/platforms/fy01.cmake): ${_new}")
 endif()
 # musl's 128 KiB thread stacks are too small for the API (hi3520dv200.cmake).
 # Their unwind tables refer to libgcc_s, which the firmware does not have.
@@ -87,7 +87,8 @@ list(APPEND VIGIL_PLATFORM_LIBS -Wl,--end-group -static-libgcc -Wl,-z,stack-size
 
 set(VIGIL_HAS_UI ON)
 set(VIGIL_UI_COLOR_DEPTH 32)
-set(_hi ${CMAKE_SOURCE_DIR}/src/platform/hisilicon)
+set(_hi ${CMAKE_SOURCE_DIR}/src/platform/hisilicon)     # only its common/, the shared HAL
+set(_mc ${CMAKE_SOURCE_DIR}/src/platform/molchip)
 set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_display.c
   ${_hi}/common/hal_ui_hifb.c
@@ -96,14 +97,14 @@ set(VIGIL_PLATFORM_SOURCES
   ${_hi}/common/hi_tlv320aic31.c
   ${_hi}/common/hal_hi_mpp.c
   ${_hi}/common/hi_zero_mpp.c
-  ${_hi}/fy01/fy_audio.c
-  ${_hi}/fy01/fy_hdmi.c
-  ${_hi}/fy01/fy_vgs.c
-  ${_hi}/fy01/fy_vo.c
-  ${_hi}/fy01/fy_still.c
-  ${_hi}/fy01/fy_wbc.c
-  ${_hi}/fy01/uclibc_abi.c)
-set(VIGIL_PLATFORM_INCLUDES ${_hi}/fy01/include ${_hi}/fy01 ${_hi}/common ${_inc})
+  ${_mc}/fy_audio.c
+  ${_mc}/fy_hdmi.c
+  ${_mc}/fy_vgs.c
+  ${_mc}/fy_vo.c
+  ${_mc}/fy_still.c
+  ${_mc}/fy_wbc.c
+  ${_mc}/uclibc_abi.c)
+set(VIGIL_PLATFORM_INCLUDES ${_mc}/include ${_mc} ${_hi}/common ${_inc})
 # The UI layer: per-pixel alpha instead of a colour key, 128 its opaque;
 # the pointer on the HD device's cursor layer. Its pictures are NV12.
 set(VIGIL_PLATFORM_DEFS VG_FY01 HI_FB_PIXEL_ALPHA=128 HI_SP420_VU=0 HI_CURSOR_ALIGN=8 HI_CURSOR_FB="/dev/fb2")
