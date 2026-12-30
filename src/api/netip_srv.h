@@ -41,4 +41,33 @@ void netip_server_apply(const config_netip_server_t *cfg);
  * not (off, the port in use). Any thread. */
 int  netip_server_listening(char *listen, size_t cap, char *why, size_t wcap);
 
+/* A client that comes from outside, brought by a plugin (mgmt_plugin.h):
+ * `fd`, a stream socket, carries its NETIP as if it had connected here.
+ * It is never taken for one of the LAN: only `users` may log in, `changes`
+ * says whether they may change anything, wrong logins are counted apart,
+ * and the logs name the way it came. 0 (the socket is the server's), or
+ * -1. Any thread. */
+typedef struct {
+    int         via;                /* the plugin, > 0 */
+    const char *plugin, *path;      /* "XM cloud", "p2p" */
+    const char *client;             /* its IPv4 address, "" not known */
+    const char *users;              /* names, comma separated; "" nobody */
+    int         changes;
+} netip_origin_t;
+int  netip_server_take(int fd, const netip_origin_t *o);
+/* Every connection plugin `via` brought ends (soon). */
+void netip_server_drop(int via);
+
+/* Who is logged in through the plugins: at most `max`, their count. */
+typedef struct {
+    int  via;
+    char from[48], user[32];
+    long secs;
+    int  streams;                   /* live ones being sent */
+} netip_remote_t;
+int  netip_server_remotes(netip_remote_t *out, int max);
+
+/* The port served, 0 while off. */
+int  netip_server_port(void);
+
 #endif /* NETIP_SRV_H */

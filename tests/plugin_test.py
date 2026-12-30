@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Plugins (docs/plugins.md), with one of the tests' own (tests/plugin).
+
+    plugin_test.py VIGILD H264_CLIP
+
+36 cameras (one netip_server.py answers for all) and the plugin installed:
+  - found, off, its texts in a language; bad settings refused; its
+    password never shown; one others may write to is not run;
+  - on: gets its settings, says its state; a button; the cameras' events;
+  - a client through it: nobody allowed, then one user, not another; no
+    changes until allowed; the logs name the way; a guesser locked out
+    there, not the LAN;
+  - every sub-stream at once, then every main stream, by both ways;
+  - its rules changed: its clients end; it dies: started again; off: gone.
+"""
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import viewers_test as V                                         # noqa: E402
+from netip_srv_test import Conn, HASH, closed, sofia             # noqa: E402
+from test_ports import free_port                                 # noqa: E402
+
+CAMS = V.CAMS
+check, failures = V.check, V.failures
+
+
+class Api:
+    def __init__(self, port):
+        self.port = port
+
+    def __call__(self, method, path, body=None):
+        import base64
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, "/api/v1" + path, json.dumps(body) if body is not None else None,
+                  {"Authorization": "Basic " + base64.b64encode(b"root:secret").decode(),
+                   "Content-Type": "application/json"})
+        r = c.getresponse()
+        d = r.read()
+        c.close()
+        return r.status, json.loads(d or b"null")
+
+
+def wait(f, secs=15):
+    end = time.time() + secs
+    while time.time() < end:
+        r = f()
+        if r:
+            return r
+        time.sleep(0.1)
+    return f()
+
+
+def main():
+    vigild, clip = sys.argv[1:3]
+    tmp = tempfile.mkdtemp(prefix="vigil-plugin-", dir=os.getcwd())
+    procs = []
+    try:
+        run(vigild, clip, tmp, procs)
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    if failures:
+        print("FAIL: %d check(s)" % len(failures))
+        print(open(tmp + "/a.log").read()[-6000:])
+        return 1
+    shutil.rmtree(tmp, ignore_errors=True)
+    print("PASS")
+    return 0
+
+
+def run(vigild, clip, tmp, procs):
+    V.CLIP.update(V.units(open(clip, "rb").read()))
+    cam, port, aport, gate = free_port(), free_port(), free_port(), free_port()
+    procs.append(subprocess.Popen([sys.executable, HERE + "/netip_server.py", clip, "--port", str(cam),
+                                   "--password", "cam", "--fps", "10", "--sub-fps", "10"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
+    root = tmp + "/root"
+    plugs = root + "/usr/lib/vigil/plugins"
+    os.makedirs(root + "/tmp")
+    os.makedirs(plugs, 0o755)
+    shutil.copytree(HERE + "/plugin", plugs + "/gate")
+    shutil.copytree(HERE + "/plugin", plugs + "/open")
+    for d in ("/gate", "/open"):
+        os.chmod(plugs + d, 0o755)
+        os.chmod(plugs + d + "/plugin.json", 0o644)
+        os.chmod(plugs + d + "/gate.py", 0o755)
+    os.chmod(plugs + "/open/gate.py", 0o777)
+    with open(tmp + "/shadow", "w") as f:
+        f.write("root:%s:19000:0:99999:7:::\n" % HASH)
+    with open(tmp + "/users.yaml", "w") as f:
+        f.write("groups:\n  - name: all\n    live: true\n    cameras: true\nusers:\n")
+        for u in ("viewer", "other"):
+            f.write("  - name: %s\n    group: all\n    password: \"%s\"\n    netip_password: \"%s\"\n"
+                    % (u, HASH, sofia("secret")))
+    os.chmod(tmp + "/users.yaml", 0o600)
+    with open(tmp + "/a.yaml", "w") as f:
+        f.write("cameras:\n" + "  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n" % cam * CAMS +
+                "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s/users.yaml\"\n"
+                "web:\n  listen: \"\"\nnetip_server:\n  port: %d\n  changes: true\nonvif_server:\n  enabled: false\n"
+                % (aport, tmp, tmp, port))
+    log = open(tmp + "/a.log", "w")
+    p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT,
+                         env=dict(os.environ, VIGIL_SYS_ROOT=root))
+    procs.append(p)
+
+    def said():
+        return open(tmp + "/a.log").read()
+
+    def plog():
+        try:
+            return [json.loads(x) for x in open(root + "/tmp/vigil-plugin-gate.log") if x.startswith("{")]
+        except (OSError, ValueError):
+            return []
+    n = wait(lambda: said().count(": live H.264") >= CAMS, 30)
+    if not check(n, "%d cameras live" % CAMS):
+        return
+    api = Api(aport)
+
+    def plugin(path="/plugins/gate"):
+        return api("GET", path)[1]
+
+    # ---- found, off
+    st, d = api("GET", "/plugins?lang=ru")
+    by = {x["id"]: x for x in d["plugins"]}
+    f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
+    check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 8 and f["loud"]["value"] is True,
+          "found, off, its texts translated where it has them")
+    check(by["open"]["state"] == "error" and "write" in by["open"]["message"], "one others may write to: %s" %
+          by["open"]["message"])
+    for body, where in (({"settings": {"port": 70000}}, "port"), ({"settings": {"way": "tunnel"}}, "way"),
+                        ({"settings": {"address": "x"}}, "address"), ({"settings": {"note": "x" * 17}}, "note"),
+                        ({"settings": {"nothing": "x"}}, "nothing"), ({"run": 1}, "run")):
+        st, d = api("PUT", "/plugins/gate", body)
+        check(st == 400 and where in json.dumps(d), "refused: %s (%s)" % (body, st))
+    check(api("PUT", "/plugins/none", {"enabled": True})[0] == 404, "an unknown plugin: 404")
+    check(api("POST", "/plugins/gate/button", {"key": "ping"})[0] == 409, "a button while off: 409")
+
+    # ---- on
+    st, d = api("PUT", "/plugins/gate", {"enabled": True, "settings": {"port": gate, "secret": "hush-hush"}})
+    f = {x["key"]: x for x in d["fields"]}
+    check(st == 200 and f["secret"]["value"] == "***" and f["port"]["value"] == gate, "set, its password ***")
+    text = open(tmp + "/a.yaml").read()
+    check("hush-hush" not in text and "hush-hush" not in json.dumps(api("GET", "/config")[1]),
+          "the password is in neither the file nor the configuration's answer")
+    check(wait(lambda: plugin()["state"] == "online"), "online")
+    d = plugin("/plugins/gate?lang=ru")
+    f = {x["key"]: x for x in d["fields"]}
+    check(d["message"] == "Готов" and f["address"]["value"] == "gate:%d" % gate, "its state and values")
+    m = plog()[0]
+    check(m["settings"] == {"port": str(gate), "way": "relay", "secret": "hush-hush", "note": "", "loud": "1"} and
+          m["netip_port"] == port and "address" not in m["settings"], "it got its settings")
+    st, _ = api("POST", "/plugins/gate/button", {"key": "ping"})
+    check(st == 200 and wait(lambda: any(x["op"] == "button" and x["key"] == "ping" for x in plog())), "a button")
+    st, _ = api("PUT", "/plugins/gate", {"settings": {"secret": "***", "note": "hi"}})
+    check(wait(lambda: plog()[-1].get("settings", {}).get("note") == "hi") and
+          plog()[-1]["settings"]["secret"] == "hush-hush" and len([1 for x in plog() if x["op"] == "settings"]) == 2,
+          "other settings reach it as it runs, *** keeps the password")
+
+    # ---- who may come in
+    c = Conn(gate)
+    check(c.login("viewer", "secret")[1].get("Ret") == 203, "nobody allowed: the right password is refused")
+    c.close()
+    api("PUT", "/plugins/gate", {"users": "viewer"})
+    time.sleep(1)
+    c = Conn(gate)
+    check(c.login("other", "secret")[1].get("Ret") == 203, "a user not on the list is refused")
+    c.close()
+    c = Conn(gate)
+    check(c.login("viewer", "secret")[1].get("Ret") == 100, "the allowed one logs in")
+    check("198.51.100.7 (Test gate relay)" in said(), "the log names the address and the way")
+    d = api("GET", "/plugins")[1]["clients"]
+    check(len(d) == 1 and d[0]["user"] == "viewer" and "198.51.100.7" in d[0]["from"], "who is connected: %s" % d)
+    title = {"Name": "ChannelTitle", "SessionID": "0x%08X" % c.session, "ChannelTitle": ["A"] * CAMS}
+    check(c.reply(1040, title)[1].get("Ret") == 107, "a change is refused")
+    lan = Conn(port)
+    lan.login("other", "secret")
+    title["SessionID"] = "0x%08X" % lan.session
+    r = lan.reply(1040, title)[1].get("Ret")
+    check(r == 100, "the same from the LAN is taken (%s)" % r)
+    # a session of the LAN's is not to be claimed from outside
+    x = Conn(gate)
+    x.session = lan.session
+    r = x.reply(1413, V.monitor_req(lan.session, "Claim", 0, "Extra1"))[1].get("Ret")
+    check(r == 105, "a LAN session's media claimed from outside: refused (%s)" % r)
+    x.close()
+    api("PUT", "/plugins/gate", {"changes": True})
+    check(closed(c, 5), "its rules changed: its clients end")
+    check(lan.get(1048, "ChannelTitle")[1].get("Ret") == 100, "... the LAN's do not")
+    c = Conn(gate)
+    c.login("viewer", "secret")
+    title["SessionID"] = "0x%08X" % c.session
+    check(c.reply(1040, title)[1].get("Ret") == 100, "changes allowed: taken")
+    c.close()
+
+    # ---- everything at once, both ways
+    for way in ("relay", "p2p"):
+        api("PUT", "/plugins/gate", {"settings": {"way": way}})
+        wait(lambda: plog()[-1].get("settings", {}).get("way") == way)
+        time.sleep(0.3)
+        for kind in ("Extra1", "Main"):
+            ctl, socks, refused = V.netip_client(gate, (kind,))
+            r = V.Reader([V.Stream(s) for s in socks])
+            r.start()
+            ok = wait(lambda: all(s.frames >= 5 for s in r.streams), 20)
+            who = api("GET", "/plugins")[1]["clients"]
+            check(ok and not refused and not any(s.bad for s in r.streams) and who and who[0]["streams"] == CAMS,
+                  "%s: %d %s streams at once, whole (%d refused, %d playing, listed %s)" %
+                  (way, len(socks), kind, refused, sum(s.frames >= 5 for s in r.streams), who))
+            r.stop()
+            ctl.close()
+            wait(lambda: not api("GET", "/plugins")[1]["clients"])
+
+    # ---- a guesser
+    for _ in range(5):
+        c = Conn(gate)
+        c.login("viewer", "wrong")
+        c.close()
+    c = Conn(gate)
+    try:
+        r = c.login("viewer", "secret")[1].get("Ret")
+    except (OSError, ConnectionError):
+        r = "closed"
+    check(r != 100, "five wrong passwords: that address is locked out there (%s)" % r)
+    c = Conn(port)
+    check(c.login("viewer", "secret")[1].get("Ret") == 100, "... not the LAN")
+    c.close()
+
+    # ---- its end
+    pid = plugin()["pid"]
+    api("POST", "/plugins/gate/button", {"key": "die"})
+    check(wait(lambda: plugin()["state"] == "error") and "exit status 3" in plugin()["message"], "it ended: said")
+    check(wait(lambda: plugin()["state"] == "online") and plugin()["pid"] != pid and plugin()["restarts"] == 1,
+          "started again")
+    pid = plugin()["pid"]
+    api("PUT", "/plugins/gate", {"enabled": False})
+    check(wait(lambda: plugin()["state"] == "off" and not os.path.exists("/proc/%d" % pid)), "off: it is gone")
+    shutil.rmtree(plugs + "/open")
+    check(wait(lambda: len(api("GET", "/plugins")[1]["plugins"]) == 1, 15), "one taken away is no longer listed")
+    api("PUT", "/plugins/gate", {"enabled": True})
+    wait(lambda: plugin()["state"] == "online")
+    pid = plugin()["pid"]
+    p.terminate()
+    p.wait(20)
+    check(not os.path.exists("/proc/%d" % pid), "vigild ends, and it with it")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

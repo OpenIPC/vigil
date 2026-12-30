@@ -138,6 +138,9 @@
 #define LOGIN_SECS   15                 /* to log in or claim after connecting */
 #define SEND_SECS    5                  /* a client that takes no data this long is gone */
 #define BURST        (512u << 10)       /* media sent between looks at the requests */
+#define VIA_CONNS    192                /* a plugin's clients' connections: the rest stay the LAN's */
+#define VIA_WAITING  16                 /* ... not logged in yet, of a plugin */
+#define VIA_FAILS    20                 /* wrong logins through a plugin, whoever sent them, in LOCK_SECS */
 #define FAILS_MAX    5                  /* wrong logins from an address ... */
 #define LOCK_SECS    60                 /* ... lock it out this long */
 #define SEARCH_RATE  20                 /* search answers a second, at most */
@@ -173,8 +176,11 @@ typedef struct {
     pthread_t       th;
     int             fd;
     int             wake;               /* an eventfd: media queued, or end: wakes the thread */
-    uint32_t        peer;               /* IPv4, host order */
-    char            peer_s[16];
+    uint32_t        peer;               /* IPv4, host order; 0 a plugin's client whose address is not known */
+    char            peer_s[48];         /* ... and how it came: "198.51.100.7 (P2P)" */
+    int             via;                /* 0 to our own port; the plugin that brought it (netip_origin_t) */
+    int             via_changes;
+    char            via_users[160];     /* who may log in through it */
     atomic_int      kill;
     time_t          since, last_rx;
     /* Under g_lock (other connections look them up). */
@@ -253,6 +259,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static conn_t          g_conn[CONN_MAX];
 static int             g_streams;       /* live streams going, under g_lock */
 static pthread_t       g_listen_th;
+static pthread_mutex_t g_take = PTHREAD_MUTEX_INITIALIZER;     /* g_running, against netip_server_take */
 static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1, -1 };
 static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
 static int             g_platesub = -1; /* the plate hub's: PlateDetect */
@@ -263,7 +270,10 @@ static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
 static char            g_platform[48], g_serial[24];
 
-static struct { uint32_t ip; int fails; time_t last, until; } g_fail[32];   /* under g_lock */
+/* Wrong logins: per address and way in; `ip` VIA_ALL a plugin's clients
+ * together. Under g_lock. */
+#define VIA_ALL 0xffffffffu
+static struct { uint32_t ip; int via, fails; time_t last, until; } g_fail[32];
 static struct { int msgid; char name[40]; } g_told[TOLD_MAX];         /* under g_lock */
 static int g_ntold;
 
@@ -742,49 +752,65 @@ static int jint(const cJSON *o, const char *k, int dflt)
 
 /* Wrong logins per address: FAILS_MAX within LOCK_SECS lock it out for
  * LOCK_SECS (an 8-character hash is not much of a password). */
-static int locked_out(uint32_t ip)
+static int locked_out(uint32_t ip, int via)
 {
     time_t now = mono();
     int out = 0;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < sizeof g_fail / sizeof g_fail[0]; ++i)
-        if (g_fail[i].ip == ip && g_fail[i].until > now) out = 1;
+        if (g_fail[i].via == via && (g_fail[i].ip == ip || (via && g_fail[i].ip == VIA_ALL)) && g_fail[i].until > now)
+            out = 1;
     pthread_mutex_unlock(&g_lock);
     return out;
 }
 
-/* Returns 1 when this failure starts a lockout. */
-static int login_result(uint32_t ip, int ok)
+/* The entry of (ip, via), the oldest one's place when there is none
+ * (`make`), or -1. Under g_lock. */
+static int fail_slot(uint32_t ip, int via, int make)
+{
+    int n = (int)(sizeof g_fail / sizeof g_fail[0]), old = 0;
+    for (int i = 0; i < n; ++i) {
+        if (g_fail[i].last && g_fail[i].ip == ip && g_fail[i].via == via) return i;
+        if (g_fail[i].last < g_fail[old].last) old = i;
+    }
+    if (!make) return -1;
+    memset(&g_fail[old], 0, sizeof g_fail[old]);
+    g_fail[old].ip = ip;
+    g_fail[old].via = via;
+    return old;
+}
+
+static int fail_count(uint32_t ip, int via, int most, time_t now)
+{
+    int k = fail_slot(ip, via, 1);
+    if (now - g_fail[k].last > LOCK_SECS) g_fail[k].fails = 0;
+    g_fail[k].last = now;
+    if (++g_fail[k].fails < most) return 0;
+    g_fail[k].fails = 0;
+    g_fail[k].until = now + LOCK_SECS;
+    return 1;
+}
+
+/* Returns 1 when this failure starts a lockout. A plugin's clients share
+ * a limit too: from outside, whoever guesses has many addresses; those
+ * whose address is not known have only that one, or a stranger's five
+ * tries would lock out everyone who comes that way. */
+static int login_result(const conn_t *c, int ok)
 {
     int locked = 0;
     time_t now = mono();
     pthread_mutex_lock(&g_lock);
-    size_t n = sizeof g_fail / sizeof g_fail[0], k = n, old = 0;
-    for (size_t i = 0; i < n; ++i) {
-        if (g_fail[i].ip == ip) k = i;
-        if (g_fail[i].last < g_fail[old].last) old = i;
-    }
     if (ok) {
-        if (k < n) memset(&g_fail[k], 0, sizeof g_fail[k]);
+        int k = fail_slot(c->peer, c->via, 0);
+        if (k >= 0) memset(&g_fail[k], 0, sizeof g_fail[k]);
     } else {
-        if (k == n) {
-            k = old;
-            memset(&g_fail[k], 0, sizeof g_fail[k]);
-            g_fail[k].ip = ip;
-        }
-        if (now - g_fail[k].last > LOCK_SECS) g_fail[k].fails = 0;
-        g_fail[k].last = now;
-        if (++g_fail[k].fails >= FAILS_MAX) {
-            g_fail[k].fails = 0;
-            g_fail[k].until = now + LOCK_SECS;
-            locked = 1;
-        }
+        if (c->peer || !c->via) locked = fail_count(c->peer, c->via, FAILS_MAX, now);
+        if (c->via) locked |= fail_count(VIA_ALL, c->via, VIA_FAILS, now);
     }
     pthread_mutex_unlock(&g_lock);
     if (locked) {
-        char a[24];
-        snprintf(a, sizeof a, "NETIP %u.%u.%u.%u", (unsigned)(ip >> 24), (unsigned)(ip >> 16 & 255),
-                 (unsigned)(ip >> 8 & 255), (unsigned)(ip & 255));
+        char a[64];
+        snprintf(a, sizeof a, "NETIP %s", c->peer_s);
         alarm_report(ALARM_SRC_LOGIN_LOCKOUT, -1, ALARM_ORIG_AUTH, ALARM_PULSE, a);
     }
     return locked;
@@ -801,26 +827,36 @@ static int session_id(uint32_t *s)
     return rc;
 }
 
+/* May `c` name the session of `o`? One address has one; a plugin's client
+ * may come over another path each time (an address of its provider's
+ * many, or none known): the session's number, not to be guessed, says it. */
+static int same_client(const conn_t *o, const conn_t *c)
+{
+    return o->via == c->via && (c->via || o->peer == c->peer);
+}
+
 static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const char *user = jstr(req, "UserName"), *pass = jstr(req, "PassWord");
     if (!user || !pass) return reply_ret(c, h, "", 117) < 0 ? -1 : 0;
-    if (locked_out(c->peer)) {
+    if (locked_out(c->peer, c->via)) {
         vg_log("netip server: %s: login as '%s' refused: too many wrong ones, wait %d s", c->peer_s, user, LOCK_SECS);
         return reply_ret(c, h, "", 205) < 0 ? -1 : 0;
     }
     unsigned perms = 0;
     char why[200] = "";
     oplog_actor("", "netip", c->peer_s);
-    int ok = users_login_netip(user, pass, &perms, why, sizeof why);
+    int ok = 0;
+    if (c->via && !config_plugin_user(c->via_users, user)) snprintf(why, sizeof why, "not allowed from outside");
+    else ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
         oplog_login(user, 0, 0, 0);
-        if (login_result(c->peer, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
+        if (login_result(c, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
         vg_log("netip server: %s: login as '%.31s' refused%s%s", c->peer_s, user, why[0] ? ": " : "", why);
         reply_ret(c, h, "", 203);
         return -1;                          /* as XM devices: the connection ends */
     }
-    login_result(c->peer, 1);
+    login_result(c, 1);
     oplog_login(user, 1, 0, 1800);
     pthread_mutex_lock(&g_lock);
     uint32_t s = 0;
@@ -953,7 +989,9 @@ static cJSON *net_common(conn_t *c)
 {
     struct sockaddr_in a;
     socklen_t al = sizeof a;
-    uint32_t addr = getsockname(c->fd, (struct sockaddr *)&a, &al) == 0 ? ntohl(a.sin_addr.s_addr) : 0;
+    /* a plugin's client may be on a socket of another kind: the first interface's then */
+    uint32_t addr = getsockname(c->fd, (struct sockaddr *)&a, &al) == 0 && a.sin_family == AF_INET
+                        ? ntohl(a.sin_addr.s_addr) : 0;
     disc_device_t d;
     this_device(addr, &d);
     uint8_t buf[2048];
@@ -2093,7 +2131,7 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             const char *js = jstr(req, "SessionID");
             if (js) netip_session_parse(js, &s);
             conn_t *o = session_conn(s);
-            if (!o || o->peer != c->peer) ret = 105;
+            if (!o || !same_client(o, c)) ret = 105;
             else if (!(o->perms & PERM_LIVE)) ret = 107;
             else {
                 /* one connection takes a session's pushes: the last to claim them */
@@ -2559,7 +2597,7 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             const char *js = jstr(req, "SessionID");
             if (js) netip_session_parse(js, &s);
             conn_t *o = session_conn(s);
-            if (!o || o->peer != c->peer) ret = 105;
+            if (!o || !same_client(o, c)) ret = 105;
             else {
                 c->owner = s;
                 c->perms = o->perms;
@@ -3664,7 +3702,7 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             const char *js = jstr(req, "SessionID");
             if (js) netip_session_parse(js, &s);
             conn_t *o = session_conn(s);
-            if (!o || o->peer != c->peer) ret = 105;
+            if (!o || !same_client(o, c)) ret = 105;
             else {
                 c->owner = s;
                 c->perms = o->perms;
@@ -3934,7 +3972,7 @@ static void talk_step(conn_t *c)
     pthread_mutex_lock(&g_lock);
     int st = c->tk, stop = c->tk_stop, ch = c->tk_ch;
     if (st == TK_START) c->tk = TK_ON;
-    char who[USERS_NAME_MAX + 24];
+    char who[USERS_NAME_MAX + 64];
     snprintf(who, sizeof who, "%s (NETIP %s)", c->user, c->peer_s);
     pthread_mutex_unlock(&g_lock);
     if (stop) {
@@ -3987,7 +4025,7 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             const char *js = jstr(req, "SessionID");
             if (js) netip_session_parse(js, &s);
             conn_t *o = session_conn(s);
-            if (!o || o->peer != c->peer) ret = 105;
+            if (!o || !same_client(o, c)) ret = 105;
             else {
                 c->owner = s;
                 c->perms = o->perms;
@@ -4386,6 +4424,8 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     } else if (h->msgid == NETIP_LOGOUT) {
         reply_ret(c, h, "", 100);
         rc = -1;
+    } else if (c->via && !c->via_changes && (is_change(h->msgid) || is_write(h->msgid))) {
+        rc = reply_ret(c, h, name ? name : "", 107);
     } else if (is_change(h->msgid) && !changes_on()) {
         tell_once(h->msgid, name ? name : "", "refused: netip_server.changes is off (107)");
         rc = reply_ret(c, h, name ? name : "", 107);
@@ -4552,21 +4592,63 @@ static void reap(int all)
     }
 }
 
+/* A slot for a connection, or NULL. `via`: the plugin that brings it. */
+static conn_t *slot_take(int via)
+{
+    conn_t *c = NULL;
+    int n = 0, waiting = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < CONN_MAX; ++i) {
+        if (!g_conn[i].used) {
+            if (!c) c = &g_conn[i];
+        } else if (via && g_conn[i].via == via && !g_conn[i].done) {
+            ++n;
+            waiting += !g_conn[i].session && !g_conn[i].owner;
+        }
+    }
+    if (via && (n >= VIA_CONNS || waiting >= VIA_WAITING)) c = NULL;
+    if (c) {
+        memset(c, 0, sizeof *c);
+        c->via = via;
+        c->fd = -1;
+        c->used = 1;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return c;
+}
+
+/* Serve `c` on a thread of its own. -1: not (its slot given back, its
+ * descriptor the caller's). */
+static int conn_start(conn_t *c)
+{
+    c->since = c->last_rx = mono();
+    struct timeval tv = { .tv_sec = SEND_SECS };
+    setsockopt(c->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    int one = 1;
+    setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    pthread_mutex_init(&c->qlock, NULL);
+    c->wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, CONN_STACK);
+    int ok = c->wake >= 0 && pthread_create(&c->th, &at, conn_main, c) == 0;
+    pthread_attr_destroy(&at);
+    if (ok) return 0;
+    if (c->wake >= 0) close(c->wake);
+    pthread_mutex_destroy(&c->qlock);
+    pthread_mutex_lock(&g_lock);
+    c->used = 0;
+    pthread_mutex_unlock(&g_lock);
+    return -1;
+}
+
 static void accept_one(void)
 {
     struct sockaddr_in a;
     socklen_t al = sizeof a;
     int fd = accept4(g_tcp, (struct sockaddr *)&a, &al, SOCK_CLOEXEC);
     if (fd < 0) return;
-    conn_t *c = NULL;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < CONN_MAX && !c; ++i)
-        if (!g_conn[i].used) c = &g_conn[i];
-    if (c) {
-        memset(c, 0, sizeof *c);
-        c->used = 1;
-    }
-    pthread_mutex_unlock(&g_lock);
+    conn_t *c = slot_take(0);
     if (!c) {
         vg_log("netip server: %d connections already; refusing another", CONN_MAX);
         close(fd);
@@ -4575,25 +4657,78 @@ static void accept_one(void)
     c->fd = fd;
     c->peer = ntohl(a.sin_addr.s_addr);
     inet_ntop(AF_INET, &a.sin_addr, c->peer_s, sizeof c->peer_s);
-    c->since = c->last_rx = mono();
-    struct timeval tv = { .tv_sec = SEND_SECS };
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
-    pthread_mutex_init(&c->qlock, NULL);
-    c->wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, CONN_STACK);
-    int ok = c->wake >= 0 && pthread_create(&c->th, &at, conn_main, c) == 0;
-    pthread_attr_destroy(&at);
-    if (ok) return;
-    if (c->wake >= 0) close(c->wake);
-    pthread_mutex_destroy(&c->qlock);
-    close(fd);
+    if (conn_start(c) < 0) close(fd);
+}
+
+/* ---- the clients plugins bring ----------------------------------------------------------- */
+
+int netip_server_take(int fd, const netip_origin_t *o)
+{
+    int type = 0, fl = fcntl(fd, F_GETFL);
+    socklen_t l = sizeof type;
+    if (o->via <= 0 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &l) < 0 || type != SOCK_STREAM || fl < 0) return -1;
+    int rc = -1;
+    /* Held against halt(): no connection starts once it counts them. */
+    pthread_mutex_lock(&g_take);
+    if (g_running) {
+        conn_t *c = slot_take(o->via);
+        if (!c) {
+            vg_log("netip server: %s brings more connections than it may: one refused", o->plugin);
+        } else {
+            fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            struct in_addr ip;
+            c->peer = inet_pton(AF_INET, o->client, &ip) == 1 ? ntohl(ip.s_addr) : 0;
+            snprintf(c->peer_s, sizeof c->peer_s, "%s (%.16s %s)", c->peer ? o->client : "?", o->plugin, o->path);
+            c->via_changes = o->changes;
+            snprintf(c->via_users, sizeof c->via_users, "%s", o->users);
+            c->fd = fd;
+            rc = conn_start(c);
+        }
+    }
+    pthread_mutex_unlock(&g_take);
+    return rc;
+}
+
+void netip_server_drop(int via)
+{
     pthread_mutex_lock(&g_lock);
-    c->used = 0;
+    for (int i = 0; i < CONN_MAX; ++i)
+        if (g_conn[i].used && !g_conn[i].done && g_conn[i].via == via && g_conn[i].fd >= 0) {
+            atomic_store(&g_conn[i].kill, 1);
+            shutdown(g_conn[i].fd, SHUT_RDWR);
+        }
     pthread_mutex_unlock(&g_lock);
+}
+
+int netip_server_remotes(netip_remote_t *out, int max)
+{
+    int n = 0;
+    time_t now = mono();
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < CONN_MAX && n < max; ++i) {
+        const conn_t *c = &g_conn[i];
+        if (!c->used || c->done || !c->via || !c->session) continue;
+        netip_remote_t *r = &out[n++];
+        memset(r, 0, sizeof *r);
+        r->via = c->via;
+        r->secs = (long)(now - c->since);
+        snprintf(r->from, sizeof r->from, "%s", c->peer_s);
+        snprintf(r->user, sizeof r->user, "%s", c->user);
+        for (int k = 0; k < CONN_MAX; ++k)
+            r->streams += g_conn[k].used && !g_conn[k].done && g_conn[k].mon == MON_ON &&
+                          (g_conn[k].owner == c->session || (k == i && c->mon_self));
+    }
+    pthread_mutex_unlock(&g_lock);
+    return n;
+}
+
+int netip_server_port(void)
+{
+    pthread_mutex_lock(&g_take);
+    int p = g_running ? g_cfg.port : 0;
+    pthread_mutex_unlock(&g_take);
+    return p;
 }
 
 /* ---- the LAN search (UDP 34569) --------------------------------------------------------- */
@@ -4738,7 +4873,9 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
         close(g_stop_pipe[1]);
         goto fail;
     }
+    pthread_mutex_lock(&g_take);
     g_running = 1;
+    pthread_mutex_unlock(&g_take);
     g_evsub = cam_events_subscribe(on_cam_event, NULL);
     g_platesub = plate_subscribe(on_plate, NULL);
     g_shotsub = ai_shot_subscribe(on_shot, NULL);
@@ -4780,6 +4917,9 @@ int netip_server_start(const config_netip_server_t *cfg, const char *platform)
 static void halt(void)
 {
     if (!g_running) return;
+    pthread_mutex_lock(&g_take);
+    g_running = 0;
+    pthread_mutex_unlock(&g_take);
     if (g_evsub >= 0) cam_events_unsubscribe(g_evsub);
     g_evsub = -1;
     if (g_platesub >= 0) plate_unsubscribe(g_platesub);
@@ -4807,7 +4947,6 @@ static void halt(void)
     close(g_stop_pipe[0]);
     close(g_stop_pipe[1]);
     g_tcp = g_udp = g_stop_pipe[0] = g_stop_pipe[1] = -1;
-    g_running = 0;
     disc_set_self_netip("", 0);
     stream_tap_standby(0);
 }

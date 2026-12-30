@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "name": "Test gate",
+  "version": "1.0",
+  "about": "Carries clients from its own port.",
+  "program": "gate.py",
+  "clients": true,
+  "events": true,
+  "fields": [
+    {"key": "port", "type": "number", "label": "Port", "min": 1, "max": 65535, "default": 1},
+    {"key": "way", "type": "list", "label": "Way", "default": "relay",
+     "options": [{"value": "relay", "label": "Relay"}, {"value": "p2p", "label": "Direct"}]},
+    {"key": "secret", "type": "password", "label": "Password", "max": 32},
+    {"key": "note", "type": "text", "label": "Note", "hint": "Anything", "max": 16},
+    {"key": "loud", "type": "bool", "label": "Loud", "default": true},
+    {"key": "address", "type": "state", "label": "Address"},
+    {"key": "ping", "type": "button", "label": "Send a test"},
+    {"key": "die", "type": "button", "label": "End"}
+  ],
+  "i18n": {"ru": {"Port": "Порт", "Test gate": "Тестовый шлюз", "Ready": "Готов"}}
+}

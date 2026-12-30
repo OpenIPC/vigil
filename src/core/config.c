@@ -2053,6 +2053,7 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
                 schema_keep_secrets(&config_schema.sections[i], np, op);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_plugins(np, errs);
     if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);
@@ -2141,6 +2142,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     int rc = schema_check_utf8(&config_schema, NULL, np, errs);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_plugins(np, errs);
     if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);

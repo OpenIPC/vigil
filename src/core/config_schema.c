@@ -12,6 +12,7 @@
 #include "view_tiles.h"
 #include "alarm.h"
 #include "autoreboot.h"
+#include "cJSON.h"
 #include "config.h"
 #include "disc_proto.h"
 #include "overscan.h"
@@ -1928,6 +1929,33 @@ static const schema_field_t p2p_fields[] = {
               "--network-selector=WORD, --create-network, --web-port=N, --bind-dev=IFACE, --verbose." },
 };
 
+/* ---- plugins (docs/plugins.md) ------------------------------------------------------- */
+
+static int check_plugin_id(const char *v, char *msg, size_t cap)
+{
+    size_t n = strspn(v, "abcdefghijklmnopqrstuvwxyz0123456789-_");
+    if (v[n] || !n || n > CONFIG_PLUGIN_ID_MAX) {
+        snprintf(msg, cap, "small letters, digits, '-' and '_', 1 to %d", CONFIG_PLUGIN_ID_MAX);
+        return -1;
+    }
+    return 0;
+}
+
+static const schema_field_t plugin_fields[] = {
+    { .key = "id", STR(config_plugin_t, id), .required = 1, .live = 1, .check = check_plugin_id, .label = "ID",
+      .help = "The plugin: its directory's name." },
+    { .key = "enabled", BOOL(config_plugin_t, enabled), .def_int = 0, .live = 1, .label = "Enabled",
+      .help = "Run it: vigild starts it, and starts it again when it ends." },
+    { .key = "users", STR(config_plugin_t, users), .def_str = "", .live = 1, .label = "Allowed users",
+      .help = "Who may log in through it, separated by commas; empty: nobody. Their permissions stay their own." },
+    { .key = "changes", BOOL(config_plugin_t, changes), .def_int = 0, .live = 1, .label = "Allow changes",
+      .help = "Those users may change settings through it, not only watch." },
+    { .key = "settings", STR(config_plugin_t, settings), .def_str = "", .secret = SCHEMA_SECRET, .live = 1,
+      .label = "Settings",
+      .help = "The plugin's own settings, a JSON object. Sealed in this file, as they may hold passwords "
+              "(docs/security.md); shown as ***, and kept when sent back so." },
+};
+
 /* ---- RTMP push (docs/rtmp.md) ------------------------------------------------------- */
 
 static const char *const rtmp_audio_values[] = { "camera", "silent", "off", NULL };
@@ -2246,6 +2274,44 @@ int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs)
         }
     }
     return rc;
+}
+
+int config_check_plugins(const vigil_config_t *c, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_plugins; ++i) {
+        const config_plugin_t *p = &c->plugins[i];
+        char path[48];
+        cJSON *o = p->settings[0] ? cJSON_Parse(p->settings) : NULL;
+        if (p->settings[0] && !cJSON_IsObject(o)) {
+            snprintf(path, sizeof path, "plugins[%d].settings", i);
+            schema_error(errs, path, "a JSON object (*** keeps only stored ones)");
+            rc = -1;
+        }
+        cJSON_Delete(o);
+        for (int k = 0; k < i; ++k)
+            if (!strcmp(c->plugins[k].id, p->id)) {
+                snprintf(path, sizeof path, "plugins[%d].id", i);
+                schema_error(errs, path, "%s is plugins[%d]'s already", p->id, k);
+                rc = -1;
+            }
+    }
+    return rc;
+}
+
+int config_plugin_user(const char *users, const char *user)
+{
+    size_t n = strlen(user);
+    if (!n) return 0;
+    for (const char *p = users; *p;) {
+        p += strspn(p, ", ");
+        size_t l = strcspn(p, ",");
+        size_t w = l;
+        while (w && p[w - 1] == ' ') --w;
+        if (w == n && !strncmp(p, user, n)) return 1;
+        p += l;
+    }
+    return 0;
 }
 
 static config_alias_check_fn g_alias_check;
@@ -2642,6 +2708,11 @@ static const schema_section_t sections[] = {
       .label = "P2P",
       .help = "Camex networks this recorder joins (docs/p2p.md): a camex client each, started again when it ends. "
               "Needs camex on the image." },
+    { .key = "plugins", .is_array = 1, .off = offsetof(vigil_config_t, plugins),
+      .count_off = offsetof(vigil_config_t, n_plugins), .item_size = sizeof(config_plugin_t),
+      .max_items = CONFIG_PLUGINS, .fields = plugin_fields, .n_fields = N(plugin_fields), .label = "Plugins",
+      .help = "The plugins set up (docs/plugins.md): programs of their own, each run by vigild. Nothing gets in "
+              "through one until users allows somebody." },
     { .key = "rtmp_push", .is_array = 1, .off = offsetof(vigil_config_t, rtmp_push),
       .count_off = offsetof(vigil_config_t, n_rtmp_push), .item_size = sizeof(config_rtmp_push_t),
       .max_items = CONFIG_RTMP_MAX, .fields = rtmp_push_fields, .n_fields = N(rtmp_push_fields),

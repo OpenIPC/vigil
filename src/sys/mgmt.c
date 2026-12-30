@@ -25,6 +25,7 @@
 #include "mgmt_backup.h"
 #include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
+#include "mgmt_plugin.h"
 #include "sys.h"
 #include "sys_curl.h"
 #include "mgmt_models.h"
@@ -1289,6 +1290,7 @@ int mgmt_start(void)
     if (mgmt_backup_init() < 0) vg_log("mgmt: cannot start the backup worker");
     mgmt_fw_init();
     if (mgmt_p2p_init() < 0) vg_log("mgmt: cannot start the P2P clients' thread");
+    if (mgmt_plugin_init() < 0) vg_log("mgmt: cannot start the plugins' thread");
     if (mgmt_lldp_init() < 0) vg_log("mgmt: cannot start the LLDP thread");
     if (sys_managed() && !sys_fake_files_only()) {
         slot_t j = { .kind = J_NET_UP, .internal = 1 };
@@ -1320,6 +1322,7 @@ void mgmt_stop(void)
     mgmt_models_shutdown();
     /* The camex clients go with vigild: the next one starts them. */
     mgmt_p2p_shutdown();
+    mgmt_plugin_shutdown();
     /* LLDP's shutdown frames: the switches forget this one at once. */
     mgmt_lldp_shutdown();
     /* A job under way (a format) is waited for: stopping halfway through

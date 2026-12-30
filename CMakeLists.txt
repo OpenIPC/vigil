@@ -360,6 +360,7 @@ add_library(vigil_sys STATIC
   src/sys/mgmt_fw.c
   src/sys/mgmt_models.c
   src/sys/mgmt_p2p.c
+  src/sys/mgmt_plugin.c
   src/sys/mgmt_lldp.c
   src/sys/mgmt_reboot.c
   src/sys/mgmt_mode.c

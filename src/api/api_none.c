@@ -104,6 +104,20 @@ int netip_server_start(const config_netip_server_t *cfg, const char *platform)
 }
 
 void netip_server_stop(void) {}
+int netip_server_take(int fd, const netip_origin_t *o)
+{
+    (void)fd;
+    (void)o;
+    return -1;
+}
+void netip_server_drop(int via) { (void)via; }
+int netip_server_remotes(netip_remote_t *out, int max)
+{
+    (void)out;
+    (void)max;
+    return 0;
+}
+int netip_server_port(void) { return 0; }
 
 void netip_server_apply(const config_netip_server_t *cfg) { (void)cfg; }
 
