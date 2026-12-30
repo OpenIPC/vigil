@@ -742,6 +742,8 @@ its state, who may log in through it (a tick per account), whether they may
 change settings, the plugin's own settings, states and buttons, and its
 clients now.
 
+![Network, Plugins: one online, its settings and who may come in](../tests/ui/network_plugins.png)
+
 ![Network, RTMP: a push live, one refused by its server, one off](../tests/ui/network_rtmp.png)
 
 ![Network, Webhooks: three hooks, their last requests, one off](../tests/ui/network_webhooks.png)
