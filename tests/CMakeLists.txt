@@ -538,6 +538,12 @@ if(Python3_FOUND)
     add_test(NAME netip_srv_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/netip_xm_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    # Every stream of 36 cameras to several viewers at once (NETIP, RTSP, a
+    # browser), the pictures shared: memory, a stalled client, the ends.
+    add_test(NAME viewers_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/viewers_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(viewers_e2e PROPERTIES TIMEOUT 180)
     # Talking to the cameras' speakers: a tone through the talk WebSocket
     # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
     # the cameras without talk, one talker at a time, the permission.

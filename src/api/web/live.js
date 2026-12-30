@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // live.js: the live view (docs/web.md "Live video"). A grid of 1, 4, 9 or
-// 16 tiles, the cameras' sub-streams in it and the main stream of the one
+// 16, 25 or 36 tiles, the cameras' sub-streams in it and the main stream of the one
 // enlarged; each tile a <video> fed with Media Source Extensions from one
 // WebSocket (/live) that carries every tile's fMP4 as the camera sends it.
 // Names, state, recording and the cameras' events come from the status
@@ -19,7 +19,7 @@
     empty: T('No camera'), disabled: T('Disabled'), connecting: T('Connecting…'), offline: T('Offline'), no_video: T('No video'),
     auth: T('The camera refused the user or the password'), codec: T('Neither H.264 nor H.265'), live: '',
   };
-  const LAYOUTS = [1, 4, 9, 10, 16];
+  const LAYOUTS = [1, 4, 9, 10, 16, 25, 36];
   // The user's own views (views[], VG.views) are layouts too, by name:
   // 'view:Front'.
   const VIEW = 'view:';
@@ -557,7 +557,15 @@
       }
       mark();
     }
-    function mark() { for (const b of tools.querySelectorAll('button.split')) b.classList.toggle('on', !big && b.dataset.layout === String(layout)); }
+    // 5x5 and 6x6 only where the recorder has the cameras for them
+    const fits = (n) => n <= 16 || count() > LAYOUTS[LAYOUTS.indexOf(n) - 1] || n === layout;
+    function mark() {
+      for (const b of tools.querySelectorAll('button.split')) {
+        b.classList.toggle('on', !big && b.dataset.layout === String(layout));
+        const n = Number(b.dataset.layout);     // a view's is not a number
+        b.classList.toggle('hidden', n > 0 && !fits(n));
+      }
+    }
     const prev = h('button', { title: T('Previous cameras'), on: { click: () => setPage(page - 1) } }, icon('back'));
     const next = h('button', { title: T('Next cameras'), on: { click: () => setPage(page + 1) } }, icon('next'));
     const which = h('span.which');
@@ -892,7 +900,7 @@
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
       items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));
-      const split = h('div.sub', LAYOUTS.map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))),
+      const split = h('div.sub', LAYOUTS.filter(fits).map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))),
         VG.views.list.map((v) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(VIEW + v.name); } } }, splitIcon(VIEW + v.name), ' ' + v.name)),
         VG.can('system') ? h('button', { type: 'button', on: { click: () => { menuClose(); VG.go('#/settings/display/views/new'); } } }, icon('plus'), ' ' + T('New view...')) : null);
       items.push(h('div.split', h('button', { type: 'button' }, splitIcon(4), T(' Split ▸')), split));

@@ -31,7 +31,7 @@ int  rtsp_server_start(void);
 void rtsp_server_stop(void);
 /* After a new configuration is applied (main thread): a new port or
  * enabled restarts it (a port that cannot be had after all: back on the
- * old one, the setting put back); auth and max_clients are read as they
+ * old one, the setting put back); auth and clients_max are read as they
  * change. */
 void rtsp_server_apply(void);
 /* As api_listening (api.h): 1 while it listens, with `listen` what on and

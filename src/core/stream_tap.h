@@ -43,7 +43,9 @@
 typedef struct stream_tap stream_tap_t;
 
 /* Called on the channel's session thread for each video AU (au_norm's output:
- * a keyframe carries its parameter sets); must not block (copy and return). */
+ * a keyframe carries its parameter sets), its block set (au->blk, au_blk.h)
+ * unless memory ran out: keep a reference to it, not a copy, and use its bytes
+ * then (blk->data; au->data is good for the call only). Must not block. */
 typedef void (*stream_tap_fn)(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec);
 
 /* Subscribe to channel ch's main (sub=0) or sub (sub=1) stream. The first

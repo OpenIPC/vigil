@@ -1436,9 +1436,9 @@ int main(int argc, char **argv)
     mem_budget_set(mem.total);
     const mem_budget_t *mb = mem_budget();
     vg_log("memory: %llu MB; budgets: GOP caches %zu KB, pre-record %zu KB (up to %zu for a GOP a camera), "
-           "a recording queue %zu KB (%zu before its rate), NETIP server queues %zu KB and AI pictures %zu KB",
+           "a recording queue %zu KB (%zu before its rate), network viewers %zu KB and NETIP's AI pictures %zu KB",
            mem.total >> 20, mb->gop >> 10, mb->pre >> 10, mb->pre_gops >> 10, mb->queue >> 10, mb->queue_start >> 10,
-           mb->netip_rings >> 10, mb->netip_ai >> 10);
+           mb->views >> 10, mb->netip_ai >> 10);
 
     tell_mode(cfg);
     if (g_display == HAL_DISP_NONE) frontend_no_display();

@@ -230,7 +230,7 @@ defaults, commented.
 | `rtsp_server.enabled` | boolean | `true` | The cameras' streams and their recordings to other clients over RTSP ([docs/rtsp.md](rtsp.md)). |
 | `rtsp_server.port` | integer 1..65535 | 554 | Its TCP port; it counts in [Ports](#ports). |
 | `rtsp_server.auth` | boolean | `true` | Require a Digest login of a user with the `live` permission (the cameras), `playback` (their recordings). |
-| `rtsp_server.max_clients` | integer 1..32 | 8 | Clients being sent a stream at once. |
+| `rtsp_server.clients_max` | integer 0..160 | 0 | Clients being sent a stream at once; 0: no limit. (`max_clients` before; its old default, 8, reads as no limit.) |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
 | `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model, host name), except that NETIP and DHIP name a device before ONVIF and SADP whatever the list (an XM camera's SADP responder says Hikvision); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |
@@ -795,11 +795,13 @@ its high bits, the frame rate, width/8, height/8, XM's packed local time,
 the length), `00 00 01 FD` and the length for the others; the payload is
 the camera's access unit as vigil records it (Annex-B, a keyframe with
 its parameter sets), never re-encoded. A stream starts at a keyframe.
-Up to 16 streams at once, claims beyond get `Ret 103`. What waits for a
-client is queued, at most 1 MiB of a main stream and 256 KiB of a
-sub-stream, all together within a share of the board's RAM (1/32, 1.25 to
-6 MiB; while over half of that is taken, each stream its part of it): a
-client that falls behind loses pictures up to the next keyframe that fits,
+There is no limit on the streams: every camera's main and sub-stream, to
+several clients at once (256 connections in all). What waits for a client
+is queued, at most 4 MiB of a main stream and 1 MiB of a sub-stream, the
+pictures shared by every viewer of the stream and counted once
+([architecture.md](architecture.md#memory-budgets): 1/16 of the board's RAM,
+4 to 24 MiB, for all of them; while over half of that is taken, each stream
+its part of it): a client that falls behind loses pictures up to the next keyframe that fits,
 and never slows the cameras, the recording or the other clients.
 
 **Recordings.** `OPFileQuery` lists each segment of a camera's

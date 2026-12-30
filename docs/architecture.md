@@ -228,6 +228,22 @@ costs it nothing between them. The RTSP server ([rtsp.md](rtsp.md)) is the first
 server: its tap packetizes each AU once into a ring of RTP packets, which
 its own thread sends to every client of the stream.
 
+**Viewers share the pictures.** What waits for a network viewer (a NETIP
+client, a browser's live view, an RTSP stream's ring) is references to the
+session's own block of each AU (`au_blk.h`, the one the recorder and the GOP
+cache keep), never a copy: each server adds its headers as it sends
+(`src/core/view_mem.h`). A block is counted against the viewers' budget
+once, however many hold it, so a second viewer of the same 16 cameras costs
+its connections and the sending, not their pictures again. There is no
+limit on streams or viewers for memory's sake: a viewer that falls behind
+loses pictures up to the next keyframe, and while over half the budget is
+taken one that already holds something may only grow to its part of it. The
+servers' connections are bounded (256 NETIP, 160 RTSP, 16 browsers) to keep
+the process its file descriptors, which the recordings need first.
+`tests/viewers_test.py` plays every main and sub-stream of 36 cameras to two
+NETIP clients, the sub-streams to an RTSP client and a browser as well, and
+stalls another client beside them.
+
 Where nothing kept a GOP to start from, the camera is asked for a keyframe
 rather than waited for, up to a whole GOP (`key_req.c`): a stream joined
 mid-GOP or after a loss (`au_norm` still waiting for one), a tile whose
@@ -757,16 +773,16 @@ and sets them once, before any camera or server starts, and logs them:
 | the same, raised to keep each waiting camera's current GOP (no more than a target's queue takes of it) | 1/8 | 4 MiB | 24 MiB |
 | a recording target's queue (`rec_store.h`; ~10 s of what comes in) | 1/8 | 4 MiB | 24 MiB |
 | the same before its rate is known (a MiB a stream routed to it) | 1/8 | 4 MiB | 64 MiB |
-| the NETIP server's stream queues, together (`netip_srv.c`) | 1/32 | 1.25 MiB | 6 MiB |
+| what waits for the network's viewers, all together, each picture once (`view_mem.h`) | 1/16 | 4 MiB | 24 MiB |
 | the NETIP server's AI pictures waiting, together | 1/16 | 4 MiB | 24 MiB |
 
 A board whose Linux has 512 MiB or more gets the most of each (384 MiB
 gets them all but the queue before its rate is known, 48 of 64 MiB). An
-NT98321 (121 MiB for Linux) gets 7.5, 7.5 (15 raised), 15, 15, 3.8 and
+NT98321 (121 MiB for Linux) gets 7.5, 7.5 (15 raised), 15, 15, 7.5 and
 7.5 MiB. These are limits, not what is in use: with the pre-record share
 raised and one recording target, the GOP caches, the pre-record buffers,
-the target's queue and the NETIP server's queues and pictures may hold up
-to 7.5 + 15 + 15 + 3.8 + 7.5, about 49 MiB; a target also has its own
+the target's queue, the viewers and the NETIP server's pictures may hold up
+to 7.5 + 15 + 15 + 7.5 + 7.5, about 53 MiB; a target also has its own
 limit, the queue's again, for an event's pre-record flushed into it and
 not yet written (counted apart from its queue), and each further target
 its own pair. The fixed values before added up to 94 to 134 MiB, more
@@ -803,12 +819,12 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | API pusher | `api-push` | gathers status, events and configuration changes for the WebSocket clients |
 | API writers (6) | `api-ws` | one per WebSocket client (of either port): writes its messages, so a stalled client stalls only itself |
 | listen-in writers | `api-listen` | one per browser hearing a camera: its sound's queue to the socket (`src/api/api_listen.c`) |
-| web interface: CivetWeb master + up to 20 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
-| live view writers (up to 8) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
+| web interface: CivetWeb master + up to 36 workers | CivetWeb's own | its pages, logins, the API on port 80 and the WebSockets (`src/api/web.c`) |
+| live view writers (up to 16) | `web-live` | one per browser with the live view, at nice 10: sends its tiles' fMP4 from a bounded queue (`src/api/web_live.c`) |
 | zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | zero channel stream's feed (no writeback: SigmaStar) | `kvm-feed` | composes the screen for the platform's encoder while the stream has a client, and 5 s after (`kvm_feed_start`) |
 | NETIP server: listener | `netip-server` | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
-| NETIP server: one per connection (24 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only copies into that queue |
+| NETIP server: one per connection (256 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only puts a reference in that queue |
 | audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |
 | NETIP AI pushes: one while a stock XM camera's are opened | `aipush` | connects and logs in beside the video, whose thread then reads those connections too (`source_netip.c`) |

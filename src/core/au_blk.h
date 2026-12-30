@@ -13,7 +13,8 @@
  * reference (au_blk_ref) instead of a copy and lets go of it when done
  * (au_blk_unref). The writer makes its length-prefixed form as it writes
  * (rec_pool.c: each unit after its length, from the block). Any thread;
- * a block never changes once made. */
+ * a block never changes once made. What the network's viewers hold of them
+ * is counted in view_mem.h. */
 #ifndef AU_BLK_H
 #define AU_BLK_H
 
@@ -27,6 +28,7 @@ typedef struct { uint32_t off, len; } au_blk_nal_t;  /* a NAL unit's bytes, afte
 
 typedef struct au_blk {
     atomic_uint          ref;
+    unsigned             views;          /* viewers' queues holding it: view_mem.c's own, under its lock */
     vg_codec_t           codec;
     uint8_t              key, discont;
     uint32_t             n_nal;          /* its NAL units, in order (0: MJPEG, a whole picture) */

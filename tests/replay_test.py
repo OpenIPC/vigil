@@ -23,7 +23,7 @@ Then, as clients see it:
     keyframes only, Rate-Control no as fast as the socket takes it, the
     gap marked E, reverse (Scale -1) GOP by GOP with D, the end of a
     closed range marked T, PAUSE and a PLAY without a range going on;
-    max_clients counting a playback client from its DESCRIBE;
+    clients_max counting a playback client from its DESCRIBE;
   - ONVIF: the services advertised, GetRecordingSummary, GetRecordings,
     FindRecordings / GetRecordingSearchResults, GetRecordingInformation,
     GetMediaAttributes, FindEvents / GetEventSearchResults (the recorded
@@ -349,7 +349,7 @@ def run(vigild, data, tmp, procs):
                 "  fragment_s: 1\n  images_pct: 0\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  auth: false\n  shadow: %s\n  users: %s\n"
                 "web:\n  enabled: false\nnetip_server:\n  enabled: false\n"
-                "rtsp_server:\n  port: %d\n  max_clients: 6\n"
+                "rtsp_server:\n  port: %d\n  clients_max: 6\n"
                 "onvif_server:\n  port: %d\n"
                 % (c1, c2, json.dumps(rec), api_port, os.path.join(tmp, "shadow"), os.path.join(tmp, "users.yaml"),
                    port, onvif_port))
@@ -707,7 +707,7 @@ def rtsp_tests(base, auth, port, api_port, tmp, a0, a1, b0, b1, sp2):
     check(any(len(r[2]) > 48 and r[2][49] == 203 for r in rtcp), "a plain client: an RTCP BYE after the last packet")
     c.close()
 
-    # max_clients (6) counts a playback client from its DESCRIBE, which
+    # clients_max (6) counts a playback client from its DESCRIBE, which
     # starts the reader's thread: a seventh that only describes is refused.
     time.sleep(1.0)                         # the players above ended
     url7 = base + "/ch1/main?start=%s" % clock(s)

@@ -2,7 +2,9 @@
 /* rtsp_server.c — the cameras' streams over RTSP (see rtsp_server.h).
  *
  * Each stream being served has a tap (stream_tap.h) and a ring of RTP
- * packets, written by the camera's session thread: an AU is packetized
+ * packets (their headers, and where in the camera's access unit, which
+ * every viewer shares, the rest is), written by the camera's session
+ * thread: an AU is packetized
  * there once (RFC 6184 FU-A, RFC 7798 FU; the zero channel's MJPEG on a
  * platform that encodes nothing else, RFC 2435), whatever the number of
  * clients, with one sequence number and SSRC per stream. A client is a
@@ -57,6 +59,7 @@
 #include "auth.h"
 #include "cJSON.h"
 #include "channel.h"
+#include "au_blk.h"
 #include "config.h"
 #include "events.h"
 #include "log.h"
@@ -69,22 +72,35 @@
 #include "sha1.h"
 #include "stream_tap.h"
 #include "users.h"
+#include "view_mem.h"
 #include "vg_random.h"
 #include "vg_thread.h"
 
-#define CONN_MAX        33          /* connections; rtsp_server.max_clients streams among them */
+/* Connections, one a stream: every camera's main and sub-stream to two
+ * clients at once. Sessions have no limit of their own (unless
+ * rtsp_server.clients_max sets one); this one keeps the process its file
+ * descriptors, which the recordings need first. */
+#define CONN_MAX        160
 #define IN_CAP          4096        /* a request with its headers */
 #define OUT_CAP         (64u << 10) /* a client's output, replies and packets */
 #define OUT_REPLY       4096        /* of it kept for replies */
+#define SNDBUF          (96 << 10)  /* a live client's socket, doubled by the kernel (as netip_srv.c) */
+#define SNDBUF_ALL      (16 * SNDBUF)
+#define SNDBUF_MIN      (24 << 10)
 #define RTP_PAYLOAD     RS_RTP_PAYLOAD
-/* A ring holds a GOP for the next client to start from, and is how far
- * a client may fall behind before it skips: it doubles at a keyframe
- * when the GOP before did not fit, up to its cap (an 8 Mbit/s main
- * stream with a 4 s GOP is 4 MiB; sub-streams are a fraction). */
-#define RING_MAIN       (2u << 20)
-#define RING_MAIN_MAX   (4u << 20)
-#define RING_SUB        (512u << 10)
-#define RING_SUB_MAX    (1u << 20)
+/* A live stream's ring holds its packets' headers and references to the
+ * camera's access units, which every viewer shares (view_mem.h), not the
+ * pictures: a GOP for the next client to start from, and how far a client
+ * may fall behind before it skips. RING_*: the headers' room, doubled at
+ * a keyframe when the GOP before did not fit; HELD_*: the pictures kept,
+ * at most (an 8 Mbit/s main stream with a 4 s GOP is 4 MiB). While the
+ * viewers' memory is short, only what a client has not taken is kept. */
+#define RING_MAIN       (64u << 10)
+#define RING_MAIN_MAX   (512u << 10)
+#define RING_SUB        (32u << 10)
+#define RING_SUB_MAX    (256u << 10)
+#define HELD_MAIN       (4u << 20)
+#define HELD_SUB        (1u << 20)
 /* UDP has no flow control: a GOP sent at once to a new client overflows
  * socket buffers on the way, so a UDP client gets at most this much a
  * turn, turns UDP_TURN_MS apart while it is behind (about 64 Mbit/s). */
@@ -106,7 +122,14 @@
 /* Ring records: [len lo, len hi, flags, 0] + an RTP packet, padded to 4
  * bytes; len 0 marks the rest of the ring unused (the next record is at
  * its start). */
-enum { R_AU = 1, R_KEY = 2, R_AUDIO = 4 };
+enum { R_AU = 1, R_KEY = 2, R_AUDIO = 4, R_REF = 8, R_END = 16 };
+/* A record with R_REF: the packet's headers, then this, where the rest of
+ * the packet is. R_END: the access unit's last, which holds its block. */
+typedef struct {
+    const au_blk_t *blk;
+    const uint8_t  *data;
+    size_t          len;
+} rs_ref_t;
 /* The UDP loop's framing: a record's length, its top bit for audio. */
 #define UDP_AUDIO       0x8000u
 #define REC_SIZE(len)   ((4 + (size_t)(len) + 3) & ~(size_t)3)
@@ -181,7 +204,7 @@ static int             g_lfd = -1, g_udp[2] = { -1, -1 }, g_wake[2] = { -1, -1 }
 static int             g_udp_port;
 static atomic_int      g_wake_pending;
 static int             g_port, g_enabled;          /* what runs */
-static int             g_auth = 1, g_max = 8;      /* read as the configuration changes */
+static int             g_auth = 1, g_max;          /* read as the configuration changes; g_max 0: no limit */
 static unsigned        g_cfg_gen;
 static uint8_t         g_udp_buf[UDP_TURN];
 static int             g_behind;   /* a UDP client has more to send now */
@@ -225,14 +248,47 @@ static int audio_pt(const vg_audio_info_t *ai)
 
 /* ---- the ring and the packetizer (session threads, under st->lock) ----------- */
 
+/* The oldest record goes, and with an access unit's last its block. */
+static void ring_drop(rs_stream_t *st)
+{
+    size_t phys = (size_t)(st->tail % st->size);
+    const uint8_t *r = st->ring + phys;
+    size_t len = r[0] | (size_t)r[1] << 8;
+    if (len && (r[2] & R_REF) && (r[2] & R_END)) {
+        rs_ref_t f;
+        memcpy(&f, r + 4 + len - sizeof f, sizeof f);
+        st->held -= f.blk->size;
+        view_mem_give(f.blk);
+    }
+    st->tail += len ? REC_SIZE(len) : st->size - phys;
+}
+
 /* Make room for `n` more bytes at head: the oldest records go. */
 static void ring_room(rs_stream_t *st, size_t n)
 {
-    while (st->head + n - st->tail > st->size) {
-        size_t phys = (size_t)(st->tail % st->size);
-        const uint8_t *r = st->ring + phys;
-        size_t len = r[0] | (size_t)r[1] << 8;
-        st->tail += len ? REC_SIZE(len) : st->size - phys;
+    while (st->head + n - st->tail > st->size) ring_drop(st);
+    if (st->have_key && st->key < st->tail) st->tight = 1;
+}
+
+/* All of it let go. */
+static void ring_empty(rs_stream_t *st)
+{
+    while (st->tail < st->head) ring_drop(st);
+}
+
+/* After an access unit: the oldest go while the stream holds more than it
+ * may, or, the viewers' memory short, what every client has taken, and
+ * past the stream's part of it what the slowest has not. The newest
+ * stays. */
+static void ring_trim(rs_stream_t *st)
+{
+    size_t cap = st->sub ? HELD_SUB : HELD_MAIN;
+    int low = view_mem_short();
+    size_t part = low ? view_mem_share() : 0;
+    while (st->tail < st->au_at) {
+        if (st->held <= cap && (!low || (st->tail >= st->taken && st->held <= part))) break;
+        ring_drop(st);
+        if (low) low = view_mem_short();
     }
 }
 
@@ -264,10 +320,13 @@ static uint8_t *ring_put(rs_stream_t *st, size_t pkt, unsigned flags, uint64_t *
 static void ring_fit(rs_stream_t *st)
 {
     size_t cap = st->sub ? RING_SUB_MAX : RING_MAIN_MAX;
-    if (!st->have_key || st->key >= st->tail || st->size >= cap) return;
+    int tight = st->tight;                      /* not: let go to save memory (ring_trim) */
+    st->tight = 0;
+    if (!tight || !st->have_key || st->key >= st->tail || st->size >= cap) return;
     size_t size = st->size * 2 < cap ? st->size * 2 : cap;
     uint8_t *ring = malloc(size);
     if (!ring) return;
+    ring_empty(st);
     free(st->ring);
     st->ring = ring;
     st->moved_from = st->head;
@@ -283,8 +342,11 @@ static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, co
 {
     uint64_t at;
     size_t xl = ext ? RS_EXT_LEN : 0;
-    uint8_t *p = ring_put(st, 12 + xl + pre_len + len, flags, &at);
     int audio = (flags & R_AUDIO) != 0;
+    const rs_ref_t ref = { st->blk, data, len };
+    int by_ref = st->blk && !audio;             /* a camera's picture: where it is, not a copy */
+    uint8_t *p = ring_put(st, 12 + xl + pre_len + (by_ref ? sizeof ref : len), flags | (by_ref ? R_REF : 0), &at);
+    if (by_ref) st->last = p - 4;
     p[0] = ext ? 0x90 : 0x80;
     p[1] = (uint8_t)((marker ? 0x80 : 0) | (audio ? audio_pt(&st->ai) : st->codec == VG_CODEC_MJPEG ? PT_JPEG : PT));
     put16(p + 2, audio ? st->aseq++ : st->seq++);
@@ -292,7 +354,8 @@ static void rtp_put(rs_stream_t *st, uint32_t ts, int marker, unsigned flags, co
     put32(p + 8, audio ? st->assrc : st->ssrc);
     if (ext) memcpy(p + 12, ext, xl);
     if (pre_len) memcpy(p + 12 + xl, pre, pre_len);    /* a whole NAL unit: no FU headers, pre NULL */
-    if (len) memcpy(p + 12 + xl + pre_len, data, len);
+    if (by_ref) memcpy(p + 12 + xl + pre_len, &ref, sizeof ref);
+    else if (len) memcpy(p + 12 + xl + pre_len, data, len);
     if (flags & R_KEY) {
         st->key = at;
         st->have_key = 1;
@@ -575,7 +638,23 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         st->codec_changed = 1;
     } else {
         if (au->key) ring_fit(st);
-        rs_put_video(st, rtp_ts(st, au), au->key, au->data, au->len, NULL);
+        st->blk = au->blk;
+        st->last = NULL;
+        st->au_at = st->head;
+        if (st->blk) {
+            view_mem_hold(st->blk);
+            st->held += st->blk->size;
+        }
+        /* the block's bytes: the AU's own are the session's, gone after this call */
+        rs_put_video(st, rtp_ts(st, au), au->key, st->blk ? st->blk->data : au->data, au->len, NULL);
+        if (st->last) {
+            st->last[2] |= R_END;
+        } else if (st->blk) {                   /* nothing of it was sent */
+            st->held -= st->blk->size;
+            view_mem_give(st->blk);
+        }
+        st->blk = NULL;
+        ring_trim(st);
     }
     pthread_mutex_unlock(&st->lock);
     wake();
@@ -661,6 +740,10 @@ static rs_stream_t *stream_get(int ch, int sub, vg_codec_t codec, const vg_audio
     st->size = size;
     st->head = st->tail = st->key = st->moved_from = st->moved_to = 0;
     st->have_key = st->have_ts = st->codec_changed = 0;
+    st->held = 0;
+    st->tight = 0;
+    st->taken = st->au_at = 0;
+    st->blk = NULL;
     st->ch = ch;
     st->sub = sub;
     st->codec = codec;
@@ -682,6 +765,7 @@ static rs_stream_t *stream_get(int ch, int sub, vg_codec_t codec, const vg_audio
         st->ring = NULL;
         return NULL;
     }
+    view_mem_open();
     st->used = 1;
     st->clients = 0;
     st->idle_since = mono();
@@ -692,6 +776,8 @@ static void stream_drop(rs_stream_t *st)
 {
     stream_tap_close(st->tap);              /* on_au is not called after this */
     st->tap = NULL;
+    ring_empty(st);
+    view_mem_close();
     free(st->ring);
     st->ring = NULL;
     st->used = 0;
@@ -773,8 +859,8 @@ static void session_end(rs_conn_t *c, const char *why)
     c->drops = 0;
     if (--st->clients == 0) {
         st->idle_since = mono();
-        /* Lingering costs a tap and its ring: only while within the limit. */
-        if (open_streams() > g_max) stream_drop(st);
+        /* Lingering costs a tap and its ring: only while memory allows. */
+        if (view_mem_short() || (g_max && open_streams() > g_max)) stream_drop(st);
     }
 }
 
@@ -811,9 +897,7 @@ static void conn_accept(void)
     for (int i = 0; i < CONN_MAX && slot < 0; ++i)
         if (!g_conns[i]) slot = i;
     rs_conn_t *c = slot < 0 ? NULL : calloc(1, sizeof *c);
-    uint8_t *out = c ? malloc(OUT_CAP) : NULL;
-    if (!out) {
-        free(c);
+    if (!c) {
         close(fd);
         return;
     }
@@ -822,12 +906,32 @@ static void conn_accept(void)
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     c->fd = fd;
-    c->out = out;
     c->peer = a;
     inet_ntop(AF_INET, &a.sin_addr, c->addr, sizeof c->addr);
     c->last_rx = c->last_progress = c->since = mono();
     make_nonce(c->nonce);
     g_conns[slot] = c;
+}
+
+/* The output buffer, had only while there is something to send: a client
+ * that keeps up needs none between packets, so one goes round them all
+ * and only those that are behind keep theirs. NULL: no memory. */
+static uint8_t *g_spare;
+
+static uint8_t *out_buf(rs_conn_t *c)
+{
+    if (!c->out) {
+        c->out = g_spare ? g_spare : malloc(OUT_CAP);
+        g_spare = NULL;
+    }
+    return c->out;
+}
+
+static void out_done(rs_conn_t *c)
+{
+    if (g_spare) free(c->out);
+    else g_spare = c->out;
+    c->out = NULL;
 }
 
 /* Send what the output holds. -1: the connection is gone. */
@@ -845,6 +949,7 @@ static int conn_flush(rs_conn_t *c)
     }
     if (c->out_off == c->out_len) {
         c->out_off = c->out_len = 0;
+        out_done(c);
         if (c->close_after) return -1;
     } else if (c->out_off > OUT_CAP / 2) {
         memmove(c->out, c->out + c->out_off, c->out_len - c->out_off);
@@ -857,6 +962,10 @@ static int conn_flush(rs_conn_t *c)
 static void out_add(rs_conn_t *c, const void *data, size_t len)
 {
     if (c->out_len + len > OUT_CAP) {           /* a reply that does not fit: the client is stuck */
+        c->close_after = 1;
+        return;
+    }
+    if (!out_buf(c)) {
         c->close_after = 1;
         return;
     }
@@ -911,6 +1020,18 @@ static size_t media_fill(rs_conn_t *c, uint8_t *buf, size_t cap)
             c->pos += REC_SIZE(len);
             continue;
         }
+        size_t rec = REC_SIZE(len);
+        const uint8_t *rest = NULL;
+        size_t rest_len = 0;
+        if (r[2] & R_REF) {
+            rs_ref_t f;
+            len -= sizeof f;
+            memcpy(&f, r + 4 + len, sizeof f);
+            rest = f.data;
+            rest_len = f.len;
+        }
+        size_t own = len;
+        len += rest_len;
         if (used + hl + len > cap) break;
         uint8_t *o = buf + used;
         if (c->tcp) {
@@ -920,9 +1041,10 @@ static size_t media_fill(rs_conn_t *c, uint8_t *buf, size_t cap)
         } else {
             put16(o, (unsigned)len | (audio ? UDP_AUDIO : 0));
         }
-        memcpy(o + hl, r + 4, len);
+        memcpy(o + hl, r + 4, own);
+        if (rest_len) memcpy(o + hl + own, rest, rest_len);
         used += hl + len;
-        c->pos += REC_SIZE(len);
+        c->pos += rec;
         if (audio) {
             ++c->apkts;
             c->aoctets += (uint32_t)(len - 12);
@@ -973,7 +1095,7 @@ static int media_pump(rs_conn_t *c)
     if (c->tcp) {
         size_t cap = OUT_CAP - OUT_REPLY;
         for (int round = 0; round < 8; ++round) {
-            size_t n = c->out_len < cap ? media_fill(c, c->out + c->out_len, cap - c->out_len) : 0;
+            size_t n = c->out_len < cap && out_buf(c) ? media_fill(c, c->out + c->out_len, cap - c->out_len) : 0;
             c->out_len += n;
             if (conn_flush(c) < 0) return -1;
             if (!n || c->out_len) break;        /* caught up, or the socket is full */
@@ -1665,8 +1787,8 @@ static void do_setup(rs_conn_t *c, const char *req, const char *cseq, int ch, in
         return;
     }
     if (!c->st && play) {
-        if (sessions() >= g_max) {
-            vg_log("rtsp: %s: %d clients already (rtsp_server.max_clients)", c->addr, g_max);
+        if (g_max && sessions() >= g_max) {
+            vg_log("rtsp: %s: %d clients already (rtsp_server.clients_max)", c->addr, g_max);
             reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
             return;
         }
@@ -1685,8 +1807,8 @@ static void do_setup(rs_conn_t *c, const char *req, const char *cseq, int ch, in
         for (int i = 0; i < 8; ++i) snprintf(c->session + i * 2, 3, "%02X", r[i]);
     }
     if (!c->st) {
-        if (sessions() >= g_max) {
-            vg_log("rtsp: %s: %d clients already (rtsp_server.max_clients)", c->addr, g_max);
+        if (g_max && sessions() >= g_max) {
+            vg_log("rtsp: %s: %d clients already (rtsp_server.clients_max)", c->addr, g_max);
             reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
             return;
         }
@@ -1752,11 +1874,13 @@ static void do_play(rs_conn_t *c, const char *url, const char *cseq)
     size_t ul = strlen(url);
     const char *slash = ul && url[ul - 1] == '/' ? "" : "/";
     int n = snprintf(extra, sizeof extra, "Range: npt=0.000-\r\n");
+    int ask = 0;
     pthread_mutex_lock(&st->lock);
     c->pkts = c->octets = c->apkts = c->aoctets = 0;
     if (st->have_key && st->key >= st->tail) {
         /* The newest keyframe in the ring: the picture at once. */
         c->pos = st->key;
+        if (c->pos < st->taken) st->taken = c->pos;
         c->wait_key = 0;
         const uint8_t *r = st->ring + st->key % st->size + 4;
         unsigned seq = (unsigned)r[2] << 8 | r[3];
@@ -1783,13 +1907,22 @@ static void do_play(rs_conn_t *c, const char *url, const char *cseq)
     } else {
         c->wait_key = 1;
         c->wait_from = 0;
+        ask = st->tap != NULL;                  /* its GOP was let go (ring_trim), or none yet */
     }
     pthread_mutex_unlock(&st->lock);
+    if (ask) stream_tap_keyframe(c->ch, c->sub);
     reply(c, 200, "OK", cseq, extra, NULL, 0);
     if (!c->playing) {
         c->playing = 1;
-        /* Interleaved: the connection is the video now. */
-        if (c->tcp) qos_mark(c->fd, QOS_VIDEO, 1);
+        /* Interleaved: the connection is the video now. What the kernel
+         * holds for a client that stalls is bounded, less each the more
+         * there are: left to grow it is megabytes a stream. */
+        if (c->tcp) {
+            int n = live_sessions(), sb = n * SNDBUF > SNDBUF_ALL ? SNDBUF_ALL / n : SNDBUF;
+            if (sb < SNDBUF_MIN) sb = SNDBUF_MIN;
+            setsockopt(c->fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
+            qos_mark(c->fd, QOS_VIDEO, 1);
+        }
         if (!c->play_at) {
             c->play_at = mono();
             vg_log("rtsp: %s%s%s plays CH%d %s over %s%s", c->addr, c->user[0] ? " " : "", c->user, ch_no(c->ch),
@@ -1817,8 +1950,8 @@ static int player_for(rs_conn_t *c, const char *cseq, int ch, int sub, uint64_t 
      * on: it counts as a client from then, not from its SETUP, or clients
      * that only describe would have up to CONN_MAX of them. The one just
      * dropped (still ending) is not held against its own connection. */
-    if (live_sessions() + rsp_count() - had >= g_max) {
-        vg_log("rtsp: %s: %d clients already (rtsp_server.max_clients)", c->addr, g_max);
+    if (g_max && live_sessions() + rsp_count() - had >= g_max) {
+        vg_log("rtsp: %s: %d clients already (rtsp_server.clients_max)", c->addr, g_max);
         reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
         return -1;
     }
@@ -2266,7 +2399,7 @@ static void read_config(void)
     config_get(cfg);
     g_cfg_gen = gen;
     g_auth = cfg->rtsp_server.auth;
-    g_max = cfg->rtsp_server.max_clients;
+    g_max = cfg->rtsp_server.clients_max;
     free(cfg);
 }
 
@@ -2303,6 +2436,27 @@ static void tick(void)
         rs_stream_t *st = &g_streams[i];
         if (st->used && !st->clients && (now - st->idle_since >= LINGER_SECS || st->codec_changed))
             stream_drop(st);
+    }
+}
+
+/* Where each stream's slowest client is: what is before it is kept only
+ * for clients to come (ring_trim). */
+static void streams_taken(void)
+{
+    uint64_t at[STREAM_TAP_SLOTS * 2];
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) at[i] = UINT64_MAX;
+    for (int i = 0; i < CONN_MAX; ++i) {
+        const rs_conn_t *c = g_conns[i];
+        if (!c || !c->st || c->play || !c->playing || c->wait_key) continue;
+        size_t k = (size_t)(c->st - g_streams);
+        if (c->pos < at[k]) at[k] = c->pos;
+    }
+    for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i) {
+        rs_stream_t *st = &g_streams[i];
+        if (!st->used) continue;
+        pthread_mutex_lock(&st->lock);
+        st->taken = at[i] < st->head ? at[i] : st->head;
+        pthread_mutex_unlock(&st->lock);
     }
 }
 
@@ -2367,6 +2521,7 @@ static void *server_thread(void *arg)
             }
             if (c && media_pump(c) < 0) conn_close(i, c->close_after ? "done" : "closed");
         }
+        streams_taken();
         time_t now = mono();
         if (now != last_tick) {
             last_tick = now;
@@ -2376,6 +2531,8 @@ static void *server_thread(void *arg)
     for (int i = 0; i < CONN_MAX; ++i) conn_close(i, "stopping");
     for (int i = 0; i < STREAM_TAP_SLOTS * 2; ++i)
         if (g_streams[i].used) stream_drop(&g_streams[i]);
+    free(g_spare);
+    g_spare = NULL;
     /* the players end on their own, out of their reads */
     rsp_wait_all(5000);
     return NULL;
@@ -2509,7 +2666,7 @@ static void unserve(void)
 
 /* The main thread's: g_cfg_gen is the server thread's own (read_config).
  * Marking a generation read here, as this did, kept the thread from
- * taking that generation's auth and max_clients whenever the main thread's
+ * taking that generation's auth and clients_max whenever the main thread's
  * rtsp_server_apply came first: a changed auth did not count until the
  * next restart. */
 static int read_section(config_rtsp_server_t *rs)
@@ -2534,7 +2691,7 @@ int rtsp_server_start(void)
     g_enabled = rs.enabled;
     g_port = rs.port;
     g_auth = rs.auth;
-    g_max = rs.max_clients;
+    g_max = rs.clients_max;
     if (!rs.enabled) {
         vg_log("rtsp: off (rtsp_server.enabled)");
         set_state(0, "off: rtsp_server.enabled is off");
@@ -2581,7 +2738,7 @@ void rtsp_server_apply(void)
     unserve();
     g_enabled = rs.enabled;
     g_auth = rs.auth;
-    g_max = rs.max_clients;
+    g_max = rs.clients_max;
     if (!rs.enabled) {
         vg_log("rtsp: off (rtsp_server.enabled)");
         set_state(0, "off: rtsp_server.enabled is off");
