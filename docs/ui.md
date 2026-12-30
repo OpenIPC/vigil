@@ -736,7 +736,11 @@ Edit and Remove, Remove asked first. Add and Edit open a window: Name,
 Channel (every channel), Stream (Main, Sub), Server, Stream key (dots;
 left as it is, the stored one is kept), Sound (the camera's, silence,
 none), Enabled. A build without rtmps:// or without the AAC encoder says
-so above the table.
+so above the table. *Plugins* ([plugins.md](plugins.md); listed only while
+one is installed): the plugin (a list where there are several), Enabled,
+its state, who may log in through it (a tick per account), whether they may
+change settings, the plugin's own settings, states and buttons, and its
+clients now.
 
 ![Network, RTMP: a push live, one refused by its server, one off](../tests/ui/network_rtmp.png)
 

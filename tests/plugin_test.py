@@ -19,6 +19,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -119,9 +120,9 @@ def page(exe, tmp, wport, api, plugin):
 
 def run(vigild, clip, tmp, procs):
     V.CLIP.update(V.units(open(clip, "rb").read()))
-    cam, port, aport, gate, wport = (free_port() for _ in range(5))
+    cam, port, aport, gate, wport, alarms = (free_port() for _ in range(6))
     procs.append(subprocess.Popen([sys.executable, HERE + "/netip_server.py", clip, "--port", str(cam),
-                                   "--password", "cam", "--fps", "10", "--sub-fps", "10"],
+                                   "--password", "cam", "--fps", "10", "--sub-fps", "10", "--alarm-ctl", str(alarms)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
     root = tmp + "/root"
     plugs = root + "/usr/lib/vigil/plugins"
@@ -205,6 +206,14 @@ def run(vigild, clip, tmp, procs):
     check(wait(lambda: plog()[-1].get("settings", {}).get("note") == "hi") and
           plog()[-1]["settings"]["secret"] == "hush-hush" and len([1 for x in plog() if x["op"] == "settings"]) == 2,
           "other settings reach it as it runs, *** keeps the password")
+
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for word, on in (("Start", True), ("Stop", False)):
+        u.sendto(b"VideoMotion %s" % word.encode(), ("127.0.0.1", alarms))
+        got = wait(lambda: [x for x in plog() if x["op"] == "event" and x["event"] == "motion" and x["active"] is on])
+        check(got and 0 <= got[0]["channel"] < CAMS and abs(got[0]["time"] - time.time()) < 20,
+              "a camera's motion reaches it: %s (%d told)" % (word, len(got or [])))
+    u.close()
 
     # ---- who may come in
     c = Conn(gate)

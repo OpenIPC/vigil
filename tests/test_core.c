@@ -11332,6 +11332,31 @@ static void test_analog_worker(void)
 
 /* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
  * 802.1 PVID; the shutdown frame; malformed ones refused. */
+/* The plugins set up (docs/plugins.md): the users let in through one, the settings' form. */
+static void test_plugins_config(void)
+{
+    CHECK(config_plugin_user("viewer", "viewer") && config_plugin_user("a, viewer ,b", "viewer") &&
+              config_plugin_user("a,b", "b"), "a user of the list");
+    CHECK(!config_plugin_user("", "viewer") && !config_plugin_user("viewer", "") && !config_plugin_user("viewer2", "viewer") &&
+              !config_plugin_user("view", "viewer") && !config_plugin_user("a b", "a") && !config_plugin_user(",, ,", " "),
+          "nobody else: part of a name, an empty one, an empty list");
+    static vigil_config_t c;
+    schema_errors_t e;
+    memset(&c, 0, sizeof c);
+    c.n_plugins = 2;
+    snprintf(c.plugins[0].id, sizeof c.plugins[0].id, "gate");
+    snprintf(c.plugins[1].id, sizeof c.plugins[1].id, "door");
+    snprintf(c.plugins[0].settings, sizeof c.plugins[0].settings, "{\"port\":\"1\"}");
+    memset(&e, 0, sizeof e);
+    CHECK(config_check_plugins(&c, &e) == 0, "two plugins, one with settings");
+    snprintf(c.plugins[1].settings, sizeof c.plugins[1].settings, "[1]");
+    CHECK(config_check_plugins(&c, &e) < 0 && !strcmp(e.e[0].path, "plugins[1].settings"), "settings that are no object");
+    c.plugins[1].settings[0] = 0;
+    snprintf(c.plugins[1].id, sizeof c.plugins[1].id, "gate");
+    memset(&e, 0, sizeof e);
+    CHECK(config_check_plugins(&c, &e) < 0 && !strcmp(e.e[0].path, "plugins[1].id"), "one plugin twice");
+}
+
 static void test_hook_tmpl(void)
 {
     hook_vars_t v = { .id = 7, .camera = 2, .name = "Gate \"A\"", .event = "motion", .label = "Motion",
@@ -12015,6 +12040,7 @@ int main(int argc, char **argv)
     test_analog_worker();
     test_lldp();
     test_hook_tmpl();
+    test_plugins_config();
     test_yolo();
     test_models_catalogue();
     test_models_why();
