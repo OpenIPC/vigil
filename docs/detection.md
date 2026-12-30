@@ -342,7 +342,7 @@ board has no decoder at all.
 |---|---|---|---|---|
 | novatek | HDAL memory (`/dev/nvtmem0`) | 3 pictures of 25/16 P at 64, reduced copies 3/8 (NA51103), bitstream 9/10 P + 0.4 MiB | measured (`tools/nvt_decmem`) | NPU: detection, plates, faces |
 | sigmastar | MMA heap free at `hal_init` | 2 pictures of 1.9 P + 32 KiB at 32, `buf_for`'s steps, 4 outputs at most 1080p, VLC once; only the shown tiles decode; `mi_vdec`'s channels | measured (`tools/sstar_decmem`) | none |
-| hi3536dv100, hi3521a, hi3521dv100 | MMZ (`/proc/media-mem` total) | 7 bytes a pixel (the Mode budget's `mmz_ip_bpp`), base `mmz_base_mb` | estimated | none |
+| hi3536dv100, hi3521a, hi3521dv100, fy01 | MMZ (`/proc/media-mem` total) | 7 bytes a pixel (the Mode budget's `mmz_ip_bpp`), base `mmz_base_mb` | estimated | none |
 | hi3520dv200 | MMZ (`/proc/media-mem` total) | its memory plan's IP decoder at 1080p as bytes a pixel, 4 at most | measured (the Xiongmai DVR's `/proc/media-mem`) | none |
 | rockchip | half the RAM (`MemTotal`) | 6 pictures of 13/8 P at 64, 1 MiB packets; planes: 3 NV12 mosaics, 2 ARGB UI frames | estimated (MPP's sizing) | none (the NPU is not used) |
 | intel | half the RAM (`MemTotal`) | 2 + `EXTRA_FRAMES` pictures of 25/16 P at 64, 512 KiB packets; the same planes | estimated (libavcodec's VA-API pool) | none |

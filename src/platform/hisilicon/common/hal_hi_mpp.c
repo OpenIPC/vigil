@@ -493,6 +493,12 @@ static void grp_crop(int ch)
         ci.bEnable = c.w != (int)g_ch[ch].pic_w || c.h != (int)g_ch[ch].pic_h ? HI_TRUE : HI_FALSE;
         ci.stCropRect = (RECT_S){ c.x, c.y, (HI_U32)c.w, (HI_U32)c.h };
     }
+#if HI_DEC_PADS
+    if (!ci.bEnable && ((g_ch[ch].pic_w | g_ch[ch].pic_h) & 15)) {
+        ci.bEnable = HI_TRUE;                       /* the picture without its padding */
+        ci.stCropRect = (RECT_S){ 0, 0, g_ch[ch].pic_w & ~1u, g_ch[ch].pic_h & ~1u };
+    }
+#endif
     HI_S32 rc = HI_MPI_VPSS_SetGrpCrop(ch, &ci);
     if (rc != HI_SUCCESS) fprintf(stderr, HI_SOC ": VPSS_SetGrpCrop(%d) 0x%x\n", ch, rc);
 }

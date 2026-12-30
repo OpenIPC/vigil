@@ -43,6 +43,25 @@
 #define BAND_LINES    30                    /* 300 KiB of draw buffers */
 #define PX            (HI_DISPLAY_FB_BPP / 8)
 
+/* What makes the tiles' colour see-through in the framebuffer: hifb's
+ * colour key, or, where the display has none (HI_FB_PIXEL_ALPHA, from the
+ * platform's CMake file: FY01, whose driver only imitates one when a
+ * picture is flipped), the pixels' own alpha, 0 for that colour. */
+#ifdef HI_FB_PIXEL_ALPHA
+#define FB_KEY        0u
+static void px_copy(void *dst, const void *src, size_t bytes)
+{
+    uint32_t *d = dst;
+    const uint32_t *s = src;
+    for (size_t i = 0; i < bytes / 4; ++i) d[i] = (s[i] & 0xFFFFFFu) == COLORKEY_RGB ? FB_KEY : s[i] | 0xFF000000u;
+}
+#define FB_PX(p)      ((((p) & 0xFFFFFFu) == COLORKEY_RGB) ? FB_KEY : (p) | 0xFF000000u)
+#else
+#define FB_KEY        (0xFF000000u | COLORKEY_RGB)
+#define px_copy       memcpy
+#define FB_PX(p)      (p)
+#endif
+
 /* The fd stays open for the life of the process: hifb resets the layer to
  * its default format (ARGB1555 on hi3536dv100) when the last fd closes. */
 static int g_fd = -1;
@@ -69,7 +88,7 @@ static void fb_fill_key(void)
     for (unsigned y = 0; y < g_oh; ++y) {
         uint8_t *row = g_fb + (size_t)y * g_pitch;
         uint32_t *p = (uint32_t *)row;
-        for (unsigned x = 0; x < g_ow; ++x) p[x] = 0xFF000000u | COLORKEY_RGB;
+        for (unsigned x = 0; x < g_ow; ++x) p[x] = FB_KEY;
     }
 }
 
@@ -174,7 +193,7 @@ static void scale_rect(unsigned x0, unsigned x1, unsigned y0, unsigned y1)
             unsigned sx = g_xmap[x], wx = g_xw[x], nx = wx ? sx + 1 : sx;
             uint32_t a = r0[sx], b = r0[nx], c = r1[sx], e = r1[nx];
             if (is_key(a) || is_key(b) || is_key(c) || is_key(e))
-                d[x] = wy < 128 ? (wx < 128 ? a : b) : (wx < 128 ? c : e);
+                d[x] = FB_PX(wy < 128 ? (wx < 128 ? a : b) : (wx < 128 ? c : e));
             else
                 d[x] = lerp(lerp(a, b, wx), lerp(c, e, wx), wy);
         }
@@ -198,8 +217,8 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     size_t stride = (size_t)aw * PX;
     if (g_iw == g_sw && g_ih == g_sh) {             /* 1:1: rows as they are */
         for (int y = a->y1; y <= a->y2; ++y)
-            memcpy(g_fb + (size_t)(g_iy + y) * g_pitch + (size_t)(g_ix + a->x1) * PX,
-                   px + (size_t)(y - a->y1) * stride, stride);
+            px_copy(g_fb + (size_t)(g_iy + y) * g_pitch + (size_t)(g_ix + a->x1) * PX,
+                    px + (size_t)(y - a->y1) * stride, stride);
     } else if (g_shadow) {
         for (int y = a->y1; y <= a->y2; ++y)
             memcpy(g_shadow + ((size_t)y * g_sw + (size_t)a->x1) * PX, px + (size_t)(y - a->y1) * stride, stride);
@@ -218,20 +237,31 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
             uint8_t *dst = g_fb + (size_t)(g_iy + (int)y) * g_pitch + (size_t)g_ix * PX;
             const uint32_t *sp = (const uint32_t *)src;
             uint32_t *d = (uint32_t *)dst;
-            for (unsigned x = x0; x < x1; ++x) d[x] = sp[(unsigned long)x * g_sw / g_iw - (unsigned)a->x1];
+            for (unsigned x = x0; x < x1; ++x) d[x] = FB_PX(sp[(unsigned long)x * g_sw / g_iw - (unsigned)a->x1]);
         }
     }
     lv_display_flush_ready(disp);
 }
 
-/* The tile colour see-through onto the video layer, and the layer shown
+/* The tile colour see-through on a layer. */
+static void key_set(int fd)
+{
+#ifdef HI_FB_PIXEL_ALPHA
+    HIFB_ALPHA_S al = { .bAlphaEnable = HI_TRUE, .bAlphaChannel = HI_TRUE, .u8GlobalAlpha = HI_FB_PIXEL_ALPHA };
+    if (ioctl(fd, FBIOPUT_ALPHA_HIFB, &al) < 0) fprintf(stderr, "FBIOPUT_ALPHA_HIFB: %s\n", strerror(errno));
+#else
+    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
+    if (ioctl(fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
+        fprintf(stderr, "FBIOPUT_COLORKEY_HIFB: %s\n", strerror(errno));
+#endif
+}
+
+/* The tile colour see-through onto the video layer, and the UI's layer shown
  * (some hifb builds default to hidden); again after each resize, which
  * may reset the layer's state. */
 static void key_apply(void)
 {
-    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
-    if (ioctl(g_fd, FBIOPUT_COLORKEY_HIFB, &ck) < 0)
-        fprintf(stderr, "FBIOPUT_COLORKEY_HIFB: %s\n", strerror(errno));
+    key_set(g_fd);
     HI_BOOL show = HI_TRUE;
     ioctl(g_fd, FBIOPUT_SHOW_HIFB, &show);
 }
@@ -360,6 +390,9 @@ void hal_ui_hole(lv_color_t *color, lv_opa_t *opa)
  * an hifb layer blacked the layer out). Positions are applied by a thread,
  * the newest one each time, so the input thread never waits on the driver.
  */
+#ifndef HI_CURSOR_ALIGN
+#define HI_CURSOR_ALIGN 1               /* pixels a line must be a multiple of (FY01's VO: 8, or it shows nothing) */
+#endif
 #ifndef HI_CURSOR_FB
 #define HI_CURSOR_FB "/dev/fb3"
 #endif
@@ -422,7 +455,8 @@ static int cursor_draw(const cur_geo_t *g)
     v.green = g32;
     v.blue = b32;
     v.bits_per_pixel = 32;
-    v.xres = v.xres_virtual = (unsigned)cw;
+    v.xres = (unsigned)cw;
+    v.xres_virtual = ((unsigned)cw + HI_CURSOR_ALIGN - 1) / HI_CURSOR_ALIGN * HI_CURSOR_ALIGN;
     v.yres = v.yres_virtual = (unsigned)ch;
     v.xoffset = v.yoffset = 0;
     v.activate = FB_ACTIVATE_NOW;
@@ -440,11 +474,10 @@ static int cursor_draw(const cur_geo_t *g)
         const uint32_t *src = C.arrow + (size_t)(y * C.ah / ch) * (size_t)C.aw;
         for (int x = 0; x < cw; ++x) {
             uint32_t px = src[x * C.aw / cw];
-            row[x] = px >> 24 ? 0xFF000000u | (px & 0xFFFFFFu) : 0xFF000000u | COLORKEY_RGB;
+            row[x] = px >> 24 ? 0xFF000000u | (px & 0xFFFFFFu) : FB_KEY;
         }
     }
-    HIFB_COLORKEY_S ck = { .bKeyEnable = HI_TRUE, .u32Key = COLORKEY_RGB };
-    ioctl(C.fd, FBIOPUT_COLORKEY_HIFB, &ck);
+    key_set(C.fd);
     C.cw = cw;
     C.ch = ch;
     return 0;

@@ -468,7 +468,13 @@ static void *audio_thread(void *arg)
         pthread_mutex_unlock(&A.lock);
         p.last_frame_at = mono_us();
         if (ahead_us <= (uint64_t)AUDIO_OUT_MAX_MS * 1000u) player_frame(&p, f);
-        else ++p.behind;
+        else {
+            /* What is left out here is what the output is to catch up: as a
+             * gap (player_frame) it would be played as silence as long, and
+             * the queue would be as far ahead again, for good. */
+            ++p.behind;
+            p.have_next = 0;
+        }
         pthread_mutex_lock(&A.lock);
     }
     pthread_mutex_unlock(&A.lock);
