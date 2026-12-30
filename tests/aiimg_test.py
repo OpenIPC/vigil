@@ -117,9 +117,17 @@ def browser(port, tmp):
         # the events on the timeline (10 minutes of it, seconds apart there):
         # the pointer over each shows its pictures beside the month
         c.js("VG.store('pb-cam', 1); VG.store('pb-zoom', 3); location.hash = '#/playback'")
-        c.wait("document.querySelectorAll('.track .sp-ev').length >= 3", 15)
+        marks = "document.querySelectorAll('.track .sp-ev').length >= 3"
+        c.wait(marks, 15)
+        # Now and then on a CI runner no picture showed at any mark, the
+        # marks there and the page before this one taking the mouse: asked
+        # here too, and what the page saw said below if it fails again.
+        check(c.mouse_ready(marks), "browser: Playback takes the mouse")
         c.wait("document.querySelector('.ptile').dataset.t", 15)      # playing: the timeline no more goes to its time
         time.sleep(1)
+        c.js("window.__moves = 0; document.addEventListener('pointermove', (e) => { ++window.__moves;"
+             " window.__under = document.elementsFromPoint(e.clientX, e.clientY).slice(0, 5).map((x) => x.className || x.tagName).join(' / ');"
+             " }, true)")
         seen = {}
         for i in range(60):
             # where the marks are now
@@ -137,6 +145,13 @@ def browser(port, tmp):
             if len(seen) == 3:
                 break
         check(len(seen) == 3, "browser: Playback shows CAM1's three detections' pictures, the pointer over each (%s)" % sorted(seen.values()))
+        if len(seen) != 3:
+            print("     " + c.js("JSON.stringify({moves: window.__moves, under: window.__under, visible: document.visibilityState,"
+                                 " card: document.querySelector('.pbcard').outerHTML.slice(0, 400),"
+                                 " marks: [...document.querySelectorAll('.track .sp-ev')].map((e) => { const r = e.getBoundingClientRect();"
+                                 " return [r.left, r.top, r.width].map(Math.round); }),"
+                                 " asked: performance.getEntriesByType('resource').slice(-12).map((e) =>"
+                                 " [new URL(e.name).pathname + new URL(e.name).search, Math.round(e.startTime), Math.round(e.duration)])})"))
         shots = os.environ.get("AIIMG_SHOTS")
         if shots:
             os.makedirs(shots, exist_ok=True)

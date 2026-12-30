@@ -7148,7 +7148,7 @@ static void test_channel_stream_states(void)
     g_cam.refuse[1] = 1;
     cc.names[0] = NULL;
     CHECK(channels_start(&cc, full) == 0, "start full screen");
-    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    WAIT_FOR(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), 5000);   /* live comes a tick after the decoder */
     CHECK(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), "full screen: main, live");
     channels_set_tiles(quad);
     WAIT_FOR((channels_status(0, &st), st.sub_status == CH_ERROR), 5000);
@@ -7162,7 +7162,7 @@ static void test_channel_stream_states(void)
     g_cam.refuse[1] = 0;
     g_cam.wide = 1;
     CHECK(channels_start(&cc, full) == 0, "start a wide camera");
-    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    WAIT_FOR(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), 5000);   /* live comes a tick after the decoder */
     CHECK(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), "codec byte 0x13: H.265, decoded");
     channels_stop();
 
