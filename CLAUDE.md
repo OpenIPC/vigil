@@ -166,6 +166,8 @@ comments; options override the file.
   display, the UI layer, and `hal_hi_mpp.c`, the whole HAL of hi3536dv100,
   hi3521a and hi3521dv100 (one MPP generation), each SoC's differences in its own
   `hi_soc.h`;
+  `fy01/`, Molchip's FY01 on that HAL (its SDK is the same API under other
+  names; what differs is wrapped there, `docs/platforms/fy01.md`);
   `src/platform/drm/` by the platforms that show a composed NV12 mosaic
   through DRM/KMS (the output, the UI plane, the tiles and the compositor
   thread; the platform brings the decoder and the 2D engine): `rockchip`

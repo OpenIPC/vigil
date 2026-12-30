@@ -66,6 +66,7 @@ graphics; plain Linux / cloud hosts are part of the design.
 | [`novatek`](docs/platforms/novatek.md) | Novatek NT98321/NT98323 (NA51068) and NT98331/NT98332 (NA51103) DVRs/NVRs, through HDAL | decode + HDMI + sound (HDMI, line out) + record; NA51068 DVRs' analog inputs live | experimental: runs on an NT98321 DVR and an NT98332 NVR; their sound plays into both outputs and nobody has listened to it yet |
 | [`xiongmai`](docs/platforms/xiongmai.md) | Xiongmai XM8536D and XM8536E NVRs | HDMI/VGA menus + sound + record; H.265 and H.264 cameras live in the tiles, B pictures included, NVR snapshots at full size (seen on an XM8536E; the XM8536D's decoder has known faults, #100) | experimental |
 | [`a1`](docs/platforms/a1.md) | Ingenic A1 NVRs (A1N, A1NT, A1X, A1L, A1A), on the mainline kernel's open drivers | decode (H.264, H.265) + HDMI/VGA + sound (HDMI) + record | experimental, qemu only |
+| [`fy01`](docs/platforms/fy01.md) | Molchip MC6830 NVRs (FY01; the MC6630 DVRs' analog inputs not) | decode (H.264, H.265) + HDMI/VGA + sound (HDMI) + record | experimental, qemu only |
 | [`generic`](docs/platforms/generic.md) | any Linux host | record (+ sound through ALSA, optional) | CI-tested |
 
 ## Quick start (any Linux host)
@@ -114,6 +115,7 @@ For a board, see its page under [docs/platforms](docs/platforms/).
   [Novatek](docs/platforms/novatek.md),
   [Xiongmai](docs/platforms/xiongmai.md),
   [Ingenic A1](docs/platforms/a1.md),
+  [Molchip FY01](docs/platforms/fy01.md),
   [generic](docs/platforms/generic.md).
 
 ## License

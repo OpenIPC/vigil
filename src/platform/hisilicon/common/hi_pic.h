@@ -8,8 +8,14 @@
 #include "hal_display.h"
 #include "vg_types.h"
 
+/* The chroma's order in the MPP's PIXEL_FORMAT_YUV_SEMIPLANAR_420: 1, V
+ * before U (NV21), HiSilicon's; FY01's is 0, U first (fy01.cmake). */
+#ifndef HI_SP420_VU
+#define HI_SP420_VU 1
+#endif
+
 /* PIXEL_FORMAT_YUV_SEMIPLANAR_420 as the MPP lays it out: a plane of Y,
- * then one of V and U interleaved, V first (NV21). */
+ * then one of the chroma interleaved (HI_SP420_VU). */
 typedef struct {
     const unsigned char *y, *c;
     unsigned w, h;              /* even */

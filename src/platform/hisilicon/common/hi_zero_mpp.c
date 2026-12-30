@@ -15,7 +15,7 @@
  *
  * The JPEG encoder: a JPEG channel set up for the size asked, fed the
  * zero channel's picture copied into a private pool's block as
- * semi-planar 4:2:0, V before U (HI_MPI_VENC_SendFrame).
+ * semi-planar 4:2:0, the chroma in the MPP's order (HI_MPI_VENC_SendFrame).
  *
  * VENC channels: HI_ZERO_VENC and HI_ZERO_VENC + 1 (hi_soc.h), apart
  * from the analog inputs'.
@@ -44,12 +44,17 @@
 #include "hal_zero.h"
 #include "hi_display.h"
 #include "hi_mmz.h"
+#include "hi_pic.h"
 #include "hi_soc.h"
 #include "hi_zero.h"
 #include "vg_thread.h"
 
 #define ZV          HI_ZERO_VENC            /* the stream's channel */
+#ifdef HI_ZERO_JPEG
+#define ZJ          HI_ZERO_JPEG            /* the JPEG channel, where JPEG has numbers of its own */
+#else
 #define ZJ          (HI_ZERO_VENC + 1)      /* the JPEG channel */
+#endif
 #define WBC         0                       /* the one WBC */
 #define ALIGN       16
 #define MAX_W       1920                    /* WBC scales down only: the output's size at most */
@@ -420,8 +425,8 @@ int hal_zero_jpeg(const unsigned char *y, const unsigned char *u, const unsigned
     for (unsigned r = 0; r < h / 2; ++r) {
         const unsigned char *ur = u + (size_t)r * cs, *vr = v + (size_t)r * cs;
         for (unsigned x = 0; x < w / 2; ++x) {
-            g_j.row[2 * x] = vr[x];
-            g_j.row[2 * x + 1] = ur[x];
+            g_j.row[2 * x + !HI_SP420_VU] = vr[x];
+            g_j.row[2 * x + HI_SP420_VU] = ur[x];
         }
         memcpy(c + (size_t)r * w, g_j.row, w);
     }

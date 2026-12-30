@@ -631,6 +631,7 @@ runs only where the Mode in force leaves room (`GET
 |---|---|---|
 | hi3520dv200 | VO writeback (mixer: video + hifb UI and pointer) → VENC H.264, at most 720x576, width and height multiples of 16 (720x400 for 16:9); ran on a board | VENC JPEG channel; ran on a board |
 | hi3536dv100, hi3521a, hi3521dv100 | VO writeback (source: the device) → VENC H.264 (H.265 on hi3536dv100, hi3521dv100), at most the output's size; not run on a board | VENC JPEG channel; not run on a board |
+| fy01 | VO writeback, handed to VENC by a thread: H.264 or H.265, at most the output's size; run in qemu only | VENC JPEG channel; run in qemu only |
 | SigmaStar (SSR621Q) | no writeback: the pictures composed on the CPU (as for the Console) → `MI_VENC` **MJPEG** by user push (i2m's encoder has no H.264 or H.265: RTSP's RTP/JPEG, not the browser's Live view), at most 1280x720 (the composed screen), multiples of 16 (1280x720 for 16:9); needs `libmi_venc.so` and `open_mi_venc`; `/ch0` played on a board (SSR621Q) | `MI_VENC` JPEG, a channel of its own (sizes the engine takes; software for others); not run on a board |
 | Rockchip | not yet (VOP2 writeback → RGA → MPP not written); the Console's pictures show the video (the mosaic on screen read back), not run on a board | no (software) |
 | Intel | not yet (VPP → VA-API encoder not written); the Console's pictures show the video (the mosaic on screen, `vaGetImage`), not run on a box | no (software) |
@@ -1493,7 +1494,7 @@ curl -s --digest -u admin:PASSWORD -o cam1.jpg "$NVR/api/v1/channels/1/snapshot.
 has none or the channel's `cameras[].snapshot_source` is `nvr`) is the
 main stream's latest keyframe decoded on the side, at the camera's full
 size, where the platform can (`hal_dec_still`: SigmaStar, Novatek, HiSilicon,
-Rockchip, Intel; `docs/platforms/*.md` say which ran on a board): a
+FY01, Rockchip, Intel; `docs/platforms/*.md` say which ran on a board): a
 decoder and its share of the media memory taken for a moment and given
 back. It waits for the next keyframe when the session keeps none (up to 5
 s). A recorder short of memory makes it 2 or 4 times smaller each way
