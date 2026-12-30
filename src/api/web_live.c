@@ -102,6 +102,8 @@ typedef struct {
     uint64_t   ps_hash;                 /* of the parameter sets its init segment has */
     uint32_t   seq;
     uint64_t   tfdt, last_us;
+    uint64_t   last_pts;                /* the last picture's display time, had it none of its own (90 kHz) */
+    uint32_t   pace;                    /* the gap before the last one's */
     uint32_t   last_dur;
     int        have_last;
     int        reorders;                /* it has B-frames: the times are order's */
@@ -565,11 +567,10 @@ static int send_item(viewer_t *v, item_t *it)
     int64_t d = w->have_last ? (int64_t)(it->t_us - w->last_us) : 0;
     if (!w->reorders && d < 0 && d >= -1000000) {
         /* Shown before the picture sent last: B-frames the SPS did not
-         * announce. From the last picture on, in display order. */
-        live_time_t last;
+         * announce. The last one was sent too early, its B-frames go
+         * between the one before it and its right time. */
         w->reorders = 1;
-        live_order_start(&w->order, 0, w->tfdt - w->last_dur, w->last_dur * 100ll / 9);
-        live_order_next(&w->order, w->last_us, &last);
+        live_order_resume(&w->order, w->last_us, w->tfdt - w->last_dur, w->last_pts, w->pace * 100ll / 9);
     }
     mp4_sample_t s = { .size = (uint32_t)it->len, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
     if (w->reorders) {
@@ -578,8 +579,13 @@ static int send_item(viewer_t *v, item_t *it)
         w->tfdt = lt.dts;
         s.cts = lt.cts;
         dur = lt.dur;
-    } else if (d >= 1000 && d <= 1000000) {
-        dur = (uint32_t)(d * 9 / 100);
+        /* Before the first picture: those a stream joined at an open GOP's
+         * keyframe cannot decode, and a browser drops the rest with them. */
+        if ((int64_t)lt.dts + lt.cts < 0) return 0;
+    } else {
+        if (d >= 1000 && d <= 1000000) dur = (uint32_t)(d * 9 / 100);
+        w->pace = w->last_dur;
+        w->last_pts = w->have_last ? w->tfdt - w->last_dur + dur : w->tfdt;
     }
     s.dur = dur;
     w->last_us = it->t_us;

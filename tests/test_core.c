@@ -11817,6 +11817,20 @@ static void test_live_order(void)
         CHECK(!early, "live order: none shown before its decoding (depth %u)", depth);
         CHECK(o.depth >= 2 && o.depth <= 3, "live order: depth %u became %d", depth, o.depth);
     }
+    /* B-frames nobody announced: the I and the P went out as they came, the
+     * P 40 ms after the I; from there on each has its place after the I */
+    live_order_t u;
+    live_order_resume(&u, 5160000, 3600, 14400, 40000);
+    int64_t was = 3600;
+    int on = 1, place = 1;
+    for (int i = 2; i < N; ++i) {
+        live_time_t y;
+        live_order_next(&u, 5000000u + (uint64_t)ord[i] * 40000, &y);
+        if ((int64_t)y.dts <= was) on = 0;
+        if (llabs((int64_t)y.dts + y.cts - ord[i] * 3600ll) > 2) place = 0;
+        was = (int64_t)y.dts;
+    }
+    CHECK(on && place, "live order: B-frames found on the way keep their places (%d %d)", on, place);
     /* no reordering: decoded and shown at once; two at one time stay apart */
     live_order_t o;
     live_time_t a, b, c;

@@ -32,6 +32,10 @@ typedef struct {
 /* Starts at the next picture; `depth` from the SPS (vg_stream_info_t's
  * reorder). `at` (90 kHz): the first decode time. `gap` in us, 0: unknown. */
 void live_order_start(live_order_t *o, unsigned depth, uint64_t at, int64_t gap);
+/* Goes on from pictures sent without it, for a stream that turns out to
+ * reorder: the last one, shown at t_us of the camera's clock, was sent with
+ * the decode time dts, and its right display time is pts (both 90 kHz). */
+void live_order_resume(live_order_t *o, uint64_t t_us, uint64_t dts, uint64_t pts, int64_t gap);
 /* The times of the next picture in decoding order, shown at t_us of the
  * camera's clock. A jump of over a second either way is closed up. */
 void live_order_next(live_order_t *o, uint64_t t_us, live_time_t *out);

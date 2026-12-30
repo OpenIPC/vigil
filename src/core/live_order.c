@@ -7,13 +7,23 @@
 #define JUMP_US 1000000
 
 static int64_t ticks(int64_t us) { return us * 9 / 100; }
+static int64_t micros(uint64_t ticks) { return (int64_t)((ticks * 100 + 8) / 9); }  /* up: ticks() gives it again */
 
 void live_order_start(live_order_t *o, unsigned depth, uint64_t at, int64_t gap)
 {
     memset(o, 0, sizeof *o);
     o->depth = depth > LIVE_ORDER_MAX ? LIVE_ORDER_MAX : (int)depth;
     o->gap = gap > 0 ? gap : 40000;
-    o->origin = (int64_t)((at * 100 + 8) / 9);          /* rounded up: ticks() gives `at` again */
+    o->origin = micros(at);
+}
+
+void live_order_resume(live_order_t *o, uint64_t t_us, uint64_t dts, uint64_t pts, int64_t gap)
+{
+    live_order_start(o, 0, dts, gap);
+    o->last = o->origin;
+    o->max = micros(pts);
+    o->off = o->max - (int64_t)t_us;
+    o->started = 1;
 }
 
 void live_order_next(live_order_t *o, uint64_t t_us, live_time_t *out)
