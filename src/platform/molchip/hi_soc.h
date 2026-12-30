@@ -17,6 +17,7 @@
  * VO's pictures 9, the decoder's firmware 9, VIU 6, VPPU 2), and 10 for
  * the Console's encoders (/proc/media-mem, in an emulated MC6830). */
 #define HI_MODE_BASE_MB  53
+#define HI_MODE_MEM_MB   512                /* where the boot environment has no totalmem */
 #define HI_DEC_MAX_W     4096
 #define HI_DEC_MAX_H     2304
 #define HI_DEC_H265      1

@@ -15,6 +15,7 @@ FY_S32 vg_vgs_bind(const MPP_CHN_S *src, const MPP_CHN_S *dst);
 FY_S32 vg_vgs_unbind(const MPP_CHN_S *src, const MPP_CHN_S *dst);
 FY_S32 vg_wbc_pump_start(int venc);
 FY_S32 vg_wbc_pump_stop(void);
+FY_S32 vg_wbc_disable(int wbc);
 static inline FY_S32 vg_vgs_nothing(void) { return FY_SUCCESS; }
 
 #define HI_MPI_VPSS_CreateGrp           vg_vgs_create
@@ -27,3 +28,4 @@ static inline FY_S32 vg_vgs_nothing(void) { return FY_SUCCESS; }
 #define HI_MPI_VPSS_StopGrp(g)          ((void)vg_vgs_nothing())
 #define HI_MPI_SYS_Bind                 vg_vgs_bind
 #define HI_MPI_SYS_UnBind               vg_vgs_unbind
+#define HI_MPI_VO_DisableWbc            vg_wbc_disable

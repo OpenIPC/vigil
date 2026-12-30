@@ -71,7 +71,6 @@
 #define HI_MPI_VO_BindGraphicLayer   FY_MPI_VO_BindGraphicLayer
 #define HI_MPI_VO_Disable            FY_MPI_VO_Disable
 #define HI_MPI_VO_DisableVideoLayer  FY_MPI_VO_DisableVideoLayer
-#define HI_MPI_VO_DisableWbc         FY_MPI_VO_DisableWbc
 #define HI_MPI_VO_Enable             FY_MPI_VO_Enable
 #define HI_MPI_VO_EnableVideoLayer   FY_MPI_VO_EnableVideoLayer
 #define HI_MPI_VO_EnableWbc          FY_MPI_VO_EnableWbc
