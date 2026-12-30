@@ -486,7 +486,9 @@ static void start(slot_t *s, long long now)
         failed(s, "no socket for it", now);
         return;
     }
-    char mem[16];
+    char mem[16], lp[300];
+    /* What another plugin put there under that name is not written to. */
+    unlink(sys_path(lp, sizeof lp, lf));
     snprintf(mem, sizeof mem, "%d", num(s->man, "memory", MEM_MB));
     const char *argv[] = { "/proc/self/exe", PLUGIN_EXEC, cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(s->man, "root")) ? "1" : "0",
                            mem, s->prog, NULL };
@@ -567,7 +569,10 @@ static void trim_log(const slot_t *s)
     log_name(s, lf, sizeof lf);
     sys_path(p, sizeof p, lf);
     /* The program appends (O_APPEND): emptied, it goes on from its start. */
-    if (stat(p, &st) == 0 && st.st_size > LOG_KEEP && truncate(p, 0) < 0) { /* next time */ }
+    int fd = open(p, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > LOG_KEEP && ftruncate(fd, 0) < 0) { /* next time */ }
+    close(fd);
 }
 
 /* ---- what it says ---------------------------------------------------------------------- */

@@ -389,11 +389,18 @@ def run(vigild, clip, tmp, procs):
 
     # ---- its end
     pid = plugin()["pid"]
+    # its log's name made a link meanwhile, as another plugin could: not followed
+    log, other = root + "/tmp/vigil-plugin-gate.log", root + "/precious"
+    with open(other, "w") as f:
+        f.write("kept")
+    os.unlink(log)
+    os.symlink(other, log)
     api("POST", "/plugins/gate/button", {"key": "die"})
     check(wait(lambda: plugin()["state"] == "error") and "exit status 3" in plugin()["message"], "it ended: said")
     check(wait(lambda: plugin()["state"] == "online") and plugin()["pid"] != pid and plugin()["restarts"] == restarts + 1,
           "started again")
     pid = plugin()["pid"]
+    check(open(other).read() == "kept" and not os.path.islink(log), "a link in its log's place: not written through")
     api("PUT", "/plugins/gate", {"enabled": False})
     check(wait(lambda: plugin()["state"] == "off" and not os.path.exists("/proc/%d" % pid)), "off: it is gone")
     shutil.rmtree(plugs + "/open")

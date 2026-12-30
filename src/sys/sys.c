@@ -483,7 +483,8 @@ static pid_t real_spawn_fd(const char *const *argv, const char *log, int give)
         errno = ENOENT;
         return -1;
     }
-    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+    /* In /tmp anybody may have put a link of that name to a file of root's. */
+    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     /* Above 3 first: a dup2 onto itself would leave it close-on-exec. */
     int up = give >= 0 ? fcntl(give, F_DUPFD_CLOEXEC, 10) : -1;

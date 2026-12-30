@@ -49,7 +49,7 @@ int  netip_server_listening(char *listen, size_t cap, char *why, size_t wcap);
  * -1. Any thread. */
 typedef struct {
     int         via;                /* the plugin, > 0 */
-    const char *plugin, *path;      /* "XM cloud", "p2p" */
+    const char *plugin, *path;      /* its name; "p2p" */
     const char *client;             /* its IPv4 address, "" not known */
     const char *right;              /* "xmpl.access" */
     int         right_def;          /* its level where the account has none set */
