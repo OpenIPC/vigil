@@ -2006,6 +2006,8 @@ static const schema_field_t rtmp_push_fields[] = {
               "sound track." },
 };
 
+static const char *const netip_enc_values[] = { "disable", "enable", "force", NULL };
+
 static const schema_field_t netip_server_fields[] = {
     { .key = "enabled", BOOL(config_netip_server_t, enabled), .def_int = 1, .live = 1, .label = "Enabled",
       .help = "Xiongmai's own clients (CMS, VMS, XMEye on the LAN) see this recorder as an XM one: "
@@ -2023,6 +2025,11 @@ static const schema_field_t netip_server_fields[] = {
               "watch, play back, talk, move PTZ cameras and get alarms, and every change is refused. "
               "NETIP's login is a hash anyone who sees one login can replay: off where the LAN is not "
               "trusted." },
+    { .key = "encryption", ENUM(config_netip_server_t, encryption, netip_enc_values), .def_str = "enable", .live = 1,
+      .label = "Encryption",
+      .help = "The login and the requests encrypted as XM devices do it. enable: clients that can encrypt do, "
+              "the others connect as before; force: only clients that encrypt log in; disable: none does. "
+              "Video and sound are not encrypted in any case." },
 };
 
 int config_cidr(const char *s, uint32_t *ip, int *prefix, char *err, size_t cap)

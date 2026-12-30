@@ -43,6 +43,11 @@
  * configuration writes are refused (107, no permission), unknown
  * configurations get 607 (no such configuration) and unknown messages a
  * plain OK, each logged once.
+ *
+ * Encrypted as an XM camera does (netip_crypt.h), when the client asks:
+ * a claim on session 99999, or 1010, gets our key; its login (1000) comes
+ * wrapped with it, with a key for the bodies of all but the media's and a
+ * few other messages, both ways.
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -89,6 +94,7 @@
 #include "md5.h"
 #include "mgmt.h"
 #include "config_mode.h"
+#include "netip_crypt.h"
 #include "netip_play.h"
 #include "netip_proto.h"
 #include "rec_read.h"
@@ -99,6 +105,7 @@
 #include "ai_img.h"
 #include "ptz.h"
 #include "rec_store.h"
+#include "secret.h"
 #include "vg_qos.h"
 #include "key_req.h"
 #include "stream_tap.h"
@@ -132,8 +139,8 @@
 #define CHUNK        8192               /* media bytes per message, as XM devices send */
 #define REQ_MAX      (32u << 10)        /* a request's body; XM's are 16 KiB at most */
 #define ALIVE_SECS   20                 /* the keepalive interval clients are given */
-/* The session a client puts in a request to ask whether the device
- * encrypts: 99999, no login's (session_id). */
+/* The session a client claims with to ask whether the device encrypts:
+ * 99999, no login's (session_id). */
 #define SESSION_ENC  0x0001869Fu
 #define LOGIN_SECS   15                 /* to log in or claim after connecting */
 #define SEND_SECS    5                  /* a client that takes no data this long is gone */
@@ -254,6 +261,10 @@ typedef struct {
     size_t          aq_bytes;
     int             aq_sending;             /* aq[0] is being sent: not to be dropped */
     time_t          fq_from;
+    /* Its client's key, once it encrypts (netip_crypt.h). Changed by the
+     * connection's thread under g_lock, which the others read it under. */
+    int             enc;
+    uint8_t         aes[NETIP_AES_KEY];
 } conn_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -277,6 +288,8 @@ typedef struct { uint32_t ip; int via, fails; time_t last, until; } fail_t;
 static fail_t g_fail[32], g_fail_via[CONFIG_PLUGINS + 1];       /* the second by `via` */
 static struct { int msgid; char name[40]; } g_told[TOLD_MAX];         /* under g_lock */
 static int g_ntold;
+static pthread_t       g_key_th;        /* makes the RSA key; the main thread's */
+static int             g_key_th_on;     /* ... to be joined */
 
 static time_t mono(void)
 {
@@ -393,6 +406,56 @@ static int send_all(int fd, const void *buf, size_t len)
     return 0;
 }
 
+/* All of `iov` (changed on the way), as send_all. */
+static int sendv_all(int fd, struct iovec *iov, int n)
+{
+    while (n > 0) {
+        struct msghdr m = { .msg_iov = iov, .msg_iovlen = (size_t)n };
+        ssize_t r = sendmsg(fd, &m, MSG_NOSIGNAL);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        size_t l = (size_t)r;
+        while (n > 0 && l >= iov->iov_len) {
+            l -= iov->iov_len;
+            ++iov;
+            --n;
+        }
+        if (n > 0) {
+            iov->iov_base = (uint8_t *)iov->iov_base + l;
+            iov->iov_len -= l;
+        }
+    }
+    return 0;
+}
+
+/* One message, its body `a` then `b`: encrypted once the client is,
+ * except those that never are. */
+static int send_msg(conn_t *c, netip_hdr_t *h, const void *a, size_t al, const void *b, size_t bl)
+{
+    char *sealed = NULL;
+    if (c->enc && al + bl && !netip_is_clear(h->msgid)) {
+        uint8_t *whole = NULL;
+        if (bl) {
+            whole = malloc(al + bl);
+            if (!whole) return -1;
+            memcpy(whole, a, al);
+            memcpy(whole + al, b, bl);
+        }
+        sealed = netip_body_seal(c->aes, whole ? whole : a, al + bl, &al);
+        free(whole);
+        if (!sealed) return -1;
+        a = sealed;
+        bl = 0;
+    }
+    uint8_t hdr[NETIP_HDR_LEN];
+    h->len = (uint32_t)(al + bl);
+    netip_hdr_put(hdr, h);
+    struct iovec iov[3] = { { hdr, sizeof hdr }, { (void *)a, al }, { (void *)b, bl } };
+    int rc = sendv_all(c->fd, iov, bl ? 3 : al ? 2 : 1);
+    free(sealed);
+    return rc;
+}
+
 static void hex_session(uint32_t s, char out[12]) { snprintf(out, 12, "0x%08X", s); }
 
 /* A JSON reply (+ "\n\0") to request `req`, `sess` in its header; deletes
@@ -402,19 +465,8 @@ static int reply_as(conn_t *c, const netip_hdr_t *req, cJSON *doc, uint32_t sess
     char *text = doc ? cJSON_PrintUnformatted(doc) : NULL;
     cJSON_Delete(doc);
     if (!text) return -1;
-    size_t tl = strlen(text);
-    uint8_t *buf = malloc(NETIP_HDR_LEN + tl + 2);
-    int rc = -1;
-    if (buf) {
-        netip_hdr_t h = { .version = 1, .session = sess, .seq = req->seq,
-                          .msgid = (uint16_t)(req->msgid + 1), .len = (uint32_t)(tl + 2) };
-        netip_hdr_put(buf, &h);
-        memcpy(buf + NETIP_HDR_LEN, text, tl);
-        buf[NETIP_HDR_LEN + tl] = '\n';
-        buf[NETIP_HDR_LEN + tl + 1] = 0;
-        rc = send_all(c->fd, buf, NETIP_HDR_LEN + tl + 2);
-        free(buf);
-    }
+    netip_hdr_t h = { .version = 1, .session = sess, .seq = req->seq, .msgid = (uint16_t)(req->msgid + 1) };
+    int rc = send_msg(c, &h, text, strlen(text), "\n", 2);
     free(text);
     return rc;
 }
@@ -656,28 +708,6 @@ static void mon_stop(conn_t *c)
                dropped ? ", the client was too slow for some pictures" : "");
 }
 
-/* All of `iov` (changed on the way), as send_all. */
-static int sendv_all(int fd, struct iovec *iov, int n)
-{
-    while (n > 0) {
-        struct msghdr m = { .msg_iov = iov, .msg_iovlen = (size_t)n };
-        ssize_t r = sendmsg(fd, &m, MSG_NOSIGNAL);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) return -1;
-        size_t l = (size_t)r;
-        while (n > 0 && l >= iov->iov_len) {
-            l -= iov->iov_len;
-            ++iov;
-            --n;
-        }
-        if (n > 0) {
-            iov->iov_base = (uint8_t *)iov->iov_base + l;
-            iov->iov_len -= l;
-        }
-    }
-    return 0;
-}
-
 /* One frame in messages of CHUNK bytes, straight from the shared block:
  * only the headers are this client's. */
 static int frame_send(conn_t *c, uint32_t sess, const frame_t *f)
@@ -838,6 +868,17 @@ static int same_client(const conn_t *o, const conn_t *c)
     return o->via == c->via && (c->via || o->peer == c->peer);
 }
 
+enum { ENC_OFF, ENC_ON, ENC_FORCE };
+
+/* netip_server.encryption. */
+static int enc_mode(void)
+{
+    pthread_mutex_lock(&g_lock);
+    int m = !strcmp(g_cfg.encryption, "force") ? ENC_FORCE : !strcmp(g_cfg.encryption, "enable") ? ENC_ON : ENC_OFF;
+    pthread_mutex_unlock(&g_lock);
+    return m;
+}
+
 static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const char *user = jstr(req, "UserName"), *pass = jstr(req, "PassWord");
@@ -849,15 +890,44 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     unsigned perms = 0;
     char why[200] = "";
     oplog_actor("", "netip", c->peer_s);
+    /* The names and the hash wrapped with our RSA key, and the client's own
+     * key for what follows. */
+    const char *wrap = jstr(req, "CommunicateKey");
+    if (wrap && !*wrap) wrap = NULL;
+    int mode = enc_mode(), rsa = strlen(user) == NETIP_RSA_HEX;
+    if (rsa ? mode == ENC_OFF : mode == ENC_FORCE) {
+        vg_log("netip server: %s: login refused: %s", c->peer_s,
+               rsa ? "encrypted, and encryption is off" : "not encrypted, and encryption is forced");
+        return reply_ret(c, h, "", 124) < 0 ? -1 : 0;
+    }
+    if (rsa && !wrap && mode == ENC_FORCE) {
+        vg_log("netip server: %s: login refused: no key to encrypt with, and encryption is forced", c->peer_s);
+        return reply_ret(c, h, "", 124) < 0 ? -1 : 0;
+    }
+    char ruser[NETIP_RSA_MAX + 1], rpass[NETIP_RSA_MAX + 1], rkey[NETIP_RSA_MAX + 1] = "";
+    int opened = 1;
+    if (rsa) {
+        opened = netip_rsa_open(user, ruser, sizeof ruser) >= 0;
+        opened &= netip_rsa_open(pass, rpass, sizeof rpass) >= 0;
+        if (wrap) opened &= netip_rsa_open(wrap, rkey, sizeof rkey) >= NETIP_AES_KEY;
+        user = opened ? ruser : "?";
+        pass = rpass;
+    }
     int ok = 0;
-    int level = c->via ? users_right(user, c->via_right, c->via_def) : 0;
-    if (c->via && !level) snprintf(why, sizeof why, "not allowed from outside");
+    int level = c->via && opened ? users_right(user, c->via_right, c->via_def) : 0;
+    /* What does not open is answered and counted as a wrong password: told
+     * apart, the answers would open a recorded login guess by guess
+     * (Bleichenbacher's attack on PKCS#1 v1.5). */
+    if (!opened) snprintf(why, sizeof why, "not encrypted with this recorder's key");
+    else if (c->via && !level) snprintf(why, sizeof why, "not allowed from outside");
     else ok = users_login_netip(user, pass, &perms, why, sizeof why);
+    if (rsa) secret_wipe(rpass, sizeof rpass);
     if (ok != 1) {
+        secret_wipe(rkey, sizeof rkey);
         oplog_login(user, 0, 0, 0);
         /* Not allowed in is no guess at a password: none was looked at, and
          * an app that tries again and again would shut the way for others. */
-        if ((!c->via || level) && login_result(c, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
+        if ((!c->via || level || !opened) && login_result(c, 0)) oplog_lockout(FAILS_MAX, LOCK_SECS);
         vg_log("netip server: %s: login as '%.31s' refused%s%s", c->peer_s, user, why[0] ? ": " : "", why);
         reply_ret(c, h, "", 203);
         return -1;                          /* as XM devices: the connection ends */
@@ -883,10 +953,14 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     c->perms = perms;
     c->via_level = level;
     snprintf(c->user, sizeof c->user, "%s", user);
+    c->enc = rsa && wrap;
+    if (c->enc) memcpy(c->aes, rkey, sizeof c->aes);
     pthread_mutex_unlock(&g_lock);
+    secret_wipe(rkey, sizeof rkey);
     /* Changed as it logged in: netip_server_recheck may have looked before there was a session. */
     if (c->via && users_right(user, c->via_right, c->via_def) != level) return -1;
-    vg_log("netip server: %s: %s logged in", c->peer_s, c->user);
+    if (!c->enc && enc_mode() == ENC_FORCE) return -1;      /* nor may drop_clear have seen it */
+    vg_log("netip server: %s: %s logged in%s", c->peer_s, c->user, c->enc ? ", encrypted" : "");
     cJSON *o = answer(c, "", 100);
     if (!o) return -1;
     cJSON_DeleteItemFromObject(o, "Name");
@@ -2900,14 +2974,11 @@ static int do_snap(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         vg_log("netip server: %s: CAM%d snapshot: %s", c->peer_s, ch + 1, err);
         return reply_ret(c, h, "OPSNAP", 101);
     }
-    uint8_t hdr[NETIP_HDR_LEN];
     pthread_mutex_lock(&g_lock);
     uint32_t sess = c->session;
     pthread_mutex_unlock(&g_lock);
-    netip_hdr_t r = { .version = 1, .session = sess, .seq = h->seq, .msgid = (uint16_t)(h->msgid + 1),
-                      .len = (uint32_t)len };
-    netip_hdr_put(hdr, &r);
-    int rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, jpeg, len) < 0 ? -1 : 0;
+    netip_hdr_t r = { .version = 1, .session = sess, .seq = h->seq, .msgid = (uint16_t)(h->msgid + 1) };
+    int rc = send_msg(c, &r, jpeg, len, NULL, 0);
     free(jpeg);
     return rc;
 }
@@ -3447,12 +3518,10 @@ static int do_breviary(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 
         struct tm tm;
         localtime_r(&x->t, &tm);
-        uint8_t fh[16], hdr[NETIP_HDR_LEN];
+        uint8_t fh[16];
         netip_pic_head(fh, x->w, x->h, &tm, (uint32_t)x->len);
-        netip_hdr_t mh = { .version = 1, .session = sess, .seq = h->seq, .msgid = 2039, .len = (uint32_t)(16 + x->len) };
-        netip_hdr_put(hdr, &mh);
-        rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, fh, 16) < 0 ||
-             (x->len && send_all(c->fd, x->jpg, x->len) < 0) ? -1 : 0;
+        netip_hdr_t mh = { .version = 1, .session = sess, .seq = h->seq, .msgid = 2039 };
+        rc = send_msg(c, &mh, fh, sizeof fh, x->jpg, x->len);
     }
     for (int k = 0; k < take; ++k) free(sel[k].jpg);
     free(sel);
@@ -3539,10 +3608,8 @@ static int do_bytime(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     pthread_mutex_lock(&g_lock);
     uint32_t sess = c->session;
     pthread_mutex_unlock(&g_lock);
-    uint8_t hdr[NETIP_HDR_LEN];
-    netip_hdr_t r = { .version = 1, .session = sess, .seq = h->seq, .msgid = (uint16_t)(h->msgid + 1), .len = (uint32_t)len };
-    netip_hdr_put(hdr, &r);
-    int rc = send_all(c->fd, hdr, sizeof hdr) < 0 || send_all(c->fd, body, len) < 0 ? -1 : 0;
+    netip_hdr_t r = { .version = 1, .session = sess, .seq = h->seq, .msgid = (uint16_t)(h->msgid + 1) };
+    int rc = send_msg(c, &r, body, len, NULL, 0);
     free(body);
     return rc;
 }
@@ -4360,10 +4427,10 @@ static int is_write(int msgid)
     return 0;
 }
 
-/* An offer to encrypt, a request whose session is SESSION_ENC: XMEye
- * claims a stream so before anything else. vigil does not encrypt, which
- * is said with 103 and the number given back, as XM's devices without it
- * do, and the connection stays: the client logs in on it next, in the
+/* Asked whether we encrypt, a request whose session is SESSION_ENC: XMEye
+ * claims a stream so before anything else. 100 with the key says yes
+ * (enc_accept), 103 and the number given back no, as XM's devices do, and
+ * the connection stays: the client logs in on it next, after a 103 in the
  * clear, and has often sent the login already. The header's number
  * counts, the JSON's where the header has none. Media are refused so on a
  * logged-in connection too; what else comes there is served, a login and
@@ -4398,6 +4465,88 @@ static int enc_refuse(conn_t *c, const netip_hdr_t *h, const char *name)
     return reply_as(c, h, o, SESSION_ENC);
 }
 
+static void add_clear_ids(cJSON *o)
+{
+    size_t n;
+    const uint16_t *id = netip_clear_ids(&n);
+    cJSON *a = cJSON_AddArrayToObject(o, "NotEncryptMsgID");
+    for (size_t i = 0; a && i < n; ++i) cJSON_AddItemToArray(a, cJSON_CreateNumber(id[i]));
+}
+
+/* The claim's answer from a device that encrypts, as an XM camera's: the
+ * kinds of login it takes (only RSA: the client must encrypt), its key,
+ * and what is never encrypted. AESV2, the media's own encryption, is not
+ * served. -2: no key (yet), or encryption is off. */
+static int enc_accept(conn_t *c, const netip_hdr_t *h)
+{
+    char pub[NETIP_RSA_HEX + 16];
+    int mode = enc_mode();
+    if (mode == ENC_OFF || netip_rsa_public(pub, sizeof pub) < 0) return -2;
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return -1;
+    cJSON_AddNumberToObject(o, "Ret", 100);
+    cJSON *l = cJSON_AddObjectToObject(o, "LoginEncryptionType");
+    cJSON_AddBoolToObject(l, "MD5", mode != ENC_FORCE);
+    cJSON_AddBoolToObject(l, "NONE", mode != ENC_FORCE);
+    cJSON_AddBoolToObject(l, "RSA", 1);
+    cJSON *d = cJSON_AddObjectToObject(o, "DataEncryptionType");
+    cJSON_AddBoolToObject(d, "AES", 1);
+    cJSON_AddBoolToObject(d, "AESV2", 0);
+    cJSON_AddStringToObject(o, "EncryptAlgo", "RSA_V1.5");
+    cJSON_AddNumberToObject(o, "Bits", NETIP_RSA_BITS);
+    cJSON_AddStringToObject(o, "PublicKey", pub);
+    add_clear_ids(o);
+    return reply_as(c, h, o, SESSION_ENC);
+}
+
+/* 1010: the same asked by its own message, before the login. */
+static int do_encrypt_info(conn_t *c, const netip_hdr_t *h)
+{
+    char pub[NETIP_RSA_HEX + 16];
+    if (enc_mode() == ENC_OFF || netip_rsa_public(pub, sizeof pub) < 0) return reply_ret(c, h, "", 102);
+    cJSON *o = answer(c, "", 100);
+    if (!o) return -1;
+    cJSON_AddStringToObject(o, "PublicKey", pub);
+    cJSON_AddStringToObject(o, "EncryptAlgo", "RSA_V1.5");
+    cJSON_AddNumberToObject(o, "Bits", NETIP_RSA_BITS);
+    cJSON_AddStringToObject(o, "CommunicateEncryptAlgo", "AES");
+    cJSON_AddNumberToObject(o, "CommunicateBits", 8 * NETIP_AES_KEY);
+    add_clear_ids(o);
+    return reply(c, h, o);
+}
+
+/* A request's body opened with the connection's key; on a media connection,
+ * which has no login of its own, with its session's, and answered so from
+ * then on. NULL: as it came. */
+static uint8_t *enc_open(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t *len)
+{
+    uint8_t key[NETIP_AES_KEY];
+    if (!*len || body[0] == '{' || netip_is_clear(h->msgid)) return NULL;
+    pthread_mutex_lock(&g_lock);
+    const conn_t *o = c->enc || !c->owner ? c : session_conn(c->owner);
+    int enc = o && o->enc;
+    if (enc) memcpy(key, o->aes, sizeof key);
+    pthread_mutex_unlock(&g_lock);
+    if (!enc) return NULL;
+    size_t n = 0;
+    uint8_t *open = netip_body_open(key, body, *len, &n);
+    if (open) {
+        *len = n;
+        if (!c->enc) {
+            pthread_mutex_lock(&g_lock);
+            memcpy(c->aes, key, sizeof c->aes);
+            c->enc = 1;
+            pthread_mutex_unlock(&g_lock);
+        }
+    } else {
+        tell_once(h->msgid, "", "encrypted, and does not open");
+    }
+    secret_wipe(key, sizeof key);
+    return open;
+}
+
+static int request_json(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t len);
+
 /* One request. -1 ends the connection. */
 static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t len)
 {
@@ -4405,6 +4554,14 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         talk_data(c, body, len);
         return 0;
     }
+    uint8_t *open = enc_open(c, h, body, &len);
+    int rc = request_json(c, h, open ? open : body, len);
+    free(open);
+    return rc;
+}
+
+static int request_json(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t len)
+{
     while (len && (body[len - 1] == 0 || body[len - 1] == '\n')) --len;
     cJSON *req = len ? cJSON_ParseWithLength((const char *)body, len) : cJSON_CreateObject();
     if (!req) req = cJSON_CreateObject();
@@ -4415,8 +4572,11 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
     int logged = c->session != 0, media = c->owner != 0;
     pthread_mutex_unlock(&g_lock);
 
-    if (enc_offer(h, req, name, logged || media)) {
-        rc = enc_refuse(c, h, name);
+    if (h->msgid == 1010) {
+        rc = do_encrypt_info(c, h);
+    } else if (enc_offer(h, req, name, logged || media)) {
+        rc = h->msgid == NETIP_MONITOR_CLAIM ? enc_accept(c, h) : -2;
+        if (rc == -2) rc = enc_refuse(c, h, name);
     } else if (h->msgid == NETIP_LOGIN) {
         rc = logged ? reply_ret(c, h, "", 104) : do_login(c, h, req);
     } else if (h->msgid == NETIP_MONITOR_CLAIM || h->msgid == NETIP_MONITOR) {
@@ -4718,6 +4878,19 @@ void netip_server_drop(int via)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* Encryption is forced from now on: those logged in without it are sent to
+ * log in again; their media connections end with them. */
+static void drop_clear(void)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < CONN_MAX; ++i)
+        if (g_conn[i].used && !g_conn[i].done && g_conn[i].session && !g_conn[i].enc && g_conn[i].fd >= 0) {
+            atomic_store(&g_conn[i].kill, 1);
+            shutdown(g_conn[i].fd, SHUT_RDWR);
+        }
+    pthread_mutex_unlock(&g_lock);
+}
+
 void netip_server_recheck(void)
 {
     static atomic_uint seen;
@@ -4885,6 +5058,27 @@ static void state(const char *why)
     api_server_state(3, l, why);
 }
 
+static int stopping(void) { return atomic_load(&g_stop); }
+
+static void *key_main(void *arg)
+{
+    (void)arg;
+    vg_thread_name("netip-key");
+    if (netip_rsa_make(stopping) == 0) vg_log("netip server: encryption ready");
+    else if (!stopping()) vg_log("netip server: no key made: clients cannot encrypt");
+    return NULL;
+}
+
+/* The RSA key, made once a run beside the serving: until it is there
+ * clients are told there is no encryption, and log in in the clear or,
+ * where it is forced, again a moment later. Main thread. */
+static void key_start(void)
+{
+    if (g_key_th_on || enc_mode() == ENC_OFF) return;
+    g_key_th_on = pthread_create(&g_key_th, NULL, key_main, NULL) == 0;
+    if (!g_key_th_on) vg_log("netip server: cannot start the thread that makes its key");
+}
+
 /* Listen on cfg->port and start the listener thread. 0, or -1 with
  * `why` (nothing listens then). */
 static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
@@ -4924,6 +5118,7 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
     g_shotsub = ai_shot_subscribe(on_shot, NULL);
     disc_set_self_netip(g_serial, cfg->port);
     stream_tap_standby(1);
+    key_start();
     vg_log("netip server: on TCP %d%s (serial %s)", cfg->port, g_udp >= 0 ? ", answering searches" : "",
            g_serial);
     return 0;
@@ -4972,6 +5167,8 @@ static void halt(void)
     atomic_store(&g_stop, 1);
     if (write(g_stop_pipe[1], "s", 1) < 0) { /* the poll's timeout ends it */ }
     pthread_join(g_listen_th, NULL);
+    if (g_key_th_on) pthread_join(g_key_th, NULL);
+    g_key_th_on = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < CONN_MAX; ++i)
         if (g_conn[i].used && !g_conn[i].done) {
@@ -5010,6 +5207,14 @@ void netip_server_apply(const config_netip_server_t *cfg)
         g_cfg.changes = cfg->changes;
         pthread_mutex_unlock(&g_lock);
         vg_log("netip server: changes from XM's clients %s", cfg->changes ? "allowed" : "refused");
+    }
+    if (strcmp(cfg->encryption, g_cfg.encryption)) {
+        pthread_mutex_lock(&g_lock);
+        memcpy(g_cfg.encryption, cfg->encryption, sizeof g_cfg.encryption);
+        pthread_mutex_unlock(&g_lock);
+        vg_log("netip server: encryption: %s", cfg->encryption);
+        if (g_running) key_start();
+        if (enc_mode() == ENC_FORCE) drop_clear();
     }
     if (cfg->enabled == g_cfg.enabled && cfg->port == g_cfg.port && (g_running || !cfg->enabled)) return;
     if (!cfg->enabled) {

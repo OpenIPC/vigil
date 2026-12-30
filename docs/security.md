@@ -119,7 +119,7 @@ they log in:
 |---|---|---|
 | RTSP, ONVIF's HTTP Digest | Digest, `md5(md5(user:vigil:password):nonce:…)` | the same, from the opened password |
 | ONVIF, WS-UsernameToken `PasswordDigest` | `base64(sha1(nonce + created + password))` | the same |
-| NETIP (CMS, XMEye) | XM's 8-character hash of the password | `md5_sofia` of the opened password |
+| NETIP (CMS, XMEye) | XM's 8-character hash of the password, wrapped with the recorder's key when it encrypts | `md5_sofia` of the opened password |
 | The API, the web page, the screen, ONVIF `PasswordText` / Basic | the password | the `crypt(3)` hash (nothing opened) |
 
 So a password set through the API or the on-screen settings works on every
@@ -139,12 +139,46 @@ to the API, the web page or the screen, which seals it again.
 
 **From outside.** A plugin ([plugins.md](plugins.md)) may bring NETIP
 clients over a cloud or a tunnel. NETIP's hash is short and unsalted,
-and the connection is not encrypted by vigil: whoever runs the servers
-between can read it. So such a client is never taken for one of the
+and the connection is encrypted only when the client does it, which the
+servers between could prevent or undo (below): whoever runs them can read
+it. So such a client is never taken for one of the
 local network: only accounts given that right (Account > Groups) may log
 in through it, it changes nothing unless that is allowed, and guesses
 lock out that way alone. Give it an account of its own with a long
 password and only the rights it needs.
+
+## NETIP encryption
+
+XM's clients can encrypt their login and requests, and vigil's NETIP server
+does it as an XM camera does (`src/core/netip_crypt.c`). Network → Ports →
+*NETIP encryption* (`netip_server.encryption`):
+
+- `enable` (the default): a client that asks is given a key and encrypts;
+  one that does not logs in as before.
+- `force`: only encrypted logins; a clear one gets `Ret 124` before its
+  password is looked at. Clients without it stay out: python-dvr, vigil's
+  own NETIP source (another vigil recording from this one), older CMS.
+- `disable`: clients are told there is none.
+
+The recorder makes an RSA-1024 key each time vigild starts, in memory only;
+for the first moments, until it is made, clients are told there is no
+encryption. The client wraps the user name, the password's hash and an
+AES-128 key of its own with it, and the bodies of the messages after the
+login go both ways as AES-128-CBC.
+
+What it is worth, all of it the protocol's own choice:
+
+- It hides the hash, the settings and the alarms from someone who listens.
+- It does not prove that the recorder is the recorder: someone who can
+  change the traffic can answer "no encryption" to an `enable` client, or
+  give a key of their own to any.
+- RSA-1024 is short, the IV is all zeros and nothing detects a changed body.
+- **Video and sound are never encrypted**, nor are recordings played back or
+  downloaded.
+
+A login that does not open with the key is answered and counted exactly as a
+wrong password, so the answers do not help to open a recorded one. For
+anything beyond a network you trust, use a VPN.
 
 ## Migration
 

@@ -1149,8 +1149,12 @@ typedef struct {
     char        stored[PORTS_N][64];    /* the setting as stored: "0.0.0.0:80", "554" */
     int         port[PORTS_N];          /* its port; 0: off (an empty listen) */
     lv_obj_t   *num[PORTS_N], *state[SERVERS_N];
+    lv_obj_t   *enc;                    /* netip_server.encryption, k_enc's order */
+    int         enc_was;
     lv_timer_t *timer;
 } ports_t;
+
+static const char *const k_enc[] = { "disable", "enable", "force" };
 
 static int listen_port(const char *v)
 {
@@ -1198,6 +1202,13 @@ static void ports_load(ports_t *p)
         snprintf(t, sizeof t, "%d", p->port[i]);
         lv_textarea_set_text(p->num[i], t);
     }
+    int sec = ui_set_section_index("netip_server"), f = sec < 0 ? -1 : sec_field(sec, "encryption");
+    char v[16] = "";
+    if (f >= 0) ui_model()->get_value(sec, -1, f, v, sizeof v);
+    p->enc_was = 0;
+    for (int i = 0; i < 3; ++i)
+        if (!strcmp(v, k_enc[i])) p->enc_was = i;
+    if (p->enc) lv_dropdown_set_selected(p->enc, (uint32_t)p->enc_was);
     ports_state(p);
 }
 
@@ -1232,6 +1243,12 @@ static void *ports_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_t *box = ui_set_row(sec, _(k_port_name[i]), _(helps[i]));
         p->num[i] = ui_set_number(s, box, p->port[i], 1, 65535);
         p->state[i] = ui_set_note(box, "", UI_C(WARN));
+        if (i == P_NETIP)
+            p->enc = ui_set_dropdown(s, ui_set_row(sec, _("NETIP encryption"),
+                                                   _("Enable: clients that can encrypt do, the others connect as "
+                                                     "before. Force: only clients that encrypt. Video and sound are "
+                                                     "not encrypted.")),
+                                     _("Disable\nEnable\nForce"), p->enc_was, 200);
         if (i == P_ONVIF || i == P_NETIP) continue;     /* the network permission's, as the rest of this screen */
         if (!p->port[i] || !users) ports_enable(p->num[i], 0);
         if (!p->port[i])
@@ -1257,7 +1274,7 @@ static int ports_dirty(void *st)
     ports_t *p = st;
     for (int i = 0; i < PORTS_N; ++i)
         if (p->port[i] && ui_set_number_get(p->num[i]) != p->port[i]) return 1;
-    return 0;
+    return p->enc && (int)lv_dropdown_get_selected(p->enc) != p->enc_was;
 }
 
 /* `stored` with its port replaced: "0.0.0.0:80" -> "0.0.0.0:8081", "554" -> "8554". */
@@ -1268,9 +1285,11 @@ static void with_port(const char *stored, int port, char *out, size_t cap)
     else snprintf(out, cap, "%d", port);
 }
 
-static int ports_save_one(ports_t *p, int i, int port)
+/* One field of a server's section, the others as stored. 0, or -1 and
+ * said with `what`, a format for the server's name and the reason. */
+static int ports_put(int server, const char *key, const char *value, const char *what)
 {
-    int sec = ui_set_section_index(k_port_sec[i]);
+    int sec = ui_set_section_index(k_port_sec[server]);
     if (sec < 0) return -1;
     const ui_section_t *u = &ui_model()->sections[sec];
     char buf[16][192];
@@ -1278,7 +1297,7 @@ static int ports_save_one(ports_t *p, int i, int port)
     if (u->n_fields > 16) return -1;
     for (int f = 0; f < u->n_fields; ++f) {
         ui_model()->get_value(sec, -1, f, buf[f], sizeof buf[f]);
-        if (!strcmp(u->fields[f].key, k_port_key[i])) with_port(p->stored[i], port, buf[f], sizeof buf[f]);
+        if (!strcmp(u->fields[f].key, key)) snprintf(buf[f], sizeof buf[f], "%s", value);
         v[f] = buf[f];
     }
     unsigned gen = ui_model()->config_generation ? ui_model()->config_generation() : 0;
@@ -1286,8 +1305,16 @@ static int ports_save_one(ports_t *p, int i, int port)
     memset(&errs, 0, sizeof errs);
     ui_save_rc_t rc = ui_model()->save(sec, 1, v, NULL, gen, &errs);
     if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) return 0;
+    ui_toast(UI_TOAST_BAD, what, _(k_port_name[server]), errs.n ? ui_tm(errs.e[0].msg) : _("the settings changed meanwhile"));
+    return -1;
+}
+
+static int ports_save_one(ports_t *p, int i, int port)
+{
+    char v[64];
+    with_port(p->stored[i], port, v, sizeof v);
+    if (ports_put(i, k_port_key[i], v, _("%s port not saved: %s")) == 0) return 0;
     lv_obj_add_state(p->num[i], LV_STATE_USER_1);
-    ui_toast(UI_TOAST_BAD, _("%s port not saved: %s"), _(k_port_name[i]), errs.n ? ui_tm(errs.e[0].msg) : _("the settings changed meanwhile"));
     return -1;
 }
 
@@ -1307,6 +1334,11 @@ static int ports_save(void *st)
                 ui_toast(UI_TOAST_BAD, _("%s and %s cannot both be on port %d"), _(k_port_name[k]), _(k_port_name[i]), want[i]);
                 return -1;
             }
+    if (p->enc && (int)lv_dropdown_get_selected(p->enc) != p->enc_was) {
+        int to = (int)lv_dropdown_get_selected(p->enc);
+        if (ports_put(P_NETIP, "encryption", k_enc[to], _("%s encryption not saved: %s")) < 0) return -1;
+        p->enc_was = to;
+    }
     /* One section at a time, each checked against the others as stored:
      * first those whose new port no other holds now, so that moving one
      * onto a port another leaves works. Swapping two takes a free port in

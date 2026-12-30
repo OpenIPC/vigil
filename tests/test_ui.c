@@ -6933,6 +6933,14 @@ static void test_network_pages(void)
               find("Ports saved", 1),
           "Ports saved, the address kept: web %s, ONVIF %d, NETIP %d", pc.web.listen, pc.onvif_server.port,
           pc.netip_server.port);
+    lv_obj_t *ne = nth_of(&lv_dropdown_class, 0);
+    CHECK(ne && lv_dropdown_get_selected(ne) == 1, "Ports: NETIP's encryption, enabled");
+    if (ne) lv_dropdown_set_selected(ne, 2);
+    click_text(SAVE);
+    run(100);
+    config_get(&pc);
+    CHECK(!strcmp(pc.netip_server.encryption, "force") && pc.netip_server.port == 34570, "forced: %s, the port kept",
+          pc.netip_server.encryption);
     g_mg_move_failed = 1;
     run(1100);
     CHECK(find("could not move to '0.0.0.0:81'", 1), "a failed move: said on the page");

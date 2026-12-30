@@ -686,7 +686,8 @@ modems plugged in, each with its driver and profile and "Use this profile"
 or "No modem found". *Ports*: the web server's, the HTTP API's, the ONVIF
 server's, the RTSP server's and the NETIP server's ports (`web.listen`,
 `api.listen`, the address part kept; `onvif_server.port`,
-`rtsp_server.port`, `netip_server.port`), and under
+`rtsp_server.port`, `netip_server.port`), NETIP's encryption
+(`netip_server.encryption`) below its port, and under
 one that does not listen why not, or the last move that failed, looked at
 every second.
 Save refuses two on one

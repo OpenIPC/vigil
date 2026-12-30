@@ -1547,6 +1547,10 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("document.querySelectorAll('.pane input[type=number]').length === 5", 10) and
               not c.wait("/Listening on/.test(document.querySelector('.pane').textContent)", 3),
               "browser: Ports, the five servers' fields, no line for those that listen")
+        enc = "document.querySelector('.pane [data-path=\"netip_server.encryption\"] select')"
+        check(c.wait("(%s || {}).value === 'enable'" % enc, 5) and
+              c.js("[...%s.options].map(o => o.textContent).join()" % enc) == "Disable,Enable,Force",
+              "browser: Ports, NETIP's encryption")
         c.js("location.hash = '#/settings/network/ethernet'")
         check(c.wait("!!document.querySelector('.iflist tr[data-if=eth0].on') &&"
                      " [...document.querySelectorAll('.pane h4')].some(x => x.textContent === 'eth0')", 10),

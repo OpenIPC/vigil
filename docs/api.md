@@ -244,6 +244,7 @@ defaults, commented.
 | `lldp.interval` | integer 5..3600 | 30 | Seconds between announcements; their TTL is 4 times it. |
 | `lldp.interfaces` | interface names, comma separated | `""` | Where to announce; empty: every wired Ethernet interface that is up (not Wi-Fi, bridges or tunnels). |
 | `onvif_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 8899 | vigild as an ONVIF device ([onvif.md](onvif.md)); 80, ONVIF's usual port, is the web server's, 8899 is XM's. Its port counts in [Ports](#ports). |
+| `netip_server.encryption` | `disable`, `enable`, `force` | `enable` | Encrypted logins and requests from XM's clients: none, those that can, only those ([security.md](security.md), "NETIP encryption") |
 | `netip_server.enabled`, `.port` | boolean, integer 1..65535 | `true`, 34567 | vigild as an XM NETIP device ([NETIP server](#netip-server)); 34567 is XM's. Its port counts in [Ports](#ports). |
 | `rtmp_push[]` | array, up to 8 | `[]` | The cameras' streams pushed to RTMP servers ([rtmp.md](rtmp.md), [RTMP](#rtmp)). Needs the `network` and `system` permissions, as the alarms' pictures do. |
 | `rtmp_push[].name` | 1..23 of letters, digits, space, `.`, `_`, `-`; required, unique | | A label. |
@@ -722,6 +723,20 @@ fold logs in, and the hash is all a client needs), so the LAN is where
 this server belongs: five wrong logins from one address lock that address
 out for a minute (`Ret 205`). A wrong password or user answers `Ret 203`
 and ends the connection.
+
+**Encryption** (`netip_server.encryption`; [security.md](security.md)). A
+client asks with a live view claim (1413) on session `0x0001869F`, before it
+logs in. `Ret 103` says there is none; `Ret 100` comes with `PublicKey`
+(`"<modulus>,010001"`, hex, RSA-1024), `LoginEncryptionType` (`MD5`, `NONE`,
+`RSA`: only `RSA` true when forced), `DataEncryptionType` (`AES`) and
+`NotEncryptMsgID`, the messages never encrypted. 1010 gets the same key in
+1011. The login (1000) then has `UserName`, `PassWord` (the hash) and
+`CommunicateKey` (16 characters, the AES key) each as RSA PKCS#1 v1.5 in 256
+hex digits; its answer is clear. Every other body from then on is
+AES-128-CBC with an IV of zeros, padded with 1 to 16 zero bytes, in base64
+with a NUL behind. Without `CommunicateKey` only the login is wrapped. A
+clear login where encryption is forced, or a wrapped one where it is
+disabled, gets `Ret 124`.
 
 **What they may do**, each as the user's group allows (otherwise `Ret
 107`): live view of every camera, main stream (`Main`) and sub-stream

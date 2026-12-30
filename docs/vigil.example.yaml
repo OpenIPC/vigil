@@ -1248,6 +1248,11 @@ netip_server:
   # hash anyone who sees one login can replay: off where the LAN is not
   # trusted. Default true.
   changes: true
+  # Encryption: The login and the requests encrypted as XM devices do it.
+  # enable: clients that can encrypt do, the others connect as before; force:
+  # only clients that encrypt log in; disable: none does. Video and sound are
+  # not encrypted in any case. One of: disable, enable, force. Default enable.
+  encryption: enable
 
 # Camera search
 discovery:

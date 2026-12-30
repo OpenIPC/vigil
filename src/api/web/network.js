@@ -480,6 +480,11 @@
       panel.appendChild(row(label, h('div', ins[sec], stateL[sec], docs[sec] && !port[sec] && k === 'listen'
         ? h('div.help', sec === 'web' ? T('Off: web.listen is empty (System -> Zero channel).') : T('Off: api.listen is empty (System -> HTTP API).')) : null), help, sec + '.' + k));
     }
+    // NETIP's encryption, under its port.
+    const enc = h('select', [['disable', T('Disable')], ['enable', T('Enable')], ['force', T('Force')]].map(([v, t]) => h('option', { value: v }, t)));
+    if (docs.netip_server) enc.value = docs.netip_server.encryption;
+    enc.disabled = !VG.can('network') || !docs.netip_server;
+    panel.appendChild(row(T('NETIP encryption'), enc, T('Enable: clients that can encrypt do, the others connect as before. Force: only clients that encrypt. Video and sound are not encrypted.'), 'netip_server.encryption'));
     pane.appendChild(panel);
     if (!VG.can('users')) pane.appendChild(h('p.muted', T('Changing the web server\'s, the API\'s and RTSP\'s ports needs the users permission, as their sections (api, web, rtsp_server: who gets in) do.')));
     pane.appendChild(h('p.muted', T('Saved, a server moves to its new port at once; its open connections close (a browser showing the zero channel reconnects at the new address; ONVIF clients find the new port by WS-Discovery, XM\'s clients by their search). A port that cannot be had is refused, and said why.')));
@@ -522,6 +527,11 @@
         plan.push(p);
         cur[p[0]] = want[p[0]];
         left = left.filter((x) => x !== p);
+      }
+      if (docs.netip_server && enc.value !== docs.netip_server.encryption) {
+        const r = await VG.api('PUT', '/config/netip_server', Object.assign({}, docs.netip_server, { encryption: enc.value }));
+        if (!r.ok) { VG.toast(T('{0} encryption not saved: {1}', 'NETIP', VG.why(r)), 'bad'); showErrors(pane, r); return; }
+        docs.netip_server = r.data;
       }
       for (const [sec, k, label] of plan) {
         const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, docs[sec], { [k]: withPort(docs[sec][k], k, want[sec]) }));
