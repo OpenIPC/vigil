@@ -836,7 +836,7 @@
         const nt = tiles.find((x) => x.cam === listen.t.cam);
         if (nt) { listen.t = nt; nt.au.classList.add('on'); } else listenStop();
       }
-      play();
+      play(true);
     }
 
     // A still of the camera, saved by the browser: the camera's own JPEG
@@ -1065,9 +1065,12 @@
     }
 
     // Which camera and stream each tile shows; the server keeps a tile
-    // that stays the same and opens or closes the others.
-    function play() {
+    // that stays the same and opens or closes the others. `anew`: the
+    // players are new ones, and a stream kept would never give them its
+    // init segment: every tile is closed first, then opened.
+    function play(anew) {
       if (!ws || ws.readyState !== 1) return;
+      if (anew) ws.send(JSON.stringify({ t: 'play', codecs, tiles: [] }));
       const list = [];
       tiles.forEach((t, i) => { if (t.cam && wanted(chan(t.cam))) list.push({ id: i, camera: t.cam, stream: t.stream }); });
       ws.send(JSON.stringify({ t: 'play', codecs, tiles: list }));
