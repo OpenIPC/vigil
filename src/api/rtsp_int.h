@@ -34,6 +34,7 @@ typedef struct rs_stream {
     uint64_t        au_at;          /* where the newest access unit starts */
     uint64_t        taken;          /* every client has what is before this */
     int             tight;          /* the ring itself was too small for the last GOP */
+    int             lost;           /* no memory for a picture: none until a keyframe fits */
     size_t          held;           /* bytes of the blocks its records hold */
     uint64_t        moved_from, moved_to;   /* the ring's last growth: its old head, new start */
     int             have_key;

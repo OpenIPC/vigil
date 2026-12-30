@@ -240,6 +240,8 @@ loses pictures up to the next keyframe, and while over half the budget is
 taken one that already holds something may only grow to its part of it. The
 servers' connections are bounded (256 NETIP, 160 RTSP, 16 browsers) to keep
 the process its file descriptors, which the recordings need first.
+Recordings played over RTSP share nothing (each has a reader and a buffer of
+its own) and so keep a limit: 8 at once, up to 24 with more RAM.
 `tests/viewers_test.py` plays every main and sub-stream of 36 cameras to two
 NETIP clients, the sub-streams to an RTSP client and a browser as well, and
 stalls another client beside them.

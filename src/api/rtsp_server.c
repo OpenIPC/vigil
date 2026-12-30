@@ -60,6 +60,7 @@
 #include "cJSON.h"
 #include "channel.h"
 #include "au_blk.h"
+#include "mem_budget.h"
 #include "config.h"
 #include "events.h"
 #include "log.h"
@@ -87,6 +88,7 @@
 #define SNDBUF          (96 << 10)  /* a live client's socket, doubled by the kernel (as netip_srv.c) */
 #define SNDBUF_ALL      (16 * SNDBUF)
 #define SNDBUF_MIN      (24 << 10)
+#define PLAY_MIN        8           /* recordings played at once, on the smallest board */
 #define RTP_PAYLOAD     RS_RTP_PAYLOAD
 /* A live stream's ring holds its packets' headers and references to the
  * camera's access units, which every viewer shares (view_mem.h), not the
@@ -629,6 +631,28 @@ uint32_t rs_ssrc(void)
     return (uint32_t)r[0] << 24 ^ (uint32_t)r[1] << 16 ^ (uint32_t)r[2] << 8 ^ r[3];
 }
 
+/* Room for a picture in the viewers' memory: the stream's own older ones
+ * go for it. -1: the others hold all of it, and the picture is left out,
+ * as are those after it up to a keyframe that fits (the clients see a
+ * pause, not a broken picture); without this a recorder's RTSP streams
+ * could take what the NETIP clients and the browsers are to have. */
+static int blk_hold(rs_stream_t *st, const au_blk_t *b, int key)
+{
+    if (!st->lost || key) {
+        while (view_mem_take(b, 0, SIZE_MAX) < 0) {
+            if (st->tail >= st->head) {
+                st->lost = 1;
+                return -1;
+            }
+            ring_drop(st);
+        }
+        st->lost = 0;
+        st->held += b->size;
+        return 0;
+    }
+    return -1;
+}
+
 static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
 {
     (void)si;
@@ -636,15 +660,11 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     pthread_mutex_lock(&st->lock);
     if (codec != st->codec) {
         st->codec_changed = 1;
-    } else {
+    } else if (!au->blk || !blk_hold(st, au->blk, au->key)) {
         if (au->key) ring_fit(st);
         st->blk = au->blk;
         st->last = NULL;
         st->au_at = st->head;
-        if (st->blk) {
-            view_mem_hold(st->blk);
-            st->held += st->blk->size;
-        }
         /* the block's bytes: the AU's own are the session's, gone after this call */
         rs_put_video(st, rtp_ts(st, au), au->key, st->blk ? st->blk->data : au->data, au->len, NULL);
         if (st->last) {
@@ -741,7 +761,7 @@ static rs_stream_t *stream_get(int ch, int sub, vg_codec_t codec, const vg_audio
     st->head = st->tail = st->key = st->moved_from = st->moved_to = 0;
     st->have_key = st->have_ts = st->codec_changed = 0;
     st->held = 0;
-    st->tight = 0;
+    st->tight = st->lost = 0;
     st->taken = st->au_at = 0;
     st->blk = NULL;
     st->ch = ch;
@@ -1937,6 +1957,15 @@ static void do_play(rs_conn_t *c, const char *url, const char *cseq)
 
 /* The connection's player for a recording URL, made when it is another
  * one. 0, or -1 answered. */
+/* Recordings played at once: unlike the live streams, each has a reader
+ * and a buffer of its own (1 MiB and more), so a limit whatever
+ * clients_max: a MiB each of what the viewers may have. */
+static int play_max(void)
+{
+    size_t n = mem_budget()->views >> 20;
+    return n > PLAY_MIN ? (int)n : PLAY_MIN;
+}
+
 static int player_for(rs_conn_t *c, const char *cseq, int ch, int sub, uint64_t start, uint64_t end)
 {
     if (c->play && c->ch == ch && c->sub == sub && c->play_start == start && c->play_end == end) return 0;
@@ -1950,6 +1979,11 @@ static int player_for(rs_conn_t *c, const char *cseq, int ch, int sub, uint64_t 
      * on: it counts as a client from then, not from its SETUP, or clients
      * that only describe would have up to CONN_MAX of them. The one just
      * dropped (still ending) is not held against its own connection. */
+    if (rsp_count() - had >= play_max()) {
+        vg_log("rtsp: %s: %d recordings are being played already", c->addr, play_max());
+        reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);
+        return -1;
+    }
     if (g_max && live_sessions() + rsp_count() - had >= g_max) {
         vg_log("rtsp: %s: %d clients already (rtsp_server.clients_max)", c->addr, g_max);
         reply(c, 453, "Not Enough Bandwidth", cseq, NULL, NULL, 0);

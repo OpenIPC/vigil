@@ -723,6 +723,25 @@ def rtsp_tests(base, auth, port, api_port, tmp, a0, a1, b0, b1, sp2):
         c.close()
     time.sleep(1.0)
 
+    # Without clients_max recordings still have a limit: each has a reader
+    # and a buffer of its own (8, or a MiB each of the viewers' memory).
+    views = re.search(r"network viewers (\d+) KB", open(os.path.join(tmp, "vigild.log")).read())
+    limit = max(8, int(views.group(1)) >> 10)
+    check(Api(api_port).json("PUT", "/api/v1/config/rtsp_server", {"port": port, "clients_max": 0})[0] == 200, "clients_max 0")
+    time.sleep(1.5)
+    held, codes = [], []
+    for _ in range(limit + 1):
+        c = Rtsp(port, "anna", "secret")
+        codes.append(c.request("DESCRIBE", url7, "Accept: application/sdp\r\n")[0])
+        held.append(c)
+    check(codes == [200] * limit + [453], "clients_max 0: %d recordings at once, one more refused (453): %s" % (limit, codes))
+    c = Rtsp(port, "carl", "secret")
+    check(c.request("DESCRIBE", base + "/ch1/main", "Accept: application/sdp\r\n")[0] == 200, "... and a live stream still served")
+    c.close()
+    for c in held:
+        c.close()
+    time.sleep(1.0)
+
 
 # ---- ONVIF -----------------------------------------------------------------------------------
 

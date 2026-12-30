@@ -230,7 +230,7 @@ defaults, commented.
 | `rtsp_server.enabled` | boolean | `true` | The cameras' streams and their recordings to other clients over RTSP ([docs/rtsp.md](rtsp.md)). |
 | `rtsp_server.port` | integer 1..65535 | 554 | Its TCP port; it counts in [Ports](#ports). |
 | `rtsp_server.auth` | boolean | `true` | Require a Digest login of a user with the `live` permission (the cameras), `playback` (their recordings). |
-| `rtsp_server.clients_max` | integer 0..160 | 0 | Clients being sent a stream at once; 0: no limit. (`max_clients` before; its old default, 8, reads as no limit.) |
+| `rtsp_server.clients_max` | integer 0..160 | 0 | Clients being sent a stream at once; 0: no limit but on the recordings played at once (8 to 24, by RAM). (`max_clients` before; its old default, 8, reads as no limit.) |
 | `discovery.interfaces` | string | `""` | Interfaces to search for cameras on, comma separated; empty: every IPv4 interface ([Discovery](#discovery)). |
 | `discovery.targets` | IPv4 addresses, comma separated | `""` | Also searched by unicast: cameras on a routed subnet. |
 | `discovery.prefer` | `netip`, `dhip`, `onvif`, `sadp`, comma separated | `"netip,dhip,onvif,sadp"` | The protocol a camera that answers several is added with, and named by (vendor, model, host name), except that NETIP and DHIP name a device before ONVIF and SADP whatever the list (an XM camera's SADP responder says Hikvision); protocols the list leaves out come after it in this order. The earlier default, `"netip,sadp,onvif,dhip"`, reads as the new one. |

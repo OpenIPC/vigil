@@ -45,13 +45,6 @@ int view_mem_take(const au_blk_t *b, size_t held, size_t cap)
     return ok ? 0 : -1;
 }
 
-void view_mem_hold(const au_blk_t *b)
-{
-    pthread_mutex_lock(&g_mu);
-    hold(b);
-    pthread_mutex_unlock(&g_mu);
-}
-
 void view_mem_give(const au_blk_t *b)
 {
     if (!b) return;

@@ -205,7 +205,10 @@ def rtsp_play(port, ch):
         ask(method, u, extra)
         head = b""
         while not head.endswith(b"\r\n\r\n"):
-            head += f.read(1)
+            b = f.read(1)
+            if not b:
+                raise EOFError("%s %s: closed after %r" % (method, u, head))
+            head += b
         if b" 200 " not in head.split(b"\r\n")[0]:
             s.close()
             return None
@@ -215,17 +218,21 @@ def rtsp_play(port, ch):
             if line.lower().startswith("content-length:"):
                 left = int(line.split(":")[1])
                 while left:
-                    left -= len(f.read(left))
+                    b = f.read(left)
+                    if not b:
+                        raise EOFError("%s %s: %d bytes of its body missing" % (method, u, left))
+                    left -= len(b)
     ask("PLAY", url, "Session: %s\r\n" % sess)
     return s
 
 
 def main():
     vigild, clip = sys.argv[1:3]
+    ram_kb = int(sys.argv[3]) if len(sys.argv) > 3 else 0       # a board with so much RAM, by a fake /proc/meminfo
     tmp = tempfile.mkdtemp(prefix="vigil-viewers-", dir=os.getcwd())
     procs = []
     try:
-        run(vigild, clip, tmp, procs)
+        run(vigild, clip, tmp, procs, ram_kb)
     finally:
         for p in procs:
             p.terminate()
@@ -243,7 +250,7 @@ def main():
     return 0
 
 
-def run(vigild, clip, tmp, procs):
+def run(vigild, clip, tmp, procs, ram_kb):
     CLIP.update(units(open(clip, "rb").read()))
     cam, port, rport, wport = free_port(), free_port(), free_port(), free_port()
     procs.append(subprocess.Popen([sys.executable, HERE + "/netip_server.py", clip, "--port", str(cam),
@@ -262,7 +269,13 @@ def run(vigild, clip, tmp, procs):
                 "rtsp_server:\n  port: %d\n  auth: false\nonvif_server:\n  enabled: false\n"
                 % (tmp, tmp, wport, port, rport))
     log = open(tmp + "/a.log", "w")
-    p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT)
+    env = dict(os.environ)
+    if ram_kb:
+        os.makedirs(tmp + "/root/proc")
+        with open(tmp + "/root/proc/meminfo", "w") as f:
+            f.write("MemTotal: %d kB\nMemFree: %d kB\nMemAvailable: %d kB\n" % (ram_kb, ram_kb // 2, ram_kb // 2))
+        env["VIGIL_SYS_ROOT"] = tmp + "/root"
+    p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT, env=env)
     procs.append(p)
     end = time.time() + 30
     while time.time() < end and open(tmp + "/a.log").read().count(": live H.264") < CAMS:
@@ -352,7 +365,8 @@ def run(vigild, clip, tmp, procs):
     rates = [(s.frames - b) / secs for s, b in zip(readers[0].streams, before)]
     check(not refused and min(rates) > 7, "36 stalled main streams: the others go on at %.1f to %.1f of 10 pictures/s" %
           (min(rates), max(rates)))
-    check(peak - now[0] < 40 * 1024, "... and hold %d KB at most (the viewers' budget is 24 MB)" % (peak - now[0]))
+    budget = int(open(tmp + "/a.log").read().split("network viewers ")[1].split()[0])
+    check(peak - now[0] < budget * 5 // 3, "... and hold %d KB at most (the viewers' budget is %d KB)" % (peak - now[0], budget))
     check(not any(r.ended for r in readers) and not any(s.bad for r in readers[:2] for s in r.streams) and
           not any(s.gaps or s.bad for s in readers[2].streams), "no client lost a picture or its connection")
     for s in stalled:

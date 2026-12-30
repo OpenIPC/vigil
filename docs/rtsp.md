@@ -245,7 +245,7 @@ channel (`/ch0`, which needs `remote`).
 | `rtsp_server.enabled` | boolean | `true` | Serve the cameras over RTSP. |
 | `rtsp_server.port` | 1..65535 | `554` | The RTSP port (TCP). |
 | `rtsp_server.auth` | boolean | `true` | Require a Digest login, with the `live` permission (cameras; and `remote` for `/ch0`) or `playback` (recordings). |
-| `rtsp_server.clients_max` | 0..160 | `0` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. 0: no limit, up to 160 connections. |
+| `rtsp_server.clients_max` | 0..160 | `0` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. 0: no limit, up to 160 connections. Recordings are limited apart: 8 at once, more with more RAM (24 from 384 MB). |
 
 All of them apply while `vigild` runs: a new port or `enabled` restarts the
 server (its clients reconnect), `auth` and `clients_max` count for the next

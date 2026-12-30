@@ -246,7 +246,8 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     } else if (ok && au->key && t->skipping && !behind && v->queued <= cap / 4) {
         t->skipping = 0;
     }
-    if (ok && view_mem_take(b, v->queued, cap) < 0) {
+    /* A tile's part of the queue, which all the browser's tiles share. */
+    if (ok && view_mem_take(b, v->queued / (size_t)(v->open > 0 ? v->open : 1), cap) < 0) {
         /* the viewers' memory is short: as behind */
         ok = 0;
         t->skipping = 1;
@@ -292,6 +293,7 @@ static void tile_close(viewer_t *v, tile_t *t)
     if (tap) --g_streams, --v->open;
     pthread_mutex_unlock(&g_lock);
     stream_tap_close(tap);              /* after it, on_au is not running for it */
+    if (tap) view_mem_close();
 }
 
 /* The stream tile `t` should show now: the sub-stream in a grid, the
@@ -361,13 +363,18 @@ static void tile_open(viewer_t *v, tile_t *t)
         tell(v, t, "error", "limit", m);
         return;
     }
+    view_mem_open();                    /* a tile is a queue of its own to the budget */
     stream_tap_t *tap = stream_tap_open(t->ch, sub, on_au, t);
     pthread_mutex_lock(&g_lock);
     if (tap) t->tap = tap;
     else --g_streams, --v->open;
     pthread_mutex_unlock(&g_lock);
-    if (!tap) tell(v, t, "error", "offline", "no video from this camera");
-    else t->told[0] = 0;
+    if (!tap) {
+        view_mem_close();
+        tell(v, t, "error", "offline", "no video from this camera");
+    } else {
+        t->told[0] = 0;
+    }
 }
 
 /* {"t":"play","codecs":["h264","h265"],"tiles":[{"id":0,"camera":1,"stream":"sub","keys":false}]} */
@@ -829,7 +836,6 @@ static void ws_ready(struct mg_connection *conn, void *cbdata)
             /* Every stream's GOP kept while a browser watches, room
              * permitting, so a tile opened or enlarged starts at once. */
             stream_tap_standby(1);
-            view_mem_open();
         } else {
             vg_log("web: cannot start a thread for %s's live view", v->user);
         }
@@ -898,10 +904,7 @@ static void viewer_end(viewer_t *v)
     v->thread_up = 0;
     v->conn = NULL;
     pthread_mutex_unlock(&g_lock);
-    if (was_up) {
-        stream_tap_standby(0);
-        view_mem_close();
-    }
+    if (was_up) stream_tap_standby(0);
 }
 
 /* CivetWeb frees the connection after this returns: the writer goes

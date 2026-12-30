@@ -2461,10 +2461,6 @@ static void test_view_mem(void)
           "viewers: short, a queue has its part of the budget");
     CHECK(view_mem_take(big[2], 0, 8 * M) == 0 && view_mem_take(big[3], 0, 8 * M) < 0, "viewers: the budget is all there is");
     CHECK(view_mem_take(big[2], 0, 8 * M) == 0, "... but another's picture costs nothing more");
-    size_t full = view_mem_used();
-    view_mem_hold(big[3]);
-    CHECK(view_mem_used() > full, "viewers: held without asking (RTSP's), and counted");
-    view_mem_give(big[3]);
     view_mem_give(big[2]);
     for (int i = 0; i < 3; ++i) view_mem_give(big[i]);
     view_mem_give(x);

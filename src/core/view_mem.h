@@ -31,9 +31,6 @@ void view_mem_close(void);
 /* A reference to `b` for a queue that holds `held` bytes of blocks and may
  * hold `cap`: 0 taken (view_mem_give lets it go), -1 no room. */
 int  view_mem_take(const au_blk_t *b, size_t held, size_t cap);
-/* The same without asking: RTSP's streams, which give back their oldest
- * instead (view_mem_short). */
-void view_mem_hold(const au_blk_t *b);
 void view_mem_give(const au_blk_t *b);
 
 /* Over half the budget is taken: what is kept only for viewers to come

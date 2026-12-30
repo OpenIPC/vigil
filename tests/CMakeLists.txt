@@ -543,7 +543,11 @@ if(Python3_FOUND)
     add_test(NAME viewers_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/viewers_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
-    set_tests_properties(viewers_e2e PROPERTIES TIMEOUT 180)
+    # The same on a board of 80 MB, where the viewers' budget is 5 MB.
+    add_test(NAME viewers_small_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/viewers_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264 81920)
+    set_tests_properties(viewers_e2e viewers_small_e2e PROPERTIES TIMEOUT 180)
     # Talking to the cameras' speakers: a tone through the talk WebSocket
     # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
     # the cameras without talk, one talker at a time, the permission.
