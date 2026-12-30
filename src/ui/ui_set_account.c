@@ -532,6 +532,9 @@ static void rights_list(groups_t *g)
     lv_obj_clean(g->rights);
     memset(g->rc, 0, sizeof g->rc);
     g->n_r = MG()->rights && MG()->right_of && MG()->rights_set ? MG()->rights(g->r, UI_RIGHTS, ui_plugins_lang()) : 0;
+    /* none: not even its gap */
+    if (g->n_r) lv_obj_remove_flag(g->rights, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(g->rights, LV_OBJ_FLAG_HIDDEN);
     char sys[64] = "root", me[64];
     if (MG()->system_user) MG()->system_user(sys, sizeof sys);
     snprintf(me, sizeof me, "%s", ui_session_user());
