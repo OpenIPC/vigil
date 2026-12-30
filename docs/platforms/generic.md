@@ -96,9 +96,10 @@ python3 tests/netip_server.py tests/data/testsrc_640x360.h264 --port 34567
 
 ## On a stock Molchip MC6830 NVR (BestIP BN-801 PoE)
 
-The BestIP BN-801 PoE runs a Molchip MC6830 (a Fullhan company; the device
-tree says `arm,molchip,fy01`): two Cortex-A7, 280 MB of RAM, 32 MiB SPI NOR,
-16 IP channels, 8 PoE ports, one SATA disk. Its stock firmware is Linux
+The BestIP BN-801 PoE (board marking `NVR3016-8POE-V2.1`) runs a Molchip
+MC6830 (a Fullhan company; the device tree says `arm,molchip,fy01`): two
+Cortex-A7, 280 MB of RAM, 32 MiB SPI NOR, 16 IP channels, 8 PoE ports, one
+SATA disk. Its stock firmware is Linux
 4.9.138 on uClibc with a SquashFS rootfs: the vendor's `nvr_main` (Qt UI,
 Boa web server on 80, RTSP on 554, ports 443 and 5000) and a JFFS2 data
 partition. `vigild` runs there as the generic platform beside `nvr_main`:
