@@ -298,11 +298,9 @@ snapshot). The checklist is in `docs/porting.md`, "Verify".
 
 ## Workflow
 
-`main` is protected: changes land through pull requests with the `CI` and
-`qodo-gate` checks green. Qodo reviews every pull request; answer each of its
-threads (fix it, or decline with a reason) and resolve it, then comment
-`/review` for a fresh pass. Pull requests are squash-merged. Keep one pull
-request open at a time; multi-step work lands step by step.
+`main` is protected: changes land through pull requests with the `CI` check
+green. Pull requests are squash-merged. Keep one pull request open at a time;
+multi-step work lands step by step.
 
 Commit messages: an imperative summary line, a body that says why. No
 AI-assistant footers in commits or pull request descriptions. Comments in the
