@@ -93,3 +93,58 @@ python3 tests/netip_server.py tests/data/testsrc_640x360.h264 --port 34567
 # terminal 2, from the repository root
 ./build/vigild -t 20 -c netip://admin:@127.0.0.1:34567/
 ```
+
+## On a stock Molchip MC6830 NVR (BestIP BN-801 PoE)
+
+The BestIP BN-801 PoE runs a Molchip MC6830 (a Fullhan company; the device
+tree says `arm,molchip,fy01`): two Cortex-A7, 280 MB of RAM, 32 MiB SPI NOR,
+16 IP channels, 8 PoE ports, one SATA disk. Its stock firmware is Linux
+4.9.138 on uClibc with a SquashFS rootfs: the vendor's `nvr_main` (Qt UI,
+Boa web server on 80, RTSP on 554, ports 443 and 5000) and a JFFS2 data
+partition. `vigild` runs there as the generic platform beside `nvr_main`:
+built statically with a musl cross-toolchain (Bootlin `armv7-eabihf`, static
+libyaml and libmbedcrypto: `-DVIGIL_PLATFORM=generic -DVIGIL_TLS=OFF
+-DVIGIL_ALSA=OFF`) and installed into the stock rootfs.
+
+Three things matter on this device:
+
+- **The stock application keeps its ports.** Stop every network server
+  `vigild` starts by default except the API: with 80, 554, 8899 or 34567
+  taken, `nvr_main` dies on `rtspSLib bind error` and is restarted in a
+  loop:
+
+  ```yaml
+  api:
+    listen: 8080
+  web:
+    enabled: false
+  netip_server:
+    enabled: false
+  onvif_server:
+    enabled: false
+  rtsp_server:
+    enabled: false
+  ```
+
+- **A password file for the system account.** The stock rootfs ships
+  `/etc/passwd` without `/etc/shadow`, and the API checks `api.user`
+  (`root`) in `api.shadow` (`/etc/shadow`): add the root `crypt(3)` hash
+  there and Basic login works; without the file every request is a 401.
+
+- **Recording goes to the SATA disk.** As everywhere, the recorder writes
+  only onto a mounted disk, never into the rootfs or RAM; mount the disk
+  and point `record.path` at it.
+
+The stock web UI (`POST /api/upgrade/upgrade-file`) accepts the vendor's FLS
+container: a 272-byte header — `"MC6830"` in the first bytes, then six
+40-byte entries (`name[32]`, `offset` u32, `size` u32; entry 1 is
+`MC6830BDBASE.bin` on the BitDog platform, `MC6830ALBASE.bin` otherwise) —
+followed by the images and a `version` file with their MD5s (`COREMD5`,
+`BASEMD5`, …). Replacing the rootfs image in it installs a custom `vigild`
+rootfs through the stock web interface itself.
+
+A whole-flash dump of the recorder boots unmodified in
+[OpenIPC/qemu-bench](https://github.com/OpenIPC/qemu-bench)'s `fy01` machine
+(two Cortex-A7, SPI NOR `flash-type=mx25l25635f`): the vendor application,
+its web interface, telnet and `vigild` all come up there, a way to try an
+image before touching the recorder.
