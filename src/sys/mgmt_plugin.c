@@ -62,6 +62,7 @@ typedef struct {
     long long     kill_at, next_start, up_at;
     char          message[160];
     struct { char key[24], value[PLUGIN_VALUE], detail[64]; } state[PLUGIN_FIELDS];
+    int           port;             /* the NETIP server's, as it was told */
     long long     mem_at;           /* its memory looked at next */
     int           fat;              /* ended for using too much */
     int           peek;             /* it runs only to say its QR code's text */
@@ -412,7 +413,8 @@ static void tell_settings(slot_t *s)
     cJSON_Delete(set);
     own_mac(mac);
     cJSON_AddStringToObject(o, "mac", mac);
-    cJSON_AddNumberToObject(o, "netip_port", g_hooks.port ? g_hooks.port() : 0);
+    s->port = g_hooks.port ? g_hooks.port() : 0;
+    cJSON_AddNumberToObject(o, "netip_port", s->port);
     cJSON_AddBoolToObject(o, "enabled", !s->peek);
     tell(s, o);
 }
@@ -737,7 +739,9 @@ static void step(long long now)
                 }
             } else if (!s->stopping && !s->peek) {
                 /* Its own settings it takes as it runs. */
-                if (strcmp(s->run.settings, s->want.settings)) tell_settings(s);
+                int port = g_hooks.port ? g_hooks.port() : 0;
+                /* The server may come up after it, at the start too, and go. */
+                if (strcmp(s->run.settings, s->want.settings) || port != s->port) tell_settings(s);
                 s->run = s->want;
             }
         }

@@ -366,6 +366,13 @@ def run(vigild, clip, tmp, procs):
     check(c.login("viewer", "secret")[1].get("Ret") == 100, "... not the LAN")
     c.close()
 
+    # ---- the NETIP server off and on again: it is told
+    srv = api("GET", "/config/netip_server")[1]
+    api("PUT", "/config/netip_server", dict(srv, enabled=False))
+    check(wait(lambda: plog()[-1].get("netip_port") == 0), "the NETIP server off: it is told")
+    api("PUT", "/config/netip_server", dict(srv, enabled=True))
+    check(wait(lambda: plog()[-1].get("netip_port") == port), "... and on again")
+
     # ---- its limits
     pid = plugin()["pid"]
     with open("/proc/%d/oom_score_adj" % pid) as f:
