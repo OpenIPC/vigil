@@ -645,6 +645,7 @@ enum { UI_PLUGIN_OFF, UI_PLUGIN_MISSING, UI_PLUGIN_STARTING, UI_PLUGIN_OFFLINE, 
 typedef struct {
     char key[24], label[64], hint[160], value[128], show_if[24];
     char right[24];                 /* a right of the plugin's that it takes to see it; "" none */
+    int  right_def;                 /* ... its level where none is set */
     int  type, min, max, n_opt;     /* UI_PLUGIN_BOOL ... */
     struct { char value[32], label[48]; } opt[UI_PLUGIN_OPTS];
 } ui_plugin_field_t;
@@ -667,7 +668,7 @@ typedef struct {
 enum { UI_RIGHT_OFF, UI_RIGHT_VIEW, UI_RIGHT_FULL };
 typedef struct {
     char id[48], plugin[48], label[64];
-    int  clients;
+    int  clients, def;              /* def: its level until set */
 } ui_right_t;
 typedef struct {
     const char *group, *right;      /* group NULL: the system account */
@@ -1150,8 +1151,8 @@ typedef struct {
     /* the plugins' rights: which there are, a group's (NULL: the system
      * account's), a user's; set all at once (0, or -1 with err). NULL: none */
     int (*rights)(ui_right_t *out, int max, const char *lang);
-    int (*right_of)(const char *group, const char *right);
-    int (*right_user)(const char *user, const char *right);
+    int (*right_of)(const char *group, const char *right, int def);
+    int (*right_user)(const char *user, const char *right, int def);
     int (*rights_set)(const ui_right_set_t *s, int n, char *err, size_t cap);
     /* the system account's password (root's, also the console and SSH
      * login), given its current one ("current" names it when wrong) */

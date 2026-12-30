@@ -904,16 +904,30 @@
   // Plugins: which one, on or off, who may come in through it, its own
   // settings and states as it describes them, who is connected.
   // A QR code from its rows of 0 and 1, dark on white whatever the theme, with the margin a reader needs.
-  function drawQr(box, rows) {
-    box.textContent = '';
-    if (!rows || !rows.length) return;
-    const n = rows.length + 8, px = Math.max(2, Math.floor(200 / n)), c = h('canvas', { width: n * px, height: n * px });
+  // `side`: about how wide, in CSS pixels; whole device pixels a module, so that its edges are sharp.
+  function qrCanvas(rows, side) {
+    const n = rows.length + 8, dpr = window.devicePixelRatio || 1, px = Math.max(2, Math.floor(side * dpr / n)), c = h('canvas', { width: n * px, height: n * px });
     const g = c.getContext('2d');
     g.fillStyle = '#fff';
     g.fillRect(0, 0, n * px, n * px);
     g.fillStyle = '#000';
     rows.forEach((r, y) => { for (let x = 0; x < r.length; ++x) if (r[x] === '1') g.fillRect((x + 4) * px, (y + 4) * px, px, px); });
-    box.appendChild(c);
+    c.style.width = c.style.height = n * px / dpr + 'px';
+    return c;
+  }
+
+  // A click opens it large, for a phone's camera; any click or Escape closes it.
+  function drawQr(box, rows) {
+    box.textContent = '';
+    if (!rows || !rows.length) return;
+    box.appendChild(h('button.qrbtn', { type: 'button', title: T('Enlarge'), 'aria-label': T('Enlarge'), on: { click: () => {
+      const veil = h('div.veil', qrCanvas(rows, Math.min(640, window.innerWidth * 0.94, window.innerHeight * 0.94)));
+      const end = () => { veil.remove(); document.removeEventListener('keydown', key); };
+      const key = (e) => { if (e.key === 'Escape') end(); };
+      veil.onclick = end;
+      document.addEventListener('keydown', key);
+      document.body.appendChild(veil);
+    } } }, qrCanvas(rows, 200)));
   }
 
   async function pluginsPage(pane, args) {
@@ -927,12 +941,12 @@
       pick.onchange = () => { location.hash = '#/settings/network/plugins/' + pick.value; };
       pane.appendChild(h('div.panel', row(T('Plugin'), pick)));
     }
-    const box = (v) => { const el = h('input', { type: 'checkbox' }); el.checked = !!v; return el; };
+    const box = (v) => { const el = h('input.switch', { type: 'checkbox' }); el.checked = !!v; return el; };
     const on = box(p.enabled), state = h('span'), rows = {}, get = {}, shows = {};
     // A QR code, what one comes to the page for, goes first, the switch under it; its blocks say how each part does.
     const qr = p.fields.find((f) => f.type === 'qr'), pic = h('div.qr'), idText = h('b');
     const stateRow = h('div.row.ro', h('label', T('State')), h('div.ctl', state));
-    const main = h('div.panel', qr ? h('div.qrbox', pic, h('div', h('span.muted', qr.label + ' '), idText)) : null, row(T('Enabled'), on, null, 'enabled'), stateRow);
+    const main = h('div.panel', qr ? h('div.qrbox', pic, idText) : null, row(T('Enabled'), on, null, 'enabled'), stateRow);
     let into = main;
     pane.appendChild(h('h4', p.name + (p.version ? ' ' + p.version : '')));
     if (p.about && !qr) pane.appendChild(h('p.help', p.about));

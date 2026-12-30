@@ -52,6 +52,7 @@ typedef struct {
     const char *plugin, *path;      /* "XM cloud", "p2p" */
     const char *client;             /* its IPv4 address, "" not known */
     const char *right;              /* "xmpl.access" */
+    int         right_def;          /* its level where the account has none set */
 } netip_origin_t;
 int  netip_server_take(int fd, const netip_origin_t *o);
 /* Every connection plugin `via` brought ends (soon). */

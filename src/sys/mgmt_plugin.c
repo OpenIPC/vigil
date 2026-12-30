@@ -150,6 +150,16 @@ static const cJSON *right_of(const cJSON *man, const char *key, int clients)
     return NULL;
 }
 
+/* A permission's "default": off (0, also when it has none), view (1),
+ * full or true (2), users.h's levels; -1 not understood. */
+static int right_def(const cJSON *r)
+{
+    const cJSON *d = cJSON_GetObjectItemCaseSensitive(r, "default");
+    if (strcmp(str(r, "type"), "clients")) return !d ? 0 : cJSON_IsBool(d) ? 2 * cJSON_IsTrue(d) : -1;
+    const char *t = d ? str(r, "default") : "off";
+    return !strcmp(t, "off") ? 0 : !strcmp(t, "view") ? 1 : !strcmp(t, "full") ? 2 : -1;
+}
+
 /* `<dir>/<id>`'s plugin.json, checked; NULL with `why`. */
 static cJSON *manifest(const char *dir, char *prog, size_t cap, time_t *mtime, char *why, size_t wcap)
 {
@@ -190,7 +200,7 @@ static cJSON *manifest(const char *dir, char *prog, size_t cap, time_t *mtime, c
         if (bad) break;
         nc += clients;
         if (++nr > PLUGIN_RIGHTS || nc > 1) bad = "plugin.json has too many permissions";
-        else if (!l || key[l] || l > 20 || !str(f, "label")[0] || (!clients && strcmp(str(f, "type"), "switch")))
+        else if (!l || key[l] || l > 20 || !str(f, "label")[0] || (!clients && strcmp(str(f, "type"), "switch")) || right_def(f) < 0)
             bad = "a permission of plugin.json is not understood";
     }
     cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(o, "fields")) {
@@ -542,6 +552,7 @@ static void on_client(int i, const cJSON *o, int fd)
 {
     static const char *const paths[] = { "p2p", "relay" };
     char name[48] = "", client[INET_ADDRSTRLEN] = "", right[48] = "";
+    int right_def_ = 0;
     const char *path = "remote", *a = str(o, "client");
     struct in_addr ip;
     for (size_t k = 0; k < sizeof paths / sizeof paths[0]; ++k)
@@ -554,9 +565,11 @@ static void on_client(int i, const cJSON *o, int fd)
     if (ok) {
         snprintf(name, sizeof name, "%s", str(s->man, "name"));
         snprintf(right, sizeof right, "%s.%s", s->id, str(r, "key"));
+        right_def_ = right_def(r);
     }
     pthread_mutex_unlock(&L);
-    plugin_client_t c = { .slot = i + 1, .plugin = name, .path = path, .client = client, .right = right };
+    plugin_client_t c = { .slot = i + 1, .plugin = name, .path = path, .client = client, .right = right,
+                          .right_def = right_def_ };
     if (fd < 0) return;
     if (!ok || strcmp(str(o, "service"), "netip") || !g_hooks.take || g_hooks.take(fd, &c) < 0) close(fd);
 }
@@ -847,6 +860,7 @@ static void fill(const slot_t *s, mgmt_plugin_t *o, const char *lang, long long 
         snprintf(p->hint, sizeof p->hint, "%s", tr(s->man, lang, str(f, "hint")));
         snprintf(p->show_if, sizeof p->show_if, "%s", str(f, "show_if"));
         snprintf(p->right, sizeof p->right, "%s", str(f, "permission"));
+        p->right_def = p->right[0] ? right_def(right_of(s->man, p->right, 0)) : 0;
         p->min = num(f, "min", 0);
         p->max = num(f, "max", p->type == PLUGIN_F_NUMBER ? 65535 : PLUGIN_VALUE - 1);
         if (p->type != PLUGIN_F_NUMBER && (p->max < 1 || p->max > PLUGIN_VALUE - 1)) p->max = PLUGIN_VALUE - 1;
@@ -895,6 +909,7 @@ int mgmt_plugin_rights(mgmt_right_t *out, int max, const char *lang)
             snprintf(out[n].id, sizeof out[n].id, "%s.%s", s->id, str(r, "key"));
             snprintf(out[n].plugin, sizeof out[n].plugin, "%s", tr(s->man, lang, str(s->man, "name")));
             snprintf(out[n].label, sizeof out[n].label, "%s", tr(s->man, lang, str(r, "label")));
+            out[n].def = right_def(r);
             out[n++].clients = !strcmp(str(r, "type"), "clients");
         }
     }

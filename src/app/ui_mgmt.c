@@ -1453,6 +1453,7 @@ static int plugins_(ui_plugin_t *out, int max, const char *lang)
             CP(u->value, f->value);
             CP(u->show_if, f->show_if);
             CP(u->right, f->right);
+            u->right_def = f->right_def;
             u->type = (int)f->type;
             u->min = f->min;
             u->max = f->max;
@@ -1508,6 +1509,7 @@ static int rights_(ui_right_t *out, int max, const char *lang)
         CP(out[i].plugin, r[i].plugin);
         CP(out[i].label, r[i].label);
         out[i].clients = r[i].clients;
+        out[i].def = r[i].def;
     }
     return n;
 }

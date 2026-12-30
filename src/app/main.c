@@ -1210,7 +1210,7 @@ static void tell_mode(const vigil_config_t *c)
 static int plugin_take(int fd, const plugin_client_t *c)
 {
     netip_origin_t o = { .via = c->slot, .plugin = c->plugin, .path = c->path, .client = c->client,
-                         .right = c->right };
+                         .right = c->right, .right_def = c->right_def };
     return netip_server_take(fd, &o);
 }
 

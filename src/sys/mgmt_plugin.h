@@ -49,6 +49,7 @@ typedef struct {
     char           def[PLUGIN_VALUE];
     char           show_if[24];             /* shown while this switch is on; "" always */
     char           right[24];               /* a switch right of its own that it takes to see and set; "" none */
+    int            right_def;               /* ... its level where none is set (users.h's RIGHT_*) */
     int            n_opt;
     struct { char value[32], label[48]; } opt[PLUGIN_OPTIONS];
     char           value[PLUGIN_VALUE];     /* as set ("***" for a password there is), or the state */
@@ -87,6 +88,7 @@ int mgmt_plugins(mgmt_plugin_t *out, int max, const char *lang);
 typedef struct {
     char id[48], plugin[48], label[64];     /* in the language asked for */
     int  clients;                           /* off, view, full; else off and on */
+    int  def;                               /* what it is until set: users.h's RIGHT_* */
 } mgmt_right_t;
 int mgmt_plugin_rights(mgmt_right_t *out, int max, const char *lang);
 
@@ -115,6 +117,7 @@ typedef struct {
     const char *path;               /* "p2p", "relay" or "remote" */
     const char *client;             /* an IPv4 address, or "" unknown */
     const char *right;              /* "<plugin>.<key>": who may (users.h) */
+    int         right_def;
 } plugin_client_t;
 typedef struct {
     int  (*take)(int fd, const plugin_client_t *c);

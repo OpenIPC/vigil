@@ -15,6 +15,12 @@
 
 static const ui_mgmt_t *MG(void) { return ui_model()->mgmt; }
 
+/* A QR code: its side and modules, drawn by qr_draw. */
+typedef struct {
+    int     n;
+    uint8_t m[UI_QR_MAX * UI_QR_MAX];
+} qr_t;
+
 typedef struct {
     ui_set_t   *s;
     ui_plugin_t all[UI_PLUGINS];
@@ -22,9 +28,8 @@ typedef struct {
     lv_obj_t   *state, *on, *who;
     lv_obj_t   *ctl[UI_PLUGIN_FIELDS], *row[UI_PLUGIN_FIELDS];
     lv_timer_t *timer;
-    /* the QR code: its modules, drawn by qr_draw */
-    uint8_t     qr[UI_QR_MAX * UI_QR_MAX];
-    int         qr_n, quiet;            /* quiet: the State row only where something is wrong */
+    qr_t        qr;
+    int         quiet;                  /* quiet: the State row only where something is wrong */
     lv_obj_t   *qr_box, *main;
 } page_t;
 
@@ -104,9 +109,9 @@ static void show(page_t *p)
     for (int i = 0; i < g->n_fields; ++i) {
         if (!p->ctl[i]) continue;
         if (g->field[i].type == UI_PLUGIN_QR) {
-            int n = MG()->qr ? MG()->qr(g->field[i].value, p->qr) : 0;
-            if (n != p->qr_n) lv_obj_set_size(p->qr_box, qr_side(n), qr_side(n));
-            p->qr_n = n;
+            int n = MG()->qr ? MG()->qr(g->field[i].value, p->qr.m) : 0;
+            if (n != p->qr.n) lv_obj_set_size(p->qr_box, qr_side(n), qr_side(n));
+            p->qr.n = n;
             lv_obj_invalidate(p->qr_box);
         }
         if (is_state(&g->field[i]))
@@ -184,31 +189,62 @@ static int may(const ui_plugin_t *g, const ui_plugin_field_t *x)
     char r[48];
     if (!x->right[0] || !ui_login_required() || !MG()->right_user) return 1;
     snprintf(r, sizeof r, "%s.%s", g->id, x->right);
-    return MG()->right_user(ui_session_user(), r) != UI_RIGHT_OFF;
+    return MG()->right_user(ui_session_user(), r, x->right_def) != UI_RIGHT_OFF;
 }
 
 /* The code on white, dark modules as runs of a line, whatever the theme:
  * a phone reads dark on light. */
 static void qr_draw(lv_event_t *e)
 {
-    const page_t *p = lv_event_get_user_data(e);
+    const qr_t *q = lv_event_get_user_data(e);
     lv_obj_t *o = lv_event_get_current_target(e);
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t a;
     lv_obj_get_coords(o, &a);
-    if (!p->qr_n) return;
-    int px = lv_area_get_width(&a) / (p->qr_n + 8), at = (lv_area_get_width(&a) - px * p->qr_n) / 2;
+    if (!q->n) return;
+    int px = lv_area_get_width(&a) / (q->n + 8), at = (lv_area_get_width(&a) - px * q->n) / 2;
     lv_draw_rect_dsc_t d;
     lv_draw_rect_dsc_init(&d);
     d.bg_color = lv_color_black();
-    for (int y = 0; y < p->qr_n; ++y)
-        for (int x = 0, to; x < p->qr_n; x = to + 1) {
-            const uint8_t *l = p->qr + y * p->qr_n;
-            for (to = x; to < p->qr_n && l[to]; ++to) {}
+    for (int y = 0; y < q->n; ++y)
+        for (int x = 0, to; x < q->n; x = to + 1) {
+            const uint8_t *l = q->m + y * q->n;
+            for (to = x; to < q->n && l[to]; ++to) {}
             if (to == x) continue;
             lv_area_t r = { a.x1 + at + x * px, a.y1 + at + y * px, a.x1 + at + to * px - 1, a.y1 + at + (y + 1) * px - 1 };
             lv_draw_rect(layer, &d, &r);
         }
+}
+
+static void qr_free(lv_event_t *e) { free(lv_event_get_user_data(e)); }
+static void qr_close(lv_event_t *e)
+{
+    (void)e;
+    ui_popup_close();
+}
+
+/* Large over the page, for a phone's camera across the room: three times
+ * as wide, or what the screen has. Any click or back closes it. */
+static void qr_large(lv_event_t *e)
+{
+    const qr_t *from = lv_event_get_user_data(e);
+    qr_t *q = from->n ? malloc(sizeof *q) : NULL;
+    if (!q) return;
+    *q = *from;                         /* its own: the page may go first */
+    int32_t room = LV_MIN(lv_display_get_horizontal_resolution(NULL), lv_display_get_vertical_resolution(NULL)) - 2 * VG_SPACE_LG;
+    int m = q->n + 8;
+    int32_t side = LV_MIN(3 * qr_side(q->n), room) / m * m;
+    lv_obj_t *panel = ui_popup_open(NULL, 100);
+    lv_obj_set_size(panel, side, side);
+    lv_obj_set_style_pad_all(panel, 0, 0);
+    lv_obj_set_style_border_width(panel, 0, 0);
+    lv_obj_set_style_radius(panel, 0, 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(panel, lv_color_white(), 0);
+    lv_obj_add_event_cb(panel, qr_draw, LV_EVENT_DRAW_MAIN_END, q);
+    lv_obj_add_event_cb(panel, qr_close, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(panel, qr_free, LV_EVENT_DELETE, q);
+    lv_obj_center(panel);
 }
 
 static void qr(page_t *p, lv_obj_t *sect, int i)
@@ -218,7 +254,7 @@ static void qr(page_t *p, lv_obj_t *sect, int i)
     lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_layout(c, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_ver(c, VG_SPACE_SM, 0);
     lv_obj_set_style_pad_row(c, VG_SPACE_SM, 0);
     p->qr_box = lv_obj_create(c);
@@ -226,14 +262,12 @@ static void qr(page_t *p, lv_obj_t *sect, int i)
     lv_obj_set_style_bg_opa(p->qr_box, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(p->qr_box, lv_color_white(), 0);
     lv_obj_set_size(p->qr_box, qr_side(0), qr_side(0));
-    lv_obj_add_event_cb(p->qr_box, qr_draw, LV_EVENT_DRAW_MAIN_END, p);
-    lv_obj_t *t = lv_obj_create(c);
-    ui_plain(t);
-    lv_obj_set_size(t, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_layout(t, LV_LAYOUT_FLEX);
-    lv_obj_set_style_pad_column(t, VG_SPACE_SM, 0);
-    ui_label(t, p->all[p->sel].field[i].label, VG_FONT_MD_LV, UI_C(TEXT2));
-    p->ctl[i] = ui_label(t, "-", VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_add_event_cb(p->qr_box, qr_draw, LV_EVENT_DRAW_MAIN_END, &p->qr);
+    lv_obj_add_flag(p->qr_box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(p->qr_box, qr_large, LV_EVENT_CLICKED, &p->qr);
+    lv_group_add_obj(ui_set_group(p->s), p->qr_box);
+    ui_focus_style(p->qr_box);
+    p->ctl[i] = ui_label(c, "-", VG_FONT_MD_LV, UI_C(TEXT));
     p->row[i] = c;
 }
 

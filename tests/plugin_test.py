@@ -111,6 +111,13 @@ def page(exe, tmp, wport, api, plugin):
                 c.shot("%s/web-%s.png" % (shots, lang))
             bad = [x for x in c.js(F.FIT) if x["kind"] != "format"]     # the date's form is webui_fit's own set-up
             check(not bad, "browser, %s: its texts fit (%s)" % (lang, bad))
+            c.js("document.querySelector('.qrbtn').click()")
+            w = c.js("[document.querySelector('.qrbtn canvas'), document.querySelector('.veil canvas')].map((x) => x.offsetWidth)")
+            check(w[1] >= min(3 * w[0], 300 if lang == "ru" else 9999), "browser, %s: the code large (%s)" % (lang, w))
+            if shots:
+                c.shot("%s/web-qr-%s.png" % (shots, lang))
+            c.js("document.querySelector('.veil').click()")
+            check(c.js("!document.querySelector('.veil')"), "... a click closes it")
             if lang == "en":
                 c.js("document.querySelector('.pane [data-path=note] input').value = 'from the web'; document.querySelector('.acts.sticky button.primary').click()")
                 check(wait(lambda: "from the web" in json.dumps(plugin())), "browser: saved")
@@ -267,6 +274,30 @@ def run(vigild, clip, tmp, procs):
     check(len(d) == 1 and d[0]["user"] == "viewer" and "198.51.100.7" in d[0]["from"], "who is connected: %s" % d)
     title = {"Name": "ChannelTitle", "SessionID": "0x%08X" % c.session, "ChannelTitle": ["A"] * CAMS}
     check(c.reply(1040, title)[1].get("Ret") == 107, "a change is refused")
+    r = Conn(gate)
+    check(r.login("root", "secret")[1].get("Ret") == 203, "the system account without the right is refused")
+    r.close()
+    rights({"system": {"gate.in": "full"}})
+    r = Conn(gate)
+    check(r.login("root", "secret")[1].get("Ret") == 100, "... let in as soon as it has it")
+    r.close()
+    rights({"system": {"gate.in": "off"}})
+    # one that gives it to everyone: who has none set, not who was set to off
+    man = plugs + "/gate/plugin.json"
+    text = open(man).read()
+    with open(man, "w") as f:
+        f.write(text.replace('"label": "Access"', '"label": "Access", "default": "full"'))
+    ok = wait(lambda: api("GET", "/rights")[1]["groups"]["all"]["gate.in"] == "full", 20)
+    d = api("GET", "/rights")[1]
+    check(ok and d["groups"]["seeing"]["gate.in"] == "view" and d["system"]["gate.in"] == "off", "full by default, what is set stays")
+    wait(lambda: plugin()["state"] == "online")
+    o = Conn(gate)
+    check(o.login("other", "secret")[1].get("Ret") == 100, "... and lets them in")
+    o.close()
+    with open(man, "w") as f:
+        f.write(text)
+    wait(lambda: api("GET", "/rights")[1]["groups"]["all"]["gate.in"] == "off", 20)
+    wait(lambda: plugin()["state"] == "online")
     lan = Conn(port)
     lan.login("other", "secret")
     title["SessionID"] = "0x%08X" % lan.session

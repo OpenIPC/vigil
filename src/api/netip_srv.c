@@ -181,6 +181,7 @@ typedef struct {
     int             via;                /* 0 to our own port; the plugin that brought it (netip_origin_t) */
     int             via_level;          /* the account's right to it: RIGHT_VIEW, RIGHT_FULL */
     char            via_right[USERS_RIGHT_MAX];
+    int             via_def;
     atomic_int      kill;
     time_t          since, last_rx;
     /* Under g_lock (other connections look them up). */
@@ -847,7 +848,7 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     char why[200] = "";
     oplog_actor("", "netip", c->peer_s);
     int ok = 0;
-    int level = c->via ? users_right(user, c->via_right) : 0;
+    int level = c->via ? users_right(user, c->via_right, c->via_def) : 0;
     if (c->via && !level) snprintf(why, sizeof why, "not allowed from outside");
     else ok = users_login_netip(user, pass, &perms, why, sizeof why);
     if (ok != 1) {
@@ -880,7 +881,7 @@ static int do_login(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     snprintf(c->user, sizeof c->user, "%s", user);
     pthread_mutex_unlock(&g_lock);
     /* Changed as it logged in: netip_server_recheck may have looked before there was a session. */
-    if (c->via && users_right(user, c->via_right) != level) return -1;
+    if (c->via && users_right(user, c->via_right, c->via_def) != level) return -1;
     vg_log("netip server: %s: %s logged in", c->peer_s, c->user);
     cJSON *o = answer(c, "", 100);
     if (!o) return -1;
@@ -4689,6 +4690,7 @@ int netip_server_take(int fd, const netip_origin_t *o)
             c->peer = inet_pton(AF_INET, o->client, &ip) == 1 ? ntohl(ip.s_addr) : 0;
             snprintf(c->peer_s, sizeof c->peer_s, "%s (%.16s %s)", c->peer ? o->client : "?", o->plugin, o->path);
             snprintf(c->via_right, sizeof c->via_right, "%s", o->right);
+            c->via_def = o->right_def;
             c->fd = fd;
             rc = conn_start(c);
         }
@@ -4718,11 +4720,11 @@ void netip_server_recheck(void)
         pthread_mutex_lock(&g_lock);
         const conn_t *c = &g_conn[i];
         uint32_t s = c->used && !c->done && c->via ? c->session : 0;
-        int level = c->via_level;
+        int level = c->via_level, def = c->via_def;
         memcpy(user, c->user, sizeof user);
         memcpy(right, c->via_right, sizeof right);
         pthread_mutex_unlock(&g_lock);
-        if (!s || users_right(user, right) == level) continue;
+        if (!s || users_right(user, right, def) == level) continue;
         vg_log("netip server: %s: its right to come in from outside changed", user);
         pthread_mutex_lock(&g_lock);
         for (int k = 0; k < CONN_MAX; ++k)

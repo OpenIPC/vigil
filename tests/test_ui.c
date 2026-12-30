@@ -2577,12 +2577,12 @@ static int fm_rights(ui_right_t *o, int max, const char *lang)
 {
     (void)lang;
     if (!g_mg_plugins || max < 2) return 0;
-    o[0] = (ui_right_t){ "gate.in", "Gateway", "Access from outside", 1 };
-    o[1] = (ui_right_t){ "gate.push", "Gateway", "Test sending", 0 };
+    o[0] = (ui_right_t){ "gate.in", "Gateway", "Access from outside", 1, 0 };
+    o[1] = (ui_right_t){ "gate.push", "Gateway", "Test sending", 0, 0 };
     return 2;
 }
 static int rt_group(const char *g) { return !g ? RT_SYS : !strcmp(g, "admin") ? 0 : !strcmp(g, "user") ? 1 : 2; }
-static int fm_right_of(const char *g, const char *r) { return g_rt[!strcmp(r, "gate.push")][rt_group(g)]; }
+static int fm_right_of(const char *g, const char *r, int def) { (void)def; return g_rt[!strcmp(r, "gate.push")][rt_group(g)]; }
 static int fm_rights_set(const ui_right_set_t *s, int n, char *err, size_t cap)
 {
     (void)err;
@@ -7837,8 +7837,21 @@ static void test_plugins_page(void)
         lv_obj_get_coords(id, &a);
         lv_obj_get_coords(on, &b);
         CHECK(a.y2 < b.y1, "the switch under the ID");
+        lv_obj_t *code = lv_obj_get_child(lv_obj_get_parent(id), 0);
+        lv_obj_get_coords(code, &b);
+        CHECK(a.x1 == b.x1 && !find("ID", 0), "the ID alone, in line with the code");
+        nas_shot("network_plugin_qr");
+        int w = lv_area_get_width(&b);
+        press_btn(code);
+        run(100);
+        lv_obj_t *big = lv_obj_get_child(lv_layer_top(), -1);
+        big = big && ui_popup_is_open() ? lv_obj_get_child(big, 0) : NULL;
+        CHECK(big && lv_obj_get_width(big) >= 3 * w - 40, "a click: large (%d, %d)", w, big ? (int)lv_obj_get_width(big) : 0);
+        nas_shot("network_plugin_qr_large");
+        if (big) press_btn(big);
+        run(100);
+        CHECK(!ui_popup_is_open() && find("0123456789abcdef", 0), "a click closes it");
     }
-    nas_shot("network_plugin_qr");
     g_plug[0].state = UI_PLUGIN_ERROR;
     snprintf(g_plug[0].message, sizeof g_plug[0].message, "exit status 3");
     run(1200);

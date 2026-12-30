@@ -236,32 +236,36 @@ static void test_users(void)
     fclose(f);
     CHECK(users_login_netip("root", xm, &perms, why, sizeof why) == 1, "and back");
 
-    /* What the plugins let them do: off for all until given, admin and root too. */
-    CHECK(!users_right("anna", "gate.in") && !users_right("root", "gate.in") && !users_right_of("admin", "gate.in"),
+    /* What the plugins let them do: as the plugin has it until set, admin and root too. */
+    CHECK(!users_right("anna", "gate.in", 0) && !users_right("root", "gate.in", 0) && !users_right_of("admin", "gate.in", 0),
           "no plugin's right by itself");
+    CHECK(users_right("anna", "gate.in", RIGHT_FULL) == RIGHT_FULL && users_right("root", "gate.in", RIGHT_VIEW) == RIGHT_VIEW &&
+              users_right_of("admin", "gate.in", RIGHT_FULL) == RIGHT_FULL && !users_right("nobody", "gate.in", RIGHT_FULL),
+          "... but where the plugin gives it to everyone; an unknown user never");
     unsigned was = users_generation();
     users_right_set_t give[] = { { "viewer", "gate.in", RIGHT_VIEW }, { "viewer", "gate.in2", RIGHT_FULL },
                                  { "admin", "gate.in", RIGHT_FULL }, { NULL, "gate.in", RIGHT_FULL } };
     CHECK(users_rights_set(give, 4, &e) == USERS_OK && users_generation() != was, "given: %s", e.msg);
-    CHECK(users_right("anna", "gate.in") == RIGHT_VIEW && users_right("anna", "gate.in2") == RIGHT_FULL &&
-              !users_right("anna", "gate.i") && !users_right("bob", "gate.in") && !users_right("nobody", "gate.in"),
+    CHECK(users_right("anna", "gate.in", 0) == RIGHT_VIEW && users_right("anna", "gate.in2", 0) == RIGHT_FULL &&
+              !users_right("anna", "gate.i", 0) && !users_right("bob", "gate.in", 0) && !users_right("nobody", "gate.in", 0),
           "by group, by its whole name");
-    CHECK(users_right("root", "gate.in") == RIGHT_FULL && users_right("admin", "gate.in") == RIGHT_FULL &&
-              users_right_of("admin", "gate.in") == RIGHT_FULL, "root's own, the admin group's");
-    CHECK(users_update("anna", NULL, 0, NULL, &e) == USERS_OK && !users_right("anna", "gate.in") &&
+    CHECK(users_right("root", "gate.in", 0) == RIGHT_FULL && users_right("admin", "gate.in", 0) == RIGHT_FULL &&
+              users_right_of("admin", "gate.in", 0) == RIGHT_FULL, "root's own, the admin group's");
+    CHECK(users_update("anna", NULL, 0, NULL, &e) == USERS_OK && !users_right("anna", "gate.in", 0) &&
               users_update("anna", NULL, 1, NULL, &e) == USERS_OK, "none for a disabled user");
-    CHECK(users_group_set("viewer", PERM_LIVE, 0, &e) == USERS_OK && users_right("anna", "gate.in") == RIGHT_VIEW,
+    CHECK(users_group_set("viewer", PERM_LIVE, 0, &e) == USERS_OK && users_right("anna", "gate.in", 0) == RIGHT_VIEW,
           "a group's permissions changed: they stay");
     give[1].right = "bad right";
     give[0].level = RIGHT_OFF;
-    CHECK(users_rights_set(give, 2, &e) == USERS_EINVAL && users_right("anna", "gate.in") == RIGHT_VIEW,
+    CHECK(users_rights_set(give, 2, &e) == USERS_EINVAL && users_right("anna", "gate.in", 0) == RIGHT_VIEW,
           "one bad: none taken");
     give[1] = (users_right_set_t){ "nogroup", "gate.in", RIGHT_VIEW };
     CHECK(users_rights_set(give, 2, &e) == USERS_ENOENT, "an unknown group");
-    CHECK(users_rights_set(give, 1, &e) == USERS_OK && !users_right("anna", "gate.in") &&
-              users_right("anna", "gate.in2") == RIGHT_FULL, "taken back, the other kept");
-    CHECK(users_reload() >= 0 && users_right("root", "gate.in") == RIGHT_FULL &&
-              users_right_of("admin", "gate.in") == RIGHT_FULL, "read back from the file");
+    CHECK(users_rights_set(give, 1, &e) == USERS_OK && !users_right("anna", "gate.in", 0) &&
+              users_right("anna", "gate.in2", 0) == RIGHT_FULL, "taken back, the other kept");
+    CHECK(!users_right("anna", "gate.in", RIGHT_FULL), "off stays off, whatever the plugin's default");
+    CHECK(users_reload() >= 0 && users_right("root", "gate.in", 0) == RIGHT_FULL &&
+              users_right_of("admin", "gate.in", 0) == RIGHT_FULL, "read back from the file");
     char many[48];
     int fits = 0;
     for (int i = 0; i < 40; ++i) {
@@ -269,7 +273,7 @@ static void test_users(void)
         users_right_set_t one = { "storage", many, RIGHT_FULL };
         fits += users_rights_set(&one, 1, &e) == USERS_OK;
     }
-    CHECK(fits > 8 && fits < 40 && users_right_of("storage", "gate.some-long-right-00") == RIGHT_FULL,
+    CHECK(fits > 8 && fits < 40 && users_right_of("storage", "gate.some-long-right-00", 0) == RIGHT_FULL,
           "no room: refused, the others kept (%d)", fits);
 
     /* The file: 0600, commented YAML, hashes only; read back as it was. */

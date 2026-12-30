@@ -37,7 +37,7 @@ static int may(const char *plugin, const plugin_field_t *f)
     const char *user = api_request_user();
     if (!f->right[0] || !user[0]) return 1;             /* api.auth is off: nobody is asked */
     snprintf(r, sizeof r, "%s.%s", plugin, f->right);
-    return users_right(user, r) != RIGHT_OFF;
+    return users_right(user, r, f->right_def) != RIGHT_OFF;
 }
 
 static void api_system_user(char *out, size_t cap)
@@ -202,11 +202,11 @@ static int rights_get(struct mg_connection *conn)
     a = cJSON_AddObjectToObject(d, "groups");
     for (int k = 0; k < ng; ++k) {
         cJSON *o = cJSON_AddObjectToObject(a, g[k].name);
-        for (int i = 0; i < nr; ++i) cJSON_AddItemToObject(o, r[i].id, level_json(&r[i], users_right_of(g[k].name, r[i].id)));
+        for (int i = 0; i < nr; ++i) cJSON_AddItemToObject(o, r[i].id, level_json(&r[i], users_right_of(g[k].name, r[i].id, r[i].def)));
     }
     free(g);
     a = cJSON_AddObjectToObject(d, "system");
-    for (int i = 0; i < nr; ++i) cJSON_AddItemToObject(a, r[i].id, level_json(&r[i], users_right_of(NULL, r[i].id)));
+    for (int i = 0; i < nr; ++i) cJSON_AddItemToObject(a, r[i].id, level_json(&r[i], users_right_of(NULL, r[i].id, r[i].def)));
     api_system_user(sys, sizeof sys);
     cJSON_AddStringToObject(d, "system_user", sys);
     cJSON_AddBoolToObject(d, "system_editable", !api_request_user()[0] || users_is_system(api_request_user()));

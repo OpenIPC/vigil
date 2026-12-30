@@ -122,8 +122,8 @@ static int check_user_name(const char *v, char *msg, size_t cap)
     return 0;
 }
 
-#define RIGHTS_HELP "What the plugins (docs/plugins.md) let them do, as plugin.right=view or =full, " \
-                    "separated by commas; nothing for what is not listed."
+#define RIGHTS_HELP "What the plugins (docs/plugins.md) let them do, as plugin.right=off, =view or =full, " \
+                    "separated by commas; what is not listed is as the plugin has it."
 
 #define PERM_FIELD(I, K, L) { .key = K, .type = SCHEMA_BOOL, .off = offsetof(group_rec_t, perm[I]), \
                               .label = L }
@@ -831,11 +831,11 @@ static const char *right_at(const char *list, const char *right, size_t *l)
     return NULL;
 }
 
-static int right_in(const char *list, const char *right)
+static int right_in(const char *list, const char *right, int def)
 {
     size_t l = 0, n = strlen(right) + 1;
     const char *p = right_at(list, right, &l);
-    if (!p) return RIGHT_OFF;
+    if (!p) return def;
     return l == n + 4 && !strncmp(p + n, "full", 4) ? RIGHT_FULL : l == n + 4 && !strncmp(p + n, "view", 4) ? RIGHT_VIEW
                                                                                                           : RIGHT_OFF;
 }
@@ -849,33 +849,33 @@ static int right_put(char list[RIGHTS_MAX], const char *right, int level)
     int n = p ? snprintf(out, sizeof out, "%.*s%s", (int)(p - list), list, p + l + strspn(p + l, ", "))
               : snprintf(out, sizeof out, "%s", list);
     while (n && strchr(", ", out[n - 1])) out[--n] = 0;
-    if (level != RIGHT_OFF)
-        n += snprintf(out + n, sizeof out - (size_t)n, "%s%s=%s", n ? "," : "", right,
-                      level == RIGHT_FULL ? "full" : "view");
+    /* Off is written too: the plugin's own default may be another. */
+    n += snprintf(out + n, sizeof out - (size_t)n, "%s%s=%s", n ? "," : "", right,
+                  level == RIGHT_FULL ? "full" : level == RIGHT_VIEW ? "view" : "off");
     if (n >= RIGHTS_MAX) return -1;
     memcpy(list, out, (size_t)n + 1);
     return 0;
 }
 
-int users_right_of(const char *group, const char *right)
+int users_right_of(const char *group, const char *right, int def)
 {
     pthread_mutex_lock(&g_lock);
     load();
     const group_rec_t *g = group ? find_group(&g_db, group) : NULL;
-    int r = group ? (g ? right_in(g->rights, right) : RIGHT_OFF) : right_in(g_db.system.rights, right);
+    int r = group ? (g ? right_in(g->rights, right, def) : RIGHT_OFF) : right_in(g_db.system.rights, right, def);
     pthread_mutex_unlock(&g_lock);
     return r;
 }
 
-int users_right(const char *name, const char *right)
+int users_right(const char *name, const char *right, int def)
 {
     int sys = users_is_system(name), r = RIGHT_OFF;
     pthread_mutex_lock(&g_lock);
     load();
     const user_rec_t *u = find_user(&g_db, name);
     const group_rec_t *g = u && u->enabled && u->password[0] ? find_group(&g_db, u->group) : NULL;
-    if (g) r = right_in(g->rights, right);
-    else if (!u && sys) r = right_in(g_db.system.rights, right);
+    if (g) r = right_in(g->rights, right, def);
+    else if (!u && sys) r = right_in(g_db.system.rights, right, def);
     pthread_mutex_unlock(&g_lock);
     return r;
 }

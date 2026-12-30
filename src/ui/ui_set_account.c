@@ -526,7 +526,7 @@ static int right_level(const groups_t *g, int r, int i)
 }
 
 /* What the plugins let each group do (docs/plugins.md): the admin group
- * and the system account too, as they are off until given. */
+ * and the system account too, as they have none by being what they are. */
 static void rights_list(groups_t *g)
 {
     lv_obj_clean(g->rights);
@@ -542,7 +542,7 @@ static void rights_list(groups_t *g)
         for (int i = 0; i <= g->n; ++i) {
             const char *who = i < g->n ? g->g[i].name : sys;
             lv_obj_t *box = ui_set_row(sec, i < g->n ? who : _("System account"), NULL);
-            g->level[r][i] = MG()->right_of(i < g->n ? who : NULL, g->r[r].id);
+            g->level[r][i] = MG()->right_of(i < g->n ? who : NULL, g->r[r].id, g->r[r].def);
             if (g->r[r].clients)
                 g->rc[r][i] = ui_set_dropdown(g->s, box, _("Off\nView only\nFull"), g->level[r][i], 0);
             else g->rc[r][i] = ui_set_switch(g->s, box, g->level[r][i] != UI_RIGHT_OFF);

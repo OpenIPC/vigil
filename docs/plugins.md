@@ -74,7 +74,7 @@ own `permissions` that an account needs to see and set it. The types:
 | `list` | One of `options` (up to 8): `{"value", "label"}`. |
 | `state` | A text the plugin sends; read only. |
 | `button` | Tells the plugin it was pressed. |
-| `qr` | A `state` shown as a QR code with the text under it (up to 152 bytes). The first one opens the page, the plugin's own switch under it; the State row is then shown only when something is wrong. |
+| `qr` | A `state` shown as a QR code, large at a click, with the text alone under it (up to 152 bytes). The first one opens the page, the plugin's own switch under it; the State row is then shown only when something is wrong. |
 | `block` | A heading; the fields after it stand under it. |
 
 A plugin of the firmware image that has a `qr` field is run for a moment
@@ -88,7 +88,10 @@ There are no other pictures, tables or lists of cameras among them yet.
 ## Rights
 
 What a plugin adds to the accounts is in its `permissions`, not in vigil:
-each has a `key` (up to 20), a `label` and a `type`.
+each has a `key` (up to 20), a `label`, a `type` and a `default`, what an
+account has until somebody sets it: `off`, `view` or `full` for `clients`,
+`true` or `false` for a `switch`; off without one. The default is for
+everyone, the admin group and the system account too.
 
 | `type` | |
 |---|---|
@@ -97,8 +100,7 @@ each has a `key` (up to 20), a `label` and a `type`.
 
 They are given in Account > Groups, or through the
 [API](api.md#plugins), to each group and to the system account (which only
-itself can change, as its password). Every one is **Off** until given, for
-the admin group and the system account too. A plugin cannot ask for one of
+itself can change, as its password). A plugin cannot ask for one of
 vigil's own permissions, nor give any. They are kept in the accounts' file
 as `plugins: "gate.in=view,gate.loud=full"`, also while the plugin is not
 installed.
@@ -140,8 +142,8 @@ the plugin carries over its transport. It goes to the
 
 vigild knows such a client for one from outside:
 
-- Only accounts with the plugin's `clients` right may log in; none have it
-  at first.
+- Only accounts with the plugin's `clients` right may log in; who has it
+  at first is the plugin's `default`.
 - With View only it may look and play, but change nothing (Ret 107); with
   Full the account's own permissions decide.
 - Wrong passwords lock out the address on that way (5), and the whole way

@@ -155,16 +155,17 @@ users_rc_t users_group_set(const char *name, unsigned perms, int create, users_e
 users_rc_t users_group_delete(const char *name, users_err_t *e);
 
 /* What the plugins' rights are given to (docs/plugins.md, "Rights"): not
- * permissions of vigil's own, so not among the bits, and off for everyone
- * until given, admin and the system account too. `right` is
- * "<plugin>.<key>"; one of a plugin that is gone is kept. */
+ * permissions of vigil's own, so not among the bits. What nobody has set
+ * is as the plugin's plugin.json has it (`def`), for admin and the system
+ * account too. `right` is "<plugin>.<key>"; one of a plugin that is gone
+ * is kept. */
 enum { RIGHT_OFF = 0, RIGHT_VIEW, RIGHT_FULL };     /* a switch: off or RIGHT_FULL */
 #define USERS_RIGHT_MAX 48
 /* Account `name`'s (its group's, or the system account's own); RIGHT_OFF
  * for one that is unknown or may not log in. */
-int users_right(const char *name, const char *right);
+int users_right(const char *name, const char *right, int def);
 /* Group `group`'s; NULL: the system account's. */
-int users_right_of(const char *group, const char *right);
+int users_right_of(const char *group, const char *right, int def);
 typedef struct {
     const char *group;                  /* NULL: the system account */
     const char *right;

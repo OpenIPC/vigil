@@ -1119,6 +1119,7 @@ w	Engine: {0} % used now. The settings ask for up to {1} %: each camera gets its
 w	Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more camera at Normal.	Motor: {0} % usado ahora; los ajustes piden hasta {1} % (menos si nada se mueve). Margen: {2} cámara más en Normal.	Motor: {0} % em uso agora; as configurações pedem até {1} % (menos sem movimento). Espaço restante: mais {2} câmera em Normal.	Движок: сейчас занято {0} %; настройки требуют до {1} % (меньше, пока ничего не движется). Запас: ещё камер с частотой «Обычная»: {2}.	引擎：当前已用{0} %；设置最多需要{1} %（无移动时更少）。按“普通”还可增加{2}台摄像机。
 w	Engine: {0} % used now; the settings ask for up to {1} % (less while nothing moves). Room left: {2} more cameras at Normal.	Motor: {0} % usado ahora; los ajustes piden hasta {1} % (menos si nada se mueve). Margen: {2} cámaras más en Normal.	Motor: {0} % em uso agora; as configurações pedem até {1} % (menos sem movimento). Espaço restante: mais {2} câmeras em Normal.	Движок: сейчас занято {0} %; настройки требуют до {1} % (меньше, пока ничего не движется). Запас: ещё камер с частотой «Обычная»: {2}.	引擎：当前已用{0} %；设置最多需要{1} %（无移动时更少）。按“普通”还可增加{2}台摄像机。
 uw	Enhancement	Mejora	Aprimoramento	Улучшение	增强
+w	Enlarge	Ampliar	Ampliar	Увеличить	放大
 w	Enlarge (main stream)	Ampliar (flujo principal)	Ampliar (stream principal)	Увеличить (осн. поток)	放大（主码流）
 uw	Enrolment code	Código de registro	Código de inscrição	Код регистрации	注册码
 u	Enter	Intro	Enter	Enter	回车
