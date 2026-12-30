@@ -444,6 +444,15 @@ is re-encoded). The boxes are the recording store's MP4 writer
 (`src/core/mp4.c`). The page feeds each tile's `<video>` through Media
 Source Extensions.
 
+A stream with B-frames comes in decoding order, each picture with its
+display time only. Its fragments carry both times: the decode times are
+the display times sorted (`src/core/live_order.c`), the display times
+offsets from them. No picture waits in the recorder for a later one.
+After lost pictures the decode times catch up in small steps, as a
+browser takes a jump for a break and drops all up to the next keyframe.
+A camera added by NETIP or Dahua sends no display times vigil could use:
+its pictures are timed by their arrival, B-frames too.
+
 | From the page (JSON) | |
 |---|---|
 | `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..15; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. `camera` 0: the zero channel's video stream, the screen as the recorder encodes it (`zero_channel.stream`; main only, for users with `remote`): the Console page plays it. |
@@ -524,7 +533,7 @@ Opus by the browser's WebCodecs (`AudioDecoder`; a browser without it is
 told). It plays as it comes, about 0.1 s behind, not lined up with the
 pictures; a slow browser loses sound, never holds the camera up. Lining
 the two up would take more than one more track in the same fragments:
-the tiles' decode times are gapless sums of frame durations (dropped
+without B-frames the tiles' decode times are gapless sums of frame durations (dropped
 pictures leave no hole, a tile on keyframes only compresses its clock),
 which a sound track would drift from at once. The way it is meant to go:
 the sound of one tile at a time (the one enlarged, as on the HDMI

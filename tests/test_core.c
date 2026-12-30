@@ -55,6 +55,7 @@
 #include "detect.h"
 #include "cam_io.h"
 #include "ptz.h"
+#include "live_order.h"
 #include "mp4.h"
 #include "link_stats.h"
 #include "net.h"
@@ -11791,6 +11792,81 @@ static void test_zip_out(void)
     }
 }
 
+/* The live view's times for B-frames: decode times that only go forward,
+ * display times as the camera gave them, whatever the SPS said. */
+static void test_live_order(void)
+{
+    /* I P B b b P B b b: decoding order, as x264's and x265's pyramids */
+    static const int ord[] = { 0, 4, 2, 1, 3, 8, 6, 5, 7, 12, 10, 9, 11, 16, 14, 13, 15, 20, 18, 17, 19 };
+    enum { N = sizeof ord / sizeof *ord };
+    for (unsigned depth = 0; depth <= 3; ++depth) {
+        live_order_t o;
+        live_time_t x[N];
+        live_order_start(&o, depth, 900, 0);
+        int fwd = 1, right = 1, early = 0;
+        for (int i = 0; i < N; ++i) {
+            live_order_next(&o, 5000000u + (uint64_t)ord[i] * 40000, &x[i]);
+            if (i && x[i].dts <= x[i - 1].dts) fwd = 0;
+            int64_t p = (int64_t)x[i].dts + x[i].cts, p0 = (int64_t)x[0].dts + x[0].cts;
+            if (llabs(p - p0 - ord[i] * 3600ll) > 2) right = 0;
+            if (depth >= 2 && x[i].cts < 0) early = 1;
+        }
+        CHECK(x[0].dts == 900, "live order: starts where told (depth %u)", depth);
+        CHECK(fwd, "live order: decode times go forward (depth %u)", depth);
+        CHECK(right, "live order: each picture shown at its own time (depth %u)", depth);
+        CHECK(!early, "live order: none shown before its decoding (depth %u)", depth);
+        CHECK(o.depth >= 2 && o.depth <= 3, "live order: depth %u became %d", depth, o.depth);
+    }
+    /* B-frames nobody announced: the I and the P went out as they came, the
+     * P 40 ms after the I; from there on each has its place after the I */
+    live_order_t u;
+    live_order_resume(&u, 5160000, 3600, 14400, 40000);
+    int64_t was = 3600;
+    int on = 1, place = 1;
+    for (int i = 2; i < N; ++i) {
+        live_time_t y;
+        live_order_next(&u, 5000000u + (uint64_t)ord[i] * 40000, &y);
+        if ((int64_t)y.dts <= was) on = 0;
+        if (llabs((int64_t)y.dts + y.cts - ord[i] * 3600ll) > 2) place = 0;
+        was = (int64_t)y.dts;
+    }
+    CHECK(on && place, "live order: B-frames found on the way keep their places (%d %d)", on, place);
+    /* no reordering: decoded and shown at once; two at one time stay apart */
+    live_order_t o;
+    live_time_t a, b, c;
+    live_order_start(&o, 0, 0, 0);
+    live_order_next(&o, 1000000, &a);
+    live_order_next(&o, 1040000, &b);
+    live_order_next(&o, 1040000, &c);
+    CHECK(a.dts == 0 && b.dts == 3600 && !a.cts && !b.cts && c.dts > b.dts && o.depth == 0, "live order: none needed");
+    /* 13 pictures lost before a keyframe, with a window: no decode time more
+     * than two durations on (a browser then drops up to the next keyframe),
+     * and soon at the usual pace again */
+    live_order_start(&o, 2, 0, 0);
+    int near = 1, due = 1;
+    memset(&b, 0, sizeof b);
+    for (int i = 0; i < 2 * N; ++i) {
+        live_order_next(&o, 5000000u + (uint64_t)(i / N * (N + 13) + ord[i % N]) * 40000, &a);
+        if (i && a.dts - b.dts > 2 * b.dur) near = 0;
+        if (a.cts < 0) due = 0;
+        b = a;
+    }
+    CHECK(near, "live order: lost pictures are no jump of the decode time");
+    CHECK(due && a.dur == 3600 && a.cts <= 2 * 3600, "live order: caught up after lost pictures (%u, %d)", a.dur, a.cts);
+    /* the clock set an hour on, then back: closed up, in order */
+    live_order_start(&o, 2, 0, 0);
+    uint64_t base = 7200000000u, last = 0;
+    int ok = 1;
+    for (int i = 0; i < 3 * N; ++i) {
+        uint64_t at = base + (i / N == 1 ? 3600000000u : 0) + (uint64_t)(i / N * 21 + ord[i % N]) * 40000;
+        live_order_next(&o, at, &a);
+        if (i && (a.dts <= last || a.dts > last + 90000)) ok = 0;
+        if (a.cts < 0 || a.cts > 90000) ok = 0;
+        last = a.dts;
+    }
+    CHECK(ok && last < 3 * N * 3600 + 9000, "live order: a clock set closes up (%llu)", (unsigned long long)last);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -11922,6 +11998,7 @@ int main(int argc, char **argv)
     test_models_why();
     test_models_master();
     test_yunet();
+    test_live_order();
     fs_rm_rf(keydir);
     printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -191,6 +191,7 @@ static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned  g_dec_on;                  /* bit ch: a decoder puts pictures there */
 static unsigned  g_chn_up;                  /* bit ch: enabled and shown in open_vo */
 static vg_rect_t g_win[VO_TILES];           /* each channel's window, as placed */
+static uint32_t  g_round = 16;              /* open_vo rounds a buffer's stride up to this, as learnt (g_vlock) */
 
 /* Each channel's newest picture, for the Console and the stills to read:
  * the buffer last given to open_vo, on the screen from the next frame. It
@@ -1236,6 +1237,7 @@ int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
         vo_chn_buf_put(ch, b, 0);
         return -1;
     }
+    if (b->stride != ((b->w + 15) & ~15u) && b->stride == ((b->w + 31) & ~31u)) g_round = 32;
     return 0;
 }
 
@@ -1271,7 +1273,11 @@ int vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride)
     if (up) {
         *w = (unsigned)g_win[ch].w;
         *h = (unsigned)g_win[ch].h;
-        *stride = (*w + 15) & ~15u;             /* open_vo's: the window's width rounded to 16 */
+        /* open_vo's own: the XM8536E's rounds the window's width to 16, the
+         * XM8536D's to 32. That is learnt from the first buffer where
+         * the two differ: its picture and those waiting behind it are
+         * dropped (vdec_out_show), once a run. */
+        *stride = (*w + g_round - 1) & ~(g_round - 1);
     }
     pthread_mutex_unlock(&g_vlock);
     return up ? 0 : -1;

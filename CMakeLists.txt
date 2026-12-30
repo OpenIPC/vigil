@@ -200,6 +200,7 @@ add_library(vigil_core STATIC
   src/core/mem_budget.c
   src/core/blkq.c
   src/core/nvr_budget.c
+  src/core/live_order.c
   src/core/mp4.c
   src/core/nas_up.c
   src/core/net.c
