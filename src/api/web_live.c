@@ -41,6 +41,7 @@
 #include "api_int.h"
 #include "au_norm.h"
 #include "channel.h"
+#include "live_order.h"
 #include "log.h"
 #include "mp4.h"
 #include "vg_qos.h"
@@ -56,7 +57,7 @@
 #define LIVE_RESUME  (LIVE_QUEUE / 4)   /* ... below which a keyframe ends keyframes-only */
 #define LIVE_LAG_MS  1500               /* ... or what waits that long: the browser is behind */
 #define HDR          8                  /* our message header */
-#define MOOF1        mp4_moof_size(1, 0) /* one sample, no composition offsets */
+#define MOOF1        mp4_moof_size(1, 1) /* one sample with its composition offset; without, it starts later */
 #define ROOM         (HDR + MOOF1 + 8)  /* in front of a sample: header, moof, mdat header */
 #define STATS_MS     2000
 #define LIVE_SNDBUF  (96 << 10)         /* the kernel doubles it */
@@ -67,7 +68,7 @@ typedef struct item {
     unsigned     gen;
     int          key;
     vg_codec_t   codec;
-    unsigned     width, height;
+    unsigned     width, height, reorder;
     uint64_t     t_us;                  /* the camera's time, or when it came */
     long long    in_ms;                 /* when it was queued */
     size_t       len;                   /* the sample */
@@ -103,6 +104,8 @@ typedef struct {
     uint64_t   tfdt, last_us;
     uint32_t   last_dur;
     int        have_last;
+    int        reorders;                /* it has B-frames: the times are order's */
+    live_order_t order;
     uint64_t   bytes;
     unsigned   frames;
 } wtile_t;
@@ -199,6 +202,7 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     it->codec = codec;
     it->width = si ? si->width : 0;
     it->height = si ? si->height : 0;
+    it->reorder = si ? si->reorder : 0;
     if (au->pts_us) {
         it->t_us = au->pts_us;
     } else {
@@ -496,6 +500,8 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     w->seq = 0;
     w->tfdt = 0;
     w->have_last = 0;
+    w->reorders = it->reorder > 0;
+    if (w->reorders) live_order_start(&w->order, it->reorder, 0, w->last_dur * 100ll / 9);
     channel_status_t cs;
     memset(&cs, 0, sizeof cs);
     if (t->ch == STREAM_TAP_ZERO) snprintf(cs.name, sizeof cs.name, "Zero channel");
@@ -556,26 +562,42 @@ static int send_item(viewer_t *v, item_t *it)
      * lasts what the last gap was. Gapless decode times (their sum), so
      * a dropped run of pictures is no hole the player stops at. */
     uint32_t dur = w->last_dur ? w->last_dur : 3600;        /* 40 ms until known */
-    if (w->have_last) {
-        int64_t d = (int64_t)(it->t_us - w->last_us);
-        if (d >= 1000 && d <= 1000000) dur = (uint32_t)(d * 9 / 100);
+    int64_t d = w->have_last ? (int64_t)(it->t_us - w->last_us) : 0;
+    if (!w->reorders && d < 0 && d >= -1000000) {
+        /* Shown before the picture sent last: B-frames the SPS did not
+         * announce. From the last picture on, in display order. */
+        live_time_t last;
+        w->reorders = 1;
+        live_order_start(&w->order, 0, w->tfdt - w->last_dur, w->last_dur * 100ll / 9);
+        live_order_next(&w->order, w->last_us, &last);
     }
+    mp4_sample_t s = { .size = (uint32_t)it->len, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
+    if (w->reorders) {
+        live_time_t lt;
+        live_order_next(&w->order, it->t_us, &lt);
+        w->tfdt = lt.dts;
+        s.cts = lt.cts;
+        dur = lt.dur;
+    } else if (d >= 1000 && d <= 1000000) {
+        dur = (uint32_t)(d * 9 / 100);
+    }
+    s.dur = dur;
     w->last_us = it->t_us;
     w->have_last = 1;
     w->last_dur = dur;
-    mp4_sample_t s = { .size = (uint32_t)it->len, .dur = dur, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
-    uint8_t *m = it->data;
-    mp4_moof_build(m + HDR, ++w->seq, w->tfdt, &s, 1, 0);
+    size_t moof = mp4_moof_size(1, w->reorders), head = HDR + moof + 8;
+    uint8_t *m = it->data + ROOM - head;
+    mp4_moof_build(m + HDR, ++w->seq, w->tfdt, &s, 1, w->reorders);
     w->tfdt += dur;
-    uint8_t *mdat = m + HDR + MOOF1;
+    uint8_t *mdat = m + HDR + moof;
     uint32_t ml = (uint32_t)(8 + it->len);
     mdat[0] = (uint8_t)(ml >> 24);
     mdat[1] = (uint8_t)(ml >> 16);
     mdat[2] = (uint8_t)(ml >> 8);
     mdat[3] = (uint8_t)ml;
     memcpy(mdat + 4, "mdat", 4);
-    if (send_bin(v, m, ROOM + it->len, 'M', t->id, it->key) <= 0) return -1;
-    w->bytes += ROOM + it->len;
+    if (send_bin(v, m, head + it->len, 'M', t->id, it->key) <= 0) return -1;
+    w->bytes += head + it->len;
     ++w->frames;
     return 0;
 }
