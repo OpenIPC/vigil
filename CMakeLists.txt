@@ -198,7 +198,7 @@ add_library(vigil_core STATIC
   src/core/logs.c
   src/core/md5.c
   src/core/mem_budget.c
-  src/core/blkq.c
+  src/core/view_mem.c
   src/core/nvr_budget.c
   src/core/live_order.c
   src/core/mp4.c

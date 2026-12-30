@@ -27,6 +27,15 @@ typedef struct rs_stream {
     size_t          size;
     uint64_t        head, tail;     /* virtual offsets: [tail, head) is valid */
     uint64_t        key;            /* where the newest keyframe starts */
+    /* A live stream's pictures, by reference (rtsp_server.c, rs_ref_t):
+     * NULL and 0 in a recording's, whose ring has the bytes. */
+    const struct au_blk *blk;       /* of the access unit being put */
+    uint8_t        *last;           /* its last record so far */
+    uint64_t        au_at;          /* where the newest access unit starts */
+    uint64_t        taken;          /* every client has what is before this */
+    int             tight;          /* the ring itself was too small for the last GOP */
+    int             lost;           /* no memory for a picture: none until a keyframe fits */
+    size_t          held;           /* bytes of the blocks its records hold */
     uint64_t        moved_from, moved_to;   /* the ring's last growth: its old head, new start */
     int             have_key;
     uint16_t        seq;

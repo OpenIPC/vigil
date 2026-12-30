@@ -11,11 +11,12 @@
  * and one frame per fragment keeps the delay at what the network adds.
  *
  * The taps' callbacks run on the channels' session threads and must not
- * block: they turn the AU into the fragment's payload (4-byte NAL lengths
- * instead of start codes, the parameter sets and delimiters left out)
- * with room in front for the boxes, and queue it. One writer thread per
- * browser sends what is queued. What a browser may have queued is bounded
- * (LIVE_QUEUE): when it is full, a tile drops pictures until its next
+ * block: they queue a reference to the AU, the one every viewer of the
+ * stream shares (view_mem.h). One writer thread per browser makes each
+ * queued AU's fragment as it sends it (4-byte NAL lengths instead of start
+ * codes, the parameter sets and delimiters left out, the boxes in front).
+ * What a browser may have queued is bounded (LIVE_QUEUE): when it is
+ * full, a tile drops pictures until its next
  * keyframe, and goes on with keyframes only while its browser stays
  * behind, so a slow link or browser gets fewer pictures, never a backlog
  * held in the recorder's memory.
@@ -39,7 +40,7 @@
 #include "cJSON.h"
 
 #include "api_int.h"
-#include "au_norm.h"
+#include "au_blk.h"
 #include "channel.h"
 #include "live_order.h"
 #include "log.h"
@@ -47,18 +48,23 @@
 #include "vg_qos.h"
 #include "stream_tap.h"
 #include "users.h"
+#include "view_mem.h"
 #include "web_int.h"
 #include "vg_thread.h"
 #include "vg_wait.h"
 
-#define LIVE_MAX     8                  /* browsers; web.live_viewers says how many may come */
-#define LIVE_TILES   16                 /* a browser's tiles: 4x4 */
-#define LIVE_QUEUE   (1536u << 10)      /* bytes one browser may have waiting (a 4 MP keyframe fits) */
-#define LIVE_RESUME  (LIVE_QUEUE / 4)   /* ... below which a keyframe ends keyframes-only */
+#define LIVE_MAX     16                 /* browsers: each holds a server's worker (web.c, THREADS);
+                                         * web.viewers_max says how many may come */
+#define LIVE_TILES   CHANNEL_MAX        /* a browser's tiles: every camera */
+/* What one browser may have waiting, references to the pictures every
+ * viewer shares (view_mem.h): a 4 MP keyframe, and more for each tile (a
+ * page opened starts with every tile's GOP so far). */
+#define LIVE_QUEUE   (1536u << 10)
+#define LIVE_QUEUE_TILE (256u << 10)
 #define LIVE_LAG_MS  1500               /* ... or what waits that long: the browser is behind */
 #define HDR          8                  /* our message header */
 #define MOOF1        mp4_moof_size(1, 1) /* one sample with its composition offset; without, it starts later */
-#define ROOM         (HDR + MOOF1 + 8)  /* in front of a sample: header, moof, mdat header */
+#define MSG_KEEP     (64u << 10)        /* the writer's buffer kept between pictures */
 #define STATS_MS     2000
 #define LIVE_SNDBUF  (96 << 10)         /* the kernel doubles it */
 
@@ -71,11 +77,7 @@ typedef struct item {
     unsigned     width, height, reorder;
     uint64_t     t_us;                  /* the camera's time, or when it came */
     long long    in_ms;                 /* when it was queued */
-    size_t       len;                   /* the sample */
-    size_t       alloc;                 /* counted against LIVE_QUEUE */
-    int          n_ps;
-    size_t       ps_off[3], ps_len[3];  /* a keyframe's parameter sets, after the sample */
-    uint8_t      data[];                /* ROOM, the sample, the parameter sets */
+    const au_blk_t *blk;                /* the picture, shared (view_mem.h) */
 } item_t;
 
 struct viewer;
@@ -93,6 +95,15 @@ typedef struct {
     unsigned       dropped, bad;
     char           told[96];            /* the last state the page was told */
 } tile_t;
+
+/* A picture's parts for the page: the sample's length (each unit after its
+ * length) and the parameter sets. */
+typedef struct {
+    size_t         len;
+    int            n_ps;
+    const uint8_t *ps[3];
+    size_t         ps_len[3];
+} parts_t;
 
 /* The writer's own, per tile. */
 typedef struct {
@@ -126,7 +137,10 @@ typedef struct viewer {
     /* the queue, under g_lock */
     item_t         *head, *tail;
     size_t          queued, queued_max;
+    int             open;               /* tiles with a tap */
     uint32_t        msg_seq;
+    uint8_t        *msg;                /* the writer's: a message being put together */
+    size_t          msg_cap;
 } viewer_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   /* the slots and every queue */
@@ -157,18 +171,15 @@ void web_live_counts(int *viewers, int *streams)
 
 /* ---- the taps' side: an AU into the queue ------------------------------------------- */
 
-static int nal_kind(vg_codec_t c, const uint8_t *nal, int *ps_slot)
+static void item_free(item_t *it)
 {
-    *ps_slot = -1;
-    if (c == VG_CODEC_H265) {
-        int t = (nal[0] >> 1) & 0x3f;
-        if (t >= 32 && t <= 34) *ps_slot = t - 32;
-        return t == 35 || (t >= 32 && t <= 34) ? 0 : 1;      /* AUD, VPS/SPS/PPS: not in the sample */
-    }
-    int t = nal[0] & 0x1f;
-    if (t == 7 || t == 8) *ps_slot = t - 7;
-    return t == 9 || t == 7 || t == 8 ? 0 : 1;
+    if (!it) return;
+    view_mem_give(it->blk);
+    free(it);
 }
+
+/* Under g_lock. */
+static size_t queue_cap(const viewer_t *v) { return LIVE_QUEUE + (size_t)v->open * LIVE_QUEUE_TILE; }
 
 static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
 {
@@ -182,22 +193,11 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     pthread_mutex_unlock(&g_lock);
     if (skip) return;
 
-    /* sizes first: the sample, the parameter sets */
-    size_t nl, sample = 0, ps = 0;
-    const uint8_t *nal;
-    au_nals_t w;
-    au_nals_init(&w, au->data, au->len);
-    while ((nal = au_nals_next(&w, &nl)) != NULL) {
-        if (!nl) continue;
-        int slot;
-        if (nal_kind(codec, nal, &slot)) sample += 4 + nl;
-        else if (slot >= 0 && au->key) ps += nl;
-    }
-    if (!sample) return;
-    size_t alloc = sizeof(item_t) + ROOM + sample + ps;
-    item_t *it = malloc(alloc);
+    const au_blk_t *b = au->blk;
+    if (!b) return;                         /* out of memory */
+    size_t alloc = b->size;
+    item_t *it = calloc(1, sizeof *it);
     if (!it) return;
-    memset(it, 0, sizeof *it);
     it->tile = t->id;
     it->gen = gen;
     it->key = au->key;
@@ -212,32 +212,11 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         clock_gettime(CLOCK_MONOTONIC, &ts);
         it->t_us = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
     }
-    it->alloc = alloc;
-    uint8_t *o = it->data + ROOM, *p = o + sample;
-    au_nals_rewind(&w);
-    while ((nal = au_nals_next(&w, &nl)) != NULL) {
-        if (!nl) continue;
-        int slot;
-        if (nal_kind(codec, nal, &slot)) {
-            o[0] = (uint8_t)(nl >> 24);
-            o[1] = (uint8_t)(nl >> 16);
-            o[2] = (uint8_t)(nl >> 8);
-            o[3] = (uint8_t)nl;
-            memcpy(o + 4, nal, nl);
-            o += 4 + nl;
-        } else if (slot >= 0 && au->key && it->n_ps < 3) {
-            it->ps_off[it->n_ps] = (size_t)(p - it->data);
-            it->ps_len[it->n_ps++] = nl;
-            memcpy(p, nal, nl);
-            p += nl;
-        }
-    }
-    it->len = sample;
-
     it->in_ms = mono_ms();
     pthread_mutex_lock(&g_lock);
     int ok = !v->stop && gen == t->gen;
-    int behind = v->queued + alloc > LIVE_QUEUE || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
+    size_t cap = queue_cap(v);
+    int behind = v->queued + alloc > cap || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
     if (ok && au->key && behind) {
         /* A keyframe while the browser is behind: what this tile still has
          * waiting is old news, and this picture starts it again. */
@@ -245,15 +224,15 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
             item_t *x = *pp;
             if (x->tile == t->id) {
                 *pp = x->next;
-                v->queued -= x->alloc;
+                v->queued -= x->blk->size;
                 ++t->dropped;
-                free(x);
+                item_free(x);
             } else {
                 pp = &x->next;
             }
         }
         for (v->tail = v->head; v->tail && v->tail->next;) v->tail = v->tail->next;
-        behind = v->queued + alloc > LIVE_QUEUE || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
+        behind = v->queued + alloc > cap || (v->head && it->in_ms - v->head->in_ms > LIVE_LAG_MS);
         t->skipping = 1;
     }
     if (ok && behind && !au->key) {
@@ -261,13 +240,21 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         ok = 0;
         t->skipping = 1;
         ++t->dropped;
-    } else if (ok && v->queued + alloc > LIVE_QUEUE) {
+    } else if (ok && v->queued + alloc > cap) {
         ok = 0;                         /* a keyframe that does not fit either */
         ++t->dropped;
-    } else if (ok && au->key && t->skipping && !behind && v->queued <= LIVE_RESUME) {
+    } else if (ok && au->key && t->skipping && !behind && v->queued <= cap / 4) {
         t->skipping = 0;
     }
+    /* A tile's part of the queue, which all the browser's tiles share. */
+    if (ok && view_mem_take(b, v->queued / (size_t)(v->open > 0 ? v->open : 1), cap) < 0) {
+        /* the viewers' memory is short: as behind */
+        ok = 0;
+        t->skipping = 1;
+        ++t->dropped;
+    }
     if (ok) {
+        it->blk = b;
         if (v->tail) v->tail->next = it;
         else v->head = it;
         v->tail = it;
@@ -276,7 +263,7 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
         pthread_cond_broadcast(&g_cond);
     }
     pthread_mutex_unlock(&g_lock);
-    if (!ok) free(it);
+    if (!ok) free(it);                  /* it holds no block */
 }
 
 /* ---- tiles ---------------------------------------------------------------------------- */
@@ -303,10 +290,10 @@ static void tile_close(viewer_t *v, tile_t *t)
     t->tap = NULL;
     ++t->gen;
     t->skipping = 0;
-    if (tap) --g_streams;
+    if (tap) --g_streams, --v->open;
     pthread_mutex_unlock(&g_lock);
-    (void)v;
     stream_tap_close(tap);              /* after it, on_au is not running for it */
+    if (tap) view_mem_close();
 }
 
 /* The stream tile `t` should show now: the sub-stream in a grid, the
@@ -364,25 +351,30 @@ static void tile_open(viewer_t *v, tile_t *t)
     }
     config_web_t cfg = web_config(NULL);
     pthread_mutex_lock(&g_lock);
-    int full = g_streams >= cfg.live_streams;
-    if (!full) ++g_streams;
+    int full = cfg.streams_max && g_streams >= cfg.streams_max;
+    if (!full) ++g_streams, ++v->open;
     ++t->gen;
     t->cur_sub = sub;
     t->skipping = 0;
     pthread_mutex_unlock(&g_lock);
     if (full) {
         char m[120];
-        snprintf(m, sizeof m, "%d camera streams go to browsers already (web.live_streams)", cfg.live_streams);
+        snprintf(m, sizeof m, "%d camera streams go to browsers already (web.streams_max)", cfg.streams_max);
         tell(v, t, "error", "limit", m);
         return;
     }
+    view_mem_open();                    /* a tile is a queue of its own to the budget */
     stream_tap_t *tap = stream_tap_open(t->ch, sub, on_au, t);
     pthread_mutex_lock(&g_lock);
     if (tap) t->tap = tap;
-    else --g_streams;
+    else --g_streams, --v->open;
     pthread_mutex_unlock(&g_lock);
-    if (!tap) tell(v, t, "error", "offline", "no video from this camera");
-    else t->told[0] = 0;
+    if (!tap) {
+        view_mem_close();
+        tell(v, t, "error", "offline", "no video from this camera");
+    } else {
+        t->told[0] = 0;
+    }
 }
 
 /* {"t":"play","codecs":["h264","h265"],"tiles":[{"id":0,"camera":1,"stream":"sub","keys":false}]} */
@@ -466,13 +458,49 @@ static int send_bin(viewer_t *v, uint8_t *msg, size_t len, char kind, int tile, 
     return mg_websocket_write(v->conn, MG_WEBSOCKET_OPCODE_BINARY, (const char *)msg, len);
 }
 
+/* What of the block goes to the page. */
+static void parts_of(const au_blk_t *b, parts_t *p)
+{
+    memset(p, 0, sizeof *p);
+    for (uint32_t i = 0; i < b->n_nal; ++i) {
+        const uint8_t *nal = b->data + b->nal[i].off;
+        size_t len = b->nal[i].len;
+        if (au_blk_unit_sample(b->codec, nal)) {
+            p->len += 4 + len;
+            continue;
+        }
+        int t = b->codec == VG_CODEC_H265 ? (nal[0] >> 1) & 0x3f : nal[0] & 0x1f;
+        int ps = b->codec == VG_CODEC_H265 ? t >= 32 && t <= 34 : t == 7 || t == 8;
+        if (ps && b->key && p->n_ps < 3) {
+            p->ps[p->n_ps] = nal;
+            p->ps_len[p->n_ps++] = len;
+        }
+    }
+}
+
+/* The sample: each unit after its length. */
+static void sample_put(const au_blk_t *b, uint8_t *o)
+{
+    for (uint32_t i = 0; i < b->n_nal; ++i) {
+        const uint8_t *nal = b->data + b->nal[i].off;
+        uint32_t len = b->nal[i].len;
+        if (!au_blk_unit_sample(b->codec, nal)) continue;
+        o[0] = (uint8_t)(len >> 24);
+        o[1] = (uint8_t)(len >> 16);
+        o[2] = (uint8_t)(len >> 8);
+        o[3] = (uint8_t)len;
+        memcpy(o + 4, nal, len);
+        o += 4 + len;
+    }
+}
+
 /* FNV-1a over a keyframe's parameter sets, their lengths between them. */
-static uint64_t ps_hash(const item_t *it)
+static uint64_t ps_hash(const parts_t *p)
 {
     uint64_t h = 1469598103934665603ull;
-    for (int i = 0; i < it->n_ps; ++i) {
-        h = (h ^ it->ps_len[i]) * 1099511628211ull;
-        for (size_t k = 0; k < it->ps_len[i]; ++k) h = (h ^ it->data[it->ps_off[i] + k]) * 1099511628211ull;
+    for (int i = 0; i < p->n_ps; ++i) {
+        h = (h ^ p->ps_len[i]) * 1099511628211ull;
+        for (size_t k = 0; k < p->ps_len[i]; ++k) h = (h ^ p->ps[i][k]) * 1099511628211ull;
     }
     return h;
 }
@@ -480,12 +508,12 @@ static uint64_t ps_hash(const item_t *it)
 /* The parameter sets of a keyframe changed (or came first): a new init
  * segment, and the page starts the tile's player again. -1: the
  * connection failed; 0: sent; 1: not playable here (told). */
-static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
+static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it, const parts_t *p)
 {
-    mp4_track_t tr = { .codec = it->codec, .width = it->width, .height = it->height, .n_ps = it->n_ps };
-    for (int i = 0; i < it->n_ps; ++i) {
-        tr.ps[i] = it->data + it->ps_off[i];
-        tr.ps_len[i] = it->ps_len[i];
+    mp4_track_t tr = { .codec = it->codec, .width = it->width, .height = it->height, .n_ps = p->n_ps };
+    for (int i = 0; i < p->n_ps; ++i) {
+        tr.ps[i] = p->ps[i];
+        tr.ps_len[i] = p->ps_len[i];
     }
     if (!(v->codecs & codec_bit(it->codec))) return 1;
     char codecs[64];
@@ -498,7 +526,7 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     }
     w->inited = 1;
     w->codec = it->codec;
-    w->ps_hash = ps_hash(it);
+    w->ps_hash = ps_hash(p);
     w->seq = 0;
     w->tfdt = 0;
     w->have_last = 0;
@@ -526,9 +554,9 @@ static int send_init(viewer_t *v, tile_t *t, wtile_t *w, const item_t *it)
     return rc > 0 ? 0 : -1;
 }
 
-static int ps_changed(const wtile_t *w, const item_t *it)
+static int ps_changed(const wtile_t *w, const item_t *it, const parts_t *p)
 {
-    return !w->inited || w->codec != it->codec || w->ps_hash != ps_hash(it);
+    return !w->inited || w->codec != it->codec || w->ps_hash != ps_hash(p);
 }
 
 /* One AU out: -1 when the connection failed. */
@@ -544,8 +572,11 @@ static int send_item(viewer_t *v, item_t *it)
         memset(w, 0, sizeof *w);
         w->gen = cur;
     }
-    if (it->key && it->n_ps && ps_changed(w, it)) {
-        int rc = send_init(v, t, w, it);
+    parts_t p;
+    parts_of(it->blk, &p);
+    if (!p.len) return 0;
+    if (it->key && p.n_ps && ps_changed(w, it, &p)) {
+        int rc = send_init(v, t, w, it, &p);
         if (rc < 0) return -1;
         if (rc == 1) {
             /* Learnt only now (the stream's codec was not known when the
@@ -572,7 +603,7 @@ static int send_item(viewer_t *v, item_t *it)
         w->reorders = 1;
         live_order_resume(&w->order, w->last_us, w->tfdt - w->last_dur, w->last_pts, w->pace * 100ll / 9);
     }
-    mp4_sample_t s = { .size = (uint32_t)it->len, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
+    mp4_sample_t s = { .size = (uint32_t)p.len, .flags = it->key ? MP4_SYNC : MP4_NON_SYNC };
     if (w->reorders) {
         live_time_t lt;
         live_order_next(&w->order, it->t_us, &lt);
@@ -592,25 +623,39 @@ static int send_item(viewer_t *v, item_t *it)
     w->have_last = 1;
     w->last_dur = dur;
     size_t moof = mp4_moof_size(1, w->reorders), head = HDR + moof + 8;
-    uint8_t *m = it->data + ROOM - head;
+    if (head + p.len > v->msg_cap) {
+        free(v->msg);
+        v->msg_cap = 0;
+        v->msg = malloc(head + p.len);
+        if (!v->msg) return -1;
+        v->msg_cap = head + p.len;
+    }
+    uint8_t *m = v->msg;
     mp4_moof_build(m + HDR, ++w->seq, w->tfdt, &s, 1, w->reorders);
     w->tfdt += dur;
     uint8_t *mdat = m + HDR + moof;
-    uint32_t ml = (uint32_t)(8 + it->len);
+    uint32_t ml = (uint32_t)(8 + p.len);
     mdat[0] = (uint8_t)(ml >> 24);
     mdat[1] = (uint8_t)(ml >> 16);
     mdat[2] = (uint8_t)(ml >> 8);
     mdat[3] = (uint8_t)ml;
     memcpy(mdat + 4, "mdat", 4);
-    if (send_bin(v, m, head + it->len, 'M', t->id, it->key) <= 0) return -1;
-    w->bytes += head + it->len;
+    sample_put(it->blk, mdat + 8);
+    int rc = send_bin(v, m, head + p.len, 'M', t->id, it->key);
+    if (v->msg_cap > MSG_KEEP) {
+        free(v->msg);                   /* a keyframe's: not kept for the small ones */
+        v->msg = NULL;
+        v->msg_cap = 0;
+    }
+    if (rc <= 0) return -1;
+    w->bytes += head + p.len;
     ++w->frames;
     return 0;
 }
 
 static void send_stats(viewer_t *v, long long ms)
 {
-    char buf[1024];
+    char buf[256 + LIVE_TILES * 160];
     int n = snprintf(buf, sizeof buf, "{\"type\":\"stats\",\"queued\":%zu,\"queued_max\":%zu,\"tiles\":[", v->queued,
                      v->queued_max);
     int first = 1;
@@ -652,22 +697,22 @@ static void *writer(void *arg)
         if (it) {
             v->head = it->next;
             if (!v->head) v->tail = NULL;
-            v->queued -= it->alloc;
+            v->queued -= it->blk->size;
         }
         int stop = v->stop;
         pthread_mutex_unlock(&g_lock);
         if (stop) {
-            free(it);
+            item_free(it);
             break;
         }
         int rc = it ? send_item(v, it) : 0;
-        free(it);
+        item_free(it);
         if (rc < 0) break;
         long long now = mono_ms();
         if (now - check_at >= 1000) {
             check_at = now;
             config_web_t cfg = web_config(NULL);
-            if (!cfg.enabled || !cfg.live_viewers) {
+            if (!cfg.enabled || !cfg.viewers_max) {
                 web_ws_text(v->conn, "{\"type\":\"error\",\"message\":\"the live view in browsers was turned off\"}");
                 break;
             }
@@ -742,7 +787,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
     int n = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < LIVE_MAX; ++i) n += g_v[i].conn || g_v[i].reserved || g_v[i].thread_up;
-    for (int i = 0; i < LIVE_MAX && !v && n < cfg.live_viewers; ++i)
+    for (int i = 0; i < LIVE_MAX && !v && n < cfg.viewers_max; ++i)
         if (!g_v[i].conn && !g_v[i].reserved && !g_v[i].thread_up) v = &g_v[i];
     if (v) {
         v->reserved = conn;
@@ -753,7 +798,7 @@ static int ws_connect(const struct mg_connection *conn, void *cbdata)
     }
     pthread_mutex_unlock(&g_lock);
     if (!v) {
-        vg_log("web: live view for %s at %s refused: %d browsers already (web.live_viewers)", user, addr, n);
+        vg_log("web: live view for %s at %s refused: %d browsers already (web.viewers_max)", user, addr, n);
         web_refuse(conn, 503, "too many browsers with the live view\n");
         return 1;
     }
@@ -847,10 +892,13 @@ static void viewer_end(viewer_t *v)
     pthread_mutex_lock(&g_lock);
     for (item_t *it = v->head, *nx; it; it = nx) {
         nx = it->next;
-        free(it);
+        item_free(it);
     }
     v->head = v->tail = NULL;
     v->queued = 0;
+    free(v->msg);
+    v->msg = NULL;
+    v->msg_cap = 0;
     int was_up = v->thread_up;
     if (was_up) vg_log("web: live view to %s at %s closed", v->user, v->addr);
     v->thread_up = 0;

@@ -178,7 +178,7 @@ SDP then gives the range as `a=range:clock=…` and each track its
 `a=x-onvif-track:VIDEO001` / `AUDIO001`, the track tokens of
 [ONVIF's recordings](onvif.md#recordings-profile-g).
 
-Each playback session counts as one of `rtsp_server.max_clients` from
+Each playback session counts as one of `rtsp_server.clients_max` from
 its `DESCRIBE` (which starts its reader), over TCP or UDP alike, and
 needs the **`playback`** permission (below). Its reading is a thread of
 its own, at the pace the client takes the packets: a ring of 1 MiB
@@ -194,7 +194,9 @@ The channel keeps each stream's GOP so far (the keyframe and every picture
 since), and a stream nobody was watching starts with it: the client gets
 the keyframe at once and the GOP up to the present. Each stream being
 served keeps its own last GOP in its buffer, so a second client of it
-starts at that keyframe, with no wait at all. Measured on the host
+starts at that keyframe, with no wait at all (while the viewers' memory is
+short only what the clients have not had yet is kept, and the camera is
+asked for a keyframe). Measured on the host
 (`tests/rtsp_server_test.py`): the first packet after `PLAY` is the
 keyframe, within one frame time of the camera (about 40 ms at 25 fps) for
 a stream not yet served, under a millisecond for one already served.
@@ -243,10 +245,10 @@ channel (`/ch0`, which needs `remote`).
 | `rtsp_server.enabled` | boolean | `true` | Serve the cameras over RTSP. |
 | `rtsp_server.port` | 1..65535 | `554` | The RTSP port (TCP). |
 | `rtsp_server.auth` | boolean | `true` | Require a Digest login, with the `live` permission (cameras; and `remote` for `/ch0`) or `playback` (recordings). |
-| `rtsp_server.max_clients` | 1..32 | `8` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. |
+| `rtsp_server.clients_max` | 0..160 | `0` | Sessions being sent a stream at once; one more gets `453 Not Enough Bandwidth`. 0: no limit, up to 160 connections. Recordings are limited apart: 8 at once, more with more RAM (24 from 384 MB). |
 
 All of them apply while `vigild` runs: a new port or `enabled` restarts the
-server (its clients reconnect), `auth` and `max_clients` count for the next
+server (its clients reconnect), `auth` and `clients_max` count for the next
 request. The port is one of [Network -> Ports](api.md#ports): no other of
 vigild's servers may have it, a new one is tried before it is saved, and
 the page shows what the server listens on, or why it does not. Changing
@@ -280,9 +282,12 @@ store through `src/core/rec_replay.c`.
   to come; its RTP sequence numbers show the gap. Its own socket and
   output are all it holds up. The log says how often (`skipped to a
   keyframe N times`).
-- A ring starts at 2 MiB (main stream) or 512 KiB (sub-stream) and doubles,
-  up to 4 MiB or 1 MiB, at a keyframe when the GOP before it did not fit.
-  It is freed 10 s after the stream's last client leaves (at once while
-  more streams are open than `max_clients`).
-- No allocation per packet or per access unit: per client, its 64 KiB
-  output and a few hundred bytes; per stream, its ring.
+- A camera's ring holds the packets' headers and references to its access
+  units, which every viewer shares, the NETIP server's and the browsers'
+  too ([architecture.md](architecture.md)), at most 4 MiB of them (main
+  stream) or 1 MiB (sub-stream). The ring itself starts at 64 KiB or 32 KiB
+  and doubles, up to 512 or 256 KiB, at a keyframe when the GOP before it did
+  not fit. It is freed 10 s after the stream's last client leaves (at once
+  while the viewers' memory is short).
+- No allocation per packet or per access unit: per client, a few KiB, and
+  its 64 KiB output only while it is behind; per stream, its ring.

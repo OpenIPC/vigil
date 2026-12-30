@@ -27,6 +27,7 @@ au_blk_t *au_blk_new(const vg_au_t *au)
     uint8_t *d = (uint8_t *)(t + n);
     memcpy(d, au->data, au->len);
     atomic_init(&b->ref, 1);
+    b->views = 0;
     b->codec = au->codec;
     b->key = (uint8_t)!!au->key;
     b->discont = (uint8_t)!!au->discont;

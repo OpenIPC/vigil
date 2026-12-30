@@ -250,6 +250,7 @@ static int q_spans_any(rec_pool_t *p, int cam, uint64_t from, uint64_t to, rec_s
     int m = 0;
     if (v) {
         for (int k = 0; k < REC_STREAMS; ++k) {
+            if (!n[k]) continue;                /* nothing: s[k] is NULL */
             memcpy(v + m, s[k], (size_t)n[k] * sizeof *v);
             m += n[k];
         }

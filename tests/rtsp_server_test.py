@@ -9,7 +9,7 @@ whose RTSP server is on a free port, with Digest logins against a users
 file. Checked: the challenge, a user with the live permission let in, one
 without it and a wrong password refused, the first packet after PLAY being
 a keyframe at once (the GOP replay), both codecs over TCP and UDP with
-ffprobe, the Hikvision and Dahua paths, max_clients, and a second vigild
+ffprobe, the Hikvision and Dahua paths, clients_max, and a second vigild
 recording the first one's stream through its own RTSP client (decoded
 with ffmpeg).
 """
@@ -224,7 +224,7 @@ def run(vigild, data, tmp, procs):
                 "record:\n  path: \"\"\n"
                 "api:\n  listen: \"\"\n  shadow: %s\n  users: %s\n"
                 "web:\n  enabled: false\n"
-                "rtsp_server:\n  port: %d\n  max_clients: 3\n"
+                "rtsp_server:\n  port: %d\n  clients_max: 3\n"
                 % (cams[0], cams[1], os.path.join(tmp, "shadow"), os.path.join(tmp, "users.yaml"), port))
     log = open(os.path.join(tmp, "vigild.log"), "w")
     procs.append(subprocess.Popen([vigild, "-f", cfg], stdout=log, stderr=subprocess.STDOUT))
@@ -301,7 +301,7 @@ def run(vigild, data, tmp, procs):
           "UDP client_port=65535 alone: 461; the next offer taken (%d, %d)" % (code, code2))
     c.close()
 
-    # max_clients: 3
+    # clients_max: 3
     held = []
     for i in range(3):
         c = Rtsp(port, "anna", "secret")
@@ -311,7 +311,7 @@ def run(vigild, data, tmp, procs):
     code, _, _ = c.request("SETUP", base + "/ch1/sub/trackID=0",
                            "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n")
     check(all(r == 200 for _, r in held) and code == 453,
-          "rtsp_server.max_clients 3: the fourth client is refused (453)")
+          "rtsp_server.clients_max 3: the fourth client is refused (453)")
     c.close()
     for c, _ in held:
         c.close()

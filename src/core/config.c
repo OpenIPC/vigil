@@ -987,6 +987,33 @@ static void snap_events_cfg(vigil_config_t *c, uint64_t snap)
         }
 }
 
+/* The limits on viewers, from when each had a copy of the pictures: every
+ * file has their old defaults written out, so they were renamed as they
+ * went. A number someone chose goes on under the new name; the old
+ * default is dropped, for the new one (no limit). */
+static int limits_upgrade(cJSON *doc, char *note, size_t cap)
+{
+    static const struct { const char *sec, *was, *now; int def; } k[] = {
+        { "web", "live_viewers", "viewers_max", 4 },
+        { "web", "live_streams", "streams_max", 16 },
+        { "rtsp_server", "max_clients", "clients_max", 8 },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; ++i) {
+        cJSON *sec = cJSON_GetObjectItemCaseSensitive(doc, k[i].sec);
+        cJSON *v = cJSON_IsObject(sec) ? cJSON_GetObjectItemCaseSensitive(sec, k[i].was) : NULL;
+        if (!v) continue;
+        /* the YAML reader gives a key the schema does not know as text */
+        int num = cJSON_IsNumber(v) ? v->valueint : cJSON_IsString(v) && v->valuestring[0] ? atoi(v->valuestring) : k[i].def;
+        if (num != k[i].def && !cJSON_GetObjectItemCaseSensitive(sec, k[i].now))
+            cJSON_AddNumberToObject(sec, k[i].now, num);
+        cJSON_DeleteItemFromObjectCaseSensitive(sec, k[i].was);
+        note_add(note, cap, "%s.%s is %s now", k[i].sec, k[i].was, k[i].now);
+        ++n;
+    }
+    return n;
+}
+
 /* 1 when `doc` was an older file's (`note` says what changed), 0 when
  * not, -1 when out of memory. `st`: the file's passwords being opened (an
  * older camera URL's sealed password is opened under its old path); NULL
@@ -1030,6 +1057,7 @@ static int upgrade_doc(cJSON *doc, seal_stats_t *st, schema_errors_t *errs, char
         cJSON_DeleteItemFromObjectCaseSensitive(mode, "play_from");
         up = 1;
     }
+    if (limits_upgrade(doc, note, cap) > 0) up = 1;
     cJSON *old = cJSON_GetObjectItemCaseSensitive(doc, "nas");
     if (cJSON_IsArray(old)) {
         nas_types(old);

@@ -14,6 +14,7 @@
 
 #include "audio_fmt.h"
 #include "channel.h"
+#include "au_blk.h"
 #include "stream_tap.h"
 
 struct stream_tap {
@@ -269,6 +270,10 @@ int stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *
     int n = atomic_load(&st->n_taps) + (au->key ? atomic_load(&st->n_keys) : 0);
     if (!n && !new_ps && atomic_load(&st->gen) == gen) return 0;
     int waiting = 0;
+    /* One block for every viewer, whoever feeds (channel.c brings its own). */
+    au_blk_share_t sh;
+    au_blk_share_init(&sh, au);
+    if (n) au = au_blk_share(&sh);
 
     pthread_mutex_lock(&st->lock);
     atomic_store(&st->gen, gen);
@@ -302,6 +307,7 @@ int stream_tap_feed(int ch, int sub, const vg_au_t *au, const vg_stream_info_t *
         t->fn(t->user, au, si, au->codec);
     }
     pthread_mutex_unlock(&st->lock);
+    au_blk_share_done(&sh);
     return waiting;
 }
 

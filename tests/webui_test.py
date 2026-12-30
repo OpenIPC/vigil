@@ -2970,14 +2970,14 @@ def run(vigild, data, tmp, port, cfg_path, file_config, log_path, shots):
         check(none == {"state": "none"}, "a camera without sound: none (%s)" % none)
 
         # the limit of browsers
-        st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=1))
-        check(st == 200, "web.live_viewers 1 saved (%s)" % st)
+        st, doc = web.api("PUT", "/config/web", dict(file_config()["web"], viewers_max=1))
+        check(st == 200, "web.viewers_max 1 saved (%s)" % st)
         l2 = web.ws("/live")
         check(l2.status == 503, "a second browser with the live view: 503 (%s)" % l2.status)
         l2.s.close()
         lws.close()
         time.sleep(0.5)
-        web.api("PUT", "/config/web", dict(file_config()["web"], live_viewers=4))
+        web.api("PUT", "/config/web", dict(file_config()["web"], viewers_max=16))
 
         # a browser on a slow link (or a slow one): keyframes only, a bounded queue
         slow = web.ws("/live", rcvbuf=4096)

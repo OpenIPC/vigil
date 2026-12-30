@@ -855,8 +855,12 @@ static int gop_keep(sess_t *s, au_blk_share_t *sh, int dec)
     int need = dec && (s->id == S_SUB || atomic_load(&c->on_screen));
     int tap = stream_tap_keep(c->idx, s->id == S_SUB);
     /* Spare room: a GOP only a server might want waits while the caches
-     * hold half their budget, so it never takes what a decoder needs. */
-    if (!need && tap == TAP_KEEP_SPARE && au->key && gop_cache_used() > gop_cache_budget() / 2) tap = 0;
+     * hold half their budget, and one of a stream being watched while they
+     * hold three quarters (every camera's may be, both streams), so they
+     * never take what a decoder needs. */
+    if (!need && tap && au->key &&
+        gop_cache_used() > gop_cache_budget() / 4 * (tap == TAP_KEEP_SPARE ? 2 : 3))
+        tap = 0;
     if (!need && !tap) {
         if (gop_cache_holds(&s->gop)) gop_cache_free(&s->gop);
         atomic_store(&s->gop_ok, 0);
@@ -1151,7 +1155,8 @@ static void on_au(void *user, const vg_au_t *au)
     if (dec) dec_feed(s, au);
     /* A server's client that opened with no GOP to start from waits for
      * the next keyframe: asked for. */
-    if (stream_tap_feed(c->idx, s->id == S_SUB, au_blk_shared(&sh), &s->norm.info, s->norm.info_gen,
+    int sub = s->id == S_SUB, viewed = stream_tap_clients(c->idx, sub) > 0;
+    if (stream_tap_feed(c->idx, sub, viewed ? au_blk_share(&sh) : au_blk_shared(&sh), &s->norm.info, s->norm.info_gen,
                         in_gop ? &s->gop : NULL))
         key_req_want(&s->src->key);
     if (au->key && s->norm.info_gen) {

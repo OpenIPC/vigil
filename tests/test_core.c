@@ -97,7 +97,7 @@
 #include "pic_room.h"
 #include "px_scale.h"
 #include "nvt_gs.h"
-#include "blkq.h"
+#include "view_mem.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
 #include "schema.h"
@@ -1384,6 +1384,14 @@ static void test_output_adj_config(void)
     memset(&e, 0, sizeof e);
     write_file(path, "version: 1\nmode:\n  play_n: 4\n  play_from: main\n");
     CHECK(config_load_file(path, &c, &e) == 0 && c.mode.play_n == 4, "play_from main: play_n kept (%d)", c.mode.play_n);
+    /* the limits on viewers: the old defaults, which every file has written
+     * out, become the new ones; a number of someone's own is kept */
+    write_file(path, "version: 2\nweb:\n  live_viewers: 4\n  live_streams: 16\nrtsp_server:\n  max_clients: 8\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && c.web.viewers_max == 16 && !c.web.streams_max && !c.rtsp_server.clients_max,
+          "the old limits' defaults: no limit now (%d %d %d)", c.web.viewers_max, c.web.streams_max, c.rtsp_server.clients_max);
+    write_file(path, "version: 2\nweb:\n  live_viewers: 0\n  live_streams: 9\nrtsp_server:\n  max_clients: 3\n");
+    CHECK(config_load_file(path, &c, &e) == 0 && !c.web.viewers_max && c.web.streams_max == 9 && c.rtsp_server.clients_max == 3,
+          "limits someone chose: kept (%d %d %d)", c.web.viewers_max, c.web.streams_max, c.rtsp_server.clients_max);
     unlink(path);
     rmdir(dir);
 }
@@ -2398,57 +2406,71 @@ static void test_gs_keep_frame(void)
 
 /* Byte queues out of one budget: whole or nothing, in order across the
  * blocks, given back as read, a share each while memory is short. */
-static void test_blkq(void)
+/* What waits for the network's viewers: references, counted once. */
+static au_blk_t *view_blk(size_t len)
 {
-    static blkq_pool_t pool = BLKQ_POOL_INIT;
-    enum { BUDGET = 32 * BLKQ_BLOCK, CAP = 24 * BLKQ_BLOCK };
-    static uint8_t in[CAP], out[CAP];
-    blkq_t a, b, c;
-    for (size_t i = 0; i < sizeof in; ++i) in[i] = (uint8_t)(i * 7 + (i >> 8));
-    blkq_open(&a, &pool, BUDGET, CAP);
-    CHECK(blkq_used(&pool) == 0, "blkq: an empty queue holds nothing");
-    /* frames of odd sizes, put in parts and read in others */
-    size_t w = 0, r = 0;
+    uint8_t *d = calloc(1, len);
+    memcpy(d, "\0\0\0\1\x65", 5);
+    vg_au_t au = { .codec = VG_CODEC_H264, .data = d, .len = len, .key = 1 };
+    au_blk_t *b = au_blk_new(&au);
+    free(d);
+    return b;
+}
+
+static void test_view_mem(void)
+{
+    const size_t M = 1u << 20;
+    enum { STREAMS = 16, VIEWERS = 8 };
+    au_blk_t *b[STREAMS];
+    size_t one = 0;
+    mem_budget_set(256ull * M);                 /* the viewers' budget: 16 MiB */
+    CHECK(view_mem_used() == 0, "viewers: nothing held at first");
+    for (int i = 0; i < STREAMS; ++i) b[i] = view_blk(300000);
+    /* one viewer of 16 cameras, then seven more of the same ones */
     int bad = 0;
-    for (int k = 0; k < 4000; ++k) {
-        size_t n = (size_t)(k * 7919 % 50000) + 1, x = n / 3;
-        const blkq_part_t part[3] = { { in + w % 1000, x }, { in + w % 1000 + x, 0 }, { in + w % 1000 + x, n - x } };
-        uint32_t hdr[2] = { (uint32_t)n, (uint32_t)(w % 1000) };
-        const blkq_part_t h = { hdr, sizeof hdr };
-        bad += blkq_put(&a, &h, 1) < 0 || blkq_put(&a, part, 3) < 0;
-        w += n;
-        while (a.bytes > 100000 || (k % 5 == 0 && a.bytes)) {
-            uint32_t g[2];
-            blkq_get(&a, g, sizeof g);
-            for (size_t off = 0; off < g[0];) {
-                size_t l = g[0] - off < 8192 ? g[0] - off : 8192;
-                blkq_get(&a, out, l);
-                bad += memcmp(out, in + g[1] + off, l) != 0;
-                off += l;
-            }
-            r += g[0];
+    for (int v = 0; v < VIEWERS; ++v) {
+        for (int i = 0; i < STREAMS; ++i) {
+            view_mem_open();
+            bad += view_mem_take(b[i], 0, M) < 0;
         }
+        if (!v) one = view_mem_used();
     }
-    CHECK(!bad && w > r, "blkq: 4000 frames in order, whole (%d bad)", bad);
-    while (a.bytes) blkq_get(&a, out, a.bytes < 5000 ? a.bytes : 5000);
-    CHECK(blkq_used(&pool) == 0 && !a.blocks, "blkq: read out, all given back (%zu)", blkq_used(&pool));
-    /* its cap; nothing put when it does not fit */
-    const blkq_part_t most = { in, CAP - 1000 }, more = { in, 1001 };
-    CHECK(blkq_put(&a, &most, 1) == 0 && blkq_put(&a, &more, 1) < 0 && a.bytes == CAP - 1000, "blkq: at most its cap");
-    /* a stalled one takes no more than its share once half is gone; the others' go on */
-    const blkq_part_t frame = { in, 3 * BLKQ_BLOCK };
-    blkq_open(&b, &pool, BUDGET, CAP);
-    blkq_open(&c, &pool, BUDGET, CAP);
-    CHECK(blkq_put(&b, &frame, 1) == 0, "blkq: an empty queue takes a frame while there is any room");
-    int n = 1;
-    while (blkq_put(&b, &frame, 1) == 0) ++n;
-    CHECK(b.blocks * BLKQ_BLOCK <= BUDGET / 3 && n < 8, "blkq: then its share at most (%d frames, %zu blocks)", n, b.blocks);
-    blkq_close(&a);
-    CHECK(blkq_put(&c, &frame, 1) == 0 && blkq_put(&b, &frame, 1) == 0, "blkq: a closed one's room is the others'");
-    blkq_close(&b);
-    blkq_close(&c);
-    CHECK(blkq_used(&pool) == 0 && pool.queues == 0, "blkq: closed, all given back");
-    CHECK(blkq_put(&c, &frame, 1) < 0, "blkq: a closed one takes nothing");
+    CHECK(!bad && one >= STREAMS * 300000u && view_mem_used() == one,
+          "viewers: 8 of the same 16 cameras hold what one does (%zu, one %zu)", view_mem_used(), one);
+    for (int i = 0; i < STREAMS; ++i) au_blk_unref(b[i]);      /* the camera's thread is done with them */
+    for (int v = 0; v < VIEWERS; ++v)
+        for (int i = 0; i < STREAMS; ++i) {
+            if (v == VIEWERS - 1 && !i) CHECK(view_mem_used() == one, "viewers: held while the last one has them");
+            view_mem_give(b[i]);
+            view_mem_close();
+        }
+    CHECK(view_mem_used() == 0, "viewers: all let go (%zu)", view_mem_used());
+
+    /* the queue's own cap */
+    au_blk_t *x = view_blk(300000);
+    view_mem_open();
+    CHECK(view_mem_take(x, M, M) < 0 && view_mem_used() == 0, "viewers: at most the queue's cap");
+    /* past half the budget one that holds something has its part only; an
+     * empty one takes a picture while there is room, and none past it */
+    for (int i = 0; i < 3; ++i) view_mem_open();
+    au_blk_t *big[4];
+    for (int i = 0; i < 4; ++i) big[i] = view_blk(5 * M);
+    CHECK(!view_mem_short() && view_mem_take(big[0], 0, 8 * M) == 0 && !view_mem_short(), "viewers: under half");
+    CHECK(view_mem_take(big[1], 0, 8 * M) == 0 && view_mem_short(), "viewers: over half: short");
+    CHECK(view_mem_share() == 4 * M && view_mem_take(x, 4 * M - 100000, 8 * M) < 0 && view_mem_take(x, M, 8 * M) == 0,
+          "viewers: short, a queue has its part of the budget");
+    CHECK(view_mem_take(big[2], 0, 8 * M) == 0 && view_mem_take(big[3], 0, 8 * M) < 0, "viewers: the budget is all there is");
+    CHECK(view_mem_take(big[2], 0, 8 * M) == 0, "... but another's picture costs nothing more");
+    view_mem_give(big[2]);
+    for (int i = 0; i < 3; ++i) view_mem_give(big[i]);
+    view_mem_give(x);
+    for (int i = 0; i < 4; ++i) {
+        au_blk_unref(big[i]);
+        view_mem_close();
+    }
+    au_blk_unref(x);
+    CHECK(view_mem_used() == 0, "viewers: all given back (%zu)", view_mem_used());
+    mem_budget_set(0);
 }
 
 static void test_mem_budget(void)
@@ -2457,27 +2479,27 @@ static void test_mem_budget(void)
     mem_budget_t b;
     mem_budget_for(0, &b);              /* not known: the most, the values before */
     CHECK(b.gop == 24 * M && b.pre == 16 * M && b.pre_gops == 24 * M && b.queue == 24 * M &&
-              b.queue_start == 64 * M && b.netip_rings == 6 * M && b.netip_ai == 24 * M,
+              b.queue_start == 64 * M && b.views == 24 * M && b.netip_ai == 24 * M,
           "mem budget, unknown RAM: the most");
     /* an NT98321 (mem=0x8200000: MemTotal 123792 kB) */
     unsigned long long nt321 = 123792ull << 10;
     mem_budget_for(nt321, &b);
     CHECK(b.gop == nt321 / 16 && b.pre == nt321 / 16 && b.pre_gops == nt321 / 8 && b.queue == nt321 / 8 && b.queue_start == nt321 / 8 &&
-              b.netip_rings == nt321 / 32 && b.netip_ai == nt321 / 16,
+              b.views == nt321 / 16 && b.netip_ai == nt321 / 16,
           "mem budget, 121 MiB: shares (gop %zu pre %zu queue %zu)", b.gop, b.pre, b.queue);
-    CHECK(b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai < 42 * M, "mem budget, 121 MiB: %zu at most",
-          b.gop + b.pre + b.queue + b.netip_rings + b.netip_ai);
+    CHECK(b.gop + b.pre + b.queue + b.views + b.netip_ai < 46 * M, "mem budget, 121 MiB: %zu at most",
+          b.gop + b.pre + b.queue + b.views + b.netip_ai);
     mem_budget_for(32ull * M, &b);      /* a small board: the floors */
     CHECK(b.gop == 4 * M && b.pre == 4 * M && b.pre_gops == 4 * M && b.queue == 4 * M && b.queue_start == 4 * M &&
-              b.netip_rings == 5 * M / 4 && b.netip_ai == 4 * M, "mem budget, 32 MiB: the floors");
+              b.views == 4 * M && b.netip_ai == 4 * M, "mem budget, 32 MiB: the floors");
     mem_budget_for(512ull * M, &b);     /* 512 MiB: every one at its most */
     CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
-              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 512 MiB: the most (as mem_budget.h says)");
+              b.views == 24 * M && b.netip_ai == 24 * M, "mem budget, 512 MiB: the most (as mem_budget.h says)");
     mem_budget_for(384ull * M, &b);
     CHECK(b.queue_start == 48 * M && b.gop == 24 * M, "mem budget, 384 MiB: all but the queue before its rate");
     mem_budget_for(4096ull * M, &b);    /* a large one: the most */
     CHECK(b.gop == 24 * M && b.pre == 16 * M && b.queue == 24 * M && b.queue_start == 64 * M &&
-              b.netip_rings == 6 * M && b.netip_ai == 24 * M, "mem budget, 4 GiB: the most");
+              b.views == 24 * M && b.netip_ai == 24 * M, "mem budget, 4 GiB: the most");
     /* Never more pre-record than a target's queue takes of it when every
      * camera's event flushes to one target at once. */
     int over = 0;
@@ -7122,7 +7144,7 @@ static void test_channel_stream_states(void)
     g_cam.refuse[1] = 1;
     cc.names[0] = NULL;
     CHECK(channels_start(&cc, full) == 0, "start full screen");
-    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    WAIT_FOR(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), 5000);   /* live comes a tick after the decoder */
     CHECK(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), "full screen: main, live");
     channels_set_tiles(quad);
     WAIT_FOR((channels_status(0, &st), st.sub_status == CH_ERROR), 5000);
@@ -7136,7 +7158,7 @@ static void test_channel_stream_states(void)
     g_cam.refuse[1] = 0;
     g_cam.wide = 1;
     CHECK(channels_start(&cc, full) == 0, "start a wide camera");
-    WAIT_FOR(view_is(0, "main", 1920), 5000);
+    WAIT_FOR(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), 5000);   /* live comes a tick after the decoder */
     CHECK(view_is(0, "main", 1920) && status_is(0, CH_LIVE, NULL), "codec byte 0x13: H.265, decoded");
     channels_stop();
 
@@ -11892,7 +11914,7 @@ int main(int argc, char **argv)
     test_nal_scan();
     test_ui_scale();
     test_gs_keep_frame();
-    test_blkq();
+    test_view_mem();
     test_mem_budget();
     test_net_rx();
     test_gop_cache();

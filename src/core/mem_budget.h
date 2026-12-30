@@ -3,7 +3,8 @@
  * board's Linux has.
  *
  * The buffers that grow with the cameras (the GOP caches, the pre-record,
- * the recording queues, the NETIP server's queues) each have a budget. It
+ * the recording queues, what waits for the network's viewers) each have a
+ * budget. It
  * is a share of the board's RAM (MemTotal), with the values vigil had
  * before as the most and a floor that still lets one large stream through:
  *
@@ -12,11 +13,11 @@
  *     raised for a GOP a camera     1/8    4 .. 24 MiB
  *   a recording target's queue      1/8    4 .. 24 MiB
  *     before its rate is known      1/8    4 .. 64 MiB
- *   NETIP server: stream queues     1/32   1.25 .. 6 MiB
- *     AI pictures waiting           1/16   4 .. 24 MiB
+ *   network viewers, all together   1/16   4 .. 24 MiB
+ *   NETIP server: AI pictures       1/16   4 .. 24 MiB
  *
- * So a 128 MB board (about 121 MiB for Linux) gets 7.5, 7.5, 15, 15, 3.8
- * and 7.5 MiB, about 41 MiB at the most where it had 94 to 134 (the
+ * So a 128 MB board (about 121 MiB for Linux) gets 7.5, 7.5, 15, 15, 7.5
+ * and 7.5 MiB, about 45 MiB at the most where it had 94 to 134 (the
  * pre-record up to 15 MiB while its waiting cameras' GOPs need it); a board
  * with 512 MiB or more for Linux gets the old values (with 384, all but
  * the queue before its rate is known: 48 of 64 MiB). The platform says
@@ -34,7 +35,7 @@ typedef struct {
     size_t pre_gops;                    /* ... raised to the cameras' current GOPs, at most */
     size_t queue;                       /* rec_store.h: a target's queue, at most */
     size_t queue_start;                 /* ... before its rate is known */
-    size_t netip_rings;                 /* netip_srv.c: every stream's queue together */
+    size_t views;                       /* view_mem.h: what every viewer's queue holds, counted once */
     size_t netip_ai;                    /* netip_srv.c: AI records waiting, all connections */
 } mem_budget_t;
 

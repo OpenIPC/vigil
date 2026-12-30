@@ -489,8 +489,8 @@ typedef struct {
     int  enabled;
     char listen[64];                /* "addr:port", "port"; "" = off */
     int  fps;                       /* at most this many pictures a second */
-    int  live_viewers;              /* browsers with the live view at once */
-    int  live_streams;              /* camera streams to those browsers, all together */
+    int  viewers_max;               /* browsers with the live view at once */
+    int  streams_max;               /* camera streams to those browsers, all together; 0: no limit */
 } config_web_t;
 
 /* The zero channel's picture as a video stream (zero_stream.h). */
@@ -507,7 +507,7 @@ typedef struct {
     int enabled;
     int port;
     int auth;                       /* Digest against vigil's users (live permission) */
-    int max_clients;                /* streams being sent at once */
+    int clients_max;                /* streams being sent at once; 0: no limit */
 } config_rtsp_server_t;
 
 /* P2P: the Camex networks joined (docs/p2p.md), a camex client each. */

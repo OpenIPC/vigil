@@ -172,6 +172,10 @@ def main():
         check(os.path.exists(mark), "the mark left for S95vigil")
 
         # The scheduled reboot, held while a firmware upload is under way.
+        # All within one minute, and that waited for before the upload: one
+        # that stands still is dropped after 10 to 20 s, and holds nothing.
+        if datetime.now(zone).second > 40:
+            time.sleep(61 - datetime.now(zone).second)
         vd, at = start()
         up = socket.create_connection(("127.0.0.1", api_port), timeout=10)
         up.sendall(("POST /api/v1/system/firmware/upgrade?confirm=0 HTTP/1.1\r\nHost: x\r\nAuthorization: %s\r\n"
@@ -180,9 +184,6 @@ def main():
         check(wait_for(lambda: api.json("GET", "/api/v1/system/firmware/upgrade")[2].get("state") == "receiving", 5),
               "an upload under way")
         now = datetime.now(zone)
-        if now.second > 40:
-            time.sleep(61 - now.second)
-            now = datetime.now(zone)
         hhmm = now.strftime("%H:%M")
         st, _, _ = api.json("PUT", "/api/v1/config/reboot", {"schedule": "daily", "day": "sun", "time": hhmm})
         check(st == 200, "reboot daily at %s (+05:45), this minute (%s)" % (hhmm, st))

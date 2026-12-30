@@ -393,7 +393,7 @@ Playback); an empty one, Add camera (Channels' Manual add for it,
 `#/settings/camera/channels/add/<n>`); an analog one, its signal kind
 beside its name (`/signal`).
 
-The live view is a grid of 1, 4, 9 or 16 tiles, or one of the user's own
+The live view is a grid of 1, 4, 9, 10, 16, 25 or 36 tiles, or one of the user's own
 views (Display > Views, `views.js`; [ui.md](ui.md), "Views"; the bar under
 them has the layouts and views, each button drawn as its grid, the pages, and how this
 browser decodes H.265: "H.265 HW" its own decoder, "H.265 SW" the
@@ -455,15 +455,15 @@ its pictures are timed by their arrival, B-frames too.
 
 | From the page (JSON) | |
 |---|---|
-| `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..15; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. `camera` 0: the zero channel's video stream, the screen as the recorder encodes it (`zero_channel.stream`; main only, for users with `remote`): the Console page plays it. |
+| `{"t": "play", "codecs": ["h264", "h265"], "tiles": [{"id": 0, "camera": 1, "stream": "sub", "keys": false}]}` | What each tile shows (`id` 0..35; `keys`: keyframes only). A tile left out is closed; one asked for again as it is goes on untouched. `codecs`: what this browser decodes. `camera` 0: the zero channel's video stream, the screen as the recorder encodes it (`zero_channel.stream`; main only, for users with `remote`): the Console page plays it. |
 | `{"t": "ping", "c"}` | `pong`. |
 
 | From vigild | |
 |---|---|
-| `{"type": "hello", "user", "tiles": 16}` | First. |
+| `{"type": "hello", "user", "tiles": 36}` | First. |
 | `{"type": "track", "id", "camera", "stream": "main" \| "sub", "codec": "h264" \| "h265", "codecs": "avc1.4D401E", "width", "height", "name"}` | Before each init segment: the tile's player starts again. |
 | binary | 8 bytes (`'I'` init or `'M'` media, the tile, flags: bit 0 a keyframe, 0; a sequence number, little-endian), then the segment. |
-| `{"type": "error", "id", "camera", "code", "message"}` | The tile cannot show it: `codec` (no stream this browser plays), `offline` (no video yet: tried again every second), `limit` (`web.live_streams`). |
+| `{"type": "error", "id", "camera", "code", "message"}` | The tile cannot show it: `codec` (no stream this browser plays), `offline` (no video yet: tried again every second), `limit` (`web.streams_max`). |
 | `{"type": "note", "id", "code", "message"}` | Shown instead: the other stream, for its codec. |
 | `{"type": "stats", "queued", "queued_max", "tiles": [{"id", "kbps", "fps", "keys_only", "dropped"}]}` | Every 2 s. |
 | `{"type": "error", "message"}` | Before a close: the session ended, the live view turned off. |
@@ -545,10 +545,11 @@ dropped while its tile skips pictures; AAC and Opus as they come, G.711
 left out (MSE has no G.711; a browser would need it transcoded, e.g. to
 Opus, or decoded to PCM and played through an AudioWorklet).
 
-**Limits.** `web.live_viewers` (default 4, at most 8) browser windows with
-the live view at once (one more gets `503`, said on the page), and
-`web.live_streams` (default 16) camera streams to all of them together
-(a tile past it says so). Each viewer has a writer thread below the
+**Limits.** `web.viewers_max` (default and at most 16) browser windows with
+the live view at once (one more gets `503`, said on the page); no limit on
+their camera streams unless `web.streams_max` sets one (a tile past it says
+so). Browsers showing the same camera share its pictures in memory
+([architecture.md](architecture.md)). Each viewer has a writer thread below the
 cameras' priority.
 
 ## Talk

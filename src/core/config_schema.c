@@ -1712,14 +1712,14 @@ static const schema_field_t web_fields[] = {
       .label = "Pictures a second, at most",
       .help = "The zero channel's. Fewer when nothing moves, the network or the browser is slower, or "
               "encoding would take more than half a CPU core." },
-    { .key = "live_viewers", INT(config_web_t, live_viewers), .def_int = 4, .min = 0, .max = 8, .live = 1,
+    { .key = "viewers_max", INT(config_web_t, viewers_max), .def_int = 16, .min = 0, .max = 16, .live = 1,
       .label = "Browsers with live video, at most",
       .help = "Browser windows showing the live view at once; one more is told the recorder is busy. "
               "0: no video in browsers (the zero channel still shows the screen)." },
-    { .key = "live_streams", INT(config_web_t, live_streams), .def_int = 16, .min = 1, .max = 64, .live = 1,
+    { .key = "streams_max", INT(config_web_t, streams_max), .def_int = 0, .min = 0, .max = 576, .live = 1,
       .label = "Camera streams to browsers, at most",
-      .help = "Every browser's tiles together; each is the camera's stream as it comes (no "
-              "re-encoding), a copy of it in memory per browser. A tile past the limit says so." },
+      .help = "Every browser's tiles together; 0: no limit. Browsers showing the same camera share its "
+              "pictures in memory. A tile past the limit says so." },
 };
 
 /* "auto", or WxH: even, 64x64 to 1920x1080 (what the platform takes is
@@ -1769,10 +1769,10 @@ static const schema_field_t rtsp_server_fields[] = {
       .help = "Digest authentication against vigil's users; their group needs the live permission "
               "for the cameras, playback for the recordings. Off: anyone on the network can watch every "
               "camera and its recordings." },
-    { .key = "max_clients", INT(config_rtsp_server_t, max_clients), .def_int = 8, .min = 1, .max = 32,
+    { .key = "clients_max", INT(config_rtsp_server_t, clients_max), .def_int = 0, .min = 0, .max = 160,
       .live = 1, .label = "Clients at once, at most",
-      .help = "Clients being sent a stream at the same time. Clients of one stream share its "
-              "buffer (2 to 4 MB for a main stream, less for a sub-stream)." },
+      .help = "Clients being sent a stream at the same time; 0: no limit. Clients of one stream share "
+              "its pictures in memory." },
 };
 
 /* ---- P2P: Camex networks (docs/p2p.md) ----------------------------------------------- */

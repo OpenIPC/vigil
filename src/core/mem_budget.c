@@ -15,10 +15,10 @@
 #define QUEUE_MOST       (24 * MIB)
 #define PRE_GOPS_MOST    QUEUE_MOST
 #define QUEUE_START_MOST (64 * MIB)
-#define RINGS_MOST       (6 * MIB)
+#define VIEWS_MOST       (24 * MIB)
 #define AI_MOST          (24 * MIB)
 
-static const mem_budget_t k_most = { GOP_MOST, PRE_MOST, PRE_GOPS_MOST, QUEUE_MOST, QUEUE_START_MOST, RINGS_MOST,
+static const mem_budget_t k_most = { GOP_MOST, PRE_MOST, PRE_GOPS_MOST, QUEUE_MOST, QUEUE_START_MOST, VIEWS_MOST,
                                      AI_MOST };
 static mem_budget_t g_b;
 static int g_set;
@@ -37,7 +37,7 @@ void mem_budget_for(unsigned long long mem, mem_budget_t *b)
     b->pre_gops = share(mem, 8, 4 * MIB, PRE_GOPS_MOST);
     b->queue = share(mem, 8, 4 * MIB, QUEUE_MOST);
     b->queue_start = share(mem, 8, 4 * MIB, QUEUE_START_MOST);
-    b->netip_rings = share(mem, 32, 5 * MIB / 4, RINGS_MOST);    /* a 4 MP keyframe and more */
+    b->views = share(mem, 16, 4 * MIB, VIEWS_MOST);
     b->netip_ai = share(mem, 16, 4 * MIB, AI_MOST);
 }
 

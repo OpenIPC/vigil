@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "au_blk.h"
 #include "au_norm.h"
 #include "gop_cache.h"
 #include "stream_tap.h"
@@ -73,16 +74,19 @@ void zero_stream_stopped(zs_state_t state, const char *why)
 static void emit(void *user, const vg_au_t *au)
 {
     (void)user;
+    au_blk_share_t sh;                  /* one block for the GOP and the viewers */
+    au_blk_share_init(&sh, au);
     int keep = stream_tap_keep(STREAM_TAP_ZERO, 0);
     if (keep == TAP_KEEP_SPARE && au->key && gop_cache_used() > gop_cache_budget() / 2) keep = TAP_KEEP_NONE;
     int in_gop = 0;
     if (keep != TAP_KEEP_NONE) {
         if (!g.gop.limit) gop_cache_init(&g.gop, GOP_LIMIT);
-        in_gop = gop_cache_add(&g.gop, au, g.norm.info_gen) == GOP_KEPT;
+        in_gop = gop_cache_add(&g.gop, au_blk_share(&sh), g.norm.info_gen) == GOP_KEPT;
     } else if (gop_cache_holds(&g.gop)) {
         gop_cache_free(&g.gop);
     }
-    stream_tap_feed(STREAM_TAP_ZERO, 0, au, &g.norm.info, g.norm.info_gen, in_gop ? &g.gop : NULL);
+    stream_tap_feed(STREAM_TAP_ZERO, 0, au_blk_shared(&sh), &g.norm.info, g.norm.info_gen, in_gop ? &g.gop : NULL);
+    au_blk_share_done(&sh);
 }
 
 void zero_stream_au(void *user, const vg_au_t *au)

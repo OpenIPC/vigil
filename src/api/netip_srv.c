@@ -60,7 +60,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,7 +72,7 @@
 #include "audio_dec.h"
 #include "audio_fmt.h"
 #include "auth.h"
-#include "blkq.h"
+#include "au_blk.h"
 #include "cam_events.h"
 #include "camset.h"
 #include "cJSON.h"
@@ -103,6 +105,7 @@
 #include "talk.h"
 #include "sys_net.h"
 #include "users.h"
+#include "view_mem.h"
 #include "vg_random.h"
 #include "vg_thread.h"
 
@@ -110,15 +113,22 @@
 #define VIGIL_VERSION "0"
 #endif
 
-#define CONN_MAX     24                 /* connections, logged in or carrying media */
-#define STREAMS_MAX  16                 /* live streams at once */
-/* What may wait for a client, at most: a 4 MP keyframe and more of a main
- * stream. Taken as pictures wait, not kept (blkq.h): XMEye's split of nine
- * claims nine main streams, and logs in anew when one is refused. */
-#define QUEUE_MAIN   (1u << 20)
-#define QUEUE_SUB    (256u << 10)
+/* Connections, logged in or carrying media: a client opens one for every
+ * stream it shows, so every camera's main and sub-stream to three clients
+ * at once. There is no limit on the streams themselves; this one keeps
+ * the process its file descriptors, which the recordings need first. */
+#define CONN_MAX     256
+/* What may wait for a client, at most: references to the pictures every
+ * viewer of the stream shares (view_mem.h), a GOP to start from included. */
+#define QUEUE_MAIN   (4u << 20)
+#define QUEUE_SUB    (1u << 20)
 #define MEDIA_SNDBUF (96 << 10)         /* a media socket's, doubled by the kernel: left to grow, one
                                          * stalled client's takes hundreds of KiB a stream */
+#define SNDBUF_ALL   (16 * MEDIA_SNDBUF)    /* ... every stream's together: past sixteen, each less */
+#define SNDBUF_MIN   (24 << 10)         /* 4 Mbit/s over a 90 ms round trip, doubled */
+#define CONN_STACK   (256u << 10)       /* a connection's thread: the default may be 8 MiB, and a 32-bit
+                                         * board has no room for that hundreds of times */
+#define RX_FIRST     1024               /* its requests' buffer, grown to the message (REQ_MAX) */
 #define CHUNK        8192               /* media bytes per message, as XM devices send */
 #define REQ_MAX      (32u << 10)        /* a request's body; XM's are 16 KiB at most */
 #define ALIVE_SECS   20                 /* the keepalive interval clients are given */
@@ -148,11 +158,21 @@ enum { TK_NONE, TK_CLAIMED, TK_START, TK_ON };
 #define FILES_PAGE   64                 /* OPFileQuery items an answer, as XM devices: the client asks on */
 #define PB_BURST     (1u << 20)         /* playback bytes sent between looks at the requests */
 
+/* A frame waiting for a client: XM's header, and the camera's access unit
+ * (a reference, view_mem.h) or, for sound, its bytes. */
+typedef struct frame {
+    struct frame   *next;
+    const au_blk_t *blk;
+    size_t          own_len;
+    uint8_t         hl, head[NETIP_FRAME_HEAD];
+    uint8_t         own[];
+} frame_t;
+
 typedef struct {
     int             used, done;         /* slot taken; its thread has ended (to join) */
     pthread_t       th;
     int             fd;
-    int             wake[2];            /* media queued, or end: wakes the thread */
+    int             wake;               /* an eventfd: media queued, or end: wakes the thread */
     uint32_t        peer;               /* IPv4, host order */
     char            peer_s[16];
     atomic_int      kill;
@@ -163,13 +183,14 @@ typedef struct {
     unsigned        perms;
     char            user[USERS_NAME_MAX];
     int             mon, mon_ch, mon_sub;
-    int             reserved;           /* one of STREAMS_MAX, taken at the claim */
+    int             counted;            /* in g_streams */
     int             mon_self;           /* the logged-in connection carries its own media */
     int             pend, pend_ch, pend_sub;    /* a start that came before its claim */
-    /* The media queue: whole frames (u32 length, XM header, payload) back
-     * to back. */
+    /* The media queue, oldest first. */
     pthread_mutex_t qlock;
-    blkq_t          q;
+    int             q_open;
+    frame_t        *q_head, *q_tail;
+    size_t          q_bytes;            /* waiting or being sent */
     int             need_key;
     int             started;            /* its first keyframe is in */
     int             too_big;            /* a picture larger than the queue was logged */
@@ -182,7 +203,7 @@ typedef struct {
     uint32_t        mseq;
     /* The connection's thread only. */
     uint8_t        *rx;
-    size_t          rx_len;
+    size_t          rx_len, rx_cap;
     /* Under g_lock: a recording claimed (1424) and started (1420) on this
      * connection; what its logged-in connection asks of it meanwhile. */
     int             pb, pb_ch, pb_sub, pb_dl, pb_self;
@@ -230,8 +251,7 @@ typedef struct {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static conn_t          g_conn[CONN_MAX];
-static blkq_pool_t     g_qpool = BLKQ_POOL_INIT;    /* every stream's queue together */
-static int             g_streams;       /* under g_lock */
+static int             g_streams;       /* live streams going, under g_lock */
 static pthread_t       g_listen_th;
 static int             g_running, g_tcp = -1, g_udp = -1, g_stop_pipe[2] = { -1, -1 };
 static int             g_evsub = -1;    /* cam_events subscription: the AlarmInfo pushes */
@@ -418,7 +438,77 @@ static int reply_ret(conn_t *c, const netip_hdr_t *req, const char *name, int re
 
 /* ---- the media queue ------------------------------------------------------------------- */
 
-/* The tap: on the channel's session thread, so copy or drop, never wait. */
+static void wake_up(conn_t *c)
+{
+    uint64_t one = 1;
+    if (write(c->wake, &one, sizeof one) < 0) { /* full: awake anyway */ }
+}
+
+static void frame_free(frame_t *f)
+{
+    view_mem_give(f->blk);
+    free(f);
+}
+
+/* Under c->qlock: a frame at the queue's end, `blk` by reference or `own`
+ * copied. 0 (*wake: it was empty), or -1 when it does not fit. */
+static int q_put(conn_t *c, const uint8_t *head, size_t hl, const au_blk_t *blk, const uint8_t *own, size_t own_len,
+                 int *wake)
+{
+    size_t cap = c->mon_sub ? QUEUE_SUB : QUEUE_MAIN, len = blk ? blk->size : own_len;
+    if (!blk && c->q_bytes + len > cap) return -1;
+    frame_t *f = malloc(sizeof *f + own_len);
+    if (!f) return -1;
+    if (blk && view_mem_take(blk, c->q_bytes, cap) < 0) {
+        free(f);
+        return -1;
+    }
+    f->next = NULL;
+    f->blk = blk;
+    f->own_len = own_len;
+    f->hl = (uint8_t)hl;
+    memcpy(f->head, head, hl);
+    if (own_len) memcpy(f->own, own, own_len);
+    *wake = !c->q_head;
+    if (c->q_tail) c->q_tail->next = f;
+    else c->q_head = f;
+    c->q_tail = f;
+    c->q_bytes += len;
+    return 0;
+}
+
+static void q_open(conn_t *c)
+{
+    pthread_mutex_lock(&c->qlock);
+    c->q_open = 1;
+    c->q_head = c->q_tail = NULL;
+    c->q_bytes = 0;
+    c->need_key = 1;                        /* a tap may open mid-GOP */
+    c->started = 0;
+    c->too_big = 0;
+    c->audio_told = 0;
+    c->dropped = 0;
+    pthread_mutex_unlock(&c->qlock);
+    view_mem_open();
+}
+
+static void q_close(conn_t *c)
+{
+    pthread_mutex_lock(&c->qlock);
+    int was = c->q_open;
+    frame_t *f = c->q_head;
+    c->q_open = 0;
+    c->q_head = c->q_tail = NULL;
+    c->q_bytes = 0;
+    pthread_mutex_unlock(&c->qlock);
+    for (frame_t *n; f; f = n) {
+        n = f->next;
+        frame_free(f);
+    }
+    if (was) view_mem_close();
+}
+
+/* The tap: on the channel's session thread, so queue or drop, never wait. */
 static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_codec_t codec)
 {
     conn_t *c = user;
@@ -439,30 +529,27 @@ static void on_au(void *user, const vg_au_t *au, const vg_stream_info_t *si, vg_
     size_t hl = netip_frame_head(head, au->key, codec, si->width, si->height, c->fps ? c->fps : 25, &tm,
                                  (uint32_t)au->len);
     if (!hl) return;
-    uint32_t total = (uint32_t)(hl + au->len);
     int wake = 0, big = 0;
     pthread_mutex_lock(&c->qlock);
-    if (c->q.pool) {
-        const blkq_part_t part[3] = { { &total, 4 }, { head, hl }, { au->data, au->len } };
-        int empty = !c->q.bytes;
+    if (c->q_open) {
+        size_t cap = c->mon_sub ? QUEUE_SUB : QUEUE_MAIN;
         if (c->need_key && !au->key) {
             c->dropped += c->started;           /* not before the first keyframe */
-        } else if (blkq_put(&c->q, part, 3) < 0) {
+        } else if (!au->blk || q_put(c, head, hl, au->blk, NULL, 0, &wake) < 0) {
             /* Behind: drop up to the next keyframe that fits. */
             c->need_key = 1;
             ++c->dropped;
-            if (4 + (size_t)total > c->q.cap && !c->too_big) c->too_big = big = 1;
+            if (au->len > cap && !c->too_big) c->too_big = big = 1;
         } else {
-            wake = empty;
             c->need_key = 0;
             c->started = 1;
         }
     }
     pthread_mutex_unlock(&c->qlock);
-    if (wake && write(c->wake[1], "m", 1) < 0) { /* full: it is awake anyway */ }
+    if (wake) wake_up(c);
     if (big)
-        vg_log("netip server: CAM%d %s: a %u KB picture is larger than a client's queue (%u KB)",
-               c->mon_ch + 1, c->mon_sub ? "sub" : "main", total >> 10,
+        vg_log("netip server: CAM%d %s: a %zu KB picture is larger than a client's queue (%u KB)",
+               c->mon_ch + 1, c->mon_sub ? "sub" : "main", au->len >> 10,
                (unsigned)((c->mon_sub ? QUEUE_SUB : QUEUE_MAIN) >> 10));
 }
 
@@ -496,26 +583,11 @@ static void on_audio(void *user, const vg_audio_t *a)
     head[5] = rate;
     head[6] = (uint8_t)pl;
     head[7] = (uint8_t)(pl >> 8);
-    uint32_t total = (uint32_t)(hl + a->len);
     int wake = 0;
     pthread_mutex_lock(&c->qlock);
-    if (c->q.pool && c->started && !c->need_key) {
-        const blkq_part_t part[3] = { { &total, 4 }, { head, hl }, { a->data, a->len } };
-        int empty = !c->q.bytes;
-        wake = blkq_put(&c->q, part, 3) == 0 && empty;
-    }
+    if (c->q_open && c->started && !c->need_key) q_put(c, head, hl, NULL, a->data, a->len, &wake);
     pthread_mutex_unlock(&c->qlock);
-    if (wake && write(c->wake[1], "m", 1) < 0) { /* full: it is awake anyway */ }
-}
-
-/* A claim counts as a stream (under g_lock): 0, or -1 when STREAMS_MAX are
- * taken. Its queue takes of the budget only what waits in it. */
-static int reserve(conn_t *c)
-{
-    if (g_streams >= STREAMS_MAX) return -1;
-    ++g_streams;
-    c->reserved = 1;
-    return 0;
+    if (wake) wake_up(c);
 }
 
 /* Start the claimed stream on this connection (its own thread). */
@@ -523,10 +595,11 @@ static int mon_start(conn_t *c)
 {
     pthread_mutex_lock(&g_lock);
     int ch = c->mon_ch, sub = c->mon_sub;
-    int reserved = c->reserved;
+    int n = ++g_streams;
+    c->counted = 1;
     pthread_mutex_unlock(&g_lock);
-    if (!reserved) return -1;
-    int sb = MEDIA_SNDBUF;
+    int sb = n * MEDIA_SNDBUF > SNDBUF_ALL ? SNDBUF_ALL / n : MEDIA_SNDBUF;
+    if (sb < SNDBUF_MIN) sb = SNDBUF_MIN;
     setsockopt(c->fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
     channel_status_t st;
     channels_status(ch, &st);
@@ -534,19 +607,10 @@ static int mon_start(conn_t *c)
     c->fcount = 0;
     memset(&c->f_t0, 0, sizeof c->f_t0);
     c->mseq = 1;
-    pthread_mutex_lock(&c->qlock);
-    blkq_open(&c->q, &g_qpool, mem_budget()->netip_rings, sub ? QUEUE_SUB : QUEUE_MAIN);
-    c->need_key = 1;                        /* a tap may open mid-GOP */
-    c->started = 0;
-    c->too_big = 0;
-    c->audio_told = 0;
-    c->dropped = 0;
-    pthread_mutex_unlock(&c->qlock);
+    q_open(c);
     c->tap = stream_tap_open_av(ch, sub, on_au, on_audio, c);
     if (!c->tap) {
-        pthread_mutex_lock(&c->qlock);
-        blkq_close(&c->q);
-        pthread_mutex_unlock(&c->qlock);
+        q_close(c);
         return -1;
     }
     /* Its media from now on: the video class (vg_qos.h); a connection
@@ -567,50 +631,97 @@ static void mon_stop(conn_t *c)
     }
     pthread_mutex_lock(&c->qlock);
     unsigned dropped = c->dropped;
-    blkq_close(&c->q);
     pthread_mutex_unlock(&c->qlock);
+    q_close(c);
     pthread_mutex_lock(&g_lock);
     int was = c->mon == MON_ON;
     c->mon = MON_NONE;
     c->mon_self = 0;
-    if (c->reserved) {
-        --g_streams;
-        c->reserved = 0;
-    }
+    g_streams -= c->counted;
+    c->counted = 0;
     pthread_mutex_unlock(&g_lock);
     if (was)
         vg_log("netip server: %s: CAM%d %s ended%s", c->peer_s, c->mon_ch + 1, c->mon_sub ? "sub" : "main",
                dropped ? ", the client was too slow for some pictures" : "");
 }
 
+/* All of `iov` (changed on the way), as send_all. */
+static int sendv_all(int fd, struct iovec *iov, int n)
+{
+    while (n > 0) {
+        struct msghdr m = { .msg_iov = iov, .msg_iovlen = (size_t)n };
+        ssize_t r = sendmsg(fd, &m, MSG_NOSIGNAL);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return -1;
+        size_t l = (size_t)r;
+        while (n > 0 && l >= iov->iov_len) {
+            l -= iov->iov_len;
+            ++iov;
+            --n;
+        }
+        if (n > 0) {
+            iov->iov_base = (uint8_t *)iov->iov_base + l;
+            iov->iov_len -= l;
+        }
+    }
+    return 0;
+}
+
+/* One frame in messages of CHUNK bytes, straight from the shared block:
+ * only the headers are this client's. */
+static int frame_send(conn_t *c, uint32_t sess, const frame_t *f)
+{
+    enum { MSGS = 16 };                         /* messages a system call */
+    uint8_t h[MSGS][NETIP_HDR_LEN];
+    struct iovec iov[MSGS * 2 + 1];             /* the first message has the frame's header too */
+    const uint8_t *data = f->blk ? f->blk->data : f->own;
+    size_t len = f->blk ? f->blk->len : f->own_len, off = 0;
+    int first = 1;
+    while (first || off < len) {
+        int n = 0;
+        for (int k = 0; k < MSGS && (first || off < len); ++k) {
+            size_t hl = first ? f->hl : 0, l = len - off < CHUNK - hl ? len - off : CHUNK - hl;
+            netip_hdr_t m = { .version = 1, .session = sess, .seq = c->mseq++, .total = (uint8_t)c->mon_ch,
+                              .msgid = NETIP_MONITOR_DATA, .len = (uint32_t)(hl + l) };
+            netip_hdr_put(h[k], &m);
+            iov[n++] = (struct iovec){ h[k], NETIP_HDR_LEN };
+            if (hl) iov[n++] = (struct iovec){ (void *)f->head, hl };
+            if (l) iov[n++] = (struct iovec){ (void *)(data + off), l };
+            off += l;
+            first = 0;
+        }
+        if (sendv_all(c->fd, iov, n) < 0) return -1;
+    }
+    return 0;
+}
+
 /* Send what the queue holds, up to BURST bytes. -1 when the client is gone. */
 static int mon_send(conn_t *c)
 {
-    uint8_t msg[NETIP_HDR_LEN + CHUNK];
     size_t sent = 0;
     pthread_mutex_lock(&g_lock);
     uint32_t sess = c->owner ? c->owner : c->session;
     pthread_mutex_unlock(&g_lock);
-    for (;;) {
+    while (sent < BURST) {
         pthread_mutex_lock(&c->qlock);
-        uint32_t total = 0;
-        if (sent < BURST && c->q.bytes >= 4) blkq_get(&c->q, &total, 4);
-        pthread_mutex_unlock(&c->qlock);
-        if (!total) return 0;
-        /* A frame is put whole: the rest of it is there. */
-        for (uint32_t off = 0; off < total;) {
-            uint32_t n = total - off > CHUNK ? CHUNK : total - off;
-            netip_hdr_t h = { .version = 1, .session = sess, .seq = c->mseq++, .total = (uint8_t)c->mon_ch,
-                              .msgid = NETIP_MONITOR_DATA, .len = n };
-            netip_hdr_put(msg, &h);
-            pthread_mutex_lock(&c->qlock);
-            blkq_get(&c->q, msg + NETIP_HDR_LEN, n);
-            pthread_mutex_unlock(&c->qlock);
-            if (send_all(c->fd, msg, NETIP_HDR_LEN + n) < 0) return -1;
-            off += n;
+        frame_t *f = c->q_head;
+        if (f) {
+            c->q_head = f->next;
+            if (!f->next) c->q_tail = NULL;
         }
-        sent += total;
+        pthread_mutex_unlock(&c->qlock);
+        if (!f) return 0;
+        int rc = frame_send(c, sess, f);
+        size_t len = f->blk ? f->blk->size : f->own_len;
+        /* counted as waiting until it is sent: a stalled client's too */
+        pthread_mutex_lock(&c->qlock);
+        c->q_bytes -= len;
+        pthread_mutex_unlock(&c->qlock);
+        frame_free(f);
+        if (rc < 0) return -1;
+        sent += len;
     }
+    return 0;
 }
 
 /* ---- requests ------------------------------------------------------------------------- */
@@ -1745,7 +1856,6 @@ static int titles_set(conn_t *c, const cJSON *list, char *why, size_t cap)
 
 /* ---- AI pushes (2060 subscribe, 2062 claim, 2064 / 3016 records: OPIntelAnalysePushImg) --- */
 
-static void wake(conn_t *c);
 static conn_t *session_conn(uint32_t session);
 
 
@@ -1874,7 +1984,7 @@ static void ai_enqueue(conn_t *c, uint16_t id, const uint8_t *b, size_t n)
     ++c->aq_n;
     c->aq_bytes += n;
     g_aq_all += n;
-    wake(c);
+    wake_up(c);
 }
 
 /* Under g_lock: where `c`'s pushes go: the connection that claimed them,
@@ -1929,7 +2039,7 @@ static int ai_send(conn_t *c)
         }
         if (sent == AIQ_BURST || atomic_load(&g_stop) || atomic_load(&c->kill)) {
             /* the rest next turn: the requests and the other streams between */
-            wake(c);
+            wake_up(c);
             pthread_mutex_unlock(&g_lock);
             return 0;
         }
@@ -2427,11 +2537,6 @@ static conn_t *session_conn(uint32_t session)
     return NULL;
 }
 
-static void wake(conn_t *c)
-{
-    if (write(c->wake[1], "w", 1) < 0) { /* full: awake anyway */ }
-}
-
 static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const cJSON *op = cJSON_GetObjectItemCaseSensitive(req, "OPMonitor");
@@ -2464,8 +2569,6 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         if (ret == 100 && !(c->perms & PERM_LIVE)) ret = 107;
         if (ret == 100 && (ch < 0 || ch >= channels_count())) ret = 103;
         if (ret == 100 && c->mon != MON_NONE) ret = 103;        /* one stream per connection */
-        int full = ret == 100 && reserve(c) < 0;
-        if (full) ret = 103;
         if (ret == 100) {
             c->mon = MON_CLAIMED;
             c->mon_ch = ch;
@@ -2479,10 +2582,7 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
             }
         }
         pthread_mutex_unlock(&g_lock);
-        if (full)
-            vg_log("netip server: %s: CAM%d %s refused: %d streams at most", c->peer_s, ch + 1,
-                   sub ? "sub" : "main", STREAMS_MAX);
-        else if (ret != 100)
+        if (ret != 100)
             vg_log("netip server: %s: claim of CAM%d %s refused (Ret %d)", c->peer_s, ch + 1, sub ? "sub" : "main", ret);
         if (reply_ret(c, h, "OPMonitor", ret) < 0) return -1;
         return ret == 100 || c->session ? 0 : -1;
@@ -2516,14 +2616,14 @@ static int do_monitor(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     if (!(c->perms & PERM_LIVE)) ret = 107;
     else if (start && m && m->mon == MON_CLAIMED) {
         m->mon = MON_START;
-        wake(m);
+        wake_up(m);
     } else if (start && !m) {
         c->pend = 1;                        /* its claim is still to come */
         c->pend_ch = ch;
         c->pend_sub = sub;
     } else if (stop && m) {
         atomic_store(&m->kill, 1);
-        wake(m);
+        wake_up(m);
     }
     pthread_mutex_unlock(&g_lock);
     /* tell_once takes g_lock itself. */
@@ -2640,7 +2740,7 @@ static void alarm_queue(int ch, unsigned type, int active, time_t t, const char 
         c->al[c->al_n].t = t;
         snprintf(c->al[c->al_n].plate, sizeof c->al[c->al_n].plate, "%s", plate ? plate : "");
         ++c->al_n;
-        wake(c);
+        wake_up(c);
     }
 }
 
@@ -3672,7 +3772,7 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
                 m->pb_dl = dl;
                 m->pb_stop = m->pb_speed = m->pb_pause = 0;
                 m->pb = PB_START;
-                wake(m);
+                wake_up(m);
                 /* The data follows on this very connection: no answer among it. */
                 answer_it = m != c;
             }
@@ -3690,21 +3790,21 @@ static int do_playback(conn_t *c, const netip_hdr_t *h, const cJSON *req)
              * media connection keeps for its session's next Start */
             if (!m->owner || m->session) m->pb = PB_NONE;
             m->pb_stop = 0;
-            wake(m);
+            wake_up(m);
         } else if (stop && m) {
             m->pb_stop = 1;
-            wake(m);
+            wake_up(m);
         } else if ((pause || cont) && m) {
             m->pb_pause = pause ? 1 : 2;
-            wake(m);
+            wake_up(m);
         } else if (speed && m) {
             m->pb_speed = speed;
-            wake(m);
+            wake_up(m);
         } else if (smart && m) {
             m->pb_smart = 1;
             m->pb_smart_mask = smask;
             m->pb_smart_speed = sspeed;
-            wake(m);
+            wake_up(m);
         } else if (!start && !stop) {
             unserved = 1;
         }
@@ -3916,12 +4016,12 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         if (!m) ret = 504;                                          /* XM's "not open": no claim */
         else if (m->tk == TK_CLAIMED) {
             m->tk = TK_START;
-            wake(m);
+            wake_up(m);
         }
     } else if (action && !strcasecmp(action, "Stop")) {
         if (m) {
             m->tk_stop = 1;
-            wake(m);
+            wake_up(m);
         }
     } else {
         ret = 117;
@@ -4332,7 +4432,7 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
 /* Read what has come; each whole message goes to request(). -1: closed. */
 static int receive(conn_t *c)
 {
-    size_t room = NETIP_HDR_LEN + REQ_MAX - c->rx_len;
+    size_t room = c->rx_cap - c->rx_len;
     ssize_t r = recv(c->fd, c->rx + c->rx_len, room, MSG_DONTWAIT);
     if (r == 0) return -1;
     if (r < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? 0 : -1;
@@ -4346,7 +4446,15 @@ static int receive(conn_t *c)
             return -1;
         }
         size_t whole = NETIP_HDR_LEN + h.len;
-        if (c->rx_len < whole) return 0;
+        if (c->rx_len < whole) {
+            if (whole > c->rx_cap) {
+                uint8_t *b = realloc(c->rx, whole);
+                if (!b) return -1;
+                c->rx = b;
+                c->rx_cap = whole;
+            }
+            return 0;
+        }
         if (request(c, &h, c->rx + NETIP_HDR_LEN, h.len) < 0) return -1;
         memmove(c->rx, c->rx + whole, c->rx_len - whole);
         c->rx_len -= whole;
@@ -4359,7 +4467,8 @@ static void *conn_main(void *arg)
 {
     vg_thread_name("netip-conn");
     conn_t *c = arg;
-    c->rx = malloc(NETIP_HDR_LEN + REQ_MAX);
+    c->rx_cap = RX_FIRST;
+    c->rx = malloc(c->rx_cap);
     while (c->rx && !atomic_load(&g_stop) && !atomic_load(&c->kill)) {
         pthread_mutex_lock(&g_lock);
         int state = c->mon, logged = c->session != 0, self = c->mon_self;
@@ -4388,16 +4497,16 @@ static void *conn_main(void *arg)
         int queued = 0;
         if (state == MON_ON || state == MON_START) {
             pthread_mutex_lock(&c->qlock);
-            queued = c->q.bytes >= 4;
+            queued = c->q_head != NULL;
             pthread_mutex_unlock(&c->qlock);
         }
-        struct pollfd pf[2] = { { .fd = c->fd, .events = POLLIN }, { .fd = c->wake[0], .events = POLLIN } };
+        struct pollfd pf[2] = { { .fd = c->fd, .events = POLLIN }, { .fd = c->wake, .events = POLLIN } };
         int tmo = queued ? 0 : 1000;
         if ((pb == PB_START || pb == PB_ON) && pb_wait < tmo) tmo = pb_wait;
         if (poll(pf, 2, tmo) < 0 && errno != EINTR) break;
         if (pf[1].revents & POLLIN) {
-            char b[64];
-            while (read(c->wake[0], b, sizeof b) > 0) {}
+            uint64_t b;
+            if (read(c->wake, &b, sizeof b) < 0) { /* taken already */ }
         }
         if ((pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && receive(c) < 0) break;
         if (queued && mon_send(c) < 0) break;
@@ -4435,8 +4544,7 @@ static void reap(int all)
         pthread_mutex_unlock(&g_lock);
         if (!join) continue;
         pthread_join(c->th, NULL);
-        close(c->wake[0]);
-        close(c->wake[1]);
+        close(c->wake);
         pthread_mutex_destroy(&c->qlock);
         pthread_mutex_lock(&g_lock);
         c->used = 0;
@@ -4473,12 +4581,14 @@ static void accept_one(void)
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     pthread_mutex_init(&c->qlock, NULL);
-    int ok = pipe2(c->wake, O_CLOEXEC | O_NONBLOCK) == 0;
-    if (ok && pthread_create(&c->th, NULL, conn_main, c) == 0) return;
-    if (ok) {
-        close(c->wake[0]);
-        close(c->wake[1]);
-    }
+    c->wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, CONN_STACK);
+    int ok = c->wake >= 0 && pthread_create(&c->th, &at, conn_main, c) == 0;
+    pthread_attr_destroy(&at);
+    if (ok) return;
+    if (c->wake >= 0) close(c->wake);
     pthread_mutex_destroy(&c->qlock);
     close(fd);
     pthread_mutex_lock(&g_lock);
@@ -4684,7 +4794,7 @@ static void halt(void)
         if (g_conn[i].used && !g_conn[i].done) {
             atomic_store(&g_conn[i].kill, 1);
             shutdown(g_conn[i].fd, SHUT_RDWR);
-            wake(&g_conn[i]);
+            wake_up(&g_conn[i]);
         }
     pthread_mutex_unlock(&g_lock);
     reap(1);
