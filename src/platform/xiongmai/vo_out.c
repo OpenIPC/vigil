@@ -191,6 +191,7 @@ static pthread_mutex_t g_vlock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned  g_dec_on;                  /* bit ch: a decoder puts pictures there */
 static unsigned  g_chn_up;                  /* bit ch: enabled and shown in open_vo */
 static vg_rect_t g_win[VO_TILES];           /* each channel's window, as placed */
+static uint32_t  g_stride[VO_TILES];        /* its buffers' stride as open_vo gave it, 0 before the first (g_vlock) */
 
 /* Each channel's newest picture, for the Console and the stills to read:
  * the buffer last given to open_vo, on the screen from the next frame. It
@@ -451,6 +452,7 @@ static void place_channels(unsigned which)
         if (vo_frame_cmd(VO_SET_CHN, r) == 0) {
             g_room -= need;
             g_win[ch] = w;
+            g_stride[ch] = 0;
             if (g_dec_on & 1u << ch) chn_up(ch);
         } else {
             g_missing |= 1u << ch;
@@ -1230,6 +1232,7 @@ int vo_chn_buf_get(int ch, vo_chn_buf_t *b)
      * never have one set): the window's, as placed */
     *b = (vo_chn_buf_t){ .y = r[4], .c = r[5], .stride = r[8], .w = (uint32_t)g_win[ch].w, .h = r[10],
                          .cookie = r[14] };
+    g_stride[ch] = b->stride;
     if (!b->y || !b->h || !b->w || b->w > b->stride) {
         /* taken all the same: it has to go back, or open_vo never sets a
          * layer up again (it waits for buffers taken) */
@@ -1271,7 +1274,11 @@ int vo_chn_geometry(int ch, unsigned *w, unsigned *h, unsigned *stride)
     if (up) {
         *w = (unsigned)g_win[ch].w;
         *h = (unsigned)g_win[ch].h;
-        *stride = (*w + 15) & ~15u;             /* open_vo's: the window's width rounded to 16 */
+        /* open_vo's own: the XM8536E's rounds the window's width to 16, the
+         * XM8536D's to 32. A guess until it has given out a buffer: where it
+         * is wrong, the first picture and those waiting behind it are
+         * dropped (vdec_out_show). */
+        *stride = g_stride[ch] ? g_stride[ch] : (*w + 15) & ~15u;
     }
     pthread_mutex_unlock(&g_vlock);
     return up ? 0 : -1;
