@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plugins (docs/plugins.md), with one of the tests' own (tests/plugin).
 
-    plugin_test.py VIGILD H264_CLIP
+    plugin_test.py VIGILD H264_CLIP [SHOTS_DIR]
 
 36 cameras (one netip_server.py answers for all) and the plugin installed:
   - found, off, its texts in a language; bad settings refused; its
@@ -12,6 +12,7 @@
     changes until allowed; the logs name the way; a guesser locked out
     there, not the LAN;
   - every sub-stream at once, then every main stream, by both ways;
+  - its page in a browser, where there is one;
   - its rules changed: its clients end; it dies: started again; off: gone.
 """
 import http.client
@@ -26,6 +27,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import viewers_test as V                                         # noqa: E402
+import webui_fit as F                                            # noqa: E402
+import webui_test as U                                           # noqa: E402
 from netip_srv_test import Conn, HASH, closed, sofia             # noqa: E402
 from test_ports import free_port                                 # noqa: E402
 
@@ -82,9 +85,41 @@ def main():
     return 0
 
 
+def page(exe, tmp, wport, api, plugin):
+    """Network > Plugins on the web, in English and Russian, wide and narrow."""
+    shots = sys.argv[3] if len(sys.argv) > 3 else None
+    base = "http://127.0.0.1:%d" % wport
+    for lang, w in (("en", 1280), ("ru", 390)):
+        c = U.Chrome(exe, tmp, w, 900)
+        try:
+            c.go(base + "/login")
+            c.wait("!!document.querySelector('#password')")
+            c.js("document.cookie = 'vigil_lang=%s; Path=/'; document.querySelector('#user').value='root';"
+                 "document.querySelector('#password').value='secret'; document.querySelector('form').submit()" % lang)
+            c.wait("location.pathname === '/' && window.VG && VG.me && T.lang === '%s'" % lang, 15)
+            c.js("location.hash = '#/settings/network/plugins/gate'")
+            ok = c.wait("[...document.querySelectorAll('.pane h4')].some((x) => /%s 1.0/.test(x.textContent))" %
+                        ("Test gate" if lang == "en" else "Тестовый шлюз"), 10)
+            check(ok, "browser, %s: the plugin's page" % lang)
+            time.sleep(0.5)
+            if shots:
+                c.shot("%s/web-%s.png" % (shots, lang))
+            bad = [x for x in c.js(F.FIT) if x["kind"] != "format"]     # the date's form is webui_fit's own set-up
+            check(not bad, "browser, %s: its texts fit (%s)" % (lang, bad))
+            if lang == "en":
+                c.js("document.querySelector('.pane [data-path=note] input').value = 'from the web'; "
+                     "[...document.querySelectorAll('.pane [data-path=users] label')].find((x) => /other/.test(x.textContent))"
+                     ".querySelector('input').click(); document.querySelector('.acts.sticky button.primary').click()")
+                check(wait(lambda: plugin()["users"] == "viewer,other"), "browser: saved (%s)" % plugin()["users"])
+                f = {x["key"]: x["value"] for x in plugin()["fields"] if "value" in x}
+                check(f["note"] == "from the web" and f["secret"] == "***" and f["loud"] is True, "... its settings too")
+        finally:
+            c.close()
+
+
 def run(vigild, clip, tmp, procs):
     V.CLIP.update(V.units(open(clip, "rb").read()))
-    cam, port, aport, gate = free_port(), free_port(), free_port(), free_port()
+    cam, port, aport, gate, wport = (free_port() for _ in range(5))
     procs.append(subprocess.Popen([sys.executable, HERE + "/netip_server.py", clip, "--port", str(cam),
                                    "--password", "cam", "--fps", "10", "--sub-fps", "10"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT))
@@ -110,8 +145,8 @@ def run(vigild, clip, tmp, procs):
     with open(tmp + "/a.yaml", "w") as f:
         f.write("cameras:\n" + "  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n" % cam * CAMS +
                 "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s/users.yaml\"\n"
-                "web:\n  listen: \"\"\nnetip_server:\n  port: %d\n  changes: true\nonvif_server:\n  enabled: false\n"
-                % (aport, tmp, tmp, port))
+                "web:\n  listen: \"127.0.0.1:%d\"\nnetip_server:\n  port: %d\n  changes: true\nonvif_server:\n  enabled: false\n"
+                % (aport, tmp, tmp, wport, port))
     log = open(tmp + "/a.log", "w")
     p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT,
                          env=dict(os.environ, VIGIL_SYS_ROOT=root))
@@ -206,6 +241,12 @@ def run(vigild, clip, tmp, procs):
     title["SessionID"] = "0x%08X" % c.session
     check(c.reply(1040, title)[1].get("Ret") == 100, "changes allowed: taken")
     c.close()
+
+    # ---- its page
+    exe = U.find_chrome()
+    if exe:
+        page(exe, tmp, wport, api, plugin)
+        time.sleep(0.5)
 
     # ---- everything at once, both ways
     for way in ("relay", "p2p"):

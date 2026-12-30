@@ -1385,6 +1385,21 @@ rtsp_server:
 #     --bind-dev=IFACE, --verbose.
 p2p: []
 
+# Plugins: The plugins set up (docs/plugins.md): programs of their own, each
+# run by vigild. Nothing gets in through one until users allows somebody. At
+# most 4. Each one:
+#   id: ID. The plugin: its directory's name. Required.
+#   enabled: Enabled. Run it: vigild starts it, and starts it again when it
+#     ends. Default false.
+#   users: Allowed users. Who may log in through it, separated by commas;
+#     empty: nobody. Their permissions stay their own.
+#   changes: Allow changes. Those users may change settings through it, not
+#     only watch. Default false.
+#   settings: Settings. The plugin's own settings, a JSON object. Sealed in
+#     this file, as they may hold passwords (docs/security.md); shown as ***,
+#     and kept when sent back so.
+plugins: []
+
 # RTMP push: The cameras' streams pushed to RTMP servers (docs/rtmp.md):
 # YouTube, Twitch, Facebook, a media server; connected again when the
 # connection is lost. At most 8. Each one:

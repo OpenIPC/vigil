@@ -900,6 +900,100 @@
     return () => clearInterval(timer);
   }
 
+  // Plugins (GET /plugins; docs/plugins.md), as the screen's Network >
+  // Plugins: which one, on or off, who may come in through it, its own
+  // settings and states as it describes them, who is connected.
+  async function pluginsPage(pane, args) {
+    const load = () => VG.get('/plugins?lang=' + T.lang);
+    let d = await load();
+    if (!d.plugins.length) { pane.appendChild(h('p.muted', T('No plugins.'))); return null; }
+    const p = d.plugins.find((x) => x.id === args[0]) || d.plugins[0];
+    if (d.plugins.length > 1) {
+      const pick = h('select', d.plugins.map((x) => h('option', { value: x.id }, x.name)));
+      pick.value = p.id;
+      pick.onchange = () => { location.hash = '#/settings/network/plugins/' + pick.value; };
+      pane.appendChild(h('div.panel', row(T('Plugin'), pick)));
+    }
+    const box = (v) => { const el = h('input', { type: 'checkbox' }); el.checked = !!v; return el; };
+    const on = box(p.enabled), state = h('span'), rows = {}, get = {}, shows = {};
+    const main = h('div.panel', h('div.row.ro', h('label', T('State')), h('div.ctl', state)), row(T('Enabled'), on, null, 'enabled'));
+    pane.appendChild(h('h4', p.name + (p.version ? ' ' + p.version : '')));
+    if (p.about) pane.appendChild(h('p.help', p.about));
+    pane.appendChild(main);
+    for (const f of p.fields) {
+      let el;
+      if (f.type === 'state') {
+        el = shows[f.key] = h('span', f.value || '—');
+        rows[f.key] = h('div.row.ro', h('label', f.label), h('div.ctl', el));
+      } else if (f.type === 'button') {
+        el = h('button', { type: 'button', on: { click: async () => {
+          const r = await VG.api('POST', '/plugins/' + p.id + '/button', { key: f.key });
+          VG.toast(r.ok ? T('Sent') : VG.why(r), r.ok ? 'ok' : 'bad');
+        } } }, f.label);
+        rows[f.key] = row('', el, f.hint);
+        shows[f.key] = el;
+      } else {
+        if (f.type === 'bool') { el = box(f.value); get[f.key] = () => el.checked; }
+        else if (f.type === 'list') { el = h('select', f.options.map((o) => h('option', { value: o.value }, o.label))); el.value = f.value; get[f.key] = () => el.value; }
+        else if (f.type === 'number') { el = h('input', { type: 'number', min: f.min, max: f.max, value: f.value }); get[f.key] = () => Number(el.value); }
+        else { el = h('input', { type: f.type === 'password' ? 'password' : 'text', maxlength: f.max, value: f.value, autocomplete: 'new-password', spellcheck: 'false' }); get[f.key] = () => el.value; }
+        rows[f.key] = row(f.label, el, f.hint, f.key);
+      }
+      main.appendChild(rows[f.key]);
+    }
+    const hide = () => { for (const f of p.fields) if (f.show_if && get[f.show_if]) rows[f.key].classList.toggle('hidden', !get[f.show_if]()); };
+    main.addEventListener('change', hide);
+    hide();
+    let users = () => p.users, changes = () => p.changes, who = null;
+    if (p.clients) {
+      const names = p.users.split(',').map((x) => x.trim()).filter(Boolean);
+      const all = [...new Set(d.accounts.concat(names))];
+      const ticks = all.map((n) => [n, box(names.includes(n))]), ch = box(p.changes);
+      users = () => ticks.filter((t) => t[1].checked).map((t) => t[0]).join(',');
+      changes = () => ch.checked;
+      pane.appendChild(h('h4', T('Access from outside')));
+      pane.appendChild(h('div.panel', row(T('Users'), h('div', ticks.map(([n, el]) => h('label.chk', el, ' ' + n))), T('Only they may log in through the plugin.'), 'users'),
+        row(T('Allow changes'), ch, T('Off: they only watch.'), 'changes')));
+      who = h('div.scroll');
+      pane.appendChild(h('h4', T('Connected')));
+      pane.appendChild(who);
+    }
+    const now = () => { const o = { enabled: on.checked, users: users(), changes: changes(), settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
+    let was = JSON.stringify(now());
+    pane.vgDirty = () => JSON.stringify(now()) !== was;
+    pane.appendChild(saveBar(async () => {
+      const r = await VG.api('PUT', '/plugins/' + p.id, now());
+      if (!r.ok) { showErrors(pane, r); return; }
+      was = JSON.stringify(now());
+      for (const x of pane.querySelectorAll('.row')) if (x.err) x.err('');
+      VG.toast(T('Saved'), 'ok');
+      draw(await load());
+    }, () => VG.route()));
+    function draw(n) {
+      const x = n.plugins.find((q) => q.id === p.id);
+      state.textContent = '';
+      const S = { off: ['none', T('off')], missing: ['bad', T('not installed')], starting: ['none', T('starting...')], offline: ['bad', T('offline')], online: ['ok', T('online')], error: ['bad', T('error')] };
+      const [dot, text] = S[x ? x.state : 'missing'];
+      state.appendChild(h('span', h('span.dot.' + dot), text + (x && x.message ? ': ' + x.message : '') + (x && x.retry_in ? ' ' + T('(again in {0} s)', x.retry_in) : '')));
+      for (const f of x ? x.fields : []) {
+        if (f.type === 'state') shows[f.key].textContent = f.value || '—';
+        if (f.type === 'button') shows[f.key].disabled = !x.pid;
+      }
+      if (!who) return;
+      who.textContent = '';
+      if (!n.clients.length) { who.appendChild(h('p.muted', T('Nobody.'))); return; }
+      who.appendChild(h('table.t', h('thead', h('tr', [T('User'), T('Address'), T('Streams')].map((t) => h('th', t)))),
+        h('tbody', n.clients.map((c) => h('tr', h('td', c.user), h('td', c.from), h('td', String(c.streams)))))));
+    }
+    draw(d);
+    const timer = setInterval(async () => {
+      if (!pane.isConnected) { clearInterval(timer); return; }
+      const r = await VG.api('GET', '/plugins?lang=' + T.lang);
+      if (r.ok) draw(r.data);
+    }, 3000);
+    return () => clearInterval(timer);
+  }
+
   // ---- the list (settings.js's S: the group, id, title, permission, page, order, icon) ----
   S('network', 'ethernet', T('Ethernet'), 'network', ethernet, 10, 'network');
   S('network', 'wifi', T('Wi-Fi'), 'network', wifi, 20, 'wifi');
@@ -919,4 +1013,7 @@
   // The cameras' streams sent away: the network's and the system's both (the API asks the same).
   VG.subpage({ group: 'network', id: 'rtmp', title: 'RTMP', perm: 'network', perms: ['network', 'system'], order: 87, icon: 'broadcast',
                render: rtmpPage });
+  // There while a plugin is; who gets in from outside: the network's and the users' both.
+  VG.subpage({ group: 'network', id: 'plugins', title: T('Plugins'), perm: 'network', perms: ['network', 'users'], order: 90, icon: 'puzzle', gone: true,
+               there: async () => { const r = await VG.api('GET', '/plugins'); return r.ok && r.data.plugins.length > 0; }, render: pluginsPage });
 })();

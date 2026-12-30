@@ -633,6 +633,31 @@ typedef struct {
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
 
+/* A plugin (vigil.yaml's plugins, mgmt_plugin.h): what it is, its own
+ * settings and what it says, its texts in the language asked for. */
+#define UI_PLUGINS       4
+#define UI_PLUGIN_FIELDS 16
+#define UI_PLUGIN_OPTS   8
+enum { UI_PLUGIN_BOOL, UI_PLUGIN_TEXT, UI_PLUGIN_PASSWORD, UI_PLUGIN_NUMBER, UI_PLUGIN_LIST, UI_PLUGIN_STATE,
+       UI_PLUGIN_BUTTON };
+enum { UI_PLUGIN_OFF, UI_PLUGIN_MISSING, UI_PLUGIN_STARTING, UI_PLUGIN_OFFLINE, UI_PLUGIN_ONLINE, UI_PLUGIN_ERROR };
+typedef struct {
+    char key[24], label[64], hint[160], value[128], show_if[24];
+    int  type, min, max, n_opt;     /* UI_PLUGIN_BOOL ... */
+    struct { char value[32], label[48]; } opt[UI_PLUGIN_OPTS];
+} ui_plugin_field_t;
+typedef struct {
+    char id[24], name[48], version[16], about[200], message[160], users[160];
+    int  enabled, changes, clients, state, retry_in;    /* clients: it brings some; UI_PLUGIN_OFF ... */
+    int  n_fields;
+    ui_plugin_field_t field[UI_PLUGIN_FIELDS];
+} ui_plugin_t;
+/* A client logged in through one. */
+typedef struct {
+    char from[48], user[32];
+    int  streams;
+} ui_plugin_client_t;
+
 /* An RTMP push (vigil.yaml's rtmp_push list, rtmp_push.h): its state. */
 #define UI_RTMP_MAX 8
 enum { UI_RTMP_OFF, UI_RTMP_WAITING, UI_RTMP_CONNECTING, UI_RTMP_LIVE, UI_RTMP_ERROR };
@@ -1143,6 +1168,16 @@ typedef struct {
      * client in their order (the count) */
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
+
+    /* plugins: how many there are, themselves, who is connected through
+     * them; plugin_save (0, or -1 with the field and why) takes `n` of
+     * its own settings by key; plugin_press one of its buttons */
+    int  (*plugin_count)(void);
+    int  (*plugins)(ui_plugin_t *out, int max, const char *lang);
+    int  (*plugin_clients)(ui_plugin_client_t *out, int max);
+    int  (*plugin_save)(const char *id, int enabled, const char *users, int changes, int n, const char *const *key,
+                        const char *const *value, char *field, size_t fcap, char *err, size_t cap);
+    int  (*plugin_press)(const char *id, const char *key);
 
     /* RTMP: each saved push's state in their order (the count); what the
      * build has (rtmps://, the AAC encoder) */

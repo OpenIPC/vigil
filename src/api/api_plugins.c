@@ -13,6 +13,7 @@
 #include "api_int.h"
 #include "mgmt_plugin.h"
 #include "netip_srv.h"
+#include "users.h"
 
 #define BASE "/api/v1/plugins"
 
@@ -102,6 +103,18 @@ static int list(struct mg_connection *conn, const char *id)
         cJSON_AddItemToArray(cl, o);
     }
     free(r);
+    /* Who may be allowed in: vigil's users, the system account last. */
+    cJSON *ac = cJSON_AddArrayToObject(d, "accounts");
+    users_user_t *u = calloc(USERS_MAX, sizeof *u);
+    int nu = u ? users_list(u, USERS_MAX) : 0;
+    for (int i = 0; i < nu; ++i) cJSON_AddItemToArray(ac, cJSON_CreateString(u[i].name));
+    free(u);
+    vigil_config_t *c = malloc(sizeof *c);
+    if (c) {
+        config_get(c);
+        cJSON_AddItemToArray(ac, cJSON_CreateString(c->api.user[0] ? c->api.user : "root"));
+        free(c);
+    }
     cJSON_AddBoolToObject(d, "netip", netip_server_port() != 0);
     return send_json(conn, 200, d);
 }

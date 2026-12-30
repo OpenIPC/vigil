@@ -47,6 +47,8 @@
   });
   const SUB = [];
   // VG.subpage({group, id, title, perm, probe, order, render(pane, args) -> cleanup})
+  // `there`: async, whether it is to be listed; asked as its group opens,
+  // which it joins then.
   VG.subpage = function (p) {
     const i = SUB.findIndex((x) => x.group === p.group && x.id === p.id);
     const old = i >= 0 ? SUB[i] : null;
@@ -664,13 +666,15 @@
     render(el, args) {
       const g = GROUPS.find((x) => x.id === args[0]);
       if (!g) { el.appendChild(h('div.na-page', h('h2', T('Nothing here')), h('p', h('a', { href: '#/menu' }, T('Menu'))))); return null; }
-      const mine = SUB.filter((p) => p.group === g.id && (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x)))
+      const mine = SUB.filter((p) => p.group === g.id && !p.gone && (p.perms || (p.perm ? [p.perm] : [])).every((x) => VG.can(x)))
         .sort((a, b) => a.order - b.order);
       if (!mine.length) {
         const f = VG.frame(el, { crumbs: [g.title], back: '#/menu' });
         f.pane.appendChild(h('p.lead', T('Your group may change none of these settings.')));
         return null;
       }
+      for (const p of SUB.filter((x) => x.group === g.id && x.there && x.perms.every((y) => VG.can(y))))
+        p.there().then((y) => { if (y !== !p.gone) { p.gone = !y; if (el.isConnected) VG.route(); } });
       const cur = mine.find((p) => p.id === args[1]) || mine[0];
       document.title = g.title + ' - ' + cur.title + ' - vigil';
       const f = VG.frame(el, {

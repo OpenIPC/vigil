@@ -17,6 +17,7 @@
 #include "mgmt.h"
 #include "mgmt_lldp.h"
 #include "mgmt_p2p.h"
+#include "mgmt_plugin.h"
 #include "rtmp_push.h"
 #include "vg_conn.h"
 #include "aac_enc.h"
@@ -1419,7 +1420,84 @@ static int p2p_states(ui_p2p_state_t *out, int max)
     return n;
 }
 
+/* ---- plugins --------------------------------------------------------------------------- */
+
+static int plugins_(ui_plugin_t *out, int max, const char *lang)
+{
+    _Static_assert((int)UI_PLUGIN_BUTTON == (int)PLUGIN_F_BUTTON && (int)UI_PLUGIN_ERROR == (int)PLUGIN_ERROR &&
+                   UI_PLUGIN_FIELDS >= PLUGIN_FIELDS && UI_PLUGIN_OPTS >= PLUGIN_OPTIONS, "ui_model.h's as mgmt_plugin.h's");
+    mgmt_plugin_t *p = calloc(CONFIG_PLUGINS, sizeof *p);
+    if (!p) return 0;
+    int n = mgmt_plugins(p, max < CONFIG_PLUGINS ? max : CONFIG_PLUGINS, lang);
+    for (int i = 0; i < n; ++i) {
+        ui_plugin_t *o = &out[i];
+        memset(o, 0, sizeof *o);
+        CP(o->id, p[i].id);
+        CP(o->name, p[i].name);
+        CP(o->version, p[i].version);
+        CP(o->about, p[i].about);
+        CP(o->message, p[i].message);
+        CP(o->users, p[i].users);
+        o->enabled = p[i].enabled;
+        o->changes = p[i].changes;
+        o->clients = p[i].remote;
+        o->state = (int)p[i].state;
+        o->retry_in = p[i].retry_in;
+        o->n_fields = p[i].n_fields;
+        for (int k = 0; k < p[i].n_fields; ++k) {
+            const plugin_field_t *f = &p[i].field[k];
+            ui_plugin_field_t *u = &o->field[k];
+            CP(u->key, f->key);
+            CP(u->label, f->label);
+            CP(u->hint, f->hint);
+            CP(u->value, f->value);
+            CP(u->show_if, f->show_if);
+            u->type = (int)f->type;
+            u->min = f->min;
+            u->max = f->max;
+            u->n_opt = f->n_opt;
+            for (int j = 0; j < f->n_opt; ++j) {
+                CP(u->opt[j].value, f->opt[j].value);
+                CP(u->opt[j].label, f->opt[j].label);
+            }
+        }
+    }
+    free(p);
+    return n;
+}
+
+static int plugin_clients(ui_plugin_client_t *out, int max)
+{
+    netip_remote_t r[16];
+    int n = netip_server_remotes(r, max < 16 ? max : 16);
+    for (int i = 0; i < n; ++i) {
+        CP(out[i].from, r[i].from);
+        CP(out[i].user, r[i].user);
+        out[i].streams = r[i].streams;
+    }
+    return n;
+}
+
+static int plugin_save(const char *id, int enabled, const char *users, int changes, int n, const char *const *key,
+                       const char *const *value, char *field, size_t fcap, char *err, size_t cap)
+{
+    mgmt_plugin_set_t s = { .enabled = enabled, .changes = changes, .users = users };
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    for (; s.n < n && s.n < PLUGIN_FIELDS; ++s.n) {
+        s.key[s.n] = key[s.n];
+        s.value[s.n] = value[s.n];
+    }
+    config_rc_t rc = mgmt_plugin_save(id, &s, &e);
+    if (rc == CONFIG_OK || rc == CONFIG_EUNSYNCED) return 0;
+    snprintf(field, fcap, "%s", e.n ? e.e[0].path : "");
+    snprintf(err, cap, "%s", e.n ? e.e[0].msg : rc == CONFIG_ESTALE ? "the settings changed meanwhile" : "error");
+    return -1;
+}
+
 static const ui_mgmt_t g_mgmt = {
+    .plugin_count = mgmt_plugin_count, .plugins = plugins_, .plugin_clients = plugin_clients,
+    .plugin_save = plugin_save, .plugin_press = mgmt_plugin_press,
     .managed = managed,
     .aliases_get = aliases_get, .alias_check = alias_check, .aliases_set = aliases_set,
     .ifaces_get = ifaces_get, .iface_apply = iface_apply, .iface_remove = mgmt_net_remove,

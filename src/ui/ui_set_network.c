@@ -2026,7 +2026,7 @@ static void hooks_close(void *st)
 
 static void free_st(void *st) { free(st); }
 
-static ui_set_item_t g_items[14];
+static ui_set_item_t g_items[15];
 
 void ui_network_open(int first)
 {
@@ -2045,7 +2045,11 @@ void ui_network_open(int first)
         { N_("LLDP"), &ui_icon_nav_lldp, lldp_open, lldp_dirty, lldp_save, lldp_cancel, lldp_close },
         { N_("P2P"), &ui_icon_nav_p2p, ui_p2p_open, NULL, NULL, NULL, ui_p2p_close },
         { N_("RTMP"), &ui_icon_nav_rtmp, ui_rtmp_open, NULL, NULL, NULL, ui_rtmp_close },
+        { N_("Plugins"), &ui_icon_nav_plugins, ui_plugins_open, ui_plugins_dirty, ui_plugins_save, ui_plugins_cancel,
+          ui_plugins_close },
     };
     memcpy(g_items, items, sizeof items);
-    ui_settings_open(TR(S_NETWORK), g_items, (int)(sizeof items / sizeof items[0]), first);
+    int n = (int)(sizeof items / sizeof items[0]);
+    if (!MG() || !MG()->plugin_count || !MG()->plugin_count()) --n;     /* the last: only while there is one */
+    ui_settings_open(TR(S_NETWORK), g_items, n, first);
 }

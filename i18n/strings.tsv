@@ -119,6 +119,8 @@ u	%d plates, the newest %d shown	%d matrículas, se muestran las %d más recient
 u	%d s	%d s	%d s	%d с	%d 秒
 u	%d seen, from %d event	%d vistos, de %d evento	%d vistos, de %d evento	Замечено: %d, событий: %d	出现%d次，来自%d个事件
 u	%d seen, from %d events	%d vistos, de %d eventos	%d vistos, de %d eventos	Замечено: %d, событий: %d	出现%d次，来自%d个事件
+u	%d stream	%d flujo	%d fluxo	%d поток	%d 路码流
+u	%d streams	%d flujos	%d fluxos	Потоков: %d	%d 路码流
 u	%d title saved; writing to the camera	%d título guardado; escribiendo en la cámara	%d título salvo; gravando na câmera	Сохранено названий: %d; запись в камеру	已保存%d个标题；正在写入摄像机
 u	%d titles saved; writing to the cameras	%d títulos guardados; escribiendo en las cámaras	%d títulos salvos; gravando nas câmeras	Сохранено названий: %d; запись в камеры	已保存%d个标题；正在写入摄像机
 u	%d views at most	%d vistas como máximo	%d visualizações no máximo	Не больше видов: %d	最多 %d 个视图
@@ -252,6 +254,8 @@ u	%u uploaded%s	%u subidos%s	%u enviados%s	Выгружено: %u%s	已上传%u�
 u	%u.%02u Mbit/s	%u.%02u Mbit/s	%u.%02u Mbit/s	%u.%02u Мбит/с	%u.%02u Mbit/s
 w	(Other .tgz files are there, not named like a release archive.)	(Hay otros archivos .tgz, sin nombre de archivo de versión.)	(Há outros arquivos .tgz, sem nome de arquivo de versão.)	(Есть и другие файлы .tgz, но их имена не соответствуют архиву релиза.)	（还有其他.tgz文件，命名不像发布包。）
 w	(a copy)	(una copia)	(uma cópia)	(копия)	（副本）
+u	(again in %d s)	(de nuevo en %d s)	(de novo em %d s)	(снова через %d с)	（%d 秒后重试）
+w	(again in {0} s)	(de nuevo en {0} s)	(de novo em {0} s)	(снова через {0} с)	（{0} 秒后重试）
 w	(alias, auto: VNIC)	(alias, auto: VNIC)	(alias, auto: VNIC)	(псевдоним, авто: VNIC)	（别名，自动：VNIC）
 uw	(all)	(todos)	(todos)	(все)	（全部）
 w	(copy)	(copia)	(cópia)	(копия)	（副本）
@@ -436,6 +440,7 @@ w	ARGB8888 (32 bits)	ARGB8888 (32 bits)	ARGB8888 (32 bits)	ARGB8888 (32 бита
 uw	ARGB8888: smooth edges and see-through shades over the video. ARGB1555: half the display's memory reads for the UI (about 200 MB/s less at 1080p60) and 4 MB less video memory, for a picture that tears or drops out under load; the UI is opaque or a hole over the video, text edges are harder and colours dithered. In force after a reboot.	ARGB8888: bordes suaves y tonos translúcidos sobre el vídeo. ARGB1555: la mitad de las lecturas de memoria de pantalla para la interfaz (unos 200 MB/s menos en 1080p60) y 4 MB menos de memoria de vídeo, para una imagen que se corta o falla con carga; la interfaz es opaca o un hueco sobre el vídeo, los bordes del texto son más duros y los colores con tramado. Se aplica tras reiniciar.	ARGB8888: bordas suaves e tons translúcidos sobre o vídeo. ARGB1555: metade das leituras de memória do display para a interface (cerca de 200 MB/s a menos em 1080p60) e 4 MB a menos de memória de vídeo, para uma imagem que rasga ou some sob carga; a interface é opaca ou um furo sobre o vídeo, as bordas do texto são mais duras e as cores, pontilhadas. Vale após uma reinicialização.	ARGB8888: сглаженные края и полупрозрачность поверх видео. ARGB1555: вдвое меньше чтения памяти при выводе интерфейса (экономия около 200 МБ/с при 1080p60) и на 4 МБ меньше видеопамяти — если под нагрузкой изображение рвётся или пропадает; интерфейс либо непрозрачен, либо полностью прозрачен, края текста грубее, цвета с дизерингом. Действует после перезагрузки.	ARGB8888：在视频上可显示平滑边缘和半透明阴影。ARGB1555：界面占用的显存读取减半（1080p60时约减少200 MB/s），并省4 MB视频内存，适用于高负载下画面撕裂或丢帧的情况；界面在视频上只能不透明或镂空，文字边缘较硬，颜色经抖动处理。重启后生效。
 u	AUTO	AUTO	AUTO	АВТО	自动
 uw	Abort the test	Cancelar la prueba	Cancelar o teste	Прервать тест	中止测试
+uw	Access from outside	Acceso desde fuera	Acesso de fora	Доступ извне	外部访问
 uw	Account	Cuenta	Conta	Учётная запись	账户
 uw	Accounts file	Archivo de cuentas	Arquivo de contas	Файл учётных записей	账户文件
 u	Accounts need vigild built with the HTTP API	Las cuentas requieren vigild compilado con la API HTTP	As contas exigem um vigild compilado com a API HTTP	Для учётных записей нужен vigild, собранный с HTTP API	账户功能需要编译时带HTTP API的vigild
@@ -522,6 +527,8 @@ w	All recordings	Todas las grabaciones	Todas as gravações	Все записи	
 u	All recordings\nEvents: any\nMotion\nHuman\nFace\nVehicle\nLine crossing\nIntrusion\nVideo loss\nTamper\nAlarm input\nOther	Todas las grabaciones\nEventos: cualquiera\nMovimiento\nPersona\nRostro\nVehículo\nCruce de línea\nIntrusión\nPérdida de vídeo\nSabotaje\nEntrada de alarma\nOtro	Todas as gravações\nEventos: qualquer\nMovimento\nPessoa\nRosto\nVeículo\nCruzamento de linha\nIntrusão\nPerda de vídeo\nViolação\nEntrada de alarme\nOutro	Все записи\nСобытия: любые\nДвижение\nЧеловек\nЛицо\nТранспорт\nПересечение линии\nВторжение\nПотеря видео\nЗакрытие объектива\nТревожный вход\nДругое	全部录像\n事件：任意\n移动侦测\n人形\n人脸\n车辆\n越界侦测\n区域入侵\n视频丢失\n遮挡报警\n报警输入\n其他
 u	All types	Todos los tipos	Todos os tipos	Все типы	所有类型
 w	All {0} cameras	Todas las {0} cámaras	Todas as {0} câmeras	Все камеры ({0})	全部{0}台摄像机
+uw	Allow changes	Permitir cambios	Permitir alterações	Разрешить изменения	允许更改
+uw	Allowed users	Usuarios permitidos	Usuários permitidos	Кому можно	允许的用户
 uw	Also ask addresses	Preguntar también	Perguntar também a	Также опросить адреса	同时探询地址
 uw	Also in System, General: the UI's dates everywhere.	También en Sistema, General: las fechas de la interfaz en todas partes.	Também em Sistema, Geral: as datas da interface em todo lugar.	Также в «Система, Общие»: даты во всём интерфейсе.	也在系统、常规中设置：界面各处的日期格式。
 uw	Also record cameras	Grabar también las cámaras	Gravar também as câmeras	Записывать и камеры	同时录制摄像机
@@ -1369,7 +1376,7 @@ uw	Http	Http	Http	Http	HTTP
 uw	Hue	Tono	Matiz	Оттенок	色调
 uw	Human	Persona	Pessoa	Человек	人形
 uw	ICMP not allowed in this build	ICMP no permitido en esta compilación	ICMP não permitido neste build	ICMP не разрешён в этой сборке	本构建版本不允许ICMP
-u	ID	ID	ID	ID	ID
+uw	ID	ID	ID	ID	ID
 uw	IP address	Dirección IP	Endereço IP	IP-адрес	IP地址
 uw	IP address conflict	Conflicto de dirección IP	Conflito de endereço IP	Конфликт IP-адресов	IP地址冲突
 uw	IP aliases	Alias de IP	Aliases de IP	IP-псевдонимы	IP别名
@@ -1824,6 +1831,7 @@ uw	No plate model set in use	Ningún conjunto de modelos de matrículas en uso	N
 uw	No plate model set installed: download one below, or copy one into the models directory.	No hay conjunto de modelos de matrículas instalado: descargue uno abajo o copie uno al directorio de modelos.	Nenhum conjunto de modelos de placas instalado: baixe um abaixo ou copie um para o diretório de modelos.	Комплект моделей номеров не установлен: скачайте ниже или скопируйте в папку моделей.	未安装车牌模型集：请在下方下载，或复制到模型目录。
 uw	No plate model: see Plate models below	Sin modelo de matrículas: ver Modelos de matrículas abajo	Sem modelo de placas: veja Modelos de placas abaixo	Нет модели номеров: см. «Модели номеров» ниже	无车牌模型：见下方车牌模型
 uw	No plates in that time.	No hay matrículas en ese tiempo.	Nenhuma placa nesse período.	За это время номеров нет.	该时段内无车牌。
+uw	No plugins.	No hay complementos.	Nenhum plugin.	Плагинов нет.	没有插件。
 uw	No profile of /etc/wireless/modem names this modem: the firmware loads its driver only if the device's class matches (RNDIS, ECM, NCM).	Ningún perfil de /etc/wireless/modem nombra este módem: el firmware carga su controlador solo si la clase del dispositivo coincide (RNDIS, ECM, NCM).	Nenhum perfil de /etc/wireless/modem cita este modem: o firmware só carrega o driver dele se a classe do dispositivo corresponder (RNDIS, ECM, NCM).	Для этого модема нет профиля в /etc/wireless/modem: прошивка загрузит драйвер, только если подходит класс устройства (RNDIS, ECM, NCM).	/etc/wireless/modem中没有任何配置文件指明该调制解调器：仅当设备类别匹配（RNDIS、ECM、NCM）时固件才加载其驱动。
 u	No protocol	Sin protocolo	Sem protocolo	Нет протокола	无协议
 w	No protocol to ask: tick one	No hay protocolo que consultar: marque uno	Nenhum protocolo a consultar: marque um	Отметьте протокол для опроса	没有可查询的协议：请勾选一个
@@ -1867,6 +1875,7 @@ u	No webhook yet: Add one, then pick it in an alarm rule (Events > Camera events
 uw	No wireless interface and no USB Wi-Fi adapter this firmware has a driver for. Plug one in: it shows up here.	No hay interfaz inalámbrica ni adaptador Wi-Fi USB para el que este firmware tenga controlador. Conecte uno: aparecerá aquí.	Nenhuma interface sem fio nem adaptador Wi-Fi USB para o qual este firmware tenha driver. Conecte um: ele aparece aqui.	Нет ни беспроводного интерфейса, ни USB-адаптера Wi-Fi, для которого у прошивки есть драйвер. Подключите: он появится здесь.	没有无线接口，也没有本固件有驱动的USB Wi-Fi网卡。插入后会在此显示。
 uw	No wireless interface yet: Save sets wlandev to the profile above, loads the driver the firmware's way and joins the network; the firmware starts it by itself at every boot from then on.	Aún no hay interfaz inalámbrica: Guardar pone wlandev en el perfil de arriba, carga el controlador al modo del firmware y se une a la red; desde entonces el firmware la inicia solo en cada arranque.	Ainda sem interface sem fio: Salvar define wlandev com o perfil acima, carrega o driver do jeito do firmware e entra na rede; dali em diante o firmware a inicia sozinho a cada boot.	Беспроводного интерфейса пока нет: «Сохранить» запишет в wlandev профиль, указанный выше, загрузит драйвер так же, как это делает прошивка, и подключится к сети; далее прошивка будет запускать интерфейс сама при каждой загрузке.	尚无无线接口：保存将把wlandev设为上述配置文件，按固件方式加载驱动并加入网络；此后固件每次开机自动启动。
 uw	Nobody and nothing seen that day.	Ese día no se vio a nadie ni nada.	Ninguém e nada foi visto nesse dia.	За этот день никого и ничего не обнаружено.	当天未发现任何人或物。
+uw	Nobody.	Nadie.	Ninguém.	Никого.	无人。
 uw	Noip	Noip	Noip	Noip	No-IP
 uw	Noise reduction	Reducción de ruido	Redução de ruído	Шумоподавление	降噪
 uw	None	Ninguno	Nenhum	Нет	无
@@ -2000,6 +2009,7 @@ uw	Off: not looked for	No: no se busca	Desativado: não é procurado	Выкл.: 
 u	Off: nothing is announced.	No: no se anuncia nada.	Desativado: nada é anunciado.	Выкл.: ничего не объявляется.	关：不发送任何通告。
 uw	Off: nothing is sent to it, whatever the rules say.	No: no se le envía nada, digan lo que digan las reglas.	Desativado: nada é enviado para ele, digam o que disserem as regras.	Выкл.: туда ничего не отправляется независимо от правил.	关：无论规则如何，都不向其发送。
 uw	Off: shown and listed only	No: solo se muestra y lista	Desativado: só mostrado e listado	Выкл.: только показ и список	关：仅显示和列出
+uw	Off: they only watch.	No: solo miran.	Não: só assistem.	Выкл.: только просмотр.	关：只能观看。
 uw	Off: this alarm does nothing (for this camera, when the rule is a camera's own); it is still shown and listed. For the recorder's own detection (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) it is also whether the recorder looks for that kind on the camera.	No: esta alarma no hace nada (para esta cámara, si la regla es propia de una cámara); sigue mostrándose y listándose. Para la detección propia del grabador (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) indica además si el grabador busca ese tipo en la cámara.	Desativado: este alarme não faz nada (para esta câmera, quando a regra é de uma câmera); ele ainda é mostrado e listado. Para a detecção do próprio gravador (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate), também define se o gravador procura esse tipo na câmera.	Выкл.: эта тревога не выполняет действий (для этой камеры, если это правило самой камеры); она всё равно показывается и попадает в список. Для собственного обнаружения регистратора (rec_human, rec_vehicle, rec_animal, rec_face, rec_plate) это также определяет, ищет ли регистратор объекты этого вида на камере.	关：此报警不执行任何动作（规则属于某摄像机时针对该摄像机）；仍会显示和列出。对录像机自身侦测（rec_human、rec_vehicle、rec_animal、rec_face、rec_plate），它还决定录像机是否在该摄像机上侦测该类型。
 u	Off: this recorder keeps its own name.	No: este grabador conserva su propio nombre.	Desativado: este gravador mantém o próprio nome.	Выкл.: регистратор сохраняет своё имя.	关：本录像机保留自己的名称。
 uw	Off: web.listen is empty (System -> Zero channel).	No: web.listen está vacío (Sistema -> Canal cero).	Desativado: web.listen está vazio (Sistema -> Canal zero).	Выкл.: web.listen пуст (Система -> Нулевой канал).	关：web.listen为空（系统 -> 零通道）。
@@ -2024,6 +2034,7 @@ u	One file (vigil-config-<name>-<date>.tar) with vigil's settings (the cameras, 
 uw	Online	En línea	Online	В сети	在线
 u	Only shown tiles decode: %s.	Solo se decodifican las celdas visibles: %s.	Só os quadros visíveis são decodificados: %s.	Декодируются только видимые ячейки: %s.	仅解码显示中的画面：%s。
 w	Only shown tiles decode: {0}.	Solo se decodifican las celdas visibles: {0}.	Só os quadros visíveis são decodificados: {0}.	Декодируются только видимые ячейки: {0}.	仅解码显示中的画面：{0}。
+uw	Only they may log in through the plugin.	Solo ellos pueden entrar por el complemento.	Só eles podem entrar pelo plugin.	Только они могут войти через плагин.	只有他们可以通过插件登录。
 uw	Onvif	Onvif	Onvif	Onvif	ONVIF
 w	Open the iris	Abrir el iris	Abrir a íris	Открыть диафрагму	光圈开大
 w	Open {0}	Abrir {0}	Abrir {0}	Открыть {0}	打开 {0}
@@ -2112,6 +2123,8 @@ uw	Play	Reproducir	Play	Смотреть	播放
 w	Play or pause	Reproducir o pausar	Reproduzir ou pausar	Воспроизведение или пауза	播放或暂停
 uw	Playback	Reproducción	Reprodução	Воспроизведение	回放
 u	Playback: %s	Reproducción: %s	Reprodução: %s	Воспроизведение: %s	回放：%s
+uw	Plugin	Complemento	Plugin	Плагин	插件
+uw	Plugins	Complementos	Plugins	Плагины	插件
 u	Pool %s of %s	Pool %s de %s	Pool %s de %s	Пул %s из %s	录像池%s / %s
 uw	Pool size (MB)	Tamaño de pool (MB)	Tamanho do pool (MB)	Размер пула (МБ)	录像池大小（MB）
 uw	Port	Puerto	Porta	Порт	端口
@@ -2331,6 +2344,7 @@ uw	Rows as the camera's events can come.	Filas según los eventos que puede envi
 uw	Rtmp	Rtmp	Rtmp	Rtmp	RTMP
 uw	Rtmps	Rtmps	Rtmps	Rtmps	RTMPS
 uw	Rtsp	Rtsp	Rtsp	Rtsp	RTSP
+uw	Run it: vigild starts it, and starts it again when it ends.	Ejecutarlo: vigild lo inicia, y lo inicia de nuevo cuando termina.	Executar: o vigild o inicia, e inicia de novo quando ele termina.	Запускать: vigild запускает его, а если он завершится, запускает снова.	运行它：vigild 启动它，结束后会再次启动。
 uw	Run time	Tiempo en marcha	Tempo ligada	Время работы	运行时间
 uw	Running now	En ejecución	Em execução agora	Сейчас установлена	正在运行
 u	Running, %d%% left	En curso, queda %d%%	Em andamento, faltam %d%%	Выполняется, осталось %d%%	运行中，剩余%d%%
@@ -2422,7 +2436,7 @@ uw	Send the alarms whose rule has Telegram on to the chats below, through a bot:
 uw	Sender	Remitente	Remetente	Отправитель	发件人
 uw	Sends the cameras' detections worth learning from -- plates the camera only guessed, detections it was unsure of, and one an hour at random -- to the OpenIPC Club as they are kept. The pictures are not blurred: they show the plates, cars and people the cameras saw; no one at OpenIPC reviews or labels them, its training machines label them with larger models, and they are never published; revoke the recorder and delete everything it sent from your club page at any time (docs/samples.md).	Envía al OpenIPC Club las detecciones de las cámaras de las que merece la pena aprender (matrículas que la cámara solo adivinó, detecciones dudosas y una por hora al azar) a medida que se guardan. Las imágenes no se difuminan: muestran las matrículas, coches y personas que vieron las cámaras; nadie de OpenIPC las revisa ni las etiqueta, sus máquinas de entrenamiento las etiquetan con modelos mayores y nunca se publican; puede revocar el grabador y eliminar todo lo que envió desde su página del club en cualquier momento (docs/samples.md).	Envia ao OpenIPC Club as detecções das câmeras que servem para aprendizado -- placas que a câmera só adivinhou, detecções de que não tinha certeza e uma por hora ao acaso -- à medida que são guardadas. As imagens não são borradas: mostram as placas, os carros e as pessoas que as câmeras viram; ninguém no OpenIPC as revisa ou rotula, as máquinas de treinamento as rotulam com modelos maiores, e elas nunca são publicadas; revogue o gravador e exclua tudo o que ele enviou na sua página do clube quando quiser (docs/samples.md).	Отправляет в OpenIPC Club обнаружения камер, полезные для обучения, по мере их сохранения: номера, которые камера распознала предположительно, обнаружения, в которых она не уверена, и одно случайное в час. Изображения не размываются: на них видны номера, автомобили и люди, снятые камерами; никто в OpenIPC их не просматривает и не размечает — разметку делают обучающие серверы с помощью более крупных моделей; изображения никогда не публикуются; отозвать регистратор и удалить всё отправленное им можно в любой момент на вашей странице клуба (docs/samples.md).	在保留时将摄像机中值得学习的侦测结果（摄像机只是猜出的车牌、把握不大的侦测，以及每小时随机一个）发送到OpenIPC Club。图片不做模糊处理：会显示摄像机看到的车牌、车辆和人员；OpenIPC无人查看或标注，由其训练机器用更大的模型标注，且绝不公开；可随时在您的club页面注销本录像机并删除它发送的全部内容（docs/samples.md）。
 uw	Sensitivity	Sensibilidad	Sensibilidade	Чувствит.	灵敏度
-u	Sent	Enviado	Enviado	Отправлено	已发送
+uw	Sent	Enviado	Enviado	Отправлено	已发送
 uw	September	Septiembre	Setembro	Сентябрь	九月
 uw	Serial	Núm. de serie	Nº de série	Серийный №	序列号
 uw	Serial no.	N.º de serie	Nº de série	Серийный №	序列号
@@ -2563,6 +2577,7 @@ w	Stream (the chosen tile's)	Flujo (el de la celda elegida)	Stream (o do quadro 
 uw	Stream key	Clave de transmisión	Chave do stream	Ключ потока	推流密钥
 u	Stream: no room	Flujo: sin espacio	Stream: sem espaço	Поток: нет места	码流：空间不足
 u	Stream: the camera's stream on the screen (main, or sub in a small tile); state, codec, resolution and FPS are that stream's. Main stream: the one recorded. Events: what the camera reports now, until it says they are over (a moment's, a few seconds).	Flujo: el flujo de la cámara en pantalla (principal, o sub en una celda pequeña); estado, códec, resolución y FPS son los de ese flujo. Flujo principal: el que se graba. Eventos: lo que la cámara informa ahora, hasta que indica que han terminado (uno momentáneo, unos segundos).	Stream: o stream da câmera na tela (principal, ou sub em um quadro pequeno); estado, codec, resolução e FPS são os desse stream. Stream principal: o que é gravado. Eventos: o que a câmera informa agora, até dizer que terminaram (os instantâneos, alguns segundos).	Поток: поток камеры на экране (основной или доп. в мелкой ячейке); состояние, кодек, разрешение и FPS относятся к нему. Основной поток: тот, что записывается. События: о чём камера сообщает сейчас, пока не сообщит об окончании (для мгновенных — несколько секунд).	码流：屏幕上使用的摄像机码流（主码流，小画面中为子码流）；状态、编码、分辨率和FPS均为该码流的。主码流：录制的码流。事件：摄像机当前上报的事件，直到其报告结束（瞬时事件持续几秒）。
+w	Streams	Flujos	Fluxos	Потоки	码流
 uw	Street lamps	Farolas	Postes de luz	Уличные фонари	路灯
 uw	Stretch	Estirar	Esticar	Растянуть	拉伸
 uw	Stretch (the default, as recorders show it): the whole picture fills its tile, whatever its shape. Fit: each camera's picture keeps its shape in its tile and full screen, with black bars where the shapes differ; a sub-stream is shown at its main stream's shape. Fill: the picture keeps its shape and covers the whole tile, the part that overflows cut off (top and bottom of a 4:3 camera in a 16:9 tile).	Estirar (predeterminado, como lo muestran los grabadores): la imagen entera llena su celda, sea cual sea su forma. Ajustar: la imagen de cada cámara mantiene su forma en su celda y a pantalla completa, con barras negras donde las formas difieren; un subflujo se muestra con la forma de su flujo principal. Rellenar: la imagen mantiene su forma y cubre toda la celda, recortando lo que sobresale (arriba y abajo en una cámara 4:3 en una celda 16:9).	Esticar (o padrão, como os gravadores mostram): a imagem inteira preenche o quadro, seja qual for a proporção. Ajustar: a imagem de cada câmera mantém a proporção no quadro e em tela cheia, com barras pretas onde elas diferem; um substream é mostrado na proporção do stream principal. Preencher: a imagem mantém a proporção e cobre o quadro inteiro, cortando o que sobra (em cima e embaixo de uma câmera 4:3 em um quadro 16:9).	Растянуть (по умолчанию, как показывают регистраторы): всё изображение заполняет ячейку при любых пропорциях. Вписать: изображение каждой камеры сохраняет пропорции в ячейке и на весь экран, с чёрными полосами там, где пропорции различаются; доп. поток показывается в пропорциях основного. Заполнить: изображение сохраняет пропорции и покрывает всю ячейку, выступающее обрезается (верх и низ камеры 4:3 в ячейке 16:9).	拉伸（默认，与常见录像机一致）：无论形状如何，整个画面填满窗口。适应：每个摄像机画面在窗口和全屏中保持原比例，比例不同处显示黑边；子码流按主码流比例显示。填充：画面保持比例并铺满整个窗口，超出部分裁掉（如16:9窗口中4:3摄像机的上下部分）。
@@ -2786,6 +2801,10 @@ w	The plate model sets in OpenIPC/nvtnpu-models' releases.	Los conjuntos de mode
 uw	The plates cannot be read here.	Las matrículas no se pueden leer aquí.	Não é possível ler as placas aqui.	Список номеров недоступен.	此处无法读取车牌记录。
 w	The player refused this stream: {0}	El reproductor rechazó este flujo: {0}	O player recusou este stream: {0}	Плеер отклонил этот поток: {0}	播放器拒绝此码流：{0}
 w	The player stopped: {0}	El reproductor se detuvo: {0}	O player parou: {0}	Плеер остановился: {0}	播放器已停止：{0}
+u	The plugin does not run	El complemento no está en marcha	O plugin não está em execução	Плагин не работает	插件未运行
+uw	The plugin's own settings, a JSON object. Sealed in this file, as they may hold passwords (docs/security.md); shown as ***, and kept when sent back so.	Los ajustes propios del complemento, un objeto JSON. Cifrados en este archivo, pues pueden tener contraseñas (docs/security.md); se muestran como *** y se conservan si se devuelven así.	As configurações do próprio plugin, um objeto JSON. Cifradas neste arquivo, pois podem ter senhas (docs/security.md); mostradas como *** e mantidas se devolvidas assim.	Собственные настройки плагина, объект JSON. В файле зашифрованы: в них могут быть пароли (docs/security.md); показываются как *** и сохраняются, если прислать так же.	插件自己的设置，一个 JSON 对象。因可能含有密码，在此文件中加密保存（docs/security.md）；显示为 ***，原样发回则保持不变。
+uw	The plugin: its directory's name.	El complemento: el nombre de su directorio.	O plugin: o nome do seu diretório.	Плагин: имя его каталога.	插件：其目录名。
+uw	The plugins set up (docs/plugins.md): programs of their own, each run by vigild. Nothing gets in through one until users allows somebody.	Los complementos configurados (docs/plugins.md): programas aparte que ejecuta vigild. Nadie entra por uno hasta que users permita a alguien.	Os plugins configurados (docs/plugins.md): programas à parte que o vigild executa. Ninguém entra por um até que users permita alguém.	Настроенные плагины (docs/plugins.md): отдельные программы, которые запускает vigild. Через плагин никто не войдёт, пока кто-нибудь не указан в users.	已设置的插件（docs/plugins.md）：由 vigild 运行的独立程序。users 未允许任何人之前，谁也不能通过插件进入。
 uw	The pool's files, all this size, each one camera's stream for a while (256 MB: about 8 minutes at 4 Mbit/s). Set when the pool is made; a pool keeps its own.	Los archivos del pool, todos de este tamaño, cada uno con el flujo de una cámara durante un tiempo (256 MB: unos 8 minutos a 4 Mbit/s). Se define al crear el pool; cada pool mantiene el suyo.	Os arquivos do pool, todos deste tamanho, cada um com o stream de uma câmera por um tempo (256 MB: cerca de 8 minutos a 4 Mbit/s). Definido quando o pool é criado; um pool mantém o seu.	Файлы пула, все этого размера, каждый — поток одной камеры за некоторое время (256 МБ: около 8 минут при 4 Мбит/с). Задаётся при создании пула; пул сохраняет своё значение.	录像池文件，大小均相同，每个保存一路摄像机一段时间的码流（256MB：4Mbit/s时约8分钟）。创建录像池时确定；各录像池保持自己的值。
 uw	The preset's id (NETIP: 1..255; ONVIF: its token).	El id del preajuste (NETIP: 1..255; ONVIF: su token).	O ID do preset (NETIP: 1..255; ONVIF: o token dele).	Идентификатор предустановки (NETIP: 1..255; ONVIF: её токен).	预置点ID（NETIP：1..255；ONVIF：其token）。
 uw	The quota needs a name	La cuota necesita un nombre	A cota precisa de um nome	Квоте нужно имя	请填写配额名称
@@ -2920,6 +2939,7 @@ u	This vigild makes no day summaries.	Este vigild no hace resúmenes del día.	E
 u	This vigild searches no recordings for lost things.	Este vigild no busca objetos ausentes en las grabaciones.	Este vigild não procura objetos sumidos nas gravações.	Эта сборка vigild не поддерживает поиск пропавших предметов в записях.	此vigild不支持在录像中查找丢失物品。
 u	This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts file.	Este vigild se compiló sin ella (-DVIGIL_API=OFF), y con ella sin su archivo de cuentas.	Este vigild foi compilado sem ela (-DVIGIL_API=OFF), e portanto sem o arquivo de contas dela.	Этот vigild собран без API (-DVIGIL_API=OFF), а значит, и без файла учётных записей.	此vigild编译时未包含该功能(-DVIGIL_API=OFF)，账户文件也随之没有。
 u	This vigild was built without it (-DVIGIL_API=OFF), and with it its accounts.	Este vigild se compiló sin ella (-DVIGIL_API=OFF), y con ella sin sus cuentas.	Este vigild foi compilado sem ela (-DVIGIL_API=OFF), e portanto sem as contas dela.	Этот vigild собран без API (-DVIGIL_API=OFF), а значит, и без учётных записей.	此vigild编译时未包含该功能(-DVIGIL_API=OFF)，账户功能也随之没有。
+uw	Those users may change settings through it, not only watch.	Esos usuarios pueden cambiar ajustes por él, no solo mirar.	Esses usuários podem alterar configurações por ele, não só assistir.	Эти пользователи могут через него и менять настройки, а не только смотреть.	这些用户可以通过它更改设置，而不仅是观看。
 uw	Thresh	Lím.	Lim.	Порог	阈值
 uw	Through Network > SMTP, to the addresses in Actions; alarms together go in one mail.	Mediante Red > SMTP, a las direcciones de Acciones; las alarmas simultáneas van en un solo correo.	Por Rede > SMTP, para os endereços em Ações; alarmes simultâneos vão em um só e-mail.	Через Сеть > SMTP на адреса из «Действий»; одновременные тревоги идут одним письмом.	通过“网络 > SMTP”发送到“动作”中的地址；同时发生的报警合并为一封邮件。
 uw	Through Network > Telegram's bot: the alarm, a picture of the camera and a clip, as set there.	Mediante el bot de Red > Telegram: la alarma, una imagen de la cámara y un clip, según lo definido allí.	Pelo bot de Rede > Telegram: o alarme, uma imagem da câmera e um clipe, conforme definido lá.	Через бота из Сеть > Telegram: тревога, снимок камеры и клип, как там задано.	通过“网络 > Telegram”的机器人发送：报警、摄像机画面和短片，按该处设置。
@@ -3141,6 +3161,7 @@ uw	While the alarm lasts, at most the time set in Actions.	Mientras dura la alar
 uw	While the channel records.	Mientras el canal graba.	Enquanto o canal grava.	Пока канал записывает.	通道录像期间。
 uw	White balance	Balance de blancos	Balanço de branco	Баланс белого	白平衡
 uw	Who	Quién	Quem	Кто	操作者
+uw	Who may log in through it, separated by commas; empty: nobody. Their permissions stay their own.	Quién puede entrar por él, separados por comas; vacío: nadie. Cada uno conserva sus permisos.	Quem pode entrar por ele, separados por vírgulas; vazio: ninguém. Cada um mantém as suas permissões.	Кто может войти через него, через запятую; пусто: никто. Права у каждого остаются свои.	谁可以通过它登录，用逗号分隔；空：无人。各人的权限不变。
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Discos inteiros; o menor define o tamanho de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Imagem inteira	Всё изображение	整个画面
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
@@ -3334,6 +3355,7 @@ uw	asking for the channel's name	preguntando el nombre del canal	perguntando o n
 u	at	a las	às	в	于
 uw	at least one window	al menos una ventana	pelo menos uma janela	хотя бы одно окно	至少一个窗口
 uw	at most {0} bytes	{0} bytes como máximo	no máximo {0} bytes	не более {0} байт	最多{0}字节
+uw	at most {0} characters	como máximo {0} caracteres	no máximo {0} caracteres	не больше {0} символов	最多 {0} 个字符
 u	auto	auto	auto	авто	自动
 u	auto, 	auto, 	auto, 	авто, 	自动， 
 u	avg	media	média	средн.	平均
@@ -3372,6 +3394,7 @@ uw	camex ended (exit status {0})	camex terminó (código de salida {0})	o camex 
 uw	cancelled	cancelado	cancelado	отменено	已取消
 uw	cancelled before it started	cancelado antes de empezar	cancelado antes de começar	отменено до начала	开始前已取消
 w	cannot ask now	ahora no se puede consultar	não é possível perguntar agora	сейчас запросить нельзя	现在无法查询
+uw	cannot be started	no se puede iniciar	não pode ser iniciado	не запускается	无法启动
 u	cannot check	no se puede comprobar	não é possível verificar	не удаётся проверить	无法检查
 uw	cannot derive a key from the password	no se puede derivar una clave de la contraseña	não é possível derivar uma chave da senha	не удаётся получить ключ из пароля	无法从密码派生密钥
 uw	cannot derive the key	no se puede derivar la clave	não é possível derivar a chave	не удаётся получить ключ	无法派生密钥
@@ -3556,6 +3579,7 @@ w	is in a RAID array: take it out of the array first.	está en una matriz RAID: 
 uw	it can be recorded onto	se puede grabar en él	é possível gravar nele	на него можно писать	可以录像到其上
 uw	it cannot be written	no se puede escribir	não é possível escrever nele	запись на него невозможна	无法写入
 u	it does not read back as written	al releerlo no coincide con lo escrito	a releitura não confere com o que foi escrito	при чтении вернулись не те данные, что записаны	回读与写入不一致
+w	it does not run, or has no such button	no está en marcha, o no tiene ese botón	não está em execução, ou não tem esse botão	не работает или нет такой кнопки	未运行，或没有这个按钮
 uw	it has no snapshot of its own (asked again in {0} s)	no tiene instantánea propia (se vuelve a preguntar en {0} s)	ela não tem captura própria (nova consulta em {0} s)	собственного снимка у неё нет (повторный запрос через {0} с)	它自身没有抓图（{0}秒后再次询问）
 uw	it is encrypted in a way vigil does not read (DRM)	está cifrado de una forma que vigil no lee (DRM)	está criptografado de uma forma que o vigil não lê (DRM)	зашифровано способом, который vigil не читает (DRM)	其加密方式vigil无法读取(DRM)
 uw	it is never written	nunca se escribe en él	nunca é gravado	на него ничего не пишется	从不写入
@@ -3799,6 +3823,7 @@ w	no such job	no existe esa tarea	essa tarefa não existe	нет такого з
 uw	no such mode	no existe ese modo	esse modo não existe	нет такого режима	无此模式
 u	no such name	no existe ese nombre	esse nome não existe	нет такого имени	无此名称
 w	no such network	no existe esa red	essa rede não existe	нет такой сети	没有该网络
+w	no such plugin	no existe ese complemento	esse plugin não existe	нет такого плагина	没有这个插件
 w	no such section	no existe esa sección	essa seção não existe	нет такого раздела	没有该部分
 uw	no such self-test	no existe esa autoprueba	esse autoteste não existe	нет такого самотеста	无此自检
 uw	no such setting	no existe ese ajuste	essa configuração não existe	нет такой настройки	没有该设置
@@ -3848,6 +3873,7 @@ uw	not a usable camera address	no es una dirección de cámara utilizable	não �
 uw	not a ustar archive	no es un archivo ustar	não é um arquivo ustar	не архив ustar	不是ustar归档
 uw	not a vigil configuration export (its manifest says otherwise)	no es una exportación de configuración de vigil (su manifiesto indica otra cosa)	não é uma exportação de configuração do vigil (o manifesto dela diz outra coisa)	не экспорт конфигурации vigil (судя по манифесту)	不是vigil配置导出文件（清单显示并非如此）
 uw	not activated: set its password first (Hikvision SADP Tool or its web page)	no activado: defina primero su contraseña (Hikvision SADP Tool o su página web)	não ativada: defina a senha dela primeiro (Hikvision SADP Tool ou a página web dela)	не активировано: сначала задайте пароль (Hikvision SADP Tool или веб-страница)	未激活：请先设置密码（Hikvision SADP Tool或其网页）
+uw	not allowed from outside	no permitido desde fuera	não permitido de fora	извне не разрешено	不允许从外部登录
 uw	not an HTTP answer	no es una respuesta HTTP	não é uma resposta HTTP	не ответ HTTP	不是HTTP应答
 uw	not an IPv4 address	no es una dirección IPv4	não é um endereço IPv4	не адрес IPv4	不是IPv4地址
 uw	not an ONVIF device (HTTP {0})	no es un dispositivo ONVIF (HTTP {0})	não é um dispositivo ONVIF (HTTP {0})	не устройство ONVIF (HTTP {0})	不是ONVIF设备（HTTP {0}）
@@ -3872,6 +3898,7 @@ uw	not found (scan again)	no encontrado (vuelva a explorar)	não encontrado (bus
 uw	not found (search again)	no encontrado (vuelva a buscar)	não encontrado (busque de novo)	не найдено (повторите поиск)	未找到（请重新搜索）
 w	not here	aquí no	aqui não	не здесь	此处没有
 uw	not in force yet	aún sin aplicar	ainda não está em vigor	ещё не применён	尚未生效
+uw	not installed	no instalado	não instalado	не установлен	未安装
 uw	not known	desconocido	desconhecido	неизвестно	未知
 uw	not known before writing	no se conoce antes de escribir	desconhecido antes da escrita	неизвестно до записи	写入前未知
 u	not known before writing (kernel %s, built %s)	no se conoce antes de escribir (núcleo %s, compilado %s)	desconhecido antes da escrita (kernel %s, compilado %s)	неизвестно до записи (ядро %s, сборка %s)	写入前未知（内核%s，构建于%s）
@@ -3880,6 +3907,7 @@ uw	not mounted	no montado	não montado	не смонтирован	未挂载
 uw	not mounted: trying again	no montado: reintentando	não montado: tentando de novo	не смонтирован: повторная попытка	未挂载：正在重试
 uw	not now	ahora no	agora não	не сейчас	暂不
 uw	not one of its options	no es una de sus opciones	não é uma das opções dele	такого варианта нет	不在可选项中
+uw	not one of the list	no está en la lista	não está na lista	нет в списке	不在列表中
 uw	not one vigil sets	no es uno que vigil ajuste	não é um que o vigil defina	vigil его не задаёт	不由vigil设置
 uw	not over this camera's protocol, so far	por ahora no, con el protocolo de esta cámara	por enquanto não, pelo protocolo desta câmera	по протоколу этой камеры пока недоступно	目前不支持通过此摄像机的协议进行
 uw	not passed on (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	no se transmite (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	não é repassado (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	не передаётся (--mtu, --transport, --keepalive, --server-timeout, --network-selector, --create-network, --web-port, --bind-dev, --verbose)	不予传递（--mtu、--transport、--keepalive、--server-timeout、--network-selector、--create-network、--web-port、--bind-dev、--verbose）
@@ -3941,6 +3969,7 @@ uw	optional	opcional	opcional	необязательно	可选
 u	optional: the MAC	opcional: la MAC	opcional: o MAC	необязательно: MAC	可选：MAC
 uw	options are --name or --name=value	las opciones son --nombre o --nombre=valor	as opções são --name ou --name=value	параметры: --имя или --имя=значение	选项格式为--name或--name=value
 u	other	otro	outro	другое	其他
+uw	others than root may write to its files	otros además de root pueden escribir en sus archivos	outros além do root podem escrever nos seus arquivos	его файлы может менять не только root	root 以外的用户可以写入其文件
 uw	out of memory	sin memoria	sem memória	не хватает памяти	内存不足
 uw	outline: hard-edged text with a thin dark edge, straight on the video; none: the text alone; box: on a dark box.	outline: texto de bordes nítidos con un fino borde oscuro, directo sobre el vídeo; none: solo el texto; box: sobre un recuadro oscuro.	outline: texto de bordas duras com uma borda escura fina, direto sobre o vídeo; none: só o texto; box: sobre uma caixa escura.	outline: чёткий текст с тонкой тёмной обводкой прямо на видео; none: только текст; box: на тёмной плашке.	outline：带细暗边的硬边文字，直接叠加在视频上；none：仅文字；box：暗色底框上。
 uw	over budget	excede el presupuesto	acima do orçamento	сверх лимита	超出预算
@@ -3961,6 +3990,7 @@ uw	playback of {0} needs {1} decoders, it has {2}	la reproducción de {0} necesi
 uw	playback of {0} needs {1} decoders, the driver takes {2}	la reproducción de {0} necesita {1} decodificadores, el controlador admite {2}	a reprodução de {0} precisa de {1} decodificadores, o driver aceita {2}	для воспроизведения {0} потоков нужно декодеров: {1}, драйвер допускает {2}	回放{0}路需要{1}个解码器，驱动最多支持{2}个
 u	playback only	solo reproducción	só reprodução	только воспроизведение	仅回放
 uw	playback only: in no group	solo reproducción: en ningún grupo	só reprodução: em nenhum grupo	только воспроизведение: не в группе	仅回放：不属于任何盘组
+uw	plugin.json is too large	plugin.json es demasiado grande	plugin.json é grande demais	plugin.json слишком большой	plugin.json 太大
 uw	port {0} is in use (another program, or another of vigild's servers)	el puerto {0} está en uso (otro programa u otro de los servidores de vigild)	a porta {0} está em uso (outro programa, ou outro servidor do vigild)	порт {0} занят (другой программой или другим сервером vigild)	端口{0}已被占用（其他程序或vigild的其他服务器）
 uw	port {0} refused	puerto {0} rechazado	porta {0} recusada	порт {0} отклонён	端口{0}被拒绝
 uw	post or put: the body below; get: no body, what it needs goes in the URL.	post o put: el cuerpo de abajo; get: sin cuerpo, lo que necesita va en la URL.	post ou put: o corpo abaixo; get: sem corpo, o que for necessário vai na URL.	post или put: тело ниже; get: без тела, всё нужное указывается в URL.	post或put：下方内容作为正文；get：无正文，所需内容放在URL中。
@@ -4040,12 +4070,14 @@ uw	setConfig: no answer (the device may have changed already)	setConfig: sin res
 uw	settings: an object	settings: un objeto	settings: um objeto	settings: объект	settings：对象
 uw	short read at LBA {0}	lectura incompleta en el LBA {0}	leitura incompleta no LBA {0}	неполное чтение на LBA {0}	LBA {0}处读取不完整
 uw	short write at LBA {0}	escritura incompleta en el LBA {0}	escrita incompleta no LBA {0}	неполная запись на LBA {0}	LBA {0}处写入不完整
+uw	small letters, digits, '-' and '_', {0} to {1}	letras minúsculas, dígitos, '-' y '_', de {0} a {1}	letras minúsculas, dígitos, '-' e '_', de {0} a {1}	строчные латинские буквы, цифры, '-' и '_', от {0} до {1}	小写字母、数字、“-”和“_”，{0} 到 {1} 个
 uw	smb: SMB/CIFS (a Windows share, Samba); nfs: NFS; ftp: an FTP server, not mounted: snapshots and recordings are uploaded to it. cifs is read as smb.	smb: SMB/CIFS (un recurso de Windows, Samba); nfs: NFS; ftp: un servidor FTP, sin montar: las capturas y grabaciones se suben a él. cifs se lee como smb.	smb: SMB/CIFS (um compartilhamento do Windows, Samba); nfs: NFS; ftp: um servidor FTP, não montado: capturas e gravações são enviadas a ele. cifs é lido como smb.	smb: SMB/CIFS (общая папка Windows, Samba); nfs: NFS; ftp: FTP-сервер, не монтируется: снимки и записи выгружаются на него. cifs читается как smb.	smb：SMB/CIFS（Windows共享、Samba）；nfs：NFS；ftp：FTP服务器，不挂载：抓图和录像上传到它。cifs按smb读取。
 w	snapshots are not available in this vigild	este vigild no hace capturas	este vigild não tem capturas	в этой сборке vigild снимки недоступны	此 vigild 不支持截图
 uw	someone else is talking to this camera	otra persona está hablando con esta cámara	outra pessoa está falando com esta câmera	аудиосвязь с этой камерой уже ведёт кто-то другой	其他人正在与该摄像机对讲
 uw	something is already mounted there	ya hay algo montado ahí	já há algo montado ali	там уже что-то смонтировано	该位置已挂载其他内容
 uw	start	inicio	início	начало	开始
 uw	starting	iniciando	iniciando	запуск	启动中
+uw	starting...	iniciando...	iniciando...	запускается...	正在启动...
 uw	step: at least 2 s	step: al menos 2 s	step: pelo menos 2 s	шаг: не менее 2 с	step：至少2秒
 uw	stop	parar	parar	конец	停止
 uw	stop it first	deténgalo primero	pare-o primeiro	сначала остановите	请先停止
