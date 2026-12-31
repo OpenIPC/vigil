@@ -417,6 +417,8 @@
   const camItems = (chans) => chans.map((x) => [String(x.n), [x.n], '']);
   const kindItems = () => KIND_CHIPS.map(([t, ks]) => [t, ks, '']);
   const imgSrc = (id, kind) => '/api/v1/ai/images/' + encodeURIComponent(id) + '/image' + (kind ? '?kind=' + kind : '');
+  // For a list: the recorder makes it small (the picture may be a 4K frame).
+  const small = (src) => src + (src.includes('?') ? '&' : '?') + 'small=1';
   // A result's picture: what the camera sent (`kind`, else its target, else
   // its frame), else the snapshot taken, else the recording's (GET
   // /api/v1/ai/thumb, made as it is shown), else nothing. The camera's own
@@ -433,7 +435,7 @@
   }
   function thumb(e, kind) {
     const mine = e.image && (e.pictures || []).length;
-    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot)
+    const src = mine ? small(imgSrc(e.image, kind)) : e.snapshot ? small('/api/v1/snapshots/' + encodeURIComponent(e.snapshot))
       : e.recorded ? '/api/v1/ai/thumb?camera=' + e.camera + '&time=' + Math.floor(e.time) : null;
     if (!src) return h('span.ai-th');
     const im = h('img.ai-th', { src, alt: '', loading: 'lazy' });
@@ -491,12 +493,58 @@
   // tiles: `/ai/events`' own, the last hour first, then the last day while
   // there is room; after that the last FEED_WIN s, when a camera's event
   // comes (the page's WebSocket gives `event`), and for a while after it: the
-  // camera's picture comes seconds behind its event.
-  const FEED_TYPES = ['human', 'face', 'vehicle', 'line_crossing', 'intrusion', 'plate', 'animal', 'loitering'];
-  const FEED_MAX = 30, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12;
+  // camera's picture comes seconds behind its event. Which cameras and kinds
+  // may show, and how close repeats are one entry, is the recorder's
+  // (Display > AI Events; `feed=1` keeps to it and tells it); the kinds chosen
+  // in the bar's list are this browser's.
+  const FEED_TYPES = ['human', 'face', 'vehicle', 'plate', 'line_crossing', 'intrusion', 'animal', 'loitering'];
+  VG.feedTypes = FEED_TYPES.map((t) => [t, EV_WORD[t]]);
+  const FEED_MAX = 30, FEED_EVS = 150, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12;
   VG.aiFeed = (onClose) => {
     const list = h('div.ai-feed-list', h('p.muted', T('Loading...')));
-    const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI Events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
+    const what = h('button.what', { type: 'button', on: { click: () => (menu ? menuClose() : menuOpen()) } });
+    const el = h('div.ai-feed', h('div.ai-feed-h', what, h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
+    let conf = null, may = FEED_TYPES, repeat = 0, show = VG.load('ai_show', []), evs = [], gen = 0, menu = null;
+    if (!Array.isArray(show)) show = [];
+    // those chosen of those allowed; none of them allowed any more: all that are
+    const types = () => { const t = may.filter((x) => show.includes(x)); return t.length ? t : may; };
+    function title() {
+      const t = types();
+      what.replaceChildren(h('b', t.length === may.length ? T('AI Events') : t.length === 1 ? EV_WORD[t[0]] : T('AI Events') + ' (' + t.length + ')'), ' ▾');
+    }
+    const menuOut = (e) => { if (menu && !menu.contains(e.target) && !what.contains(e.target)) menuClose(); };
+    const menuKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); menuClose(); what.focus(); } };
+    function menuClose() {
+      if (!menu) return;
+      menu.remove(); menu = null;
+      document.removeEventListener('mousedown', menuOut, true);
+      document.removeEventListener('keydown', menuKey, true);
+    }
+    function menuDraw() {
+      const t = types(), every = t.length === may.length;
+      const one = (label, on, fn) => h('button' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), on: { click: () => { fn(); VG.store('ai_show', show); menuDraw(); restart(); } } }, h('span', label), icon('check'));
+      menu.replaceChildren(one(T('All'), every, () => { show = []; }), ...may.map((x) => one(EV_WORD[x], !every && t.includes(x), () => {
+        show = every ? [x] : t.includes(x) ? t.filter((y) => y !== x) : t.concat(x);
+        if (show.length === may.length) show = [];
+      })));
+    }
+    function menuOpen() {
+      menu = h('div.ctxmenu.ticks');
+      menuDraw();
+      const b = el.getBoundingClientRect(), w = what.getBoundingClientRect();
+      menu.style.left = b.left + 'px';
+      menu.style.top = w.bottom + 'px';
+      document.body.appendChild(menu);
+      document.addEventListener('mousedown', menuOut, true);
+      document.addEventListener('keydown', menuKey, true);
+    }
+    // others are looked for now: from the start
+    function restart() {
+      ++gen; evs = []; rows = []; span = 3600; looked = 0; busy = false;
+      title(); list.replaceChildren(h('p.muted', T('Loading...')));
+      ask();
+    }
+    title();
     let rows = [], span = 3600, looked = 0, busy = false, want = true, failed = false, asked = 0, stopped = false;
     // the recorder's clock: its events are told by it
     const now = () => Math.floor(Date.now() / 1000 + skew);
@@ -505,6 +553,7 @@
     clock();
     const offStatus = VG.on('status', clock);
     const offOpen = VG.on('ws-open', () => { want = true; });     // what came while it was away
+    const offConf = VG.on('config', () => { want = true; });      // what may show was maybe changed
     const key = (e) => [e.time, e.camera, e.type, e.plate || ''].join();
     // Which picture the event has now ('' none yet): the camera's, the
     // snapshot, the recording's once it is written.
@@ -525,16 +574,32 @@
     }
     const time = (t) => (ymdOf(new Date(t * 1000)) === ymdOf(new Date(now() * 1000)) ? VG.fmt.time(t) : when(t));
     function row(e, p) {
+      const word = h('span'), at = h('span');
       const el = h('div.ai-feed-row', { on: { click: () => { if (e.image) viewer(e.image, e.camera, e.time); else play(e.camera, e.time); } } }, pic(e, p),
-        h('div', h('i.dot', { style: { background: colorOf(e.type) } }), h('span', EV_WORD[e.type] || T('Event')), e.plate ? h('b', e.plate) : null),
-        h('div', h('span', time(e.time)), h('span.muted', 'CAM' + e.camera)));
-      return { k: key(e), e, p, el };
+        h('div', h('i.dot', { style: { background: colorOf(e.type) } }), word, e.plate ? h('b', e.plate) : null),
+        h('div', at, h('span.muted', 'CAM' + e.camera)));
+      return { k: key(e), e, p, el, tell(g) { word.textContent = (EV_WORD[e.type] || T('Event')) + (g.n > 1 ? ' ×' + g.n : ''); at.textContent = time(g.time); } };
     }
-    function take(evs, from) {
+    // The events as entries (ui_feed.c fold): the same kind (and plate) of a
+    // camera again within `repeat` s of the one before it is its entry's,
+    // shown by the newest that has a picture.
+    function fold() {
+      const out = [], hasPic = (e) => !!(e.snapshot || (e.image && (e.pictures || []).length));
+      for (const e of evs) {
+        const g = repeat && out.find((x) => x.e.camera === e.camera && x.e.type === e.type && (x.e.plate || '') === (e.plate || '') && x.first - e.time <= repeat);
+        if (g) { g.first = e.time; ++g.n; if (!hasPic(g.e) && hasPic(e)) g.e = e; } else if (out.length < FEED_MAX) out.push({ e, time: e.time, first: e.time, n: 1 });
+      }
+      return out;
+    }
+    function take(got, from) {
+      evs = got.concat(evs.filter((e) => e.time < from)).slice(0, FEED_EVS);
       const old = new Map(rows.map((r) => [r.k, r]));
-      const next = evs.map((e) => { const o = old.get(key(e)), p = picOf(e, o && o.p); return o && o.p === p ? Object.assign(o, { e }) : row(e, p); })
-        .concat(rows.filter((r) => r.e.time < from)).slice(0, FEED_MAX);
-      rows = next;
+      rows = fold().map((g) => {
+        const e = g.e, o = old.get(key(e)), p = picOf(e, o && o.p), r = o && o.p === p ? Object.assign(o, { e }) : row(e, p);
+        r.time = g.time;
+        r.tell(g);
+        return r;
+      });
       if (!rows.length) list.replaceChildren(h('p.muted', span ? T('Loading...') : T('No events yet')));
       else if (rows.length !== list.children.length || rows.some((r, i) => list.children[i] !== r.el)) list.replaceChildren(...rows.map((r) => r.el));
     }
@@ -542,19 +607,30 @@
       const t = now();
       if (looked && (t - looked > 3600 || t < looked - 1)) span = 3600;
       const from = span ? t - span : Math.min(t, looked) - FEED_WIN;
+      const g = gen;
       busy = true; want = false; asked = Date.now();
-      const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + (t + 1) + '&type=' + FEED_TYPES.join() + '&limit=' + FEED_MAX);
+      const r = await VG.api('GET', '/ai/events?feed=1&from=' + from + '&to=' + (t + 1) + '&type=' + types().join() + '&limit=' + FEED_EVS);
+      if (stopped || g !== gen) return;         // others were chosen meanwhile
       busy = false;
-      if (stopped) return;
       if (r.ok) {
-        const evs = r.data.events || [];
+        const f = r.data.feed || {}, c = JSON.stringify(f), got = r.data.events || [];
+        if (c !== conf) {
+          const first = conf === null, was = types();
+          conf = c;
+          may = !f.kinds && f.kinds !== '' || f.kinds === 'all' ? FEED_TYPES : FEED_TYPES.filter((x) => f.kinds.split(',').includes(x));
+          repeat = f.repeat_s || 0;
+          menuClose();
+          title();
+          // the first answer kept to them already, unless none of those asked for may show
+          if (!first || !was.some((x) => may.includes(x))) { restart(); return; }
+        }
         looked = t;
-        if (span) { span = evs.length >= FEED_MAX || span >= 86400 ? 0 : 86400; want = !!span; }
-        take(evs, from);
+        take(got, from);
+        if (span) { span = rows.length >= FEED_MAX || got.length >= FEED_EVS || span >= 86400 ? 0 : 86400; want = !!span; if (!span) take([], Infinity); }
       } else want = true;
       failed = !r.ok;
     }
-    const waits = (any) => rows.some((r) => now() - r.e.time <= FEED_PIC && (any ? !r.e.image : !r.p));
+    const waits = (any) => rows.some((r) => now() - r.time <= FEED_PIC && (any ? !r.e.image : !r.p));
     const iv = setInterval(() => {
       if (busy || document.hidden) return;
       const ago = Date.now() - asked;
@@ -565,7 +641,7 @@
     return {
       el,
       event(d) { if (d.plate || (d.state === 'start' && FEED_TYPES.includes(d.event))) want = true; },
-      stop() { stopped = true; clearInterval(iv); offStatus(); offOpen(); el.remove(); },
+      stop() { stopped = true; menuClose(); clearInterval(iv); offStatus(); offOpen(); offConf(); el.remove(); },
     };
   };
 
@@ -778,14 +854,14 @@
   }
   function sumPic(t) {
     if (t.image && (t.pictures || []).includes('target'))
-      return h('img.ai-sum-img', { src: '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=target', alt: '', loading: 'lazy' });
+      return h('img.ai-sum-img', { src: '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=target&small=1', alt: '', loading: 'lazy' });
     const src = t.image ? '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=full' : t.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(t.snapshot) : null;
     if (src && t.box) {
       const c = sumCrop(t.box);
       return h('span.ai-sum-pic', h('img', { src, alt: '', loading: 'lazy',
         style: { width: (TW / c[2]) + 'px', height: (TH / c[3]) + 'px', left: (-c[0] * TW / c[2]) + 'px', top: (-c[1] * TH / c[3]) + 'px' } }));
     }
-    if (src) return h('img.ai-sum-img', { src, alt: '', loading: 'lazy' });
+    if (src) return h('img.ai-sum-img', { src: small(src), alt: '', loading: 'lazy' });
     if (t.recorded) return again(h('img.ai-sum-img', { src: '/api/v1/ai/thumb?camera=' + t.camera + '&time=' + Math.floor(t.picture_time) + (t.box_key ? '&box=' + t.box_key : ''), alt: '', loading: 'lazy' }));
     return h('span.ai-sum-pic', h('span.ai-sum-ic', icon(t.type === 'plate' ? 'vehicle' : t.type)));
   }

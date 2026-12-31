@@ -52,6 +52,7 @@
 #include "yolo.h"
 
 #include "activity.h"
+#include "config.h"
 #include "day_sum.h"
 #include "face_emb.h"
 #include "ai_events.h"
@@ -225,6 +226,19 @@ static int h_events(struct mg_connection *conn)
     char o[8];
     qvar(conn, "order", o, sizeof o);
     q.oldest_first = !strcmp(o, "asc");
+    /* `feed`: only what the AI Events bar may show (ai_feed), which a user
+     * of the live view need not be let read. */
+    qvar(conn, "feed", o, sizeof o);
+    config_ai_feed_t feed;
+    int is_feed = !strcmp(o, "1"), none = 0;
+    if (is_feed) {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        feed = c->ai_feed;
+        free(c);
+        none = ai_feed_limit(&feed, &q) < 0;
+    }
     ai_sources_t src;
     snap_dirs_t dirs;
     char img[256];
@@ -232,8 +246,14 @@ static int h_events(struct mg_connection *conn)
     ai_sources_img(&src, img, sizeof img);
     ai_event_t *ev = malloc((size_t)limit * sizeof *ev);
     if (!ev) return send_error(conn, 500, "out of memory", NULL);
-    int n = ai_events_search(&src, &q, ev, (int)limit);
+    int n = none ? 0 : ai_events_search(&src, &q, ev, (int)limit);
     cJSON *d = cJSON_CreateObject();
+    if (is_feed) {
+        cJSON *f = cJSON_AddObjectToObject(d, "feed");
+        cJSON_AddStringToObject(f, "cameras", feed.cameras);
+        cJSON_AddStringToObject(f, "kinds", feed.kinds);
+        cJSON_AddNumberToObject(f, "repeat_s", feed.repeat_s);
+    }
     cJSON_AddNumberToObject(d, "total", n < 0 ? 0 : n);
     cJSON *a = cJSON_AddArrayToObject(d, "events");
     for (int i = 0; i < n && i < limit; ++i) {
@@ -487,6 +507,35 @@ static int h_images(struct mg_connection *conn)
     return send_json(conn, 200, d);
 }
 
+static int (*g_small)(const char *, const uint8_t *, size_t, uint8_t **, size_t *);
+
+void api_set_small(int (*fn)(const char *name, const uint8_t *jpg, size_t len, uint8_t **out, size_t *out_len))
+{
+    g_small = fn;
+}
+
+int api_small(struct mg_connection *conn, const char *name, const uint8_t *jpg, size_t len, uint8_t **out, size_t *out_len)
+{
+    char v[8];
+    qvar(conn, "small", v, sizeof v);
+    return g_small && !strcmp(v, "1") ? g_small(name, jpg, len, out, out_len) : -1;
+}
+
+int api_send_kept_jpeg(struct mg_connection *conn, const uint8_t *b, size_t len, const char *filename)
+{
+    char cl[24], disp[96];
+    snprintf(cl, sizeof cl, "%zu", len);
+    snprintf(disp, sizeof disp, "inline; filename=\"%s\"", filename);
+    mg_response_header_start(conn, 200);
+    mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
+    mg_response_header_add(conn, "Content-Length", cl, -1);
+    mg_response_header_add(conn, "Cache-Control", "private, max-age=3600", -1);
+    mg_response_header_add(conn, "Content-Disposition", disp, -1);
+    mg_response_header_send(conn);
+    if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, b, len);
+    return 200;
+}
+
 static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
 {
     char root[256];
@@ -501,23 +550,22 @@ static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
             : !strcmp(k, "full") ? AI_PIC_FULL : !strcmp(k, "target") ? AI_PIC_TARGET : 0;
     if (!pic) return send_error(conn, 400, "kind: full or target", NULL);
     if (!(r.pics & pic)) return send_error(conn, 404, pic == AI_PIC_FULL ? "no frame kept" : "no target kept", NULL);
-    uint8_t *b;
-    size_t got;
-    if (ai_img_read(root, &r, pic, &b, &got) < 0) return send_error(conn, 404, "the picture is gone", NULL);
-    char cl[24], disp[96];
-    snprintf(cl, sizeof cl, "%zu", got);
-    snprintf(disp, sizeof disp, "inline; filename=\"%llu-%s.jpg\"", (unsigned long long)id,
-             pic == AI_PIC_FULL ? "full" : "target");
-    mg_response_header_start(conn, 200);
-    mg_response_header_add(conn, "Content-Type", "image/jpeg", -1);
-    mg_response_header_add(conn, "Content-Length", cl, -1);
+    uint8_t *b, *s;
+    size_t got, sn;
+    char file[48], name[60];
+    snprintf(file, sizeof file, "%llu-%s.jpg", (unsigned long long)id, pic == AI_PIC_FULL ? "full" : "target");
+    /* its length with it: numbers may start again once the pictures were cleared */
+    snprintf(name, sizeof name, "%llu-%c-%u", (unsigned long long)id, pic == AI_PIC_FULL ? 'f' : 't',
+             (unsigned)(pic == AI_PIC_FULL ? r.full_len : r.target_len));
+    if (api_small(conn, name, NULL, 0, &s, &sn) < 0) {
+        if (ai_img_read(root, &r, pic, &b, &got) < 0) return send_error(conn, 404, "the picture is gone", NULL);
+        if (api_small(conn, name, b, got, &s, &sn) < 0) s = b, sn = got;
+        else free(b);
+    }
     /* A kept picture never changes (its id is not reused before its day goes). */
-    mg_response_header_add(conn, "Cache-Control", "private, max-age=3600", -1);
-    mg_response_header_add(conn, "Content-Disposition", disp, -1);
-    mg_response_header_send(conn);
-    if (strcmp(mg_get_request_info(conn)->request_method, "HEAD") != 0) mg_write(conn, b, got);
-    free(b);
-    return 200;
+    int rc = api_send_kept_jpeg(conn, s, sn, file);
+    free(s);
+    return rc;
 }
 
 /* ---- the day's summary ------------------------------------------------------------------- */

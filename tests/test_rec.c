@@ -3288,6 +3288,20 @@ static void test_ai_events(void)
           "the first is not shown with the second's");
     CHECK(ev_ram_fill(id1, "one", 3) == 0 && ev_ram_find(6, REC_EV_FACE, t0 + 300, NULL, nm0) == 0 &&
               ev_ram_find(6, REC_EV_FACE, t0 + 301, NULL, nm1) == 0 && strcmp(nm0, nm1), "each its own");
+    /* what the AI Events bar may show */
+    config_ai_feed_t fc = { .cameras = "all", .kinds = "all" };
+    ai_query_t qf = q;
+    CHECK(ai_feed_limit(&fc, &qf) == 0 && qf.types & 1u << REC_EV_PLATE && !(qf.types & 1u << REC_EV_MOTION) &&
+              qf.types & 1u << REC_EV_LOITER, "all: every detection, no plain motion");
+    fc = (config_ai_feed_t){ .cameras = "2,4", .kinds = "plate,face" };
+    qf = q;
+    CHECK(ai_feed_limit(&fc, &qf) == 0 && qf.cams == 0xa && qf.types == (1u << REC_EV_PLATE | 1u << REC_EV_FACE), "some");
+    qf = q;
+    qf.types = 1u << REC_EV_HUMAN;
+    CHECK(ai_feed_limit(&fc, &qf) < 0, "people asked for, not let by: nothing");
+    fc.cameras[0] = 0;
+    qf = q;
+    CHECK(ai_feed_limit(&fc, &qf) < 0, "no camera: nothing");
     /* an animal and a loiterer of the alarm log, asked for by kind */
     logrec_t an = { .time = t0 + 400, .ch = 7, .active = 1 };
     snprintf(an.type, sizeof an.type, "%s", rec_event_name(REC_EV_ANIMAL));

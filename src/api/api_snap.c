@@ -299,8 +299,15 @@ static int one(struct mg_connection *conn, const char *name, int del)
     int rc;
     unsigned char *mem;
     size_t mem_len;
-    if (!del && ev_ram_read(name, &mem, &mem_len) == 0) {   /* one kept in memory: there is no disk */
-        rc = send_jpeg(conn, mem, mem_len, NULL, name);
+    uint8_t *sm;
+    size_t sn;
+    char key[60];
+    snprintf(key, sizeof key, "%.*s", (int)strcspn(name, "."), name);
+    if (!del && ev_ram_read(name, &mem, &mem_len) == 0) {   /* one kept in memory: not recorded */
+        if (api_small(conn, key, mem, mem_len, &sm, &sn) == 0) {
+            rc = api_send_kept_jpeg(conn, sm, sn, name);
+            free(sm);
+        } else rc = send_jpeg(conn, mem, mem_len, NULL, name);
         free(mem);
         return rc;
     }
@@ -321,6 +328,11 @@ static int one(struct mg_connection *conn, const char *name, int del)
                               NULL);
         return send_text(conn, 200, "{\"deleted\":true}\n", NULL, NULL);
     }
+    if (api_small(conn, key, NULL, 0, &sm, &sn) == 0) {     /* made before; the snapshot is still there */
+        rc = api_send_kept_jpeg(conn, sm, sn, name);
+        free(sm);
+        return rc;
+    }
     FILE *fp = fopen(path, "rb");
     if (!fp) return send_error(conn, 404, "no such snapshot", NULL);
     unsigned char *b = NULL;
@@ -335,7 +347,10 @@ static int one(struct mg_connection *conn, const char *name, int del)
         free(b);
         return send_error(conn, 500, "cannot read it", NULL);
     }
-    rc = send_jpeg(conn, b, len, NULL, name);
+    if (api_small(conn, key, b, len, &sm, &sn) == 0) {
+        rc = api_send_kept_jpeg(conn, sm, sn, name);
+        free(sm);
+    } else rc = send_jpeg(conn, b, len, NULL, name);
     free(b);
     return rc;
 }

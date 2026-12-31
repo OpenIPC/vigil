@@ -1596,6 +1596,11 @@ snapshot's name, so Event search, the AI events beside the live view and
 `GET /api/v1/snapshots/<file>` find them as any other; the plates read are
 in Event search too. A restart forgets them.
 
+With a recording disk the same is done for a camera that is not recorded
+when it reports something: there is no recording to make a picture from, so
+the recorder's picture of that moment is kept in memory. Pictures the camera
+sends itself, and plates', are on the disk as any other's.
+
 ## Lost things
 
 When did a thing go: a box drawn round it on a recorded picture of one

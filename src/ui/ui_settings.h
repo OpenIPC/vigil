@@ -142,7 +142,7 @@ void  ui_det_close(void *st);
 int   ui_det_picture_area(lv_area_t *out);
 
 /* Display (ui_set_display.c; ui_display_open in ui_app.h: Output first). */
-enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD, UI_DISPLAY_VIEWS };
+enum { UI_DISPLAY_OUTPUT, UI_DISPLAY_OSD, UI_DISPLAY_AI, UI_DISPLAY_VIEWS };
 void ui_display_open_at(int first);
 /* Its Views (ui_set_views.c): splits of the user's own. ui_views_new: that
  * page with a new one. ui_views_canvas: where its small screen is (the

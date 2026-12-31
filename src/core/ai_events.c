@@ -891,3 +891,19 @@ int ai_stats_collect(const ai_sources_t *src, const ai_query_t *q, ai_stats_t *s
 {
     return ai_stats_collect_p(src, q, st, NULL);
 }
+
+int ai_feed_limit(const struct config_ai_feed *f, ai_query_t *q)
+{
+    uint64_t cams = config_channels_bits(f->cameras);
+    unsigned types = 0;
+    for (int k = 0; config_feed_kinds[k]; ++k) {
+        size_t n = strlen(config_feed_kinds[k]);
+        int on = !strcmp(f->kinds, "all");
+        for (const char *p = f->kinds; !on && *p; p += strcspn(p, ","), p += *p == ',')
+            on = strcspn(p, ",") == n && !memcmp(p, config_feed_kinds[k], n);
+        if (on) types |= 1u << rec_event_type(config_feed_kinds[k]);
+    }
+    q->cams = q->cams ? q->cams & cams : cams;
+    q->types = q->types ? q->types & types : types;
+    return q->cams && q->types ? 0 : -1;
+}

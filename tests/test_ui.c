@@ -34,6 +34,8 @@
 #include <sys/wait.h>
 #include <linux/input.h>
 
+#include "jpeg_enc.h"
+#include "rec_thumb.h"
 #include "qr.h"
 #include "schema.h"
 #include "lvgl.h"
@@ -13384,7 +13386,9 @@ static void test_views(void)
 static ui_ai_t  g_fai;                  /* fake_ai's, below */
 static uint32_t g_fai_pic_wait;
 static void     ai_settle(const char *says);
-static ui_ai_event_t g_ffeed[4];        /* newest first, ages in .time (s) from g_now0 */
+static uint64_t g_ffeed_cams;
+static unsigned g_ffeed_types;
+static ui_ai_event_t g_ffeed[8];        /* newest first, ages in .time (s) from g_now0 */
 static int      g_ffeed_n, g_ffeed_asked;
 static long long g_ffeed_from;
 static unsigned g_ffeed_seen;
@@ -13395,9 +13399,10 @@ static int ffeed_search(uint64_t cams, unsigned types, long long from, long long
     int n = 0;
     ++g_ffeed_asked;
     g_ffeed_from = from;
-    CHECK(!cams && types == UI_AI_FEED_TYPES && !(types & (1u << 1)), "every camera, the detections, no plain motion");
+    g_ffeed_cams = cams;
+    g_ffeed_types = types;
     for (int i = 0; i < g_ffeed_n; ++i)
-        if (g_ffeed[i].time >= from && g_ffeed[i].time < to && n++ < max) out[n - 1] = g_ffeed[i];
+        if ((!cams || cams >> (g_ffeed[i].cam - 1) & 1) && types >> g_ffeed[i].type & 1 && g_ffeed[i].time >= from && g_ffeed[i].time < to && n++ < max) out[n - 1] = g_ffeed[i];
     return n;
 }
 static int ffeed_picture(const char *key, int w, int h, ui_pic_t *out)
@@ -13429,7 +13434,7 @@ static void ffeed_put(int ago, int cam, int type, int recorded, unsigned long lo
     g_ffeed[0] = (ui_ai_event_t){ .time = (long long)g_now - ago, .cam = cam, .type = type, .recorded = recorded,
                                   .from_log = !recorded, .img = img, .img_pics = img ? 3 : 0 };
     snprintf(g_ffeed[0].plate, sizeof g_ffeed[0].plate, "%s", plate);
-    if (g_ffeed_n < 4) ++g_ffeed_n;
+    if (g_ffeed_n < 8) ++g_ffeed_n;
 }
 static int feed_cfg(void)
 {
@@ -13437,6 +13442,52 @@ static int feed_cfg(void)
     config_get(&c);
     return c.live.ai_events;
 }
+/* A camera's full-size JPEG made small for the web's lists
+ * (rec_thumb_small): its size, its shape, its colours. */
+static void test_small_picture(void)
+{
+    enum { BW = 2688, BH = 1520 };
+    /* 4 colours, a quarter each: R G / B grey, and noise in the luma so that it is large */
+    static const unsigned char q[4][3] = { { 100, 100, 200 }, { 140, 70, 60 }, { 70, 200, 110 }, { 120, 128, 128 } };
+    static const int rgb[4][3] = { { 201, 58, 51 }, { 45, 211, 19 }, { 45, 58, 197 }, { 120, 120, 120 } };
+    unsigned char *y = malloc((size_t)BW * BH * 3 / 2), *u = y + BW * BH, *v = u + BW * BH / 4;
+    unsigned seed = 1;
+    for (int r = 0; r < BH; ++r)
+        for (int c = 0; c < BW; ++c) {
+            int k = (r >= BH / 2) * 2 + (c >= BW / 2);
+            seed = seed * 1103515245u + 12345;
+            y[r * BW + c] = (unsigned char)(q[k][0] + (int)(seed >> 16 & 15) - 8);
+            u[r / 2 * (BW / 2) + c / 2] = q[k][1];
+            v[r / 2 * (BW / 2) + c / 2] = q[k][2];
+        }
+    jpeg_planes_t p = { y, u, v, BW, BH, BW, BW / 2 };
+    jpeg_buf_t big = { 0 };
+    CHECK(jpeg_encode(&p, 0, 0, BW, BH, 85, &big) > 100000, "a 2688x1520 JPEG");
+    free(y);
+    uint8_t *out = NULL;
+    size_t n = 0;
+    CHECK(rec_thumb_small("test-small", big.p, big.len, &out, &n) == -1, "no decoder: the picture itself");
+    rec_thumb_set_dec(jpeg_dec_xrgb);
+    CHECK(rec_thumb_small("test-small", big.p, 1000, &out, &n) == -1, "small already");
+    CHECK(rec_thumb_small("test-small", big.p, big.len, &out, &n) == 0 && n < 60000, "made small: %zu bytes of %zu", n, big.len);
+    uint32_t *px = NULL;
+    int w = 0, h = 0;
+    CHECK(out && jpeg_dec_xrgb(out, n, 4096, 4096, &px, &w, &h) == 0 && w <= REC_SMALL_W && h <= REC_SMALL_H && w > 460 && h > 260,
+          "%dx%d", w, h);
+    for (int k = 0; px && k < 4; ++k) {
+        uint32_t c = px[(h / 4 + (k >> 1) * h / 2) * w + w / 4 + (k & 1) * w / 2];
+        int d = abs((int)(c >> 16 & 255) - rgb[k][0]) + abs((int)(c >> 8 & 255) - rgb[k][1]) + abs((int)(c & 255) - rgb[k][2]);
+        CHECK(d < 45, "quarter %d: %06x, %d off", k, (unsigned)(c & 0xffffff), d);
+    }
+    free(px);
+    free(out);
+    big.p[700] ^= 0xff;
+    memset(big.p + 100, 0xff, 400);
+    CHECK(rec_thumb_small("test-broken", big.p, big.len, &out, &n) == -1, "a broken one: the picture itself");
+    free(big.p);
+    rec_thumb_set_dec(NULL);
+}
+
 static void test_feed(void)
 {
     time_t now0 = g_now;
@@ -13459,6 +13510,8 @@ static void test_feed(void)
     run(5000);
     CHECK(find("Person", 0) && find("Line crossed", 0) && ffeed_key("img:20261126000001:t"),
           "the person with the camera's picture, and past the first hour the day's");
+    CHECK(!g_ffeed_cams && g_ffeed_types == UI_AI_FEED_TYPES && !(g_ffeed_types & (1u << 1)),
+          "every camera, the detections, no plain motion");
     int asked = g_ffeed_asked;
     run(10000);
     CHECK(g_ffeed_asked == asked, "nothing reported, no picture awaited: nothing asked (%d)", g_ffeed_asked - asked);
@@ -13491,7 +13544,7 @@ static void test_feed(void)
     ai_settle("A123BC 77");
     shot("ai_feed");
     button(BTN_RIGHT);
-    CHECK(find("AI Events", 0) != NULL, "in the menu");
+    CHECK(find(LV_SYMBOL_OK "  AI Events", 0) != NULL, "in the menu, ticked");
     shot("ai_feed_menu");
     key(KEY_ESC);
     run(100);
@@ -13542,6 +13595,57 @@ static void test_feed(void)
     ui_app_refresh();
     run(3000);
     CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "allowed again: back by itself");
+    /* The same again from a camera: one entry, with how many. */
+    ffeed_put(20, 4, 2, 1, 0, "");
+    ffeed_put(10, 4, 2, 1, 0, "");
+    ffeed_put(1, 4, 2, 1, 0, "");
+    ++g_ffeed_seen;
+    run(2600);
+    CHECK(find("Person ×3", 0) && find("Person", 0), "three people on CAM4 one entry, CAM1's its own");
+    /* The title's list: what to show, at once and kept. */
+    static vigil_config_t c;
+    click_text("AI Events " LV_SYMBOL_DOWN);
+    CHECK(find("All", 0) && find("Animal", 0), "the list of kinds");
+    click_btn("Plate");
+    run(3000);
+    CHECK(g_ffeed_types == 1u << 12 && find("A123BC 77", 0) && !find("Person ×3", 0) && find("Plate " LV_SYMBOL_DOWN, 0),
+          "plates alone, looked for alone");
+    shot("ai_feed_kinds");
+    click_btn("Face");
+    run(3000);
+    CHECK(g_ffeed_types == (1u << 12 | 1u << 3) && find("AI Events (2) " LV_SYMBOL_DOWN, 0), "and faces");
+    key(KEY_ESC);
+    config_get(&c);
+    CHECK(!strcmp(c.live.ai_show, "face,plate") && c.live.ai_events, "kept (%s)", c.live.ai_show);
+    /* Display > AI Events: which may show at all. */
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("Display");
+    click_text("AI Events");
+    run(100);
+    shot("display_ai");
+    click_btn("Animal");
+    click_btn("Face");
+    click_btn("4");
+    dd_pick(nth_of(&lv_dropdown_class, 0), 0);
+    click_text(SAVE);
+    run(100);
+    config_get(&c);
+    CHECK(!strcmp(c.ai_feed.kinds, "human,vehicle,plate,line_crossing,intrusion,loitering") && c.ai_feed.repeat_s == 0 &&
+              !strncmp(c.ai_feed.cameras, "1,2,3,5,6", 9) && c.live.ai_events && !strcmp(c.live.ai_show, "face,plate"),
+          "saved: %s, %s, %d, %s", c.ai_feed.cameras, c.ai_feed.kinds, c.ai_feed.repeat_s, c.live.ai_show);
+    button(BTN_RIGHT);
+    run(3000);
+    CHECK(g_ffeed_types == 1u << 12 && g_ffeed_cams && !(g_ffeed_cams & 8), "the bar keeps to it (%x)", g_ffeed_types);
+    click_text("Plate " LV_SYMBOL_DOWN);
+    CHECK(!find("Animal", 0) && find("Vehicle", 0), "its list has only what may show");
+    click_btn("All");
+    run(3000);
+    key(KEY_ESC);
+    j = "{}";
+    CHECK(config_put_json("ai_feed", j, strlen(j), &e) == CONFIG_OK, "PUT ai_feed: its defaults");
+    run(3000);
+    CHECK(find("Person ×3", 0) && g_ffeed_types == UI_AI_FEED_TYPES, "all again");
     click_text(LV_SYMBOL_CLOSE);
     run(100);
     CHECK(rect_is(0, 0, 0, 640, 360) && !feed_cfg() && !g_ffeed_kept, "its cross: off, kept so, the pictures let go");
@@ -13762,7 +13866,7 @@ static int run_split(int channels, int restart)
               path, sizeof path) < 0)
         return 1;
     if (restart) test_layout_restart();
-    else if (channels == 16) test_split16(), test_views(), test_feed(), test_layout_kept();
+    else if (channels == 16) test_split16(), test_views(), test_small_picture(), test_feed(), test_layout_kept();
     else test_split64();
     input_evdev_delete();
     if (restart || channels != 16) unlink(path);

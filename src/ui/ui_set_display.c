@@ -29,13 +29,19 @@
  * ui.time_format, which System -> General also sets) and switches
  * (display.rec_icon, alarm_icons, tile_dividers, alert_frame); one Save
  * for the page, one write per section changed (display, ui). The live
- * view follows a save at once. */
+ * view follows a save at once.
+ *
+ * AI Events: whether the live view has that bar (live.ai_events), and what
+ * it may show: cameras, kinds, how close repeats are one entry
+ * (ai_feed.*, the web's bar too). */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "icons.h"
+#include "ui_ai_pic.h"
+#include "ui_feed.h"
 #include "ui_i18n.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
@@ -57,7 +63,7 @@ static int save_fields(const char *key, const char *const *keys, const char *con
         ui_toast(UI_TOAST_BAD, _("Not saved: %s has more than %d settings"), key, SEC_FIELDS_MAX);
         return -1;
     }
-    char buf[SEC_FIELDS_MAX][64];
+    static char buf[SEC_FIELDS_MAX][192];       /* this thread's alone, large */
     const char *v[SEC_FIELDS_MAX];
     unsigned gen = ui_model()->config_generation ? ui_model()->config_generation() : 0;
     for (int f = 0; f < u->n_fields && f < SEC_FIELDS_MAX; ++f) {
@@ -947,9 +953,174 @@ static void dpage_cancel(void *st)
 
 static void dpage_close(void *st) { free(st); }
 
+/* ---- AI Events: what the live view's bar may show (ui_feed.c) ------------------------- */
+
+static const int REPEATS[] = { 0, 10, 30, 60, 300, 900 };
+#define KINDS_MAX 16
+typedef struct {
+    ui_set_t *s;
+    lv_obj_t *on, *cams, *kinds, *kind[KINDS_MAX], *all, *rep;
+    int       n;
+    /* as stored */
+    int       on0, rep0;
+    uint64_t  cams0, every;             /* every: the channels there are */
+    unsigned  kinds0;
+} aipage_t;
+
+static uint64_t cams_bits(const char *v, uint64_t every)
+{
+    if (!strcmp(v, "all")) return every;
+    uint64_t m = 0;
+    for (const char *p = v; *p;) {
+        char *end;
+        long n = strtol(p, &end, 10);
+        if (end == p) ++p;
+        else {
+            if (n >= 1 && n <= 64) m |= 1ull << (n - 1);
+            p = end;
+        }
+    }
+    return m;
+}
+
+static unsigned ai_kinds(const aipage_t *a)
+{
+    unsigned t = 0;
+    int type;
+    for (int i = 0; i < a->n; ++i)
+        if (ui_feed_kind(i, &type) && lv_obj_has_state(a->kind[i], LV_STATE_CHECKED)) t |= 1u << type;
+    return t;
+}
+
+static void ai_kinds_sync(aipage_t *a) { lv_obj_set_state(a->all, LV_STATE_CHECKED, ai_kinds(a) == UI_AI_FEED_TYPES); }
+
+static void ai_kind_cb(lv_event_t *e)
+{
+    aipage_t *a = lv_event_get_user_data(e);
+    lv_obj_t *b = lv_event_get_target(e);
+    if (b == a->all) {
+        int on = ai_kinds(a) != UI_AI_FEED_TYPES;
+        for (int i = 0; i < a->n; ++i) lv_obj_set_state(a->kind[i], LV_STATE_CHECKED, on);
+    } else {
+        lv_obj_set_state(b, LV_STATE_CHECKED, !lv_obj_has_state(b, LV_STATE_CHECKED));
+    }
+    ai_kinds_sync(a);
+}
+
+static void ai_load(aipage_t *a)
+{
+    char v[192];
+    int type;
+    stored("live", "ai_events", v, sizeof v);
+    a->on0 = v[0] == '1';
+    lv_obj_set_state(a->on, LV_STATE_CHECKED, a->on0);
+    stored("ai_feed", "cameras", v, sizeof v);
+    a->cams0 = cams_bits(v, a->every) & a->every;
+    ui_chan_multi_set(a->cams, a->cams0);
+    stored("ai_feed", "kinds", v, sizeof v);
+    a->kinds0 = ui_feed_types(v);
+    for (int i = 0; i < a->n; ++i)
+        if (ui_feed_kind(i, &type)) lv_obj_set_state(a->kind[i], LV_STATE_CHECKED, !!(a->kinds0 & 1u << type));
+    ai_kinds_sync(a);
+    stored("ai_feed", "repeat_s", v, sizeof v);
+    a->rep0 = 0;
+    while (a->rep0 < N(REPEATS) && REPEATS[a->rep0] != atoi(v)) ++a->rep0;
+    char opts[200];
+    int o = snprintf(opts, sizeof opts, "%s\n%s\n%s\n%s\n%s\n%s", _("Off"), _("10 s"), _("30 s"), _("1 min"), _("5 min"), _("15 min"));
+    if (a->rep0 == N(REPEATS))                  /* one set elsewhere: "45 s" */
+        snprintf(opts + o, sizeof opts - (size_t)o, "\n%d%s", atoi(v), _("30 s") + 2);
+    lv_dropdown_set_options(a->rep, opts);
+    lv_dropdown_set_selected(a->rep, (uint32_t)a->rep0);
+}
+
+static void *ai_open(ui_set_t *s, lv_obj_t *pane)
+{
+    if (!ui_feed_offered()) {
+        ui_set_hide_actions(s);
+        ui_set_note(pane, _("This vigild cannot search events."), UI_C(TEXT2));
+        return NULL;
+    }
+    aipage_t *a = calloc(1, sizeof *a);
+    if (!a) return NULL;
+    a->s = s;
+    int chans[64], n = ui_set_channels(chans, 64, NULL), type;
+    for (int i = 0; i < n; ++i) a->every |= 1ull << chans[i];
+    lv_obj_t *sect = ui_set_section(pane, _("AI Events"));
+    a->on = ui_set_switch(s, ui_set_row(sect, _("Show"), _("In a bar beside the live view, on this screen.")), 0);
+    a->cams = ui_set_chan_multi(ui_set_group(s), ui_set_row(sect, _("Cameras"), NULL), 0, TR(S_ALL));
+    ui_chan_pick_fit(a->cams);
+    lv_obj_t *box = ui_set_row(sect, _("Events"), NULL);
+    a->kinds = ui_set_hbox(box);
+    lv_obj_set_width(a->kinds, LV_PCT(100));
+    lv_obj_set_flex_flow(a->kinds, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(a->kinds, VG_SPACE_XS, 0);
+    for (; a->n < KINDS_MAX && ui_feed_kind(a->n, &type); ++a->n) a->kind[a->n] = ui_set_button(s, a->kinds, NULL, ui_ai_type_name(type));
+    a->all = ui_set_button(s, a->kinds, NULL, TR(S_ALL));
+    for (int i = 0; i <= a->n; ++i) {
+        lv_obj_t *b = i < a->n ? a->kind[i] : a->all;
+        lv_obj_add_style(b, &ui_st_btn_checked, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(b, ai_kind_cb, LV_EVENT_CLICKED, a);
+    }
+    a->rep = ui_set_dropdown(s, ui_set_row(sect, _("Group repeats"),
+                                           _("The same from the same camera again within this time is one entry with a count.")),
+                             "", 0, 160);
+    ai_load(a);
+    return a;
+}
+
+static int ai_dirty(void *st)
+{
+    aipage_t *a = st;
+    return a && (lv_obj_has_state(a->on, LV_STATE_CHECKED) != a->on0 || ui_chan_multi_get(a->cams) != a->cams0 ||
+                 ai_kinds(a) != a->kinds0 || dd_sel(a->rep) != a->rep0);
+}
+
+static int ai_save(void *st)
+{
+    aipage_t *a = st;
+    if (!a) return 0;
+    uint64_t c = ui_chan_multi_get(a->cams);
+    unsigned k = ai_kinds(a);
+    int on = lv_obj_has_state(a->on, LV_STATE_CHECKED), rep = dd_sel(a->rep);
+    if (c != a->cams0 || k != a->kinds0 || rep != a->rep0) {
+        char cams[192] = "", kinds[128], secs[16];
+        size_t o = 0;
+        if (c == a->every) snprintf(cams, sizeof cams, "all");
+        else
+            for (int i = 0; i < 64; ++i)
+                if (c >> i & 1 && o < sizeof cams) o += (size_t)snprintf(cams + o, sizeof cams - o, "%s%d", o ? "," : "", i + 1);
+        if (k == UI_AI_FEED_TYPES) snprintf(kinds, sizeof kinds, "all");
+        else ui_feed_list(k, kinds, sizeof kinds);
+        /* only what was changed here: the rest may have been changed elsewhere meanwhile */
+        const char *keys[3], *vals[3];
+        int n = 0;
+        if (c != a->cams0) keys[n] = "cameras", vals[n++] = cams;
+        if (k != a->kinds0) keys[n] = "kinds", vals[n++] = kinds;
+        if (rep != a->rep0 && rep < N(REPEATS)) {
+            snprintf(secs, sizeof secs, "%d", REPEATS[rep]);
+            keys[n] = "repeat_s";
+            vals[n++] = secs;
+        }
+        if (save_fields("ai_feed", keys, vals, n) < 0) return -1;
+    }
+    if (on != a->on0) {
+        const char *key = "ai_events", *val = on ? "1" : "0";
+        if (save_fields("live", &key, &val, 1) < 0) return -1;
+    }
+    ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
+    ai_load(a);
+    return 0;
+}
+
+static void ai_cancel(void *st)
+{
+    if (st) ai_load(st);
+}
+
 static ui_set_item_t g_items[] = {
     { N_("Output"), &ui_icon_nav_output, out_open, out_dirty, out_save, out_cancel, out_close },
     { N_("OSD"), &ui_icon_nav_osd, osd_open, dpage_dirty, dpage_save, dpage_cancel, dpage_close },
+    { N_("AI Events"), &ui_icon_nav_ai_events, ai_open, ai_dirty, ai_save, ai_cancel, dpage_close },
     { 0 },                              /* ui_views_item */
 };
 

@@ -515,6 +515,7 @@ saved over it until it is fixed or removed.
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` (`GET /config/alarm_rules`: `live`, as the screen's Events pages show the rules) |
 | `/config/live` | `live` |
+| `/config/ai_feed` | `system` |
 | `/config/views` | `GET` `live`, `PUT` `system` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
@@ -3334,6 +3335,7 @@ read, its `plate` in the answer), not the recorder's own alarms.
 | `camera` | a channel; none: every camera. |
 | `type` | Kinds, `human,vehicle`; none: every kind. |
 | `limit`, `order` | `/ai/events` only: 1..5000 (default 500); `desc` (default) or `asc`. |
+| `feed` | `/ai/events` only. `1`: only what the live view's AI Events bar may show (`ai_feed`'s cameras and kinds), and those settings in the answer: `"feed": {"cameras", "kinds", "repeat_s"}`. |
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
 | `area` | `x,y,w,h`, fractions of the picture from its top left: only the events with a detection's box that overlaps it ([recording.md](recording.md#detection-boxes-and-activity-grids)); the alarm log's events, and the store's without a box, are left out. |
 
@@ -3668,7 +3670,7 @@ Permission `playback`. `503` with the reason while there is no share
 | `POST /api/v1/ai/models/download` | `{"id": "v3/lpr-world-v2", "use": true}`, `system`: download that set or face network of the catalogue (`use`: a set becomes `models.plates`; it does anyway while none is chosen; a face network is used wherever it is); `202` with the document, `409` with the reason (another under way, not in the catalogue, nowhere to put it, not enough room). Each file's size and sha256 are checked; a download that broke continues where it was when started again. |
 | `POST /api/v1/ai/models/cancel` | Stop the download, `system`; what was fetched is kept for the next one. A catalogue check is not stopped by it. |
 | `DELETE /api/v1/ai/models/sets/<name>` | Remove an installed set (or face network, `yunet-160x160`: its manifest, then the network) from the directory downloads go to, `system`; `?dir=<path>`: only if that is still the directory (the one the question named), else `409`; `404` when it is not there (the firmware's own cannot be removed); `409` while a download is under way. |
-| `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. |
+| `GET /api/v1/ai/images/<id>/image?kind=full\|target` | The picture, `image/jpeg`, as the camera sent it; no `kind`: the target, else the frame. `404` when that one was not kept. `small=1` (also `GET /api/v1/snapshots/<file>`): made at most 480x270 for a list, kept with the recordings' small pictures; the picture itself where it is under 24 KB or cannot be made smaller. |
 | `GET /api/v1/samples` | `{"enabled", "enrolled", "state", "sent", "refused", "failed", "bytes"}`: the samples sent today to the OpenIPC Club ([samples.md](samples.md)). Needs the network permission, as `samples` does. |
 
 ```sh

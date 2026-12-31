@@ -102,6 +102,11 @@ void ai_sources_img(ai_sources_t *src, char *img, size_t cap);
  * them into `out` (may be NULL to count). How many there are, or -1. */
 int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *out, int max);
 
+/* `q` cut to what the AI Events bar may show (config_ai_feed_t): its
+ * cameras and kinds. 0, or -1: nothing is left of it. */
+struct config_ai_feed;
+int ai_feed_limit(const struct config_ai_feed *f, ai_query_t *q);
+
 /* Each of the store's events `ev` (time, cam, type, dur_ms set) given
  * its boxes of the sorted `bx` (rec_q_boxes'). Those with none
  * overlapping `area` (when not NULL) are dropped: how many are left. */

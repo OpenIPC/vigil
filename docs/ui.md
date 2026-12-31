@@ -342,6 +342,19 @@ recording. The menu's item again, or the bar's cross, puts it away; it is kept o
 a restart (`live.ai_events`). Turning it on and opening an event need the
 `playback` permission.
 
+The same kind again from the same camera (for plates, the same plate) within
+30 s of the last is one entry with how many, "Person ×3", by its newest time
+and picture. The bar's title is a list of the kinds: All, or any of them
+ticked, looked for and shown at once and kept (`live.ai_show`); one chosen,
+its name is the title.
+
+**Display > AI Events** (`ai_feed.*`) says what may show there at all, on the
+screen and in the web interface: Show (the bar itself, on the screen), Cameras,
+Events (the list offers only these) and Group repeats (Off to 15 min). It
+is about the bar alone: recording, alarms and Event search have them all.
+
+![Display > AI Events](../tests/ui/display_ai.png)
+
 Where a login is required the bar shows only while a user who may play
 recordings is logged in; the choice stays.
 
