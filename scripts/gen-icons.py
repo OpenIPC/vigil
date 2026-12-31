@@ -183,6 +183,7 @@ ICONS = [
     ("nav_upgrade", "download.svg", 22, 2),
     ("nav_logs", "file-text.svg", 22, 2),
     ("nav_search", "search.svg", 22, 2),
+    ("nav_timelapse", "clock-play.svg", 22, 2),
     ("nav_export", "database-export.svg", 22, 2),
     ("nav_plates", "badge-ad.svg", 22, 2),
     ("nav_summary", "layout-grid.svg", 22, 2),
@@ -200,6 +201,7 @@ ICONS = [
     ("pb_slower", "player-track-prev.svg", 20, 2.25),
     ("pb_faster", "player-track-next.svg", 20, 2.25),
     ("pb_scissors", "scissors.svg", 20, 2.25),
+    ("pb_timelapse", "clock-play.svg", 20, 2.25),
     ("pb_save", "device-floppy.svg", 20, 2.25),
     ("pb_filter", "filter.svg", 20, 2.25),
     # OpenIPC's mark in the main menu's bar: the web interface's file

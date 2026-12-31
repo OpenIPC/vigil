@@ -96,6 +96,15 @@ int mp4_codec_string(const mp4_track_t *t, char *out, size_t cap);
  * and lasts `dur_ms` (also the movie's duration: mehd, mvhd, tkhd). 0 or -1. */
 int mp4_init_edit(const uint8_t *init, size_t len, int64_t elst_media, uint64_t dur_ms, mp4_buf_t *out);
 
+/* An ordinary MP4 (not a fragmented one) of pictures that each stand
+ * alone, its index last: mp4_movie_ftyp, then the pictures in mdat boxes
+ * as they come, then mp4_movie_index: the stored init segment's video
+ * track with the pictures' tables, `n` of them at `off` in the file, each
+ * `dur` ticks. 0, or -1 (not an init of ours, no memory). */
+void mp4_movie_ftyp(mp4_buf_t *b);
+int  mp4_movie_index(const uint8_t *init, size_t len, uint32_t dur, const uint32_t *size, const uint64_t *off, uint32_t n,
+                     mp4_buf_t *out);
+
 /* The codecs string of a stored init segment (from its avcC / hvcC), and
  * its sound's after a comma when MSE takes it ("avc1.640028,mp4a.40.2");
  * the video's alone. */

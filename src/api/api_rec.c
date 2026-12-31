@@ -12,6 +12,8 @@
  *   GET    /api/v1/record/fragments     MSE fragments from a time, re-based
  *   GET    /api/v1/record/export.mp4    a range as one fragmented MP4
  *   GET    /api/v1/record/export.zip    several ranges, an MP4 each, in one archive
+ *   GET    /api/v1/record/timelapse     what a time-lapse of a range would be
+ *   GET    /api/v1/record/timelapse.mp4 ... and it (lapse.h)
  *   DELETE /api/v1/record/recordings    free the chunks inside a range (storage)
  *   POST   /api/v1/record/takeover      record into another recorder's pool (storage;
  *                                        ?target= one target)
@@ -42,6 +44,7 @@
 #include "bak_rec.h"
 #include "channel.h"
 #include "hal.h"
+#include "lapse.h"
 #include "logs.h"
 #include "lost_job.h"
 #include "mp4.h"
@@ -1094,6 +1097,117 @@ out:
     return rc;
 }
 
+/* ---- time-lapses (lapse.h) ---- */
+
+/* camera, stream, from, to, hours=08:00-18:00, speed= or length=. The pool,
+ * or NULL with the answer sent. */
+static rec_pool_t *lapse_asked(struct mg_connection *conn, lapse_req_t *r, lapse_info_t *in, int *rc)
+{
+    memset(r, 0, sizeof *r);
+    char h[16], v[24];
+    if (cam_stream(conn, &r->cam, &r->stream, rc) < 0 || range(conn, &r->from_us, &r->to_us, rc) < 0) return NULL;
+    qvar(conn, "hours", h, sizeof h);
+    if (lapse_hours_parse(h, &r->day_a, &r->day_b) < 0) {
+        *rc = send_error(conn, 400, "hours: 08:00-18:00", NULL);
+        return NULL;
+    }
+    qvar(conn, "speed", v, sizeof v);
+    r->speed = strtod(v, NULL);
+    qvar(conn, "length", v, sizeof v);
+    r->length_s = strtod(v, NULL);
+    rec_pool_t *p = pool_or_503(conn, rc);
+    char err[128];
+    if (p && lapse_resolve(p, r, in, err, sizeof err) < 0) {
+        *rc = send_error(conn, strstr(err, "nothing recorded") ? 404 : 400, err, NULL);
+        return NULL;
+    }
+    return p;
+}
+
+int api_rec_lapse(struct mg_connection *conn)
+{
+    lapse_req_t r;
+    lapse_info_t in;
+    lapse_part_t part[LAPSE_PARTS];
+    char err[128];
+    int rc;
+    rec_pool_t *p = lapse_asked(conn, &r, &in, &rc);
+    if (!p) return rc;
+    int n = lapse_look(p, &r, &in, part, LAPSE_PARTS, err, sizeof err), frames = 0;
+    if (n <= 0) return send_error(conn, 404, err, NULL);
+    cJSON *d = cJSON_CreateObject();
+    cJSON_AddNumberToObject(d, "recorded", secs(in.recorded_us));
+    cJSON_AddNumberToObject(d, "speed", round(in.speed * 1000) / 1000);
+    cJSON_AddNumberToObject(d, "slowest", round(in.key_s * LAPSE_FPS_MIN * 1000) / 1000);
+    cJSON_AddNumberToObject(d, "fps", in.fps);
+    cJSON *a = cJSON_AddArrayToObject(d, "files");
+    double bytes = 0;
+    for (int i = 0; i < n; ++i) {
+        cJSON *f = cJSON_CreateObject();
+        cJSON_AddNumberToObject(f, "from", secs(part[i].from_us));
+        cJSON_AddNumberToObject(f, "to", secs(part[i].to_us));
+        cJSON_AddNumberToObject(f, "frames", part[i].frames);
+        cJSON_AddNumberToObject(f, "width", part[i].width);
+        cJSON_AddNumberToObject(f, "height", part[i].height);
+        cJSON_AddNumberToObject(f, "bytes", (double)part[i].bytes);
+        cJSON_AddItemToArray(a, f);
+        bytes += (double)part[i].bytes;
+        frames += part[i].frames;
+    }
+    cJSON_AddNumberToObject(d, "frames", frames);
+    cJSON_AddNumberToObject(d, "length", round((double)frames / in.fps * 10) / 10);
+    cJSON_AddNumberToObject(d, "bytes", bytes);
+    return send_json(conn, 200, d);
+}
+
+static int lapse_sink(void *user, const void *data, size_t len)
+{
+    /* The recording first: a download waits while the writer is behind. */
+    unsigned ms = bak_rec_pace();
+    if (ms) usleep(ms * 1000);
+    for (const char *p = data; len;) {
+        unsigned n = len < 65536 ? (unsigned)len : 65536;
+        if (mg_send_chunk(user, p, n) <= 0) return -1;
+        p += n;
+        len -= n;
+    }
+    return 0;
+}
+
+static int h_lapse_mp4(struct mg_connection *conn)
+{
+    lapse_req_t r;
+    lapse_info_t in;
+    int rc;
+    rec_pool_t *p = lapse_asked(conn, &r, &in, &rc);
+    if (!p) return rc;
+    rec_plan_t pl;
+    if (lapse_plan(p, &r, &in, r.from_us, &pl) < 0) return send_error(conn, 500, "out of memory", NULL);
+    if (!pl.n) {
+        rec_plan_free(&pl);
+        return send_error(conn, 404, "no video in that range", NULL);
+    }
+    char disp[120], t0[24], t1[24];
+    time_t a = (time_t)(r.from_us / 1000000), b = (time_t)((pl.next_us ? pl.next_us : r.to_us) / 1000000);
+    struct tm tm;
+    strftime(t0, sizeof t0, "%Y%m%d-%H%M%S", localtime_r(&a, &tm));
+    strftime(t1, sizeof t1, "%Y%m%d-%H%M%S", localtime_r(&b, &tm));
+    snprintf(disp, sizeof disp, "attachment; filename=\"CAM%d_%s-%s%s_timelapse.mp4\"", r.cam, t0, t1, r.stream ? "_sub" : "");
+    mg_response_header_start(conn, 200);
+    mg_response_header_add(conn, "Content-Type", "video/mp4", -1);
+    mg_response_header_add(conn, "Cache-Control", "no-store", -1);
+    mg_response_header_add(conn, "Transfer-Encoding", "chunked", -1);
+    mg_response_header_add(conn, "Connection", "close", -1);
+    mg_response_header_add(conn, "Content-Disposition", disp, -1);
+    if (pl.format_change) hdr_time(conn, "X-Vigil-Format-Change", pl.next_us);
+    mg_response_header_send(conn);
+    uint64_t next;
+    /* the last chunk only after the index: a cut download fails in the browser */
+    if (!is_head(conn) && lapse_send(p, &pl, in.fps, 0, &next, lapse_sink, conn) == 0) mg_send_chunk(conn, "", 0);
+    rec_plan_free(&pl);
+    return 200;
+}
+
 /* ---- lost things (lost_job.h) ---- */
 
 static int h_lost_start(struct mg_connection *conn)
@@ -1242,7 +1356,7 @@ int api_rec_request(struct mg_connection *conn, const char *uri, const char *met
         { "status", h_status }, { "depth", h_depth }, { "days", h_days }, { "spans", h_spans },
         { "segments", h_segments }, { "events", h_events },
         { "init", h_init }, { "fragments", h_fragments }, { "export.mp4", h_export },
-        { "export.zip", h_export_zip },
+        { "export.zip", h_export_zip }, { "timelapse", api_rec_lapse }, { "timelapse.mp4", h_lapse_mp4 },
     };
     for (size_t i = 0; i < sizeof GETS / sizeof GETS[0]; ++i)
         if (!strcmp(r, GETS[i].name)) return get ? GETS[i].fn(conn) : method_not_allowed(conn, "GET, HEAD");

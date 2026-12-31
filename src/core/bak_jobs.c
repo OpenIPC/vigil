@@ -143,6 +143,17 @@ int bak_have_source(void)
     return s.spans && s.export_mp4;
 }
 
+int bak_lapse(const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap)
+{
+    memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&g_lock);
+    bak_src_t src = g_src;
+    pthread_mutex_unlock(&g_lock);
+    if (src.lapse) return src.lapse(src.user, x, length_s, out, err, cap);
+    snprintf(err, cap, "no recordings here");
+    return -1;
+}
+
 int bak_faststart(void) { return src_get().faststart; }
 
 /* ---- searching --------------------------------------------------------------------------------- */
@@ -293,6 +304,7 @@ int bak_submit(const bak_req_t *r, char *err, size_t cap)
     if (r->layout != BAK_LAYOUT_FRAG && r->layout != BAK_LAYOUT_FASTSTART) FAIL("layout: frag or faststart");
     if (r->gaps < BAK_GAPS_KEEP || r->gaps > BAK_GAPS_SPLIT) FAIL("gaps: keep, remove or split");
     if (r->dir[0] != '/') FAIL("no destination");
+    if ((r->lapse > 0 || r->lapse_s > 0) && !g_src.lapse) FAIL("no time-lapse here");
     bak_req_t *copy = malloc(sizeof *copy);
     if (!copy) FAIL("out of memory");
     *copy = *r;
@@ -461,12 +473,47 @@ static int file_insert(slot_t *s, int at, const bak_file_t *f)
 static void file_named(const bak_req_t *r, bak_file_t *f)
 {
     bak_file_name(f->cam, r->names[f->cam - 1], f->stream, f->from_us, f->to_us, f->name, sizeof f->name);
+    char *ext = strrchr(f->name, '.');
+    if (f->lapse > 0 && ext) snprintf(ext, sizeof f->name - (size_t)(ext - f->name), "_timelapse.mp4");
+}
+
+/* A time-lapse's files: one a range, more where the format changes or the
+ * destination takes no larger one (write_file). */
+static int plan_lapse(slot_t *s, const bak_src_t *src)
+{
+    const bak_req_t *r = s->req;
+    char err[160] = "";
+    uint64_t total = 0;
+    int rc = 0;
+    for (int i = 0; i < r->n && !rc; ++i) {
+        const bak_item_t *it = &r->items[i];
+        bak_export_t x = { .cam = it->cam, .stream = it->stream, .from_us = it->from_us, .to_us = it->to_us,
+                           .lapse = r->lapse, .day_a = r->day_a, .day_b = r->day_b };
+        bak_file_t f = { .cam = it->cam, .stream = it->stream, .from_us = it->from_us, .to_us = it->to_us,
+                         .state = BAK_F_WAITING };
+        bak_lapse_t l;
+        if (src->lapse(src->user, &x, r->lapse_s, &l, err, sizeof err) < 0) continue;
+        f.lapse = l.speed;
+        f.est = l.bytes;
+        file_named(r, &f);
+        pthread_mutex_lock(&g_lock);
+        rc = file_insert(s, s->nf, &f);
+        pthread_mutex_unlock(&g_lock);
+        total += f.est;
+    }
+    pthread_mutex_lock(&g_lock);
+    s->pub.planned = 1;
+    s->pub.total_bytes = total;
+    if (!s->nf) snprintf(s->pub.msg, sizeof s->pub.msg, "%s", err[0] ? err : "no recordings in that range");
+    pthread_mutex_unlock(&g_lock);
+    return rc || !s->nf ? -1 : 0;
 }
 
 /* The request's files. 0, or -1 with the message set. */
 static int plan(slot_t *s, const bak_src_t *src)
 {
     const bak_req_t *r = s->req;
+    if (r->lapse > 0 || r->lapse_s > 0) return plan_lapse(s, src);
     rows_t v = { 0 };
     for (int i = 0; i < r->n; ++i) {
         const bak_item_t *it = &r->items[i];
@@ -701,7 +748,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
 
     /* Too large for the destination: cut it at a fragment, the rest next. */
     uint64_t cut = f.to_us;
-    if (r->split_bytes && src->cut &&
+    if (r->split_bytes && src->cut && !(f.lapse > 0) &&
         src->cut(src->user, f.cam, f.stream, f.from_us, f.to_us, r->split_bytes, &cut) == 0 && cut > f.from_us &&
         cut < f.to_us) {
         bak_file_t rest = f;
@@ -741,7 +788,8 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
     k->werr = 0;
     k->bytes = k->unsynced = 0;
     bak_export_t x = { f.cam, f.stream, f.from_us, f.to_us, r->layout,
-                       r->gaps == BAK_GAPS_REMOVE ? BAK_GAPS_REMOVE : BAK_GAPS_KEEP, f.cont };
+                       r->gaps == BAK_GAPS_REMOVE ? BAK_GAPS_REMOVE : BAK_GAPS_KEEP, f.cont,
+                       f.lapse, r->day_a, r->day_b, r->split_bytes };
     uint64_t end = f.to_us;
     char err[160] = "";
     int rc = src->export_mp4(src->user, &x, sink, k, &end, err, sizeof err);

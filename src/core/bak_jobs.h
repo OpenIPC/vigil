@@ -88,7 +88,22 @@ typedef struct {
     int      cont;                      /* from is where the file before it ended (a cut, a format
                                            change): start at the fragment starting there, not at
                                            the one holding it */
+    /* A time-lapse (lapse.h) of the range instead: this many times
+     * faster (0: no), only the hours [day_a, day_b) of each day (minutes;
+     * the same: all), the file at most `max_bytes` (0: no limit; *end_us
+     * is where the rest starts). */
+    double   lapse;
+    int      day_a, day_b;
+    uint64_t max_bytes;
 } bak_export_t;
+
+typedef struct {
+    double   recorded_s;                /* what there is to show */
+    double   speed, slowest;            /* as it is made; the slowest there is here */
+    double   length_s;
+    uint64_t bytes;                     /* an estimate */
+    int      files;
+} bak_lapse_t;
 
 typedef struct {
     void *user;
@@ -110,6 +125,10 @@ typedef struct {
      * BAK_ENOTSUP (that layout cannot be made yet), with `err`. */
     int (*export_mp4)(void *user, const bak_export_t *x, bak_sink_fn fn, void *sink_user, uint64_t *end_us,
                       char *err, size_t cap);
+    /* What a time-lapse would be (x->lapse times faster, or 0 and as fast
+     * as makes it `length_s` long). 0, or -1 with `err`. NULL: none can be
+     * made. */
+    int (*lapse)(void *user, const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap);
 } bak_src_t;
 
 /* ---- searching ---------------------------------------------------------------------------- */
@@ -157,6 +176,10 @@ typedef struct {
     unsigned   rate;                    /* bytes/s; 0 BAK_RATE_DEFAULT */
     int        eject;                   /* unmount when done (bak_cfg_t.done does it) */
     char       user[32];                /* who asked */
+    /* A time-lapse of each range: `lapse` times faster, or `lapse_s` long
+     * (both 0: copies), of the hours [day_a, day_b) (bak_export_t). */
+    double     lapse, lapse_s;
+    int        day_a, day_b;
 } bak_req_t;
 
 typedef struct {
@@ -185,6 +208,7 @@ typedef struct {
     uint64_t est, bytes;
     int      state;                     /* BAK_F_* */
     int      cont;                      /* follows the file before it (bak_export_t.cont) */
+    double   lapse;                     /* a time-lapse, this many times faster; 0: a copy */
     char     name[96];
 } bak_file_t;
 
@@ -214,6 +238,8 @@ void bak_stop(void);
 /* Replace the source (the store came up, the tests). */
 void bak_set_source(const bak_src_t *src);
 int  bak_have_source(void);
+/* What a time-lapse would be (bak_src_t.lapse); reads the disk. */
+int  bak_lapse(const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap);
 int  bak_faststart(void);                   /* the source makes classic MP4 */
 
 /* Queue a job. Its id (> 0), or -1 with `err` (nothing to back up, a bad

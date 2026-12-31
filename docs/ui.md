@@ -1395,7 +1395,7 @@ Delete removes it.
 ### Video backup
 
 BACKUP (`ui_backup.c`, permission `backup`) finds recordings and copies
-them to a USB disk or a share, in the settings layout with two
+them to a USB disk or a share, in the settings layout with three
 sub-pages.
 
 **Search.** On the left, what to look for: the cameras (All, or each
@@ -1420,6 +1420,15 @@ on the clock, removed, or a file per span, the largest file (auto: under
 4 GB on vfat; 512 MB, 1 GB, 2 GB), and **Unmount when done** for a disk.
 The search stays while vigild runs: Jobs and back, or the page closed
 and opened again, find it as it was.
+
+**Timelapse** (`ui_lapse.c`): a camera's days as one short MP4
+(docs/recording.md "Time-lapse"). On the left the camera, its stream (the
+main one at first), the days and the times it starts and ends, as in
+Search. On the right **All day**, or the hours of each day; **Length** and
+**Speed**, each following the other; what it would be (recorded, the
+video's length and size, whether that is the slowest there is); the
+destination and **Back up**, a job as Search's. Playback's clock button
+opens it with the camera and the day it shows, or the scissors' range.
 
 **Jobs.** The backups vigild runs ([management.md](management.md#video-backup)),
 newest first: the destination and the state, a bar for the whole, the
@@ -1548,6 +1557,8 @@ panel and taller rows, had 960x548).
     the chosen tile's camera and stream to the first USB disk or share
     offered (never one recording uses): a job BACKUP's Jobs follows (the
     `backup` permission). The range is shaded on the tracks.
+  - **Timelapse** (the clock): BACKUP's Timelapse with the chosen tile's
+    camera and the day, or the scissors' start..end.
   - **Files**: the chosen tile's camera's segments of the day in the
     stream it plays (`record.block`, docs/recording.md "Segments"), as a
     recorder lists its files: start and end, size, kind (Continuous or
@@ -2228,6 +2239,7 @@ src/ui/ui_areas.c       a camera's picture with things drawn on it, and its rect
 src/ui/ui_system.c      Operation: Information, Channel info
 src/ui/ui_set_fwup.c    Operation > Upgrade, and the upgrade's screen over everything
 src/ui/ui_set_mode.c    Operation > Mode: the channel mode (src/app/ui_mode_bridge.c, chmode.h, mgmt_mode.c)
+src/ui/ui_lapse.c       BACKUP: Timelapse
 src/ui/ui_backup.c      BACKUP: Search and Jobs (the jobs are vigild's: src/app/ui_bak.c, bak_jobs.h)
 src/ui/ui_set_display.c Display: Output (the resolution with its keep-or-undo question, the UI size, picture, margins, volume) and OSD (clock, names, icons, video, tiles)
 src/ui/ui_set_views.c   Display > Views: the user's own splits (views[]), put together on a small screen

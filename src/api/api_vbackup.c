@@ -25,6 +25,7 @@
 
 #include "api_int.h"
 #include "bak_jobs.h"
+#include "lapse.h"
 #include "mgmt.h"
 #include "mgmt_backup.h"
 
@@ -362,6 +363,16 @@ static int create(struct mg_connection *conn)
             bad = "split_mb", why = "files at most this many MB (0: auto, under 4 GB on vfat)";
         else r->split_bytes = (uint64_t)split->valuedouble << 20;
     }
+    const cJSON *tl = cJSON_GetObjectItemCaseSensitive(b, "timelapse");
+    if (!bad && cJSON_IsObject(tl)) {
+        const cJSON *sp = cJSON_GetObjectItemCaseSensitive(tl, "speed"), *ln = cJSON_GetObjectItemCaseSensitive(tl, "length");
+        if (cJSON_IsNumber(sp)) r->lapse = sp->valuedouble;
+        else if (cJSON_IsNumber(ln)) r->lapse_s = ln->valuedouble;
+        if (!(r->lapse >= 1 && r->lapse <= LAPSE_SPEED_MAX) && !(r->lapse_s >= 1 && r->lapse_s <= 86400))
+            bad = "timelapse", why = "a speed (times faster) or a length (s)";
+        else if (lapse_hours_parse(jstr(tl, "hours", ""), &r->day_a, &r->day_b) < 0)
+            bad = "timelapse", why = "hours: 08:00-18:00";
+    }
     r->eject = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(b, "eject"));
     char dest[160];
     snprintf(dest, sizeof dest, "%s", jstr(b, "dest", ""));
@@ -443,5 +454,7 @@ int api_vbackup_request(struct mg_connection *conn, const char *uri, const char 
     if (!strncmp(r, "jobs", 4) && (!r[4] || r[4] == '/')) return jobs(conn, m, r + 4);
     if (!strncmp(r, "destinations", 12) && (!r[12] || r[12] == '/')) return destinations(conn, m, r + 12);
     if (!strcmp(r, "search")) return search(conn, m);
+    if (!strcmp(r, "timelapse"))
+        return !strcmp(m, "GET") ? api_rec_lapse(conn) : send_error(conn, 405, "GET only", NULL);
     return send_error(conn, 404, "not found", NULL);
 }

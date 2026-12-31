@@ -85,6 +85,7 @@ static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *s
 {
     bak_fake_t *f = user;
     f->exports++;
+    f->last = *x;
     if (x->layout == BAK_LAYOUT_FASTSTART && f->no_faststart) {
         snprintf(err, cap, "layout faststart: not yet");
         return BAK_ENOTSUP;
@@ -118,8 +119,22 @@ static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *s
     return 0;
 }
 
+/* A time-lapse: 1000 bytes for each picture there would be at 25 a second. */
+static int lapse(void *user, const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap)
+{
+    bak_fake_t *f = user;
+    double rec = (double)bak_fake_bytes(f, x->cam, x->stream, x->from_us, x->to_us) / f->cam[x->cam][x->stream].rate;
+    if (!(rec > 0)) {
+        snprintf(err, cap, "nothing recorded then");
+        return -1;
+    }
+    double speed = x->lapse > 0 ? x->lapse : rec / length_s;
+    *out = (bak_lapse_t){ rec, speed, 5, rec / speed, (uint64_t)(rec / speed * 25) * 1000, 1 };
+    return 0;
+}
+
 bak_src_t bak_fake_src(bak_fake_t *f)
 {
     return (bak_src_t){ .user = f, .days = days, .spans = spans, .events = events, .cut = cut,
-                        .export_mp4 = export_mp4 };
+                        .export_mp4 = export_mp4, .lapse = lapse };
 }

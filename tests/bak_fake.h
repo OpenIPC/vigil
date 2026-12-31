@@ -25,6 +25,7 @@ typedef struct {
     int         no_faststart;
     int         fail_cam;               /* exports of this camera fail (a chunk was reused) */
     int         exports;                /* counted */
+    bak_export_t last;                  /* the last one asked for */
 } bak_fake_t;
 
 /* The source over `f` (which must outlive it). */

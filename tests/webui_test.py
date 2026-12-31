@@ -1284,6 +1284,30 @@ def browser(port, tmp, cfg_path, file_config, shots):
                      " !/Continuous/.test(document.querySelector('.bk-list tbody').textContent)", 5),
               "browser: ... Events: a row says which events, not Continuous")
         c.js("(() => { const e = [...document.querySelectorAll('.bk-left select')][1]; e.value = ''; e.onchange(); })()")
+        # Timelapse: the main stream, a length and a speed that follow each other
+        time.sleep(0.6)     # the check above gives VG.api back after half a second
+        c.js("location.hash = '#/settings/backup/timelapse'")
+        nums = "[...document.querySelectorAll('.pane input[type=number]')]"
+        check(c.wait(nums + ".length === 2 && [...document.querySelectorAll('.pane select')].map(x => x.value).slice(1).join() === 'main,pc'", 10),
+              "browser: Backup > Timelapse: the main stream, to this computer")
+        c.js("(() => { window.__was = VG.api; window.__q = ''; VG.api = async (m, p, b) => { if (!p.startsWith('/backup/timelapse')) return window.__was(m, p, b); window.__q = p;"
+             " const q = new URLSearchParams(p.split('?')[1]), sp = +q.get('speed') || 28800 / +q.get('length'), s = Math.max(sp, 20);"
+             " return { ok: true, status: 200, data: { recorded: 28800, speed: s, slowest: 20, fps: 25, frames: 28800 / s * 25, length: 28800 / s, bytes: 5e8,"
+             " files: [{ from: 1000, to: 2000.5 }, { from: 2000.5, to: 3000 }] } }; };"
+             " const l = " + nums + "[0]; l.value = 60; l.oninput(); })()")
+        check(c.wait(nums + "[1].value === '480' && /length=60/.test(window.__q)", 5), "browser: ... 60 s of 8 h: 480x")
+        c.js("(() => { const s = " + nums + "[1]; s.value = 240; s.oninput(); })()")
+        check(c.wait(nums + "[0].value === '120' && /speed=240/.test(window.__q) && !/hours/.test(window.__q)", 5), "browser: ... 240x: 120 s")
+        c.js("document.querySelector('.pane input.switch').click()")
+        check(c.wait("/hours=08:00-18:00/.test(window.__q)", 5) and
+              c.wait("!document.querySelector('.pane button.primary').disabled && /2 files/.test(document.querySelector('.pane').textContent)", 5),
+              "browser: ... only 08:00-18:00 of each day; the format changes: 2 files")
+        got = c.js("new Promise(done => { const got = [], was = HTMLAnchorElement.prototype.click;"
+                   " HTMLAnchorElement.prototype.click = function () { got.push(this.getAttribute('href').replace(/.*from=/, '')); };"
+                   " document.querySelector('.pane button.primary').click();"
+                   " setTimeout(() => { HTMLAnchorElement.prototype.click = was; done(got.join(' ')); }, 1500); })")
+        check(got == "1000&to=2000.5&hours=08:00-18:00&speed=240 2000.5&to=3000&hours=08:00-18:00&speed=240", "browser: ... Download: both (%s)" % got)
+        c.js("VG.api = window.__was")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")
         # AI, the screen's seven pages (ai.js)
@@ -1496,7 +1520,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: Playback plays (for its controls)")
         # the screen's controls, in its order; its wheel, drag, drop-downs
         titles = c.js("[...document.querySelectorAll('.pb .ctl > button, .pb .ctl > input')].map(b => b.title.split(/[ :]/)[0]).join()")
-        check(titles == "Play,Stop,Backwards,Previous,Next,Slower,Faster,Sound,Volume,Clip,Stream,Files,What,Snapshot,The",
+        check(titles == "Play,Stop,Backwards,Previous,Next,Slower,Faster,Sound,Volume,Clip,Timelapse,Stream,Files,What,Snapshot,The",
               "browser: ... the screen's controls in its order (%s)" % titles)
         span = lambda: c.js("[...document.querySelectorAll('.pb .ctl .dd')].pop().textContent")
         axis = lambda: c.js("(document.querySelector('.pb .hours span') || {}).textContent")
@@ -1988,7 +2012,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "display": [("output", "Output"), ("osd", "OSD"), ("ai", "AI Events"), ("views", "Views")],
             "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
                       ("system", "System alarms"), ("actions", "Actions")],
-            "backup": [("search", "Search"), ("jobs", "Jobs")],
+            "backup": [("search", "Search"), ("timelapse", "Timelapse"), ("jobs", "Jobs")],
             "ai": [("events", "Event search"), ("plates", "Licence plates"), ("heatmap", "Heatmap"), ("activity", "Activity")],
         }
         bad, n = [], 0
@@ -2001,7 +2025,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 53 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 54 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         custom_views(c, file_config, shots)
         languages(c, base)
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])

@@ -454,6 +454,9 @@ int ui_chan_by_signal(const ui_chan_t *st, ui_ch_status_t s);
 /* BACKUP (ui_backup.c): search the recordings, back them up to a USB disk
  * or a share, follow the jobs. */
 void      ui_vbackup_open(void);
+/* ... at its Timelapse page, for channel `ch` (0-based) from..to (Unix
+ * seconds). */
+void      ui_vbackup_lapse(int ch, long long from, long long to);
 /* Back up the last `minutes` of channel `ch` (0-based) to the first
  * destination that is not the recording disk: the job's id, or -1 (a
  * toast says why). */

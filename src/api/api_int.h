@@ -204,4 +204,8 @@ void api_server_moved(int srv, const char *listen, int failed, int requested, ch
  * one that moved it gets its reply. Bounded: a long download does not
  * hold the main thread, it is cut as before. */
 
+/* What a time-lapse would be, answered (api_rec.c): under /record for who
+ * may play back, under /backup for who may back up. */
+int api_rec_lapse(struct mg_connection *conn);
+
 #endif /* API_INT_H */

@@ -288,6 +288,17 @@ def run(vigild, data, secs, here, tmp, procs):
         check(abs(frames - keep_frames.get(2, 0)) <= 2, "the parts hold the frames of the whole: %d and %d" %
               (frames, keep_frames.get(2, 0)))
 
+    # ---- a time-lapse: one file of keyframes
+    q = "camera=1&from=%.3f&to=%.3f&speed=1" % (frm, to)
+    st, tl = api.json("GET", "/api/v1/backup/timelapse?" + q)
+    job = run_job(api, {"cameras": [1], "from": frm, "to": to, "dest": usb, "timelapse": {"speed": 1}})
+    if check(st == 200 and job and job["state"] == "done" and job["files_done"] == 1, "time-lapse: %s" % (job or st)):
+        f = files_of(job)[0]
+        p = probe(os.path.join(usb, "vigil-backup", f["name"]))
+        check(f["name"].endswith("_timelapse.mp4") and p["frames"] == tl["frames"] and not p["errors"] and
+              abs(p["duration"] - tl["length"]) < 0.3, "time-lapse: %s plays, as told before (%s, %s)" % (f["name"], p, tl))
+    st, _ = api.json("DELETE", "/api/v1/backup/jobs/%d" % job["id"]) if job else (0, None)
+
     # ---- cancelled half way: the file under way goes
     st, j = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1, 2], "from": frm, "to": to, "dest": usb,
                                                      "gaps": "split", "split_mb": 1})

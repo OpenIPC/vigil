@@ -815,7 +815,7 @@
       h('div.ctl', playBtn, ib('stop', T('Stop'), () => doStop()), revBtn,
         ib('prev', T('Previous: the recording or event before'), () => fragment(-1)), ib('skip', T('Next: the recording or event after'), () => fragment(1)),
         ib('slower', T('Slower'), () => speedStep(-1)), ib('faster', T('Faster'), () => speedStep(1)), speedL,
-        sep(), muteBtn, vol, sep(), scisBtn, scis, sep(), streamBtn, filesBtn, sep(), filterBtn, sep(),
+        sep(), muteBtn, vol, sep(), scisBtn, scis, VG.can('backup') ? ib('timelapse', T('Timelapse'), () => doLapse()) : null, sep(), streamBtn, filesBtn, sep(), filterBtn, sep(),
         ib('camera', T('Snapshot: the chosen tile\'s picture now, as a file'), () => doSnapshot()), zoomBtn, clock),
       tl);
     el.appendChild(page);
@@ -1113,6 +1113,13 @@
       if (how === true) { VG.download([{ camera: cam, stream: st, from, to }]); return; }
       const r = await VG.api('POST', '/backup/jobs', { cameras: [cam], from, to, stream: st, dest: dest.id });
       VG.toast(r.ok ? T('Backing up a range from here: Backup > Jobs') : T('The backup cannot start: {0}', VG.why(r)), r.ok ? 'ok' : 'bad');
+    }
+
+    // The clip, or the day shown, as a time-lapse: Backup > Timelapse.
+    function doLapse() {
+      const set = clip.a != null && clip.b != null && clip.b > clip.a;
+      VG.lapse = Object.assign({ from: Math.floor(set ? clip.a : dayStart), to: Math.ceil(set ? clip.b : dayStart + 86400) }, sel.length ? { camera: curCam(), stream: 'main' } : {});
+      VG.go('#/settings/backup/timelapse');
     }
 
     // ---- the drop-downs' contents ----

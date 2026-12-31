@@ -3434,7 +3434,48 @@ static int fb_eject(const char *dest, char *err, size_t cap)
     return ++g_mg_jobs;
 }
 
+/* A time-lapse of whatever is asked: 8 h recorded, 20x the slowest, 25
+ * pictures a second of 400 KB; nothing after the fake's now. */
+static ui_lapse_t g_fl;
+static int g_fl_asked, g_fl_started;
+
+static void fl_ask(const ui_lapse_t *l)
+{
+    g_fl = *l;
+    ++g_fl_asked;
+}
+
+static void fl_get(ui_lapse_info_t *o)
+{
+    memset(o, 0, sizeof *o);
+    if (g_fl.from_us / 1000000 > (unsigned long long)ui_model()->now()) {
+        o->state = -1;
+        snprintf(o->why, sizeof o->why, "nothing recorded then");
+        return;
+    }
+    o->state = 2;
+    o->recorded_s = 8 * 3600;
+    o->slowest = 20;
+    o->speed = g_fl.speed > 0 ? g_fl.speed : o->recorded_s / g_fl.length_s;
+    if (o->speed < 20) o->speed = 20;
+    o->length_s = o->recorded_s / o->speed;
+    o->bytes = (unsigned long long)(o->length_s * 25) * 400000;
+    o->files = 1;
+}
+
+static int fl_start(const ui_lapse_t *l, const char *dest, const char *user, char *err, size_t cap)
+{
+    (void)user;
+    (void)err;
+    (void)cap;
+    g_fl = *l;
+    ++g_fl_started;
+    snprintf(g_fb_last.dest, sizeof g_fb_last.dest, "%s", dest);
+    return 7;
+}
+
 static const ui_vbackup_t g_fbk = {
+    .lapse_ask = fl_ask, .lapse_get = fl_get, .lapse_start = fl_start,
     .available = fb_available, .days = fb_days, .search = fb_search, .dests = fb_dests, .start = fb_start,
     .jobs = fb_jobs, .job = fb_job, .cancel = fb_cancel, .forget = fb_forget, .eject = fb_eject,
 };
@@ -8961,6 +9002,38 @@ static void bshot(const char *name)
     if (g_shots) shot(name);
 }
 
+/* BACKUP > Timelapse, open: a length and a speed that follow each other,
+ * the hours of the day, what it would be, the job. */
+static void test_lapse_page(void)
+{
+    run(900);
+    lv_obj_t *len = nth_of(&lv_textarea_class, 4), *spd = nth_of(&lv_textarea_class, 5);
+    CHECK(find("Length, s", 0) && find("Speed, x", 0) && len && spd && ui_set_number_get(len) == 60 &&
+          ui_set_number_get(spd) == 480, "Timelapse: 60 s of 8 h is 480x (%d)", spd ? ui_set_number_get(spd) : -1);
+    CHECK(find("8:00:00 recorded: 1:00 of video", 1) && !visible(nth_of(&lv_textarea_class, 2)), "... said, all day");
+    CHECK(g_fl.length_s == 60 && !(g_fl.speed > 0) && g_fl.stream == 0, "the main stream, asked by length");
+    bshot("backup-timelapse");
+    lv_textarea_set_text(spd, "240");
+    run(900);
+    CHECK(ui_set_number_get(len) == 120 && g_fl.speed == 240, "the speed typed: twice as long (%d)", ui_set_number_get(len));
+    lv_textarea_set_text(spd, "5");
+    run(900);
+    CHECK(find("This is the slowest: 20x", 1), "too slow: the slowest said");
+    lv_textarea_set_text(len, "60");
+    run(900);
+    click_obj(nth_of(&lv_switch_class, 0));
+    run(900);
+    CHECK(visible(nth_of(&lv_textarea_class, 2)) && g_fl.day_a == 480 && g_fl.day_b == 1080, "only 08:00-18:00 of each day (%d-%d)",
+          g_fl.day_a, g_fl.day_b);
+    bshot("backup-timelapse-hours");
+    int asked = g_fl_asked;
+    run(1200);
+    CHECK(g_fl_asked == asked, "asked once, not again and again");
+    click_text(LV_SYMBOL_DOWNLOAD "  Back up");
+    run(300);
+    CHECK(g_fl_started == 1 && g_fl.length_s == 60 && !strcmp(g_fb_last.dest, "sdb1"), "Back up: the job to the stick");
+}
+
 static void test_backup_page(void)
 {
     /* From wherever the run is: the live view, then the menu. */
@@ -9038,6 +9111,9 @@ static void test_backup_page(void)
     run(900);
     CHECK(g_fb_ejects == 1 && !find(LV_SYMBOL_EJECT "  Unmount sdb1", 0) &&
           find("sdb1 unmounted: safe to remove", 0), "unmounted: safe to remove");
+
+    nav_to("Timelapse");
+    test_lapse_page();
 
     /* Search again: as it was. Another backup, then away and back: Jobs. */
     nav_to("Search");

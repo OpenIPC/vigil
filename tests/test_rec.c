@@ -36,6 +36,7 @@
 #include "rec_pool.h"
 #include "rec_pre.h"
 #include "rec_read.h"
+#include "lapse.h"
 #include "rec_sched.h"
 #include "rec_store.h"
 #include "snap_store.h"
@@ -1087,6 +1088,165 @@ static uint64_t record_both(rec_pool_t *p, const clip_t *main, const clip_t *sub
     return t;
 }
 
+/* ---- time-lapses (lapse.h) ---- */
+
+typedef struct {
+    uint8_t *b;
+    size_t   len, cap;
+    int      stop_at;                   /* pieces taken before it stops; 0: all */
+    int      calls;
+} lapse_out_t;
+
+static int lapse_take(void *user, const void *d, size_t n)
+{
+    lapse_out_t *o = user;
+    if (o->stop_at && ++o->calls > o->stop_at) return -1;
+    if (o->len + n > o->cap) {
+        size_t c = (o->len + n) * 2;
+        uint8_t *b = realloc(o->b, c);
+        if (!b) return -1;
+        o->b = b;
+        o->cap = c;
+    }
+    memcpy(o->b + o->len, d, n);
+    o->len += n;
+    return 0;
+}
+
+static uint32_t be32(const uint8_t *b) { return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3]; }
+
+/* The box at `path` ("moov/trak") in b[0..len): its body and length. */
+static const uint8_t *box_at(const uint8_t *b, size_t len, const char *path, size_t *bl)
+{
+    while (len >= 8) {
+        size_t l = be32(b);
+        if (l < 8 || l > len) return NULL;
+        if (!memcmp(b + 4, path, 4)) {
+            if (!path[4]) return *bl = l - 8, b + 8;
+            return box_at(b + 8, l - 8, path + 5, bl);
+        }
+        b += l;
+        len -= l;
+    }
+    return NULL;
+}
+
+/* The file in `o` is `n` pictures of `dur` ticks, each where the index
+ * says: an mdat's whole body. */
+static int lapse_file_ok(const lapse_out_t *o, int n, uint32_t dur)
+{
+    size_t l;
+    const uint8_t *z = box_at(o->b, o->len, "moov/trak/mdia/minf/stbl/stsz", &l);
+    if (!z || l != 12 + 4 * (size_t)n || be32(z + 8) != (uint32_t)n) return 0;
+    const uint8_t *c = box_at(o->b, o->len, "moov/trak/mdia/minf/stbl/stco", &l);
+    if (!c || l != 8 + 4 * (size_t)n || be32(c + 4) != (uint32_t)n) return 0;
+    const uint8_t *t = box_at(o->b, o->len, "moov/trak/mdia/minf/stbl/stts", &l);
+    if (!t || l != 16 || be32(t + 4) != 1 || be32(t + 8) != (uint32_t)n || be32(t + 12) != dur) return 0;
+    if (box_at(o->b, o->len, "moov/mvex", &l)) return 0;
+    for (int i = 0; i < n; ++i) {
+        uint32_t at = be32(c + 8 + 4 * i), sz = be32(z + 12 + 4 * i);
+        if (at < 8 || at + (size_t)sz > o->len || be32(o->b + at - 8) != sz + 8 || memcmp(o->b + at - 4, "mdat", 4)) return 0;
+    }
+    return 1;
+}
+
+static void test_lapse(rec_pool_t *p, uint64_t t0, uint64_t change, uint64_t t1)
+{
+    int a, b;
+    CHECK(lapse_hours_parse("08:00-18:30", &a, &b) == 0 && a == 480 && b == 1110, "hours read");
+    CHECK(lapse_hours_parse("", &a, &b) == 0 && a == b, "no hours: all day");
+    CHECK(lapse_hours_parse("22:00-24:00", &a, &b) == 0 && a == 1320 && b == 0, "hours to midnight");
+    CHECK(lapse_hours_parse("8-18", &a, &b) < 0 && lapse_hours_parse("08:00-25:00", &a, &b) < 0 &&
+          lapse_hours_parse("08:00-18:00x", &a, &b) < 0 && lapse_hours_parse("24:00-08:00", &a, &b) < 0, "bad hours refused");
+    /* over midnight, whatever the time zone: of the minutes of a day, 120 */
+    int in = 0;
+    for (int m = 0; m < 1440; ++m) in += lapse_in_hours(t0 + (uint64_t)m * 60000000, 23 * 60, 60);
+    CHECK(in == 120, "23:00-01:00 is two hours of a day (%d min)", in);
+
+    char err[128] = "";
+    lapse_info_t li;
+    lapse_req_t r = { .cam = 1, .stream = 0, .from_us = t0, .to_us = t1, .speed = 1 };
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) == 0 && li.fps == LAPSE_FPS_MIN && li.key_s > 0.5 && li.key_s < 5 &&
+          fabs(li.speed - li.key_s * LAPSE_FPS_MIN) < 0.01, "too slow: the slowest there is (%.2fx, a keyframe every %.2f s)",
+          li.speed, li.key_s);
+    double key = li.key_s;
+
+    /* A picture each step, a keyframe each, none twice. */
+    r.speed = key * 25 * 3;
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) == 0 && li.fps == LAPSE_FPS, "fast enough for 25 a second (%u)", li.fps);
+    rec_plan_t pl;
+    CHECK(lapse_plan(p, &r, &li, t0, &pl) == 0 && pl.n > 2 && !pl.format_change, "a plan of %d pictures", pl.n);
+    double want = (double)li.recorded_us / (double)li.step_us;
+    CHECK(fabs(pl.n - want) <= want * 0.1 + 1, "as many as steps in the recording (%d of %.1f)", pl.n, want);
+    int even = 1;
+    for (int i = 1; i < pl.n; ++i) {
+        double d = (double)(pl.p[i].chunk_start_us + pl.p[i].t_ms * 1000ull) - (double)(pl.p[i - 1].chunk_start_us + pl.p[i - 1].t_ms * 1000ull);
+        if (d < (double)li.step_us - key * 1.1e6 || d > (double)li.step_us + key * 1.1e6) even = 0;
+    }
+    CHECK(even, "evenly apart");
+    lapse_out_t o = { 0 };
+    uint64_t next = 1;
+    CHECK(lapse_send(p, &pl, li.fps, 0, &next, lapse_take, &o) == 0 && !next && lapse_file_ok(&o, pl.n, MP4_TIMESCALE / 25),
+          "the file: every picture where its index says (%zu bytes)", o.len);
+    uint64_t est = lapse_bytes(p, &pl);
+    CHECK(est > o.len * 7 / 10 && est < o.len * 13 / 10, "its size told before (%llu, was %zu)", (unsigned long long)est, o.len);
+    /* No larger than asked: the rest from next_us on. */
+    size_t whole = o.len, most = o.len / 2 + 6000;
+    o.len = 0;
+    CHECK(lapse_send(p, &pl, li.fps, most, &next, lapse_take, &o) == 0 && next > t0 && next < t1 && o.len <= most,
+          "cut at %zu bytes (%zu)", most, o.len);
+    size_t part = o.len;
+    rec_plan_t rest;
+    o.len = 0;
+    CHECK(lapse_plan(p, &r, &li, next, &rest) == 0 && rest.n > 0 && rest.n < pl.n &&
+          lapse_send(p, &rest, li.fps, 0, &next, lapse_take, &o) == 0 && part + o.len > whole, "... and the rest (%d)", rest.n);
+    rec_plan_free(&rest);
+    /* The sink stops: said so. */
+    lapse_out_t s = { .stop_at = 4 };
+    CHECK(lapse_send(p, &pl, li.fps, 0, &next, lapse_take, &s) < 0, "a sink that stops");
+    free(s.b);
+    rec_plan_free(&pl);
+
+    /* A length instead of a speed. */
+    lapse_req_t l = { .cam = 1, .from_us = t0, .to_us = t1, .length_s = 1 };
+    CHECK(lapse_resolve(p, &l, &li, err, sizeof err) == 0 && fabs(li.speed - (double)li.recorded_us / 1e6) < 1 + key * 5,
+          "1 s long: %.0fx", li.speed);
+
+    /* The format changes: a file each. */
+    lapse_req_t f = { .cam = 1, .stream = 1, .from_us = change - 60000000, .to_us = t1, .speed = 1 };
+    lapse_part_t part2[4];
+    int n = lapse_look(p, &f, &li, part2, 4, err, sizeof err);
+    CHECK(n == 2 && part2[0].frames && part2[1].frames && part2[0].to_us == part2[1].from_us && part2[1].to_us == t1,
+          "a file for each format (%d)", n);
+    for (int i = 0; i < n; ++i) {
+        o.len = 0;
+        CHECK(lapse_plan(p, &f, &li, part2[i].from_us, &pl) == 0 && lapse_send(p, &pl, li.fps, 0, &next, lapse_take, &o) == 0 &&
+              lapse_file_ok(&o, pl.n, MP4_TIMESCALE / li.fps), "file %d of them", i + 1);
+        size_t bl;
+        const uint8_t *d = box_at(o.b, o.len, "moov/trak/mdia/minf/stbl/stsd", &bl);
+        CHECK(d && bl > 16 && !memcmp(d + 12, i ? "hvc1" : "avc1", 4), "... in its own format");
+        rec_plan_free(&pl);
+    }
+    free(o.b);
+
+    /* Only hours it was not recorded in; nothing at all; bad values. */
+    time_t ts = (time_t)(t0 / 1000000);
+    struct tm tm;
+    localtime_r(&ts, &tm);
+    r.day_a = ((tm.tm_hour + 6) % 24) * 60;
+    r.day_b = r.day_a + 60;
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) < 0 && strstr(err, "nothing recorded"), "other hours: %s", err);
+    r.day_a = r.day_b = 0;
+    r.from_us = t1 + 1000000000ull;
+    r.to_us = t1 + 2000000000ull;
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) < 0 && strstr(err, "nothing recorded"), "later: %s", err);
+    r.speed = NAN;
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) < 0, "neither a speed nor a length");
+    r.speed = 0;
+    r.length_s = INFINITY;
+    CHECK(lapse_resolve(p, &r, &li, err, sizeof err) < 0, "an endless length");
+}
+
 typedef struct {
     int      chunks[REC_STREAMS];
     uint64_t oldest[REC_STREAMS];
@@ -1103,6 +1263,68 @@ static kinds_t kinds(const rec_pool_t *p, int cam)
         if (!k.oldest[c->stream] || c->start_us < k.oldest[c->stream]) k.oldest[c->stream] = c->start_us;
     }
     return k;
+}
+
+/* A camera that changes its parameter sets, not its picture, and back: one
+ * file, each picture after its own sets. */
+static void test_lapse_sets(void)
+{
+    static clip_t c;
+    c = g_h264;
+    size_t len = 0;
+    for (int i = 0; i < c.n; ++i) len += c.au[i].len;
+    c.buf = malloc(len);
+    if (!c.buf) return;
+    int sps = 0;
+    size_t o = 0;
+    for (int i = 0; i < c.n; o += c.au[i++].len) {
+        memcpy(c.buf + o, g_h264.au[i].p, c.au[i].len);
+        c.au[i].p = c.buf + o;
+        for (size_t k = 0; k + 6 < c.au[i].len; ++k) {
+            uint8_t *q = c.buf + o + k;
+            if (!q[0] && !q[1] && q[2] == 1 && (q[3] & 31) == 7) q[5] ^= 0x04, ++sps;     /* a reserved bit of the SPS */
+        }
+    }
+    CHECK(sps > 0, "the clip with another SPS (%d)", sps);
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s/sets", g_work);
+    rm_rf(dir);
+    rec_pool_t p;
+    rec_pool_init(&p);
+    rec_pool_cfg_t cfg = pool_cfg(dir, 1, 12);
+    CHECK(mount_full(&p, &cfg) == 0, "a pool for it");
+    int si = 0;
+    uint64_t t = record_both(&p, &g_h264, &g_h264, 0, T0, 30, &si), t1 = t;
+    t = record_both(&p, &c, &g_h264, 0, t, 30, &si);
+    t = record_both(&p, &g_h264, &g_h264, 0, t, 30, &si);
+    char err[128] = "";
+    lapse_info_t li;
+    lapse_part_t part[4];
+    lapse_req_t r = { .cam = 1, .from_us = T0, .to_us = t, .speed = 1 };
+    int n = lapse_look(&p, &r, &li, part, 4, err, sizeof err);
+    CHECK(n == 1 && part[0].to_us == t, "other parameter sets: still one file (%d, %s)", n, err);
+    rec_plan_t pl;
+    lapse_out_t f = { 0 };
+    uint64_t next;
+    CHECK(lapse_plan(&p, &r, &li, T0, &pl) == 0 && pl.n_alt == 1 && !pl.format_change, "one more set of them (%d)", pl.n_alt);
+    CHECK(lapse_send(&p, &pl, li.fps, 0, &next, lapse_take, &f) == 0 && lapse_file_ok(&f, pl.n, MP4_TIMESCALE / li.fps),
+          "the file");
+    size_t l;
+    const uint8_t *co = box_at(f.b, f.len, "moov/trak/mdia/minf/stbl/stco", &l);
+    int bad = 0, other = 0;
+    for (int i = 0; co && i < pl.n; ++i) {
+        const uint8_t *s = f.b + be32(co + 8 + 4 * i);              /* length, SPS: 67 profile compat level */
+        int in = pl.p[i].chunk_start_us + pl.p[i].t_ms * 1000ull >= t1 && pl.p[i].chunk_start_us + pl.p[i].t_ms * 1000ull < t1 + 30000000;
+        if ((s[4] & 31) != 7 || !!(s[6] & 4) != in) ++bad;
+        other += in;
+    }
+    CHECK(co && !bad && other > 2 && other < pl.n, "each picture after its own sets (%d of %d the other's, %d wrong)", other, pl.n, bad);
+    rec_plan_free(&pl);
+    free(f.b);
+    free(c.buf);
+    rec_pool_unmount(&p);
+    rec_pool_free(&p);
+    rm_rf(dir);
 }
 
 static void test_sub_streams(void)
@@ -1182,6 +1404,7 @@ static void test_sub_streams(void)
     CHECK(rec_q_plan(&p, 1, 0, t_change - 30000000, t, 0, 0, &pl) == 0 && pl.n > 0 && !pl.format_change,
           "the main stream goes on unchanged");
     rec_plan_free(&pl);
+    test_lapse(&p, T0, t_change, t);
 
     /* No split: the oldest chunk goes, whichever stream. Record until the
      * ring went round. */
@@ -4120,6 +4343,7 @@ int main(int argc, char **argv)
     test_ring();
     test_segments_pool();
     test_quota_shared();
+    test_lapse_sets();
     test_sub_streams();
     test_rebuild();
     test_bframes();

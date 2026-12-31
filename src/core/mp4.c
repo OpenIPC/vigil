@@ -828,6 +828,105 @@ int mp4_init_edit(const uint8_t *init, size_t len, int64_t elst_media, uint64_t 
     return out->err ? -1 : 0;
 }
 
+/* ---- an ordinary file ---- */
+
+void mp4_movie_ftyp(mp4_buf_t *b)
+{
+    size_t box = mp4_box_open(b, "ftyp");
+    mp4_put(b, "isom", 4);
+    mp4_u32(b, 0x200);
+    mp4_put(b, "isomiso2mp41", 12);
+    mp4_box_close(b, box);
+}
+
+int mp4_movie_index(const uint8_t *init, size_t len, uint32_t dur, const uint32_t *size, const uint64_t *off, uint32_t n,
+                    mp4_buf_t *out)
+{
+    mp4_track_t t;
+    mp4_buf_t one = { 0 };
+    if (!n || mp4_init_track(init, len, &t) < 0 || mp4_init(&one, &t, -1, 0) < 0) {
+        mp4_buf_free(&one);
+        return -1;
+    }
+    /* mp4_init's moov, box by box: the containers entered, the durations
+     * and the empty tables filled in, mvex (fragments follow) left out. */
+    uint64_t ticks = (uint64_t)dur * n;
+    size_t l, open[8], end[8];
+    const uint8_t *moov = child(one.p, one.len, "moov", &l);
+    int lv = 0, rc = moov ? 0 : -1;
+    size_t at = moov ? (size_t)(moov - one.p) : 0;
+    size_t stop = at + (moov ? l : 0);
+    while (!rc && at < stop) {
+        while (lv && at >= end[lv - 1]) mp4_box_close(out, open[--lv]);
+        const uint8_t *b = one.p + at;
+        uint32_t sz = at + 8 <= stop ? rd32(b) : 0;
+        if (sz < 8 || at + sz > stop) {
+            rc = -1;
+            break;
+        }
+#define IS(x) (!memcmp(b + 4, (x), 4))
+        if (IS("moov") || IS("trak") || IS("mdia") || IS("minf") || IS("stbl")) {
+            if (lv == 8) {
+                rc = -1;
+                break;
+            }
+            open[lv] = mp4_box_open(out, (const char *)b + 4);
+            end[lv++] = at + sz;
+            at += 8;
+            continue;
+        }
+        size_t from = out->len;
+        if (IS("mvex")) {
+            /* none */
+        } else if (IS("stts")) {
+            size_t box = mp4_full_box_open(out, "stts", 0, 0);
+            mp4_u32(out, 1);
+            mp4_u32(out, n);
+            mp4_u32(out, dur);
+            mp4_box_close(out, box);
+        } else if (IS("stsc")) {
+            size_t box = mp4_full_box_open(out, "stsc", 0, 0);  /* a chunk each */
+            mp4_u32(out, 1);
+            mp4_u32(out, 1);
+            mp4_u32(out, 1);
+            mp4_u32(out, 1);
+            mp4_box_close(out, box);
+        } else if (IS("stsz")) {
+            size_t box = mp4_full_box_open(out, "stsz", 0, 0);
+            mp4_u32(out, 0);
+            mp4_u32(out, n);
+            for (uint32_t i = 0; i < n; ++i) mp4_u32(out, size[i]);
+            mp4_box_close(out, box);
+        } else if (IS("stco")) {
+            int wide = off[n - 1] > UINT32_MAX;
+            size_t box = mp4_full_box_open(out, wide ? "co64" : "stco", 0, 0);
+            mp4_u32(out, n);
+            for (uint32_t i = 0; i < n; ++i) {
+                if (wide) mp4_u64(out, off[i]);
+                else mp4_u32(out, (uint32_t)off[i]);
+            }
+            mp4_box_close(out, box);
+        } else {
+            mp4_put(out, b, sz);
+            size_t f = IS("mvhd") || IS("mdhd") ? 24 : IS("tkhd") ? 28 : 0;
+            if (f && !out->err) {
+                uint64_t d = IS("mdhd") ? ticks : ticks * 1000 / MP4_TIMESCALE;
+                uint8_t *q = out->p + from + f;
+                uint32_t v = d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
+                q[0] = (uint8_t)(v >> 24);
+                q[1] = (uint8_t)(v >> 16);
+                q[2] = (uint8_t)(v >> 8);
+                q[3] = (uint8_t)v;
+            }
+        }
+#undef IS
+        at += sz;
+    }
+    while (lv) mp4_box_close(out, open[--lv]);
+    mp4_buf_free(&one);
+    return rc || out->err ? -1 : 0;
+}
+
 /* ---- fragments ---- */
 
 size_t mp4_moof_size(uint32_t n, int with_cts)

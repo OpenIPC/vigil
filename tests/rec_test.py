@@ -315,6 +315,27 @@ def run(vigild, data, secs, here, tmp, procs):
     st3, _, _ = api.call("HEAD", "/api/v1/record/export.zip?spans=3:main:%.3f:%.3f,1:main:%.3f:%.3f" % (frm, to, frm, frm + 5))
     check((st, st2, st3) == (404, 404, 200), "export.zip of nothing: 404, asked with HEAD too (%s, %s, %s)" % (st, st2, st3))
 
+    # ---- a time-lapse: what it would be, then the file
+    q = "camera=1&from=%.3f&to=%.3f" % (frm, to)
+    st, tl = api.json("GET", "/api/v1/record/timelapse?%s&speed=1" % q)
+    check(st == 200 and tl["fps"] == 5 and tl["speed"] == tl["slowest"] and tl["frames"] > 3 and len(tl["files"]) == 1,
+          "timelapse: the slowest there is (%s)" % tl)
+    st, h, body = api.call("GET", "/api/v1/record/timelapse.mp4?%s&speed=%s" % (q, tl.get("speed", 1)))
+    out = os.path.join(tmp, "lapse.mp4")
+    open(out, "wb").write(body)
+    p = ffprobe(out, "stream=codec_name,width,height,nb_frames,r_frame_rate:format=duration") if st == 200 else {"streams": [{}], "format": {}}
+    vs = p["streams"][0]
+    check(st == 200 and "_timelapse.mp4" in h.get("Content-Disposition", "") and len(p["streams"]) == 1 and
+          vs.get("nb_frames") == str(tl["frames"]) and vs.get("r_frame_rate") == "5/1" and
+          abs(float(p["format"].get("duration", 0)) - tl["length"]) < 0.3, "timelapse.mp4: %s" % p)
+    check(not decode_errors(out), "timelapse.mp4: it plays")
+    check(abs(len(body) - tl["bytes"]) < tl["bytes"] * 0.3, "its size as told (%d, %d)" % (len(body), tl["bytes"]))
+    codes = [api.call("GET", "/api/v1/record/timelapse?" + x)[0] for x in
+             (q, q + "&speed=nan", q + "&speed=0.5", q + "&length=1e99", q + "&speed=9&hours=9-10", "camera=3&from=%.3f&to=%.3f&speed=50" % (frm, to))]
+    check(codes == [400] * 5 + [404], "timelapse: bad values refused, 404 of nothing (%s)" % codes)
+    st, _, body = api.call("HEAD", "/api/v1/record/timelapse.mp4?%s&length=2" % q)
+    check(st == 200 and not body, "timelapse.mp4: HEAD answered")
+
     # ---- the MSE pieces: init, then fragments one request after another
     st, sp2 = api.json("GET", "/api/v1/record/spans?camera=2&from=%.3f&to=%.3f" % (t_start - 60, t_now + 60))
     at = sp2["spans"][0]["from"] + 3 if st == 200 and sp2["spans"] else t_now - 30
