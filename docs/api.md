@@ -3339,7 +3339,8 @@ read, its `plate` in the answer), not the recorder's own alarms.
 
 `/ai/events`: `{"total", "events": [{"time", "duration", "camera", "type",
 "recorded", "source": "store" | "alarm_log", "snapshot", "plate", "image",
-"pictures", "box_count", "boxes"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`;
+"pictures", "box_count", "boxes"}]}` (`snapshot`: the file's name, `GET /api/v1/snapshots/<file>`, or with no recording disk a picture
+in memory under such a name;
 `boxes`: the first four of its detections' boxes, `[x, y, w, h]` fractions,
 `box_count` how many there were, given with an `area` or one `camera`;
 `image` and `pictures`: the pictures the camera sent with it, below). `/ai/stats`: `{"bucket",

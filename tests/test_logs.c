@@ -12,11 +12,13 @@
 #include <limits.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 #include "cam_events.h"
 #include "channel.h"
@@ -245,6 +247,59 @@ static void test_disk(void)
     char cur[300];
     logbook_disk(b, cur, sizeof cur);
     CHECK(!cur[0], "none in use");
+    logbook_destroy(b);
+}
+
+/* A period asked for: only its lines are taken apart, and a file last
+ * written long before it is not read; a clock set after the start (old
+ * times among the new ones) hides nothing. */
+static void test_disk_period(void)
+{
+    char dir[600], p[700];
+    snprintf(dir, sizeof dir, "%s/period", g_dir);
+    rm_rf(dir);
+    logbook_conf_t c = { .name = "alarms", .ram = 4, .file_cap = 4096, .files = 4 };
+    logbook_t *b = logbook_create(&c);
+    CHECK(logbook_set_disk(b, dir) == 0, "set disk");
+    const time_t T0 = 1700000000;
+    for (int i = 0; i < 200; ++i) {
+        logrec_t r;
+        memset(&r, 0, sizeof r);
+        /* 20..29: before the clock was set */
+        r.time = i >= 20 && i < 30 ? 50 + i : T0 + i * 60;
+        r.active = 1;
+        r.ch = 1;
+        snprintf(r.type, sizeof r.type, "motion");
+        snprintf(r.detail, sizeof r.detail, "n%d", i);
+        logbook_push(b, &r);
+        logbook_sync(b, i, 0);
+    }
+    logrec_t out[60];
+    logfilter_t f = { .ch = -1, .from = T0 + 15 * 60, .to = T0 + 34 * 60 };
+    int n = logbook_query(b, &f, 0, 60, out, NULL);
+    CHECK(n == 10 && num(&out[0]) == 34 && num(&out[4]) == 30 && num(&out[5]) == 19 && num(&out[9]) == 15,
+          "both sides of a clock set: %d, %d..%d", n, num(&out[0]), num(&out[n > 0 ? n - 1 : 0]));
+    f = (logfilter_t){ .ch = -1, .from = 1, .to = 1000 };
+    n = logbook_query(b, &f, 0, 60, out, NULL);
+    CHECK(n == 10 && num(&out[0]) == 29, "the ones before it: %d", n);
+    f = (logfilter_t){ .ch = -1, .to = T0 + 18 * 60 };
+    n = logbook_query(b, &f, 0, 1, out, NULL);
+    CHECK(n == 1 && num(&out[0]) == 29, "open at one end: %d", num(&out[0]));
+    /* the first rotated file two days older than the period, then an hour */
+    snprintf(p, sizeof p, "%s/alarms.log.1", dir);
+    struct timeval ts[2] = { { T0 - 2 * 86400, 0 }, { T0 - 2 * 86400, 0 } };
+    CHECK(utimes(p, ts) == 0, "utimes");
+    char *txt = slurp(p);
+    const char *d = txt ? strrchr(txt, '\t') : NULL;
+    int in_old = d ? atoi(d + 2) : -1;          /* the file's last record */
+    free(txt);
+    f = (logfilter_t){ .ch = -1, .from = T0 + in_old * 60, .to = T0 + in_old * 60 };
+    n = logbook_query(b, &f, 0, 60, out, NULL);
+    CHECK(in_old > 0 && n == 0, "a file written two days before the period: not read (%d, n%d)", n, in_old);
+    ts[0].tv_sec = ts[1].tv_sec = T0 + in_old * 60 - 3600;
+    CHECK(utimes(p, ts) == 0, "utimes");
+    n = logbook_query(b, &f, 0, 60, out, NULL);
+    CHECK(n == 1 && num(&out[0]) == in_old, "an hour before (a clock put back): read (%d, n%d)", n, in_old);
     logbook_destroy(b);
 }
 
@@ -521,6 +576,7 @@ int main(int argc, char **argv)
     test_formats();
     test_ram();
     test_disk();
+    test_disk_period();
     test_flash();
     test_oplog();
     test_config_saved();

@@ -1585,6 +1585,17 @@ events to their pictures); `test_core` (the push records and their
 pairing); `aiimg_e2e` (two fake NETIP cameras pushing, vigild keeping and
 serving the pictures, a restart).
 
+### Without a disk
+
+A recorder with no recording disk, or only a read-only one, has nowhere for
+any of these. The last 64
+detections (motion alone is not one) are then kept in memory with one small
+picture each, 2 MB together at most (`src/core/ev_ram.c`): the target the
+camera sent, else the recorder's picture of that moment. They have a
+snapshot's name, so Event search, the AI events beside the live view and
+`GET /api/v1/snapshots/<file>` find them as any other; the plates read are
+in Event search too. A restart forgets them.
+
 ## Lost things
 
 When did a thing go: a box drawn round it on a recorded picture of one

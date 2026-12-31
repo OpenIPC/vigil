@@ -301,9 +301,12 @@ static void ring_set(logbook_t *b, const logrec_t *recs, unsigned long n)
 
 /* ---- the disk's files, backwards ------------------------------------------------------- */
 
+/* Is this line worth taking apart? (its raw text, before logbook_parse) */
+typedef int (*line_fn)(void *user, const char *line, size_t len);
 
-/* Every record of `path`, newest first, to `fn`; 1 when `fn` stopped it. */
-static int read_back(const char *path, logrec_fn fn, void *user)
+/* Every record of `path`, newest first, to `fn` (those `peek` lets by,
+ * when there is one); 1 when `fn` stopped it. */
+static int read_back(const char *path, line_fn peek, logrec_fn fn, void *user)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
@@ -327,13 +330,15 @@ static int read_back(const char *path, logrec_fn fn, void *user)
         for (size_t i = len; i-- > 0 && !stopped;) {
             if (buf[i] != '\n') continue;
             logrec_t r;
-            if (end > i + 1 && logbook_parse(buf + i + 1, end - i - 1, &r) == 0) stopped = fn(user, &r);
+            if (end > i + 1 && (!peek || peek(user, buf + i + 1, end - i - 1)) &&
+                logbook_parse(buf + i + 1, end - i - 1, &r) == 0)
+                stopped = fn(user, &r);
             end = i;
         }
         if (stopped) break;
         if (pos == 0) {                 /* the file's first line */
             logrec_t r;
-            if (end && logbook_parse(buf, end, &r) == 0) stopped = fn(user, &r);
+            if (end && (!peek || peek(user, buf, end)) && logbook_parse(buf, end, &r) == 0) stopped = fn(user, &r);
             break;
         }
         pend = end <= LINE_MAX_ ? end : 0;      /* a "line" longer than that is dropped */
@@ -355,7 +360,7 @@ static int disk_back(logbook_t *b, logrec_fn fn, void *user)
     for (int g = 0; g < b->conf.files; ++g) {
         char p[320];
         file_name(b, g, p, sizeof p);
-        if (read_back(p, fn, user)) return 1;
+        if (read_back(p, NULL, fn, user)) return 1;
     }
     return 0;
 }
@@ -377,6 +382,42 @@ static int each_disk_cb(void *user, const logrec_t *r)
         return 0;
     }
     return logbook_match(r, e->f) ? e->fn(e->user, r) : 0;
+}
+
+/* The files are megabytes and a question is often of the last minutes: only
+ * a line of its time is taken apart. (Not stopped at the first older one:
+ * a clock set after the start leaves old times among the new.) */
+static int each_peek(void *user, const char *line, size_t len)
+{
+    const each_t *e = user;
+    const char *tab = memchr(line, '\t', len);
+    if (!tab) return 0;
+    if (e->until[0]) return (size_t)(tab - line) == strlen(e->until) && !memcmp(line, e->until, (size_t)(tab - line));
+    if (!e->f || (!e->f->from && !e->f->to)) return 1;
+    long long t = 0;
+    const char *p = tab + 1, *end = line + len;
+    if (p < end && *p == '-') return 1;             /* before 1970: as it is parsed */
+    for (; p < end && *p >= '0' && *p <= '9'; ++p) {
+        if (t > INT64_MAX / 10 - 1) return 1;
+        t = t * 10 + (*p - '0');
+    }
+    return (!e->f->from || t >= e->f->from) && (!e->f->to || t <= e->f->to);
+}
+
+/* A file last written long before the period asked for has nothing of it.
+ * The day between: a clock put back, a file system that keeps local time. */
+#define FILE_SLACK_S 86400
+
+static int each_disk(logbook_t *b, each_t *e)
+{
+    for (int g = 0; g < b->conf.files; ++g) {
+        char p[320];
+        struct stat st;
+        file_name(b, g, p, sizeof p);
+        if (!e->until[0] && e->f && e->f->from && stat(p, &st) == 0 && st.st_mtime < e->f->from - FILE_SLACK_S) continue;
+        if (read_back(p, each_peek, each_disk_cb, e)) return 1;
+    }
+    return 0;
 }
 
 int logbook_each(logbook_t *b, const logfilter_t *f, logrec_fn fn, void *user)
@@ -402,7 +443,7 @@ int logbook_each(logbook_t *b, const logfilter_t *f, logrec_fn fn, void *user)
     if (!full) return 0;
     pthread_mutex_lock(&b->io);
     int on_disk = b->disk[0] != 0;
-    if (on_disk && !(f && f->ram_only)) stopped = disk_back(b, each_disk_cb, &e);
+    if (on_disk && !(f && f->ram_only)) stopped = each_disk(b, &e);
     pthread_mutex_unlock(&b->io);
     return stopped ? 1 : on_disk && f && f->ram_only ? 2 : 0;
 }

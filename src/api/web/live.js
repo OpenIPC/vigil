@@ -584,8 +584,17 @@
       }).catch(() => { note.textContent = T('H.265 SW'); });
     }
     const tools = h('div.tools', backBtn, lbtn, vbtn, h('span.sep'), prev, which, next, h('span.sp'), note);
-    const root = h('div.live', tools, grid);
+    const body = h('div.lbody', grid);
+    const root = h('div.live', tools, body);
     el.appendChild(root);
+    // The AI events beside the tiles (ai.js), as this browser had them.
+    let feed = null;
+    function feedShow(on) {
+      if (feed) { feed.stop(); feed = null; }
+      if (on && VG.can('playback')) { feed = VG.aiFeed(() => feedSet(false)); body.appendChild(feed.el); }
+    }
+    function feedSet(on) { VG.store('ai_events', on); feedShow(on); }
+    feedShow(VG.load('ai_events', false));
 
     function channels() { return (VG.status && VG.status.channels) || []; }
     function count() {
@@ -899,6 +908,9 @@
       if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz') && !noPtz.has(cam)) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
+      const fe = item(feed ? 'check' : 'eye', T('AI Events'), () => feedSet(!feed), need('playback'));
+      fe.classList.toggle('on', !!feed);
+      items.push(fe);
       items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));
       const split = h('div.sub', LAYOUTS.filter(fits).map((n) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(n); } } }, splitIcon(n), ' ' + (n === 1 ? T('One camera') : n === 10 ? T('10 cameras (2+8)') : T('{0} cameras', n)))),
         VG.views.list.map((v) => h('button', { type: 'button', on: { click: () => { menuClose(); setLayout(VIEW + v.name); } } }, splitIcon(VIEW + v.name), ' ' + v.name)),
@@ -1146,6 +1158,7 @@
       if (changed) play();
     });
     const offEvent = VG.on('event', (d) => {
+      if (feed) feed.event(d);
       // A licence plate read: a moment, said in a toast, not held on the tile.
       if (d.plate && d.camera) { VG.toast('CAM' + d.camera + ': ' + d.plate, 'ok'); return; }
       if (!d.event || !d.camera) return;
@@ -1210,6 +1223,7 @@
     }
     return () => {
       menuClose();
+      if (feed) feed.stop();
       for (const t of tiles) if (t.panelClose) t.panelClose();
       closed = true;
       if (ptzStop) ptzStop();

@@ -468,6 +468,7 @@ typedef struct {
     char layout[8];                 /* "1x1" | "2x2" | "1+7" | "3x3" | "2+8" | "4x4" | "5x5" | "8x4" | "6x6" | "8x8" */
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
     char view[48];                  /* a views[] name shown instead of `layout`; "" none */
+    int  ai_events;                 /* the cameras' detections in a bar beside the windows (ui_feed.c) */
 } config_live_t;
 
 /* A split view of the user's own (view_tiles.h). */

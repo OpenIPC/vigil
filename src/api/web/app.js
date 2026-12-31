@@ -670,7 +670,7 @@
   function statusWs() {
     if (!VG.can('live')) return;
     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/v1/ws');
-    ws.onopen = () => { wsRetry = 0; };
+    ws.onopen = () => { wsRetry = 0; VG.emit('ws-open'); };
     ws.onmessage = (e) => {
       let m;
       try { m = T.data(JSON.parse(e.data)); } catch (err) { return; }

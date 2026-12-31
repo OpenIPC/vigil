@@ -228,6 +228,10 @@ typedef struct {
  * offline, waiting, error), sizes and counts summed. */
 void rec_store_status(rec_store_status_t *st);
 
+/* Whether a target is recorded into now: that status' RP_READY without its
+ * walk over every chunk, for who asks at each event. */
+int rec_store_ready(void);
+
 /* One target. */
 typedef struct rec_target_status {
     char         id[24], path[192], disk[64], group[24];

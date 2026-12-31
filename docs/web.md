@@ -387,11 +387,16 @@ A tile's right button opens the screen's context menu: Main menu,
 Channels, Playback (this camera's last five minutes), Record, PTZ, UTC
 Control and Color (an analog camera's, where its decoder chip can: its
 own menu, lens and presets up the coax, `/api/v1/channels/<n>/coax`; the
-decoder's picture, `/picture`), Display, Split, Exit; each where the
+decoder's picture, `/picture`), AI Events, Display, Split, Exit; each where the
 user's group may. A tile has Quick playback (its last five minutes in
 Playback); an empty one, Add camera (Channels' Manual add for it,
 `#/settings/camera/channels/add/<n>`); an analog one, its signal kind
 beside its name (`/signal`).
+
+**AI Events** puts the screen's bar ([ui.md](ui.md#ai-events)) beside the
+tiles, on or off as this browser had it last: the newest 30, scrolled; on a
+phone a row under the tiles. It asks `/api/v1/ai/events` for the last minute
+and a half when `/api/v1/ws` tells of a detection.
 
 The live view is a grid of 1, 4, 9, 10, 16, 25 or 36 tiles, or one of the user's own
 views (Display > Views, `views.js`; [ui.md](ui.md), "Views"; the bar under

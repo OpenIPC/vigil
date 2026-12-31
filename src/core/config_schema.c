@@ -1663,6 +1663,9 @@ static const schema_field_t live_fields[] = {
     { .key = "view", STR(config_live_t, view), .def_str = "", .live = 1, .label = "View",
       .help = "A view of your own (views[].name) shown instead of the layout; empty, or one that is not "
               "there: the layout." },
+    { .key = "ai_events", BOOL(config_live_t, ai_events), .def_int = 0, .live = 1, .label = "AI Events",
+      .help = "What the cameras detect (people, faces, vehicles, plates, lines crossed, ...) in a bar at the right of the "
+              "windows, the newest on top, each with its picture and time." },
 };
 
 static const schema_field_t view_fields[] = {

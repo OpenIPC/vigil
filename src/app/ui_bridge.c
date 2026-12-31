@@ -167,6 +167,7 @@ static int next_event(ui_event_t *ev)
      * news for the live view's toasts and flashes; a plate it read is. */
     do {
         if (!events_next(&g_ev_cursor, &e)) return 0;
+        if (e.plate[0] || (e.cam_active && (e.cam_type & CH_EV_DETECTIONS & ~CH_EV_MOTION))) ui_ai_detection();
     } while (e.cam_type);
     ev->ch = e.ch;
     ev->time = e.time;
@@ -428,6 +429,7 @@ static int views_save(const ui_view_t *v, int n, const int *origin, char *err, s
         cJSON_AddStringToObject(o, "layout", live.layout);      /* left out, they would be the defaults */
         cJSON_AddNumberToObject(o, "page", live.page);
         cJSON_AddStringToObject(o, "view", renamed);
+        cJSON_AddBoolToObject(o, "ai_events", live.ai_events);
         text = cJSON_PrintUnformatted(o);
         cJSON_Delete(o);
         if (text) config_put_json("live", text, strlen(text), &e);

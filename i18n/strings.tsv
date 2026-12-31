@@ -432,6 +432,7 @@ u	AF42	AF42	AF42	AF42	AF42
 u	AF43	AF43	AF43	AF43	AF43
 u	AHD	AHD	AHD	AHD	AHD
 uw	AI	IA	IA	ИИ	AI
+uw	AI Events	Eventos de IA	Eventos de IA	События ИИ	AI事件
 uw	AI pictures	Imágenes IA	Imagens de IA	Снимки ИИ	AI图片
 uw	AM	AM	AM	AM	上午
 u	ARGB1555	ARGB1555	ARGB1555	ARGB1555	ARGB1555
@@ -1804,6 +1805,7 @@ uw	No empty channel	Ningún canal vacío	Nenhum canal vazio	Нет пустог�
 u	No entries match.	Ninguna entrada coincide.	Nenhum registro corresponde.	Нет подходящих записей.	无匹配条目。
 uw	No entries.	Sin entradas.	Sem entradas.	Записей нет.	没有条目。
 uw	No events in that time.	No hay eventos en ese tiempo.	Nenhum evento nesse período.	За это время событий нет.	该时段内无事件。
+uw	No events yet	Aún no hay eventos	Ainda sem eventos	Событий пока нет	暂无事件
 wk	No face embedding model on this recorder	Este grabador no tiene modelo de rasgos faciales	Este gravador não tem modelo de assinatura facial	На этом регистраторе нет модели для поиска по лицу	本录像机无人脸特征模型
 uw	No face kept in that time.	No se guardó ningún rostro en ese tiempo.	Nenhum rosto guardado nesse período.	За это время лиц не сохранено.	该时段内未保留人脸。
 uw	No face model on this recorder	Este grabador no tiene modelo de rostros	Este gravador não tem modelo de rostos	На этом регистраторе нет модели лиц	本录像机无人脸模型
@@ -3135,6 +3137,7 @@ uw	What is watched: people, vehicles, or both.	Qué se vigila: personas, vehícu
 uw	What it does	Qué hace	O que faz	Что делает	功能
 uw	What loitering is looked for: people, vehicles or both (empty: both).	Qué merodeo se busca: personas, vehículos o ambos (vacío: ambos).	O que se procura na permanência: pessoas, veículos ou ambos (vazio: ambos).	Чьё праздношатание отслеживается: люди, транспорт или и то и другое (пусто: и то и другое).	徘徊侦测对象：人员、车辆或两者（留空：两者）。
 uw	What the Split menu calls it; unique.	Su nombre en el menú División; único.	O nome dela no menu Divisão; único.	Название в меню «Раскладка»; не повторяется.	在分屏菜单中的名称；不可重复。
+uw	What the cameras detect (people, faces, vehicles, plates, lines crossed, ...) in a bar at the right of the windows, the newest on top, each with its picture and time.	Lo que detectan las cámaras (personas, caras, vehículos, matrículas, líneas cruzadas, ...) en una barra a la derecha de las ventanas, lo más reciente arriba, cada uno con su imagen y su hora.	O que as câmeras detectam (pessoas, rostos, veículos, placas, linhas cruzadas, ...) em uma barra à direita das janelas, o mais recente em cima, cada um com sua imagem e hora.	То, что обнаруживают камеры (люди, лица, транспорт, номера, пересечения линий, ...), в полосе справа от окон, новые сверху, каждое с картинкой и временем.	摄像机检测到的内容（人、人脸、车辆、车牌、越线等）显示在窗口右边的栏中，最新的在最上面，每条带图片和时间。
 uw	What the live view shows, saved by the on-screen UI a few seconds after the user changes it (and when vigild stops), so that a restart comes back to it. Through the API it applies at once.	Lo que muestra la vista en vivo, guardado por la interfaz en pantalla unos segundos después de que el usuario lo cambie (y al detenerse vigild), para que un reinicio lo recupere. Mediante la API se aplica de inmediato.	O que a visualização ao vivo mostra, salvo pela interface na tela alguns segundos depois de o usuário alterá-lo (e quando o vigild para), para que um reinício volte a ele. Pela API, vale na hora.	Что показывает онлайн-просмотр; сохраняется экранным интерфейсом через несколько секунд после изменения пользователем (и при остановке vigild), чтобы восстановиться после перезапуска. Через API применяется сразу.	实时预览显示的内容，由屏幕界面在用户更改几秒后（及vigild停止时）保存，重启后恢复。通过API设置立即生效。
 w	What the timeline shows	Lo que muestra la línea de tiempo	O que a linha do tempo mostra	Что показывает шкала времени	时间轴显示内容
 u	What the user may do: Account > Groups.	Lo que puede hacer el usuario: Cuenta > Grupos.	O que o usuário pode fazer: Conta > Grupos.	Что может пользователь: Учётная запись > Группы.	用户可做的操作：账户 > 用户组。

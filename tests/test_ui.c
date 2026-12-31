@@ -69,6 +69,7 @@
 #include "sys.h"
 #include "sys_log.h"
 #include "ui_app.h"
+#include "ui_feed.h"
 #include "ui_calendar.h"
 #include "jpeg_dec.h"
 #include "link_ping.h"
@@ -11899,10 +11900,10 @@ static void test_keyboard_live(void)
 
     /* Split: Right opens it, Esc or Left closes it, then the menu. */
     key(KEY_COMPOSE);
-    for (int i = 0; i < 6; ++i) key(KEY_DOWN);  /* down to Split */
+    for (int i = 0; i < 7; ++i) key(KEY_DOWN);  /* down to Split */
     key(KEY_RIGHT);
     CHECK(ui_popup_sub_is_open() && has_focus(lv_obj_get_parent(find("4 windows", 1))),
-          "Menu key, Down x6, Right: Split open on the current layout");
+          "Menu key, Down x7, Right: Split open on the current layout");
     shot("split");
     key(KEY_ESC);
     CHECK(!ui_popup_sub_is_open() && ui_popup_is_open(), "Esc closes the submenu only");
@@ -13379,6 +13380,192 @@ static void test_views(void)
  * last of a run of changes, in one write; at once when vigild stops; a
  * full screen by double click is not kept; live.* through the API is
  * shown at once. The file is left for test_layout_restart. */
+/* The AI events beside the live view (ui_feed.c). */
+static ui_ai_t  g_fai;                  /* fake_ai's, below */
+static uint32_t g_fai_pic_wait;
+static void     ai_settle(const char *says);
+static ui_ai_event_t g_ffeed[4];        /* newest first, ages in .time (s) from g_now0 */
+static int      g_ffeed_n, g_ffeed_asked;
+static long long g_ffeed_from;
+static unsigned g_ffeed_seen;
+static char     g_ffeed_keys[32][96];
+static int      g_ffeed_keys_n, g_ffeed_kept;
+static int ffeed_search(uint64_t cams, unsigned types, long long from, long long to, ui_ai_event_t *out, int max)
+{
+    int n = 0;
+    ++g_ffeed_asked;
+    g_ffeed_from = from;
+    CHECK(!cams && types == UI_AI_FEED_TYPES && !(types & (1u << 1)), "every camera, the detections, no plain motion");
+    for (int i = 0; i < g_ffeed_n; ++i)
+        if (g_ffeed[i].time >= from && g_ffeed[i].time < to && n++ < max) out[n - 1] = g_ffeed[i];
+    return n;
+}
+static int ffeed_picture(const char *key, int w, int h, ui_pic_t *out)
+{
+    int i = 0;
+    while (i < g_ffeed_keys_n && strcmp(g_ffeed_keys[i], key)) ++i;
+    if (i == g_ffeed_keys_n && i < 32) snprintf(g_ffeed_keys[g_ffeed_keys_n++], sizeof g_ffeed_keys[0], "%s", key);
+    unsigned long long id;
+    char which, k[24];
+    if (sscanf(key, "img:%llu:%c", &id, &which) == 2)
+        snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
+    else
+        snprintf(k, sizeof k, "live:9");
+    int rc = ui_ai_model()->feed_picture(k, w, h, out);
+    if (rc == 0) g_fai_pic_wait = g_ms;
+    return rc;
+}
+static void ffeed_keep(const char *const *keys, int n) { (void)keys; g_ffeed_kept = n; }
+static unsigned ffeed_detections(void) { return g_ffeed_seen; }
+static int ffeed_key(const char *key)
+{
+    for (int i = 0; i < g_ffeed_keys_n; ++i)
+        if (!strcmp(g_ffeed_keys[i], key)) return 1;
+    return 0;
+}
+static void ffeed_put(int ago, int cam, int type, int recorded, unsigned long long img, const char *plate)
+{
+    memmove(&g_ffeed[1], &g_ffeed[0], sizeof g_ffeed - sizeof g_ffeed[0]);
+    g_ffeed[0] = (ui_ai_event_t){ .time = (long long)g_now - ago, .cam = cam, .type = type, .recorded = recorded,
+                                  .from_log = !recorded, .img = img, .img_pics = img ? 3 : 0 };
+    snprintf(g_ffeed[0].plate, sizeof g_ffeed[0].plate, "%s", plate);
+    if (g_ffeed_n < 4) ++g_ffeed_n;
+}
+static int feed_cfg(void)
+{
+    static vigil_config_t c;
+    config_get(&c);
+    return c.live.ai_events;
+}
+static void test_feed(void)
+{
+    time_t now0 = g_now;
+    ui_ai_t was = g_fai;
+    g_fai.search = ffeed_search;
+    g_fai.feed_picture = ffeed_picture;
+    g_fai.feed_keep = ffeed_keep;
+    g_fai.detections = ffeed_detections;
+    key(KEY_4);
+    run(100);
+    CHECK(rect_is(0, 0, 0, 640, 360) && !feed_cfg(), "2x2, the whole screen; no AI events at first");
+    ffeed_put(7000, 1, 5, 1, 0, "");            /* a line crossed two hours ago: past the first hour asked for */
+    ffeed_put(300, 1, 2, 1, 20261126000001ull, "");
+    move_to(300, 200);
+    button(BTN_RIGHT);
+    click_text("AI Events");
+    /* 1280 less the bar is a multiple of 16: 1104 for the tiles */
+    CHECK(rect_is(0, 0, 0, 544, 360) && rect_is(3, 544, 360, 560, 360) && feed_cfg() == 1,
+          "the tiles beside the bar, the setting kept at once");
+    run(5000);
+    CHECK(find("Person", 0) && find("Line crossed", 0) && ffeed_key("img:20261126000001:t"),
+          "the person with the camera's picture, and past the first hour the day's");
+    int asked = g_ffeed_asked;
+    run(10000);
+    CHECK(g_ffeed_asked == asked, "nothing reported, no picture awaited: nothing asked (%d)", g_ffeed_asked - asked);
+    /* A plate read now, on a recorder with no disk: its picture kept in memory, by a snapshot's name. */
+    char k[64];
+    ffeed_put(1, 2, 12, 0, 0, "A123BC 77");
+    snprintf(k, sizeof k, "ch02_20261126-143204-001_plate.jpg");
+    snprintf(g_ffeed[0].snapshot, sizeof g_ffeed[0].snapshot, "%s", k);
+    ++g_ffeed_seen;
+    run(2600);
+    CHECK(find("Plate", 0) && find("A123BC 77", 0) && find("CAM2", 0) && ffeed_key(k),
+          "a plate as it is read: its text and its picture");
+    CHECK(g_ffeed_from >= (long long)g_now - 120 && find("Line crossed", 0),
+          "only the last minutes asked for, the older ones still there");
+    /* The camera's own pictures come behind: they replace that one. */
+    g_ffeed[0].img = 20261126000002ull;
+    g_ffeed[0].img_pics = 3;
+    ++g_ffeed_seen;
+    run(6000);
+    CHECK(ffeed_key("img:20261126000002:t"), "the plate's picture as the camera sent it");
+    /* Recorded, no picture from the camera: the recording's, once it is written. */
+    ffeed_put(0, 3, 4, 1, 0, "");
+    snprintf(k, sizeof k, "rec:3:%lld:all", g_ffeed[0].time);
+    ++g_ffeed_seen;
+    run(2600);
+    CHECK(find("Vehicle", 0) && !ffeed_key(k), "a vehicle: the recording has no picture yet");
+    g_now += 13;
+    run(6000);
+    CHECK(ffeed_key(k) && g_ffeed_kept <= 4, "... made once it is there");
+    ai_settle("A123BC 77");
+    shot("ai_feed");
+    button(BTN_RIGHT);
+    CHECK(find("AI Events", 0) != NULL, "in the menu");
+    shot("ai_feed_menu");
+    key(KEY_ESC);
+    run(100);
+    /* The plate's row: its pictures larger. */
+    click_text("A123BC 77");
+    run(100);
+    CHECK(ui_ai_viewer_open(), "a click: the pictures the camera sent, larger");
+    key(KEY_ESC);
+    run(100);
+    CHECK(!ui_ai_viewer_open() && find("A123BC 77", 0), "closed: the live view with its events");
+    /* PTZ has the whole screen, the bar comes back after it. */
+    ui_live_ptz(0);
+    run(200);
+    CHECK(rect_is(0, 0, 0, W, H) && !find("A123BC 77", 0) && feed_cfg() == 1, "PTZ: the bar away, the setting kept");
+    ui_ptz_close();
+    run(3000);
+    CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "PTZ closed: the grid and the bar again");
+    /* One camera by a double click: the bar stays, and back to the grid. */
+    click_at(200, 100);
+    run(100);
+    click_at(200, 100);
+    run(100);
+    CHECK(rect_is(0, 0, 0, 1104, H), "one camera beside the bar");
+    click_at(200, 100);
+    run(100);
+    click_at(200, 100);
+    run(700);
+    CHECK(rect_is(0, 0, 0, 544, 360), "and back");
+    /* Off through the API, on through it, off by the bar's cross. */
+    schema_errors_t e;
+    memset(&e, 0, sizeof e);
+    const char *j = "{\"layout\":\"2x2\",\"page\":1}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live without it: off");
+    run(300);
+    CHECK(rect_is(0, 0, 0, 640, 360) && !find("A123BC 77", 0), "the whole screen again");
+    j = "{\"layout\":\"2x2\",\"page\":1,\"ai_events\":true}";
+    CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live with it");
+    run(3000);
+    CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "shown");
+    /* A login required and nobody in: what was recorded is not for who passes by. */
+    static const char must[] = "{\"login\":true}", open_[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", must, strlen(must), &e) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(700);
+    CHECK(rect_is(0, 0, 0, 640, 360) && !find("A123BC 77", 0) && !ui_feed_is_open() && feed_cfg() == 1,
+          "nobody logged in: no bar, the choice kept");
+    CHECK(config_put_json("ui", open_, strlen(open_), &e) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(3000);
+    CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "allowed again: back by itself");
+    click_text(LV_SYMBOL_CLOSE);
+    run(100);
+    CHECK(rect_is(0, 0, 0, 640, 360) && !feed_cfg() && !g_ffeed_kept, "its cross: off, kept so, the pictures let go");
+    g_now = now0;
+    g_fai = was;
+
+    /* The pictures' store: a slot let go of is taken again. */
+    const ui_ai_t *real = ui_ai_model();
+    ui_pic_t p;
+    char key[24];
+    int got = 0;
+    for (int i = 0; i < 100; ++i) {
+        const char *keys[] = { key };
+        snprintf(key, sizeof key, "now:9:%d", i);
+        int rc = 0;
+        for (int t = 0; t < 500 && (rc = real->feed_picture(key, 64, 36, &p)) == 0; ++t) usleep(2000);
+        got += rc == 1;
+        real->feed_keep(keys, 1);
+        if (rc == 1) CHECK(real->feed_picture(key, 64, 36, &p) == 1, "the one kept is there");
+    }
+    CHECK(got == 100, "a hundred pictures one after another, of a store of 32 (%d)", got);
+    real->feed_keep(NULL, 0);
+}
+
 static void test_layout_kept(void)
 {
     ui_app_flush();                             /* whatever test_split16 left */
@@ -13575,7 +13762,7 @@ static int run_split(int channels, int restart)
               path, sizeof path) < 0)
         return 1;
     if (restart) test_layout_restart();
-    else if (channels == 16) test_split16(), test_views(), test_layout_kept();
+    else if (channels == 16) test_split16(), test_views(), test_feed(), test_layout_kept();
     else test_split64();
     input_evdev_delete();
     if (restart || channels != 16) unlink(path);
@@ -18465,6 +18652,7 @@ int main(int argc, char **argv)
     g_out = argc > 1 ? argv[1] : ".";
     setenv("TZ", "UTC", 1);
     tzset();
+    if (argc > 2 && !strcmp(argv[2], "--split")) return run_split(16, 0);   /* the live view's part alone */
     test_formats();
     test_layout_math();
     test_zoom_math();

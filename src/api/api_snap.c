@@ -29,6 +29,7 @@
 #include "channel.h"
 #include "config.h"
 #include "hal.h"
+#include "ev_ram.h"
 #include "snap_store.h"
 #include "snap_where.h"
 #include "rec_store.h"
@@ -295,8 +296,15 @@ static int one(struct mg_connection *conn, const char *name, int del)
     snap_file_t f;
     if (snap_name_parse(name, &f) < 0) return send_error(conn, 404, "no such snapshot", NULL);
     char path[512];
-    snap_dirs_t *dirs = malloc(sizeof *dirs);
     int rc;
+    unsigned char *mem;
+    size_t mem_len;
+    if (!del && ev_ram_read(name, &mem, &mem_len) == 0) {   /* one kept in memory: there is no disk */
+        rc = send_jpeg(conn, mem, mem_len, NULL, name);
+        free(mem);
+        return rc;
+    }
+    snap_dirs_t *dirs = malloc(sizeof *dirs);
     if (!dirs) return send_error(conn, 500, "out of memory", NULL);
     if (snap_dirs_of(conn, dirs, NULL, &rc) < 0) {
         free(dirs);

@@ -31,6 +31,7 @@
 #include "recdet.h"
 #include "ai_events.h"
 #include "ai_img.h"
+#include "ev_ram.h"
 #include "plate.h"
 #include "detect.h"
 #include "snap_where.h"
@@ -46,7 +47,7 @@
 #include "vg_thread.h"
 
 #define PICS       64              /* the most any owner keeps: the reorder window's, a channel each */
-#define OWNERS     3
+#define OWNERS     4
 #define FILE_MAX   (8u << 20)
 
 /* ---- detection ----------------------------------------------------------------------------- */
@@ -227,8 +228,9 @@ static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, s
         if (ai_img_root(root, sizeof root) < 0) return -1;
         return ai_img_read_id(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, data, len);
     }
-    if (strchr(key, '/') || strchr(key, ':') || snap_find(dirs, key, path, sizeof path) < 0) return -1;
-    return read_file(path, data, len);
+    if (strchr(key, '/') || strchr(key, ':')) return -1;
+    if (ev_ram_read(key, data, len) == 0) return 0;     /* no disk: kept in memory */
+    return snap_find(dirs, key, path, sizeof path) == 0 ? read_file(path, data, len) : -1;
 }
 
 /* The part `c` (fractions) of an XRGB picture made `ow` x `oh` at most,
@@ -377,9 +379,7 @@ static void *worker(void *arg)
             }
             if (!now) pthread_mutex_unlock(&g_live_mu);
         } else if (!strchr(job.key, '/')) {
-            char path[400];
-            ok = snap_find(&dirs, job.key, path, sizeof path);
-            if (ok == 0) ok = read_file(path, &data, &len);
+            ok = load_jpeg(job.key, &dirs, &data, &len);
             if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
             free(data);
         }
@@ -421,7 +421,10 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
      * summary's tiles: 1.5 MB of them at 152 x 86); the reorder window
      * one a channel. */
     int most = owner == UI_AI_PICS_CHANS ? PICS : 32;
-    if (g_ns[owner] < most && strlen(key) < sizeof pic[0].key) {
+    /* a slot let go of (ui_ai_pictures_keep) before a new one */
+    int at = 0;
+    while (at < g_ns[owner] && pic[at].key[0]) ++at;
+    if (at < most && strlen(key) < sizeof pic[0].key) {
         static int timed;
         if (!timed && !g_workers) {     /* nobody waits on it yet: waits by a clock nobody sets */
             pthread_condattr_t ca;
@@ -434,7 +437,8 @@ int ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *ou
         }
         while (g_workers < WORKERS && pthread_create(&g_threads[g_workers], NULL, worker, NULL) == 0) ++g_workers;
         if (g_workers) {
-            pic_t *p = &pic[g_ns[owner]++];
+            pic_t *p = &pic[at];
+            if (at == g_ns[owner]) ++g_ns[owner];
             memset(p, 0, sizeof *p);
             snprintf(p->key, sizeof p->key, "%s", key);
             p->max_w = max_w;
@@ -457,6 +461,36 @@ void ui_ai_pictures_drop(int owner)
     ++g_drops_of[owner];
     pthread_mutex_unlock(&g_mu);
 }
+
+/* A slot let go of stays where it is (the workers hold slots by number),
+ * empty; what is being made for it finds another key there, or none, and is
+ * thrown away. */
+void ui_ai_pictures_keep(int owner, const char *const *keys, int n)
+{
+    if (owner < 0 || owner >= OWNERS) return;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < g_ns[owner]; ++i) {
+        pic_t *p = &g_pics[owner][i];
+        int k = 0;
+        while (k < n && strcmp(keys[k], p->key)) ++k;
+        if (k < n) continue;
+        free(p->px);
+        memset(p, 0, sizeof *p);
+        p->state = -1;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
+static int feed_picture(const char *key, int max_w, int max_h, ui_pic_t *out)
+{
+    return ui_ai_picture(UI_AI_PICS_FEED, key, max_w, max_h, out);
+}
+
+static void feed_keep(const char *const *keys, int n) { ui_ai_pictures_keep(UI_AI_PICS_FEED, keys, n); }
+
+static unsigned g_detections;           /* the UI's thread only */
+void ui_ai_detection(void) { ++g_detections; }
+static unsigned detections(void) { return g_detections; }
 
 static int picture(const char *key, int max_w, int max_h, ui_pic_t *out)
 {
@@ -1076,6 +1110,7 @@ static void lost_status(ui_lost_t *out)
 static const ui_ai_t k_ai = {
     .det_read = det_read_ui, .det_write = det_write_ui, .det_get = det_get_ui,
     .picture = picture, .pictures_drop = pictures_drop,
+    .feed_picture = feed_picture, .feed_keep = feed_keep, .detections = detections,
     .search = search, .search_area = search_area, .heatmap = heatmap, .stats = stats, .plates = plates, .summary = summary, .face_ready = face_ready, .face_search = face_search, .image = image,
     .play = play,
     .job_start = job_start, .job_poll = job_poll, .job_cancel = job_cancel,

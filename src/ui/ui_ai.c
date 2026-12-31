@@ -32,6 +32,7 @@
 #include <time.h>
 
 #include "icons.h"
+#include "ui_ai_pic.h"
 #include "ui_calendar.h"
 #include "ui_app.h"
 #include "ui_i18n.h"
@@ -78,7 +79,8 @@ static const char *const TYPE_NAME[UI_BAK_EV_TYPES] = { "",        N_("Motion"),
                                                         N_("Vehicle"), N_("Line crossed"), N_("Intrusion"),  N_("Video loss"),
                                                         N_("Tamper"),  N_("Alarm input"),  N_("Other"),      N_("Disk"),
                                                         N_("Plate"),   N_("Animal"),       N_("Loitering") };
-static const lv_image_dsc_t *type_icon(int t)
+const char *ui_ai_type_name(int t) { return t > 0 && t < UI_BAK_EV_TYPES ? _(TYPE_NAME[t]) : _("Detection"); }
+const lv_image_dsc_t *ui_ai_type_icon(int t)
 {
     static const lv_image_dsc_t *const I[] = { NULL, &ui_icon_ev_motion, &ui_icon_ev_human, &ui_icon_ev_face,
                                                &ui_icon_ev_vehicle, &ui_icon_ev_line, &ui_icon_ev_intrusion,
@@ -89,7 +91,7 @@ static const lv_image_dsc_t *type_icon(int t)
     if (t == 14) return &ui_icon_ev_loiter;
     return t > 0 && t <= 10 ? I[t] : &ui_icon_ev_other;
 }
-static uint32_t type_color(int t)
+uint32_t ui_ai_type_color(int t)
 {
     return t == 1 ? VG_COLOR_EV_MOTION : t == 2 || t == 3 || t == 14 ? VG_COLOR_EV_HUMAN : t == 4 || t == 12 ? VG_COLOR_EV_VEHICLE
          : t == 5 ? VG_COLOR_EV_LINE : t == 6 ? VG_COLOR_EV_FIELD : VG_COLOR_EV_OTHER;
@@ -529,18 +531,6 @@ static void when_text(long long t, char *out, size_t cap)
 
 /* ---- pictures in the results: thumbnails, and the viewer ---------------------------------- */
 
-/* A result's picture: decoded off this thread (AI()->picture), the kind's
- * icon until then and where there is none. A detection's pictures the
- * camera sent (img) are clickable: the viewer. */
-typedef struct {
-    lv_obj_t             *box, *img;
-    lv_image_dsc_t        dsc;
-    char                  key[96];
-    int                   w, h, done;
-    const lv_image_dsc_t *icon;
-    uint32_t              color;
-} thumb_t;
-
 static void pic_dsc(lv_image_dsc_t *dsc, const ui_pic_t *p)
 {
     memset(dsc, 0, sizeof *dsc);
@@ -565,8 +555,8 @@ static void img_key(unsigned long long img, int pics, int pic, char *out, size_t
 /* An event's or a plate's picture in a list: the camera's (img_key), else
  * the snapshot taken, else the recording's, made as the row is shown: a
  * camera that only says "motion" sends none. */
-static void row_key(unsigned long long img, int pics, int pic, const char *snap, int recorded, int cam, long long t,
-                    char *out, size_t cap)
+void ui_ai_row_key(unsigned long long img, int pics, int pic, const char *snap, int recorded, int cam, long long t,
+                   char *out, size_t cap)
 {
     img_key(img, pics, pic, out, cap);
     if (out[0]) return;
@@ -574,15 +564,15 @@ static void row_key(unsigned long long img, int pics, int pic, const char *snap,
     else if (recorded) snprintf(out, cap, "rec:%d:%lld:all", cam, t);
 }
 
-static void thumb_icon(thumb_t *t)
+static void thumb_icon(ui_thumb_t *t)
 {
     lv_obj_center(ui_icon(t->box, t->icon, t->color));
     t->done = 1;
 }
 
 /* A thumbnail of `w` x `h` in `parent` for `key` ("" none: the icon). */
-static lv_obj_t *thumb_make(thumb_t *t, lv_obj_t *parent, int w, int h, const char *key, const lv_image_dsc_t *icon,
-                            uint32_t color)
+lv_obj_t *ui_thumb_make(ui_thumb_t *t, lv_obj_t *parent, int w, int h, const char *key, const lv_image_dsc_t *icon,
+                        uint32_t color)
 {
     memset(t, 0, sizeof *t);
     t->w = w;
@@ -606,15 +596,17 @@ static lv_obj_t *thumb_make(thumb_t *t, lv_obj_t *parent, int w, int h, const ch
     return t->box;
 }
 
-static void thumb_poll(thumb_t *t)
+void ui_thumb_poll(ui_thumb_t *t)
 {
-    if (!t->box || t->done || !AI()->picture) return;
+    int (*picture)(const char *, int, int, ui_pic_t *) = t->picture ? t->picture : AI()->picture;
+    if (!t->box || t->done || !picture) return;
     ui_pic_t p;
-    int rc = AI()->picture(t->key, t->w, t->h, &p);
+    int rc = picture(t->key, t->w, t->h, &p);
     if (rc == 0) return;
     t->done = 1;
     if (rc < 0) {
         thumb_icon(t);
+        t->done = -1;
         return;
     }
     pic_dsc(&t->dsc, &p);
@@ -640,6 +632,7 @@ static struct {
     lv_timer_t    *timer;
     int            cam;
     long long      t;
+    int            own;                 /* over the live view: its pictures are nobody else's */
 } V;
 
 int ui_ai_viewer_open(void) { return V.panel != NULL; }
@@ -698,6 +691,7 @@ static void view_deleted_cb(lv_event_t *e)
 {
     (void)e;
     if (V.timer) lv_timer_delete(V.timer);
+    if (V.own && AI()->pictures_drop) AI()->pictures_drop();    /* no page is there to do it as it closes */
     memset(&V, 0, sizeof V);
 }
 
@@ -757,11 +751,11 @@ static void view_open(unsigned long long id, int cam, long long t)
     char when[48], cam_s[48], title[160];
     when_text(im.time_ms / 1000, when, sizeof when);
     ui_chan_ref(im.cam - 1, cam_s, sizeof cam_s);
-    const char *tn = im.type > 0 && im.type < UI_BAK_EV_TYPES ? _(TYPE_NAME[im.type]) : _("Detection");
+    const char *tn = ui_ai_type_name(im.type);
     snprintf(title, sizeof title, "%s   %s   %s%s%s", cam_s, when, tn, im.plate[0] ? " " : "", im.plate);
     lv_obj_t *head = hbox(panel);
     lv_obj_set_width(head, LV_PCT(100));
-    ui_icon(head, type_icon(im.type), type_color(im.type));
+    ui_icon(head, ui_ai_type_icon(im.type), ui_ai_type_color(im.type));
     ui_label(head, title, VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_t *body = hbox(panel);
     lv_obj_set_width(body, LV_PCT(100));
@@ -820,7 +814,7 @@ static void view_open(unsigned long long id, int cam, long long t)
 }
 
 /* The thumbnail of a result with pictures: a click opens them. */
-static void thumb_clickable(thumb_t *t, ui_set_t *s, lv_event_cb_t cb, int i)
+static void thumb_clickable(ui_thumb_t *t, ui_set_t *s, lv_event_cb_t cb, int i)
 {
     lv_obj_remove_flag(t->box, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
@@ -833,7 +827,7 @@ static void thumb_clickable(thumb_t *t, ui_set_t *s, lv_event_cb_t cb, int i)
     lv_group_add_obj(ui_set_group(s), t->box);
 }
 
-static thumb_t g_ev_thumb[ROWS_MAX];          /* the event search's rows' pictures */
+static ui_thumb_t g_ev_thumb[ROWS_MAX];          /* the event search's rows' pictures */
 
 static void results_build(srch_t *k);
 
@@ -1089,6 +1083,16 @@ static void play_ev(const ui_ai_event_t *ev)
     AI()->play(ev->cam - 1, ev->time - pre_s());
 }
 
+void ui_ai_event_open(const ui_ai_event_t *ev)
+{
+    if (ev->img && ev->img_pics) {
+        view_open(ev->img, ev->cam, ev->time);
+        if (V.panel) V.own = 1;
+    } else {
+        play_ev(ev);
+    }
+}
+
 static void row_cb(lv_event_t *e)
 {
     srch_t *k = lv_event_get_user_data(e);
@@ -1240,8 +1244,8 @@ static void results_build(srch_t *k)
          * frame), else the picture taken when it began, else the
          * recording's, else the kind's icon. */
         char key[72];
-        row_key(ev->img, ev->img_pics, 0, ev->snapshot, ev->recorded, ev->cam, ev->time, key, sizeof key);
-        thumb_make(&g_ev_thumb[r], row, THUMB_W, THUMB_H, key, type_icon(ev->type), type_color(ev->type));
+        ui_ai_row_key(ev->img, ev->img_pics, 0, ev->snapshot, ev->recorded, ev->cam, ev->time, key, sizeof key);
+        ui_thumb_make(&g_ev_thumb[r], row, THUMB_W, THUMB_H, key, ui_ai_type_icon(ev->type), ui_ai_type_color(ev->type));
         if (ev->img && ev->img_pics) thumb_clickable(&g_ev_thumb[r], k->s, ev_view_cb, i);
         lv_obj_t *col = vbox(row);
         ui_inert(col);
@@ -1254,7 +1258,7 @@ static void results_build(srch_t *k)
         ui_label(col, line, VG_FONT_MD_LV, UI_C(TEXT));
         lv_obj_t *l2 = hbox(col);
         ui_inert(l2);
-        ui_icon(l2, type_icon(ev->type), type_color(ev->type));
+        ui_icon(l2, ui_ai_type_icon(ev->type), ui_ai_type_color(ev->type));
         const char *tn = ev->type > 0 && ev->type < UI_BAK_EV_TYPES ? _(TYPE_NAME[ev->type]) : _("Event");
         char dur[24] = "";
         if (ev->dur_ms) snprintf(dur, sizeof dur, _("   %u s"), (ev->dur_ms + 999) / 1000);
@@ -1277,7 +1281,7 @@ static void results_build(srch_t *k)
 static void thumbs_cb(lv_timer_t *t)
 {
     (void)t;
-    for (int r = 0; r < ROWS; ++r) thumb_poll(&g_ev_thumb[r]);
+    for (int r = 0; r < ROWS; ++r) ui_thumb_poll(&g_ev_thumb[r]);
 }
 
 static lv_obj_t *chip(srch_t *k, lv_obj_t *parent, const char *text, lv_event_cb_t cb)
@@ -1399,7 +1403,7 @@ typedef struct {
 } plates_t;
 
 /* Each row's pictures: the car (or the one picture) and its plate. */
-static thumb_t g_pl_thumb[ROWS_MAX][2];
+static ui_thumb_t g_pl_thumb[ROWS_MAX][2];
 
 static void pl_build(plates_t *k);
 
@@ -1572,12 +1576,12 @@ static void pl_build(plates_t *k)
          * else the icon. */
         char key[72];
         int both = p->img && (p->img_pics & UI_AI_PIC_FULL) && (p->img_pics & UI_AI_PIC_TARGET);
-        row_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, p->snapshot, p->recorded, p->cam, p->time, key, sizeof key);
-        thumb_make(&g_pl_thumb[r][0], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
+        ui_ai_row_key(p->img, p->img_pics, both ? UI_AI_PIC_FULL : 0, p->snapshot, p->recorded, p->cam, p->time, key, sizeof key);
+        ui_thumb_make(&g_pl_thumb[r][0], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
         if (p->img && p->img_pics) thumb_clickable(&g_pl_thumb[r][0], k->s, pl_view_cb, i);
         if (both) {
             img_key(p->img, p->img_pics, UI_AI_PIC_TARGET, key, sizeof key);
-            thumb_make(&g_pl_thumb[r][1], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
+            ui_thumb_make(&g_pl_thumb[r][1], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
             thumb_clickable(&g_pl_thumb[r][1], k->s, pl_view_cb, i);
         }
         lv_obj_t *col = vbox(row);
@@ -1610,7 +1614,7 @@ static void pl_thumbs_cb(lv_timer_t *t)
 {
     (void)t;
     for (int r = 0; r < ROWS; ++r)
-        for (int j = 0; j < 2; ++j) thumb_poll(&g_pl_thumb[r][j]);
+        for (int j = 0; j < 2; ++j) ui_thumb_poll(&g_pl_thumb[r][j]);
 }
 
 static void *plates_open(ui_set_t *s, lv_obj_t *pane)
@@ -1722,7 +1726,7 @@ typedef struct {
     int         chans[UI_REC_CAMS], n_chans;
     lv_obj_t   *cam_dd, *day_dd, *gap_dd, *day_lbl, *count, *pager, *grid, *head;
     int         cols, rows;
-    thumb_t     th[SUM_PAGE_MAX];
+    ui_thumb_t     th[SUM_PAGE_MAX];
     lv_timer_t *timer;
     ui_cal_t   *cal;
     wait_t      wait;
@@ -1828,12 +1832,12 @@ static void sum_build(sum_t *k)
         lv_group_add_obj(ui_set_group(k->s), b);
         char key[96];
         tile_key(t, key, sizeof key);
-        thumb_make(&k->th[r], b, SUM_TW, SUM_TH, key, type_icon(t->type), type_color(t->type));
+        ui_thumb_make(&k->th[r], b, SUM_TW, SUM_TH, key, ui_ai_type_icon(t->type), ui_ai_type_color(t->type));
         lv_obj_t *cap = hbox(b);
         ui_inert(cap);
         lv_obj_set_width(cap, SUM_TW);
         lv_obj_set_style_pad_column(cap, VG_SPACE_XS, 0);
-        ui_icon(cap, type_icon(t->type), type_color(t->type));
+        ui_icon(cap, ui_ai_type_icon(t->type), ui_ai_type_color(t->type));
         char line[64], hm[24];
         ui_time_clock(t->time, 1, hm, sizeof hm);
         if (t->plate[0]) snprintf(line, sizeof line, "%s %.12s", hm, t->plate);
@@ -1959,7 +1963,7 @@ static void sum_page_cb(lv_event_t *e)
 static void sum_thumbs_cb(lv_timer_t *t)
 {
     sum_t *k = lv_timer_get_user_data(t);
-    for (int r = 0; r < SUM_PAGE_MAX; ++r) thumb_poll(&k->th[r]);
+    for (int r = 0; r < SUM_PAGE_MAX; ++r) ui_thumb_poll(&k->th[r]);
 }
 
 static void *sum_open(ui_set_t *s, lv_obj_t *pane)
@@ -2075,7 +2079,7 @@ static struct {
 typedef struct {
     ui_set_t   *s;
     lv_obj_t   *head, *grid, *back, *top;
-    thumb_t     th[FACE_PICK];
+    ui_thumb_t     th[FACE_PICK];
     lv_timer_t *timer;
     wait_t      wait;
 } face_t;
@@ -2117,7 +2121,7 @@ static lv_obj_t *face_tile(face_t *k, int r, const char *key, const char *line, 
     lv_obj_set_user_data(b, (void *)(intptr_t)i);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, k);
     lv_group_add_obj(ui_set_group(k->s), b);
-    thumb_make(&k->th[r], b, SUM_TW, SUM_TH, key, &ui_icon_ev_face, VG_COLOR_EV_HUMAN);
+    ui_thumb_make(&k->th[r], b, SUM_TW, SUM_TH, key, &ui_icon_ev_face, VG_COLOR_EV_HUMAN);
     lv_obj_t *l = ui_label(b, line, VG_FONT_SM_LV, UI_C(TEXT));
     ui_inert(l);
     lv_obj_set_width(l, SUM_TW);
@@ -2224,7 +2228,7 @@ static void face_build(face_t *k)
 static void face_thumbs_cb(lv_timer_t *t)
 {
     face_t *k = lv_timer_get_user_data(t);
-    for (int r = 0; r < FACE_PICK; ++r) thumb_poll(&k->th[r]);
+    for (int r = 0; r < FACE_PICK; ++r) ui_thumb_poll(&k->th[r]);
 }
 
 static void *face_open(ui_set_t *s, lv_obj_t *pane)
@@ -3270,7 +3274,7 @@ typedef struct {
     /* the search */
     ui_lost_t      l;
     int            built_n, built_state;
-    thumb_t        th[UI_LOST_MAX][2];
+    ui_thumb_t        th[UI_LOST_MAX][2];
     lv_timer_t    *timer;
 } lo_t;
 
@@ -3542,7 +3546,7 @@ static void lo_bar_draw_cb(lv_event_t *e)
         const ui_ai_event_t *ev = &k->ev[i];
         if (ev->time < k->day0 || ev->time >= d1) continue;
         int x = lo_x_of(&a, k->day0, ev->time);
-        lo_rect(layer, x, ty, x, ty + (by - ty) / 3, lv_color_hex(type_color(ev->type)));
+        lo_rect(layer, x, ty, x, ty + (by - ty) / 3, lv_color_hex(ui_ai_type_color(ev->type)));
     }
     if (k->l.ch == g_lq.ch)
         for (int i = 0; i < k->l.n; ++i) {
@@ -3710,9 +3714,9 @@ static void lo_rows(lo_t *k)
         lv_obj_set_style_pad_column(pics, VG_SPACE_XS, 0);
         char key[64];
         snprintf(key, sizeof key, "rec:%d:%lld:%s", k->l.ch + 1, k->l.c[i].before_ms / 1000, k->l.box);
-        thumb_make(&k->th[i][0], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
+        ui_thumb_make(&k->th[i][0], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
         snprintf(key, sizeof key, "rec:%d:%lld:%s", k->l.ch + 1, k->l.c[i].after_ms / 1000, k->l.box);
-        thumb_make(&k->th[i][1], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
+        ui_thumb_make(&k->th[i][1], pics, LO_TW, LO_TH, key, &ui_icon_nav_image, VG_COLOR_TEXT2);
         lv_obj_t *br = hbox(r);
         lv_obj_t *pl = ui_set_button(k->s, br, LV_SYMBOL_PLAY, _("Play"));
         lv_obj_add_event_cb(pl, lo_play_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
@@ -3777,8 +3781,8 @@ static void lo_poll_cb(lv_timer_t *t)
     }
     lo_status_poll(k);
     for (int i = 0; i < k->l.n && i < UI_LOST_MAX; ++i) {
-        thumb_poll(&k->th[i][0]);
-        thumb_poll(&k->th[i][1]);
+        ui_thumb_poll(&k->th[i][0]);
+        ui_thumb_poll(&k->th[i][1]);
     }
 }
 

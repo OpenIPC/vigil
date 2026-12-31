@@ -33,11 +33,17 @@ typedef int (*ui_ai_frame_fn)(int cam1, time_t t, int within_s, unsigned max_w, 
 void ui_ai_set_frame(ui_ai_frame_fn fn);
 
 /* The pictures' owners (ui_ai_t.picture's cache): the AI page's,
- * PLAYBACK's (ui_play_src_t.picture), which opens on top of it, and the
- * Channels page's reorder window (ui_model_t.chan_picture). */
-enum { UI_AI_PICS_PAGE = 0, UI_AI_PICS_PLAY = 1, UI_AI_PICS_CHANS = 2 };
+ * PLAYBACK's (ui_play_src_t.picture), which opens on top of it, the
+ * Channels page's reorder window (ui_model_t.chan_picture) and the live
+ * view's AI events (ui_ai_t.feed_picture). */
+enum { UI_AI_PICS_PAGE = 0, UI_AI_PICS_PLAY = 1, UI_AI_PICS_CHANS = 2, UI_AI_PICS_FEED = 3 };
 int  ui_ai_picture(int owner, const char *key, int max_w, int max_h, ui_pic_t *out);
 void ui_ai_pictures_drop(int owner);
+/* All of the owner's but `keys` forgotten. */
+void ui_ai_pictures_keep(int owner, const char *const *keys, int n);
+
+/* A detection a camera reported (ui_ai_t.detections). The UI's thread. */
+void ui_ai_detection(void);
 
 /* End the pictures' worker and forget the pictures. */
 void ui_ai_stop(void);

@@ -1428,6 +1428,43 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.wait("['Main menu', 'Channels', 'Playback', 'Record', 'Display', 'Split ▸', 'Exit'].every(w =>"
                      " [...document.querySelectorAll('.ctxmenu button')].some(b => b.textContent.trim() === w))", 10),
               "browser: Live, a tile's right button: the screen's context menu")
+        # AI events: the bar beside the tiles, its rows, an event as it comes
+        c.js(r"""(() => {
+          const now = Math.floor(Date.now() / 1000), orig = VG.api;
+          window.__apiOrig = orig;
+          window.__feed = [{ time: now - 300, camera: 1, type: 'human', recorded: true, source: 'store', duration: 3 }];
+          window.__feedAsked = [];
+          VG.api = (m, p, b) => {
+            if (!p.startsWith('/ai/events')) return orig(m, p, b);
+            const q = new URLSearchParams(p.split('?')[1]), from = Number(q.get('from'));
+            window.__feedAsked.push([Math.round(Date.now() / 1000 - from), q.get('type')]);
+            const l = window.__feed.filter((e) => e.time >= from);
+            return Promise.resolve({ ok: true, status: 200, data: { total: l.length, events: l } });
+          };
+          [...document.querySelectorAll('.ctxmenu button')].find((b) => b.textContent.trim() === 'AI Events').click();
+        })()""")
+        check(c.wait("/Person/.test((document.querySelector('.lbody .ai-feed .ai-feed-row') || {}).textContent) &&"
+                     " window.__feedAsked.length >= 2 && !/motion/.test(window.__feedAsked[0][1])", 15),
+              "browser: AI events: a bar beside the tiles, the person in it; the last hour asked for, then the day (%s)"
+              % c.js("JSON.stringify(window.__feedAsked)"))
+        check(c.js("(() => { const g = document.querySelector('.grid').getBoundingClientRect(), f = document.querySelector('.ai-feed').getBoundingClientRect();"
+                   " return g.right <= f.left + 1 && g.width > 300 && Math.abs(f.height - g.height) < 2; })()"),
+              "browser: ... the tiles make room for it")
+        c.js("window.__feed.unshift({ time: Math.floor(Date.now() / 1000), camera: 1, type: 'plate', plate: 'A123BC77', recorded: false, source: 'alarm_log',"
+             " snapshot: 'ch01_20261126-143204-001_plate.jpg' });"
+             " window.__feedAsked.length = 0; performance.clearResourceTimings(); VG.emit('event', { camera: 1, plate: 'A123BC77', event: 'plate' })")
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return r.length === 2 && /Plate/.test(r[0].textContent) &&"
+                     " /A123BC77/.test(r[0].textContent) && performance.getEntriesByType('resource').some((x) => x.name.endsWith('/snapshots/ch01_20261126-143204-001_plate.jpg')) && window.__feedAsked[0][0] < 200; })()", 10),
+              "browser: ... a plate as it is read: its text and picture, only the last minutes asked for")
+        if shots:
+            time.sleep(2)
+            c.shot(os.path.join(shots, "web-ai-events.png"))
+        c.js("window.__feed.length = 0; window.__feedAsked.length = 0; VG.emit('ws-open')")
+        check(c.wait("window.__feedAsked.length > 0", 10), "browser: ... the connection back: asked for what was missed")
+        c.js("VG.api = window.__apiOrig; document.querySelector('.ai-feed-h button').click()")
+        check(c.js("!document.querySelector('.ai-feed') && VG.load('ai_events', true) === false"), "browser: ... its cross puts it away, kept so")
+        c.js("(() => { const t = document.querySelector('.grid .tile[data-cam=\"1\"]'); const r = t.getBoundingClientRect();"
+             " t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20})); })()")
         c.js("[...document.querySelectorAll('.ctxmenu button')].find(b => b.textContent.trim() === 'Channels').click()")
         check(c.wait("location.hash === '#/settings/camera/channels'", 10), "browser: ... Channels opens the Channels page")
         c.js("location.hash = '#/settings/camera/channels/add/2'")

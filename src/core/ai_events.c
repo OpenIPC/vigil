@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "ai_events.h"
+#include "ev_ram.h"
 #include "channel.h"
 #include "config.h"
 #include "logs.h"
@@ -138,8 +139,8 @@ static void logs_read(logbook_t *lb, const ai_query_t *q, logs_t *l)
     if (!lb) return;
     char types[256] = "";
     size_t o = 0;
-    for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
-        if (!q->types || (q->types & (1u << t))) {
+    for (int t = REC_EV_MOTION; t < REC_EV_TYPES; ++t)
+        if (t != REC_EV_DISK && t != REC_EV_PLATE && (!q->types || (q->types & (1u << t)))) {
             int w = snprintf(types + o, sizeof types - o, "%s%s", o ? "," : "", rec_event_name(t));
             if (w > 0) o += (size_t)w;
         }
@@ -314,6 +315,25 @@ static int gather(const ai_sources_t *src, const ai_query_t *q, win_t *w, const 
         e.from_log = 1;
         if (push(a, &e) < 0) break;
     }
+    /* the plates' log is in the store: with none written to, the last ones
+     * are in memory */
+    if (src->alarms && !q->has_area) {
+        ev_ram_plate_t *pl = malloc(EV_RAM_MAX * sizeof *pl);
+        int n = pl ? ev_ram_plates(w->lo, w->hi, pl, EV_RAM_MAX) : 0;
+        for (int i = 0; i < n; ++i) {
+            if (!wanted(q, pl[i].cam, REC_EV_PLATE, pl[i].time) || in_store(a, pl[i].cam, REC_EV_PLATE, pl[i].time)) continue;
+            ai_event_t e;
+            memset(&e, 0, sizeof e);
+            e.time = pl[i].time;
+            e.cam = pl[i].cam;
+            e.type = REC_EV_PLATE;
+            e.from_log = 1;
+            e.plate_unconfirmed = pl[i].unconfirmed;
+            snprintf(e.plate, sizeof e.plate, "%s", pl[i].text);
+            if (push(a, &e) < 0) break;
+        }
+        free(pl);
+    }
     int k = 0;
     for (int i = 0; i < a->n; ++i) {
         if (a->ev[i].time < w->lo || a->ev[i].time >= w->hi) continue;
@@ -453,6 +473,9 @@ int ai_events_search(const ai_sources_t *src, const ai_query_t *q, ai_event_t *o
     free(logs.ev);
     pictures(src->snap_dirs, out, take);
     ai_events_images(src->img_root, out, take);
+    for (int i = 0; i < take; ++i)
+        if (!out[i].snapshot[0] && !out[i].img && !out[i].recorded)
+            ev_ram_find(out[i].cam, out[i].type, out[i].time, out[i].plate, out[i].snapshot);
     pthread_mutex_unlock(&g_ask);
     return total;
 }
