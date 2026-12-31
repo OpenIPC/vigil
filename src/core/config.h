@@ -469,7 +469,16 @@ typedef struct {
     int  page;                      /* 1..: which `layout` channels (1: the first ones) */
     char view[48];                  /* a views[] name shown instead of `layout`; "" none */
     int  ai_events;                 /* the cameras' detections in a bar beside the windows (ui_feed.c) */
+    char ai_show[96];               /* the kinds chosen in the bar's own list; "" all it may show */
 } config_live_t;
+
+/* What that bar may show, on the screen and the web (Display > AI Events). */
+typedef struct config_ai_feed {
+    char cameras[128];              /* "all", or "1,3,5" */
+    char kinds[96];                 /* "all", or config_feed_kinds: "human,plate" */
+    int  repeat_s;                  /* the same again from a camera within this: one entry; 0 each its own */
+} config_ai_feed_t;
+extern const char *const config_feed_kinds[];   /* as rec_event_name has them, NULL after the last */
 
 /* A split view of the user's own (view_tiles.h). */
 #define CONFIG_VIEWS 12
@@ -619,6 +628,7 @@ typedef struct {
     config_ui_t     ui;
     config_display_t display;
     config_live_t   live;
+    config_ai_feed_t ai_feed;
     int             n_views;
     config_view_t   views[CONFIG_VIEWS];
     config_api_t    api;

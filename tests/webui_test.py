@@ -1434,12 +1434,13 @@ def browser(port, tmp, cfg_path, file_config, shots):
           window.__apiOrig = orig;
           window.__feed = [{ time: now - 300, camera: 1, type: 'human', recorded: true, source: 'store', duration: 3 }];
           window.__feedAsked = [];
+          window.__feedConf = { cameras: 'all', kinds: 'human,plate,face', repeat_s: 30 };
           VG.api = (m, p, b) => {
             if (!p.startsWith('/ai/events')) return orig(m, p, b);
             const q = new URLSearchParams(p.split('?')[1]), from = Number(q.get('from'));
             window.__feedAsked.push([Math.round(Date.now() / 1000 - from), q.get('type')]);
-            const l = window.__feed.filter((e) => e.time >= from);
-            return Promise.resolve({ ok: true, status: 200, data: { total: l.length, events: l } });
+            const l = window.__feed.filter((e) => e.time >= from && q.get('type').split(',').includes(e.type));
+            return Promise.resolve({ ok: true, status: 200, data: { total: l.length, events: l, feed: window.__feedConf } });
           };
           [...document.querySelectorAll('.ctxmenu button')].find((b) => b.textContent.trim() === 'AI Events').click();
         })()""")
@@ -1459,9 +1460,28 @@ def browser(port, tmp, cfg_path, file_config, shots):
         if shots:
             time.sleep(2)
             c.shot(os.path.join(shots, "web-ai-events.png"))
+        # the same again: one entry with how many; the list in its title; what may show changed meanwhile
+        c.js("(() => { const t = Math.floor(Date.now() / 1000); window.__feed.unshift({ time: t, camera: 2, type: 'human', recorded: false, source: 'store' },"
+             " { time: t - 9, camera: 2, type: 'human', recorded: false, source: 'store' }); VG.emit('event', { camera: 2, state: 'start', event: 'human' }); })()")
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return r.length === 3 && /Person ×2/.test(r[0].textContent); })()", 10),
+              "browser: ... two people within the repeat time are one entry, ×2")
+        c.js("document.querySelector('.ai-feed .what').click()")
+        names = "[...document.querySelectorAll('.ctxmenu button')].map((b) => b.textContent).join()"
+        check(c.js(names) == "All,Person,Face,Plate", "browser: ... its list: the kinds that may show (%s)" % c.js(names))
+        c.js("[...document.querySelectorAll('.ctxmenu button')].find((b) => b.textContent === 'Plate').click()")
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return r.length === 1 && /A123BC77/.test(r[0].textContent) &&"
+                     " window.__feedAsked[window.__feedAsked.length - 1][1] === 'plate' && VG.load('ai_show', []).join() === 'plate'; })()", 10),
+              "browser: ... Plate alone: only plates asked for and shown, kept in this browser")
+        if shots:
+            c.shot(os.path.join(shots, "web-ai-events-list.png"))
+        c.js("window.__feedConf = { cameras: 'all', kinds: 'human', repeat_s: 0 }; VG.emit('ws-open')")
+        check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return !document.querySelector('.ctxmenu') && r.length === 3 &&"
+                     " r.every((x) => /Person/.test(x.textContent) && !/×/.test(x.textContent)); })()", 15),
+              "browser: ... people alone allowed now, repeats apart: the bar follows")
+        c.js("VG.store('ai_show', [])")
         c.js("window.__feed.length = 0; window.__feedAsked.length = 0; VG.emit('ws-open')")
         check(c.wait("window.__feedAsked.length > 0", 10), "browser: ... the connection back: asked for what was missed")
-        c.js("VG.api = window.__apiOrig; document.querySelector('.ai-feed-h button').click()")
+        c.js("VG.api = window.__apiOrig; document.querySelector('.ai-feed-h button:last-child').click()")
         check(c.js("!document.querySelector('.ai-feed') && VG.load('ai_events', true) === false"), "browser: ... its cross puts it away, kept so")
         c.js("(() => { const t = document.querySelector('.grid .tile[data-cam=\"1\"]'); const r = t.getBoundingClientRect();"
              " t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 20})); })()")
@@ -1965,7 +1985,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             "account": [("users", "Users"), ("groups", "Groups")],
             "operation": [("status", "Status"), ("bitrate", "Bitrate"), ("firmware", "Upgrade"), ("maintenance", "Maintenance"), ("mode", "Mode"),
                           ("export", "Export"), ("import", "Import"), ("reset", "Factory reset"), ("logs", "Logs")],
-            "display": [("output", "Output"), ("osd", "OSD"), ("views", "Views")],
+            "display": [("output", "Output"), ("osd", "OSD"), ("ai", "AI Events"), ("views", "Views")],
             "alarm": [("live", "Live alarms"), ("camera", "Camera events"), ("recorder", "Recorder events"),
                       ("system", "System alarms"), ("actions", "Actions")],
             "backup": [("search", "Search"), ("jobs", "Jobs")],
@@ -1981,7 +2001,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
                             % json.dumps(" - " + title + " - vigil"), 10)
                 if st != "ok":
                     bad.append("%s/%s: %s (%s)" % (g, sid, st or "not shown", c.js("document.title")))
-        check(n == 52 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
+        check(n == 53 and not bad, "browser: all %d settings pages open, each the one asked for (%s)" % (n, bad[:3]))
         custom_views(c, file_config, shots)
         languages(c, base)
         check(not c.errors, "browser: no script errors (%s)" % c.errors[:3])
@@ -2330,6 +2350,26 @@ def custom_views(c, file_config, shots):
     stored = lambda: [(v["name"], v["tiles"]) for v in file_config().get("views") or []]
     c.size(1280, 800)
     check(c.mouse_ready("window.VG && VG.me"), "views: the page takes the mouse")
+    # Display > AI Events: what the live view's bar may show
+    c.js("location.hash = '#/settings/display/ai'")
+    check(c.wait("(() => { const b = [...document.querySelectorAll('.pane .chpick button.on')].map((x) => x.textContent); return b.includes('Loitering') && b.filter((x) => x === 'All').length === 2; })()", 10),
+          "Display > AI Events: every camera and kind at first")
+    if shots:
+        c.shot(os.path.join(shots, "web-display-ai.png"))
+    c.js("(() => { const p = document.querySelector('.pane'); const b = (t) => [...p.querySelectorAll('.chpick button')].find((x) => x.textContent === t);"
+         " b('1').click(); b('Animal').click(); b('Loitering').click(); p.querySelector('input[type=checkbox]').click();"
+         " const s = p.querySelector('select'); s.value = '60'; s.dispatchEvent(new Event('change')); })()")
+    save()
+    want = lambda: (file_config().get("ai_feed") or {}, (file_config().get("live") or {}).get("ai_events"))
+    for _ in range(50):
+        if want()[1]:
+            break
+        time.sleep(0.1)
+    f, on = want()
+    check(f.get("kinds") == "human,face,vehicle,plate,line_crossing,intrusion" and f.get("repeat_s") == 60 and on is True
+          and f.get("cameras") != "all", "Display > AI Events: saved (%s, %s)" % (f, on))
+    r = c.js("VG.get('/ai/events?feed=1&from=1&to=2').then((d) => JSON.stringify(d.feed))")
+    check('"repeat_s":60' in str(r), "/ai/events feed=1: tells what the bar may show (%s)" % r)
     c.js("location.hash = '#/settings/display/views'")
     check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No views yet/.test(p.textContent))", 10), "views: none yet")
     c.js("location.hash = '#/settings/display/views/new'")

@@ -188,6 +188,7 @@ ICONS = [
     ("nav_summary", "layout-grid.svg", 22, 2),
     ("nav_faces", "face-id.svg", 22, 2),
     ("nav_lost", "focus-2.svg", 22, 2),
+    ("nav_ai_events", "brain.svg", 22, 2),
     # the notifications' bell: the main menu's top bar, the live view's bar and corner
     ("bell", "bell.svg", 20, 2.25),
     # PLAYBACK's controls (with tb_play, tb_pause, tb_snapshot, audio and

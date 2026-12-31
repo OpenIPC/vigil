@@ -55,6 +55,7 @@ u	 by 	 por 	 por 	 — 	 操作者
 u	 keyframes	 fotogramas clave	 keyframes	 ключевые кадры	 关键帧
 u	 over 	 sobre 	 sobre 	 через 	 超过 
 u	 sub	 sub	 sub	 доп.	 子
+uw	"all", or some of human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separated by commas.	"all" (todos) o algunos de human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separados por comas.	"all" (todos) ou alguns de human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separados por vírgulas.	"all" (все) или некоторые из human, face, vehicle, plate, line_crossing, intrusion, animal, loitering через запятую.	"all"（全部），或 human、face、vehicle、plate、line_crossing、intrusion、animal、loitering 中的几项，用逗号分隔。
 uw	"auto" or one of platform.display_modes	"auto" o uno de platform.display_modes	"auto" ou um dos platform.display_modes	«auto» или одно из platform.display_modes	"auto"或platform.display_modes中的一项
 uw	"auto", or WxH: even, from 64x64 to 1920x1080	"auto", o AnxAl: par, de 64x64 a 1920x1080	"auto", ou LxA: pares, de 64x64 a 1920x1080	«auto» или ШxВ: чётные, от 64x64 до 1920x1080	"auto"，或WxH：偶数，64x64至1920x1080
 uw	"root" is the system account; choose another name	"root" es la cuenta del sistema; elija otro nombre	"root" é a conta do sistema; escolha outro nome	«root» — системная учётная запись; выберите другое имя	"root"是系统账户，请换一个名称
@@ -305,6 +306,7 @@ uw	0: the protocol's own (RTSP 554, NETIP 34567, Dahua 37777, Hikvision its RTSP
 u	1 .. 9   0   Home	1 .. 9   0   Inicio	1 .. 9   0   Home	1 .. 9   0   Home	1 .. 9   0   Home
 uw	1 hour	1 hora	1 hora	1 час	1小时
 u	1 hour\n3 hours\n6 hours\n12 hours\n24 hours\n3 days\n7 days\n30 days	1 hora\n3 horas\n6 horas\n12 horas\n24 horas\n3 días\n7 días\n30 días	1 hora\n3 horas\n6 horas\n12 horas\n24 horas\n3 dias\n7 dias\n30 dias	1 час\n3 часа\n6 часов\n12 часов\n24 часа\n3 дня\n7 дней\n30 дней	1小时\n3小时\n6小时\n12小时\n24小时\n3天\n7天\n30天
+uw	1 min	1 min	1 min	1 мин	1 分钟
 w	1 minute	1 minuto	1 minuto	1 минута	1分钟
 u	1 minute\n5 minutes\n15 minutes\nEvery event	1 minuto\n5 minutos\n15 minutos\nCada evento	1 minuto\n5 minutos\n15 minutos\nCada evento	1 минута\n5 минут\n15 минут\nКаждое событие	1分钟\n5分钟\n15分钟\n每个事件
 w	1 to 31 of a-z 0-9 _ . -	De 1 a 31 de a-z 0-9 _ . -	De 1 a 31 de a-z 0-9 _ . -	от 1 до 31 из a-z 0-9 _ . -	1到31个字符，限a-z 0-9 _ . -
@@ -316,9 +318,11 @@ u	1/%d s	1/%d s	1/%d s	1/%d с	1/%d 秒
 w	1/{0} s	1/{0} s	1/{0} s	1/{0} с	1/{0} 秒
 w	10 cameras (2+8)	10 cámaras (2+8)	10 câmeras (2+8)	10 камер (2+8)	10台摄像机（2+8）
 u	10 minutes	10 minutos	10 minutos	10 минут	10分钟
+uw	10 s	10 s	10 s	10 с	10 秒
 uw	10m	10 min	10 min	10 мин	10分钟
 w	12 hours	12 horas	12 horas	12 часов	12小时
 uw	12-hour (AM/PM)	12 horas (AM/PM)	12 horas (AM/PM)	12-часовой (AM/PM)	12小时制（上午/下午）
+uw	15 min	15 min	15 min	15 мин	15 分钟
 uw	15 minutes	15 minutos	15 minutos	15 минут	15分钟
 uw	1h	1 h	1 h	1 ч	1小时
 u	1st	primer	1º	первое	第一个
@@ -333,8 +337,10 @@ uw	3.0 Gb/s	3.0 Gb/s	3.0 Gb/s	3.0 Гбит/с	3.0 Gb/s
 w	30 days	30 días	30 dias	30 дней	30天
 u	30 minutes	30 minutos	30 minutos	30 минут	30分钟
 u	30 minutes\n1 hour\n2 hours	30 minutos\n1 hora\n2 horas	30 minutos\n1 hora\n2 horas	30 минут\n1 час\n2 часа	30分钟\n1小时\n2小时
+uw	30 s	30 s	30 s	30 с	30 秒
 u	3rd	tercer	3º	третье	第三个
 u	4th	cuarto	4º	четвёртое	第四个
+uw	5 min	5 min	5 min	5 мин	5 分钟
 uw	5 minutes	5 minutos	5 minutos	5 минут	5分钟
 uw	50 Hz	50 Hz	50 Hz	50 Гц	50 Hz
 uw	587 with STARTTLS, 465 with TLS, 25 without.	587 con STARTTLS, 465 con TLS, 25 sin cifrado.	587 com STARTTLS, 465 com TLS, 25 sem.	587 со STARTTLS, 465 с TLS, 25 без них.	STARTTLS用587，TLS用465，无加密用25。
@@ -433,6 +439,7 @@ u	AF43	AF43	AF43	AF43	AF43
 u	AHD	AHD	AHD	AHD	AHD
 uw	AI	IA	IA	ИИ	AI
 uw	AI Events	Eventos de IA	Eventos de IA	События ИИ	AI事件
+uw	AI Events: shown	Eventos de IA: mostrados	Eventos de IA: mostrados	События ИИ: показаны	AI事件：显示
 uw	AI pictures	Imágenes IA	Imagens de IA	Снимки ИИ	AI图片
 uw	AM	AM	AM	AM	上午
 u	ARGB1555	ARGB1555	ARGB1555	ARGB1555	ARGB1555
@@ -1307,6 +1314,8 @@ uw	Group	Grupo	Grupo	Группа	组
 u	Group %d	Grupo %d	Grupo %d	Группа %d	组%d
 u	Group %s added: tick what it may do, then Save	Grupo %s añadido: marque lo que puede hacer y Guardar	Grupo %s adicionado: marque o que ele pode fazer e use Salvar	Группа %s добавлена: отметьте её права, затем «Сохранить»	已添加组%s：勾选其权限后保存
 u	Group %s removed	Grupo %s quitado	Grupo %s removido	Группа %s удалена	已移除组%s
+uw	Group repeats	Agrupar repetidos	Agrupar repetidos	Объединять повторы	合并重复
+uw	Group repeats (s)	Agrupar repetidos (s)	Agrupar repetidos (s)	Объединять повторы (с)	合并重复（秒）
 uw	Groups	Grupos	Grupos	Группы	用户组
 uw	Guest	Invitado	Convidado	Гость	访客
 u	H.264 / H.265, up to %ux%u	H.264 / H.265, hasta %ux%u	H.264 / H.265, até %ux%u	H.264 / H.265, до %ux%u	H.264 / H.265，最高%ux%u
@@ -1406,6 +1415,8 @@ u	Imported. The network settings apply after a reboot, and the recorder may then
 u	Imported. The network settings apply after a reboot. Reboot now?	Importado. Los ajustes de red se aplican tras reiniciar. ¿Reiniciar ahora?	Importado. As configurações de rede valem após uma reinicialização. Reiniciar agora?	Импортировано. Настройки сети применятся после перезагрузки. Перезагрузить сейчас?	已导入。网络设置重启后生效。现在重启？
 u	In %s	Entrada %s	Entrada %s	Приём %s	接收%s
 u	In %s of %s	Entrada %s de %s	Entrada %s de %s	Приём %s из %s	接收%s / %s
+w	In a bar beside the live view, on the recorder's screen.	En una barra junto a la vista en vivo, en la pantalla del grabador.	Numa barra ao lado da visualização ao vivo, na tela do gravador.	На панели рядом с онлайн-просмотром, на экране регистратора.	显示在录像机屏幕实时预览旁的列表栏中。
+u	In a bar beside the live view, on this screen.	En una barra junto a la vista en vivo, en esta pantalla.	Numa barra ao lado da visualização ao vivo, nesta tela.	На панели рядом с онлайн-просмотром, на этом экране.	显示在本屏幕实时预览旁的列表栏中。
 uw	In a gap of the recording	En un hueco de la grabación	Em uma lacuna da gravação	В пропуске записи	处于录像空档
 uw	In force	En vigor	Em vigor	Действует	生效中
 uw	In force after a reboot.	Se aplica tras reiniciar.	Vale após uma reinicialização.	Действует после перезагрузки.	重启后生效。
@@ -2761,6 +2772,7 @@ w	The interfaces and the Wi-Fi network, then a reboot: the recorder may come bac
 u	The interfaces as the image has them (DHCP), no Wi-Fi network; then a reboot.	Las interfaces como las trae la imagen (DHCP), sin red Wi-Fi; luego un reinicio.	As interfaces como vêm na imagem (DHCP), sem rede Wi-Fi; depois uma reinicialização.	Интерфейсы как в образе (DHCP), без сети Wi-Fi; затем перезагрузка.	网络接口恢复为固件默认(DHCP)，无Wi-Fi网络；随后重启。
 uw	The interfaces themselves are set in /etc/network/interfaces.d (Network -> Ethernet, Wi-Fi); these are vigild's own additions.	Las propias interfaces se configuran en /etc/network/interfaces.d (Red -> Ethernet, Wi-Fi); estos son los añadidos de vigild.	As interfaces em si são definidas em /etc/network/interfaces.d (Rede -> Ethernet, Wi-Fi); estes são acréscimos do próprio vigild.	Сами интерфейсы настраиваются в /etc/network/interfaces.d (Сеть -> Ethernet, Wi-Fi); здесь собственные дополнения vigild.	网络接口本身在/etc/network/interfaces.d中设置（网络 -> 以太网、Wi-Fi）；这里是vigild自己的附加项。
 w	The kind of signal this input takes	El tipo de señal que recibe esta entrada	O tipo de sinal que esta entrada recebe	Тип сигнала, принимаемого этим входом	该输入接入的信号类型
+uw	The kinds chosen in the bar's own list (human,plate); empty: every one ai_feed.kinds lets by.	Los tipos elegidos en la lista de la barra (human,plate); vacío: todos los que permite ai_feed.kinds.	Os tipos escolhidos na lista da barra (human,plate); vazio: todos os que ai_feed.kinds permite.	Типы, выбранные в списке самой панели (human,plate); пусто: все, что разрешает ai_feed.kinds.	在列表栏列表中选择的类型（human,plate）；留空：ai_feed.kinds 允许的全部。
 u	The languages the UI has been translated to.	Los idiomas a los que se ha traducido la interfaz.	Os idiomas para os quais a interface foi traduzida.	Языки, на которые переведён интерфейс.	界面已翻译的语言。
 uw	The last 2 minutes, a probe a second; red: no answer	Los últimos 2 minutos, una sonda por segundo; rojo: sin respuesta	Os últimos 2 minutos, uma sondagem por segundo; vermelho: sem resposta	Последние 2 минуты, запрос раз в секунду; красный: нет ответа	最近2分钟，每秒探测一次；红色：无应答
 uw	The last group stays: every disk recorded onto is in one	El último grupo se mantiene: todos los discos en los que se graba están en uno	O último grupo permanece: todo disco de gravação está em um	Последняя группа остаётся: каждый диск записи входит в какую-то группу	最后一个盘组予以保留：所有录像硬盘都属于某个盘组
@@ -2845,6 +2857,8 @@ u	The results were lost: another search or job started. Check the cameras.	Se pe
 uw	The row's kind of event: continuous (always), motion, alarm (its alarm input, an alarm rule's record action), ai (a person, a vehicle, a line crossed, ...), pos (none reported yet). Empty: an older file's entry, C continuous and M motion, AI and alarms.	El tipo de evento de la fila: continuous (siempre), motion, alarm (su entrada de alarma, la acción de grabar de una regla de alarma), ai (una persona, un vehículo, una línea cruzada, ...), pos (aún no se informa ninguno). Vacío: la entrada de un archivo antiguo, C continuo y M movimiento, IA y alarmas.	O tipo de evento da linha: continuous (sempre), motion, alarm (a entrada de alarme dela, a ação de gravar de uma regra de alarme), ai (uma pessoa, um veículo, uma linha cruzada, ...), pos (nada o informa ainda). Vazio: a entrada de um arquivo antigo, C contínua e M movimento, IA e alarmes.	Вид события строки: continuous (всегда), motion, alarm (тревожный вход камеры, действие записи в правиле тревоги), ai (человек, транспорт, пересечённая линия, ...), pos (пока не сообщается). Пусто: запись из старого файла, C — непрерывно, M — движение, AI и тревоги.	本行的事件类型：continuous（始终）、motion、alarm（其报警输入、报警规则的录像动作）、ai（人员、车辆、越界...）、pos（暂无上报）。留空：旧文件的条目，C连续、M移动侦测、AI和报警。
 uw	The same for their recorded sub-streams (Record Mode).	Lo mismo para sus subflujos grabados (Modo grabación).	O mesmo para os substreams gravados deles (Modo de gravação).	То же для записываемых доп. потоков (Режим записи).	同上，针对其录制的子码流（录像模式）。
 uw	The same for their recorded sub-streams (cameras[].record_sub) together. 0: no limit.	Lo mismo para sus subflujos grabados (cameras[].record_sub) en conjunto. 0: sin límite.	O mesmo para os substreams gravados deles (cameras[].record_sub), juntos. 0: sem limite.	То же для записываемых доп. потоков (cameras[].record_sub) вместе. 0: без ограничения.	同上，针对其录制的子码流(cameras[].record_sub)总和。0：不限制。
+uw	The same from the same camera again within this time is one entry with a count.	Lo mismo de la misma cámara dentro de este tiempo es una sola entrada con su número.	O mesmo da mesma câmera dentro deste tempo é uma só entrada com a contagem.	То же самое с той же камеры за это время — одна запись со счётчиком.	同一摄像机在此时间内的相同事件合并为一条并计数。
+uw	The same kind again from the same camera (the same plate, for plates) within this many seconds: one entry, with how many. 0: each its own.	El mismo tipo de la misma cámara (la misma matrícula, en matrículas) dentro de estos segundos: una entrada con su número. 0: cada uno aparte.	O mesmo tipo da mesma câmera (a mesma placa, para placas) dentro destes segundos: uma entrada com a contagem. 0: cada um separado.	Тот же тип с той же камеры (для номеров тот же номер) в пределах стольких секунд: одна запись со счётчиком. 0: каждое отдельно.	同一摄像机在此秒数内的同类事件（车牌则为同一车牌）合并为一条并计数。0：各自单独显示。
 uw	The scan stops after the block under way	El examen se detiene tras el bloque en curso	A varredura para depois do bloco em andamento	Проверка остановится после текущего блока	扫描在当前块完成后停止
 uw	The screen as a video stream (docs/web.md, Zero channel; docs/rtsp.md, ch0).	La pantalla como flujo de vídeo (docs/web.md, Zero channel; docs/rtsp.md, ch0).	A tela como stream de vídeo (docs/web.md, Zero channel; docs/rtsp.md, ch0).	Экран как видеопоток (docs/web.md, Zero channel; docs/rtsp.md, ch0).	将屏幕作为视频流（docs/web.md，Zero channel；docs/rtsp.md，ch0）。
 uw	The screen as the monitor shows it, the cameras' tiles and the UI over them, encoded by the recorder's own video encoder: rtsp://<this recorder>/ch0, and the Console page plays it instead of the pictures it puts together itself. Never recorded. On a DVR it takes encoder time and media memory from the analog inputs (Operation -> Mode). Only where the platform encodes its screen: its output read back (HiSilicon), or composed on the CPU as for the Console (SigmaStar; docs/api.md, Zero channel).	La pantalla tal como la muestra el monitor, las celdas de las cámaras y la interfaz encima, codificada por el propio codificador de vídeo del grabador: rtsp://<this recorder>/ch0, y la página Consola la reproduce en lugar de las imágenes que compone ella misma. Nunca se graba. En un DVR resta tiempo de codificador y memoria multimedia a las entradas analógicas (Operación -> Modo). Solo donde la plataforma codifica su pantalla: leyendo su salida (HiSilicon), o compuesta en la CPU como para la Consola (SigmaStar; docs/api.md, Zero channel).	A tela como o monitor a mostra, os quadros das câmeras e a interface sobre eles, codificada pelo codificador de vídeo do próprio gravador: rtsp://<este gravador>/ch0, e a página Console a reproduz em vez das imagens que ela mesma compõe. Nunca é gravada. Em um DVR, consome tempo do codificador e memória de mídia das entradas analógicas (Operação -> Modo). Só onde a plataforma codifica a própria tela: a saída relida (HiSilicon), ou composta na CPU como para o Console (SigmaStar; docs/api.md, Zero channel).	Экран, как на мониторе: ячейки камер и интерфейс поверх, закодированные собственным видеокодером регистратора: rtsp://<адрес регистратора>/ch0, и страница «Консоль» воспроизводит его вместо картинок, собираемых ею самой. Никогда не записывается. На DVR отнимает время кодера и медиапамять у аналоговых входов (Управление -> Режим). Только там, где платформа кодирует свой экран: выход считывается обратно (HiSilicon) или собирается на CPU, как для «Консоли» (SigmaStar; docs/api.md, Zero channel).	将显示器上看到的屏幕画面（摄像机画面及叠加的界面）由录像机自身视频编码器编码：rtsp://<this recorder>/ch0，控制台页面将播放它，而不再自行拼合画面。从不录像。在DVR上会占用模拟输入的编码时间和媒体内存（操作 -> 模式）。仅限平台能对屏幕编码时：回读其输出(HiSilicon)，或如控制台那样由CPU合成（SigmaStar；docs/api.md，Zero channel）。
@@ -3139,6 +3153,7 @@ uw	What loitering is looked for: people, vehicles or both (empty: both).	Qué me
 uw	What the Split menu calls it; unique.	Su nombre en el menú División; único.	O nome dela no menu Divisão; único.	Название в меню «Раскладка»; не повторяется.	在分屏菜单中的名称；不可重复。
 uw	What the cameras detect (people, faces, vehicles, plates, lines crossed, ...) in a bar at the right of the windows, the newest on top, each with its picture and time.	Lo que detectan las cámaras (personas, caras, vehículos, matrículas, líneas cruzadas, ...) en una barra a la derecha de las ventanas, lo más reciente arriba, cada uno con su imagen y su hora.	O que as câmeras detectam (pessoas, rostos, veículos, placas, linhas cruzadas, ...) em uma barra à direita das janelas, o mais recente em cima, cada um com sua imagem e hora.	То, что обнаруживают камеры (люди, лица, транспорт, номера, пересечения линий, ...), в полосе справа от окон, новые сверху, каждое с картинкой и временем.	摄像机检测到的内容（人、人脸、车辆、车牌、越线等）显示在窗口右边的栏中，最新的在最上面，每条带图片和时间。
 uw	What the live view shows, saved by the on-screen UI a few seconds after the user changes it (and when vigild stops), so that a restart comes back to it. Through the API it applies at once.	Lo que muestra la vista en vivo, guardado por la interfaz en pantalla unos segundos después de que el usuario lo cambie (y al detenerse vigild), para que un reinicio lo recupere. Mediante la API se aplica de inmediato.	O que a visualização ao vivo mostra, salvo pela interface na tela alguns segundos depois de o usuário alterá-lo (e quando o vigild para), para que um reinício volte a ele. Pela API, vale na hora.	Что показывает онлайн-просмотр; сохраняется экранным интерфейсом через несколько секунд после изменения пользователем (и при остановке vigild), чтобы восстановиться после перезапуска. Через API применяется сразу.	实时预览显示的内容，由屏幕界面在用户更改几秒后（及vigild停止时）保存，重启后恢复。通过API设置立即生效。
+uw	What the live view's AI Events bar shows, on the screen and in the web interface. Recording, the alarms and Event search have every event all the same.	Lo que muestra la barra de eventos de IA junto a la vista en vivo, en la pantalla y en la web. La grabación, las alarmas y la búsqueda de eventos los tienen todos igualmente.	O que a barra de eventos de IA mostra ao lado da visualização ao vivo, na tela e na web. A gravação, os alarmes e a busca de eventos têm todos do mesmo jeito.	Что показывает панель событий ИИ рядом с онлайн-просмотром, на экране и в веб-интерфейсе. В записи, тревогах и поиске событий всё равно есть все.	实时预览旁的AI事件列表栏显示的内容，屏幕和网页相同。录像、报警和事件搜索仍包含全部事件。
 w	What the timeline shows	Lo que muestra la línea de tiempo	O que a linha do tempo mostra	Что показывает шкала времени	时间轴显示内容
 u	What the user may do: Account > Groups.	Lo que puede hacer el usuario: Cuenta > Grupos.	O que o usuário pode fazer: Conta > Grupos.	Что может пользователь: Учётная запись > Группы.	用户可做的操作：账户 > 用户组。
 uw	What this camera reports; a class not ticked it leaves out (its finds are no event).	Lo que informa esta cámara; una clase sin marcar la omite (lo que encuentre no es un evento).	O que esta câmera informa; uma classe não marcada é deixada de fora (o que ela encontra não vira evento).	О чём сообщает камера; неотмеченные классы она пропускает (события по ним не создаются).	本摄像机上报的内容；未勾选的类别被忽略（其结果不算事件）。
@@ -3171,6 +3186,7 @@ uw	White balance	Balance de blancos	Balanço de branco	Баланс белого
 uw	Who	Quién	Quem	Кто	操作者
 uw	Whole disks; the smallest sets the size of each part.	Discos completos; el más pequeño define el tamaño de cada parte.	Discos inteiros; o menor define o tamanho de cada parte.	Диски целиком; размер каждой части определяет наименьший диск.	整盘；最小的盘决定各部分大小。
 uw	Whole picture	Imagen completa	Imagem inteira	Всё изображение	整个画面
+uw	Whose detections the bar shows: "all", or channels (1,3,5).	De qué cámaras se muestran detecciones: "all" (todas) o canales (1,3,5).	De quais câmeras a barra mostra detecções: "all" (todas) ou canais (1,3,5).	С каких камер показывать обнаружения: "all" (все) или каналы (1,3,5).	列表栏显示哪些摄像机的检测："all"（全部）或通道（1,3,5）。
 uw	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi	Wi-Fi
 uw	Window's camera	Cámara de la ventana	Câmera da janela	Камера окна	窗口的摄像机
 uw	Windows	Ventanas	Janelas	Окна	窗口
@@ -3322,6 +3338,7 @@ uw	alarm outputs {0}..{1}, separated by commas	salidas de alarma {0}..{1}, separ
 uw	alarm: an object	alarm: un objeto	alarm: um objeto	alarm: объект	alarm：一个对象
 uw	alarm_actions.out_gpios has no output {0}	alarm_actions.out_gpios no tiene la salida {0}	alarm_actions.out_gpios não tem a saída {0}	в alarm_actions.out_gpios нет выхода {0}	alarm_actions.out_gpios中没有输出{0}
 uw	all	todos	todos	все	全部
+uw	all, or some of human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separated by commas	all (todos) o algunos de human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separados por comas	all (todos) ou alguns de human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, separados por vírgulas	all (все) или некоторые из human, face, vehicle, plate, line_crossing, intrusion, animal, loitering через запятую	all（全部），或 human、face、vehicle、plate、line_crossing、intrusion、animal、loitering 中的几项，用逗号分隔
 uw	already on channel {0}	ya está en el canal {0}	já está no canal {0}	уже на канале {0}	已在通道{0}上
 uw	an NFS share is the exported path (/export/nvr)	un recurso NFS es la ruta exportada (/export/nvr)	um compartilhamento NFS é o caminho exportado (/export/nvr)	ресурс NFS — экспортируемый путь (/export/nvr)	NFS共享填导出路径(/export/nvr)
 w	an address	una dirección	um endereço	адрес	一个地址

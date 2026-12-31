@@ -240,6 +240,7 @@ static struct {
     int        menu_ch;                 /* the channel the context menu was opened on */
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
     int        feed, feed_away;         /* the AI events wanted; put away while a PTZ panel is open */
+    char       feed_kinds[96];          /* those chosen in its list (live.ai_show) */
     /* An alarm's popup: the camera full screen until the timer, then
      * the view it came from (pop_*); pop_ch -1: none. */
     ui_view_t *views;               /* UI_VIEWS_MAX of them, the user's own (ui_layout_views) */
@@ -1520,6 +1521,17 @@ static void live_stored(int *layout, int *page)
     if (view) *layout = view;
 }
 
+/* live.ai_show. */
+static void feed_show_stored(char *out, size_t cap)
+{
+    int s = section_of("live");
+    out[0] = 0;
+    if (s < 0) return;
+    const ui_section_t *u = &ui_model()->sections[s];
+    for (int f = 0; f < u->n_fields; ++f)
+        if (!strcmp(u->fields[f].key, "ai_show")) ui_model()->get_value(s, -1, f, out, cap);
+}
+
 /* live.ai_events, on a build that has them. */
 static int feed_stored(void)
 {
@@ -1557,6 +1569,8 @@ static int page_fit(int layout, int page)
     return page < 0 ? 0 : page >= pages ? pages - 1 : page;
 }
 
+#define LIVE_FIELDS 6
+
 /* want_* into live.*, now (when it differs). */
 static void live_save(void)
 {
@@ -1565,25 +1579,28 @@ static void live_save(void)
     int s = section_of("live"), layout, page;
     if (s < 0 || !L.want_layout) return;
     live_stored(&layout, &page);
-    if (layout == L.want_layout && page == L.want_page && feed_stored() == L.feed) return;
+    char shown[sizeof L.feed_kinds];
+    feed_show_stored(shown, sizeof shown);
+    if (layout == L.want_layout && page == L.want_page && feed_stored() == L.feed && !strcmp(shown, L.feed_kinds)) return;
     const ui_section_t *u = &ui_model()->sections[s];
-    char buf[4][sizeof((ui_view_t *)0)->name];
+    char buf[LIVE_FIELDS][96];
     int view = L.want_layout >= UI_LAYOUT_VIEW;
-    const char *v[4];
-    for (int f = 0; f < u->n_fields && f < 4; ++f) {
+    const char *v[LIVE_FIELDS];
+    for (int f = 0; f < u->n_fields && f < LIVE_FIELDS; ++f) {
         /* a view's own field; `layout` keeps the split from before it */
         if (!strcmp(u->fields[f].key, "view")) snprintf(buf[f], sizeof buf[f], "%s", view ? ui_layout_name(L.want_layout) : "");
         else if (!strcmp(u->fields[f].key, "layout") && !view)
             snprintf(buf[f], sizeof buf[f], "%s", ui_layout_name(L.want_layout));
         else if (!strcmp(u->fields[f].key, "page")) snprintf(buf[f], sizeof buf[f], "%d", L.want_page + 1);
         else if (!strcmp(u->fields[f].key, "ai_events")) snprintf(buf[f], sizeof buf[f], "%d", L.feed);
+        else if (!strcmp(u->fields[f].key, "ai_show")) snprintf(buf[f], sizeof buf[f], "%s", L.feed_kinds);
         else ui_model()->get_value(s, -1, f, buf[f], sizeof buf[f]);
         v[f] = buf[f];
     }
     ui_errors_t errs;
     memset(&errs, 0, sizeof errs);
     /* No generation: live.* is the live view's own, the last change wins. */
-    ui_save_rc_t rc = u->n_fields <= 4 ? ui_model()->save(s, 1, v, NULL, 0, &errs) : UI_SAVE_FAILED;
+    ui_save_rc_t rc = u->n_fields <= LIVE_FIELDS ? ui_model()->save(s, 1, v, NULL, 0, &errs) : UI_SAVE_FAILED;
     if (rc == UI_SAVE_OK || rc == UI_SAVE_UNSYNCED) {
         L.cfg_layout = L.want_layout;
         L.cfg_page = L.want_page;
@@ -1624,6 +1641,7 @@ static void show_layout(int layout, int page);
 /* ---- the AI events beside the tiles (ui_feed.c) ---------------------------------------- */
 
 static void feed_off_cb(void);
+static void feed_kinds_cb(const char *show);
 
 /* The bar there or not, and what is left of the screen the tiles': the
  * clock, the bell, the arrows and the navigation bar keep to that too (the
@@ -1631,7 +1649,7 @@ static void feed_off_cb(void);
  * lies over them. */
 static void feed_room(int on)
 {
-    if (on && ui_allowed(UI_PERM_PLAYBACK)) ui_feed_open(L.scr, L.sw, L.sh, feed_off_cb);
+    if (on && ui_allowed(UI_PERM_PLAYBACK)) ui_feed_open(L.scr, L.sw, L.sh, L.feed_kinds, feed_off_cb, feed_kinds_cb);
     else ui_feed_close();
     int w = ui_feed_is_open() ? ui_feed_width(L.sw) : 0;
     L.gw = ui_model()->fixed_tiles ? L.sw : L.sw - w;
@@ -1675,6 +1693,13 @@ static void feed_now(void *on)
 }
 
 static void feed_off_cb(void) { feed_now(NULL); }
+
+/* Others chosen in the bar's list. */
+static void feed_kinds_cb(const char *show)
+{
+    snprintf(L.feed_kinds, sizeof L.feed_kinds, "%s", show);
+    live_save();
+}
 
 /* The views as they are now. What is shown, or gone back to, follows its
  * view by name; one that is gone gives way to what live.* says. 1 when the
@@ -1721,7 +1746,9 @@ static void live_cfg_cb(lv_observer_t *o, lv_subject_t *s)
     (void)o;
     (void)s;
     int layout, page;
+    feed_show_stored(L.feed_kinds, sizeof L.feed_kinds);
     feed_show(feed_stored());
+    ui_feed_config(L.feed_kinds);
     if (views_changed()) return;
     live_stored(&layout, &page);
     if (!layout || (layout == L.cfg_layout && page == L.cfg_page)) return;
@@ -3427,6 +3454,7 @@ lv_obj_t *ui_live_create(void)
     L.n_views = L.views ? views_read(L.views) : 0;
     ui_layout_views(L.views, L.n_views);
     L.feed = feed_stored();
+    feed_show_stored(L.feed_kinds, sizeof L.feed_kinds);
     feed_room(L.feed);
     /* As it was left (live.*), on this board's layouts. */
     live_stored(&L.cfg_layout, &L.cfg_page);

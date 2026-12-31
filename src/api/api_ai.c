@@ -52,6 +52,7 @@
 #include "yolo.h"
 
 #include "activity.h"
+#include "config.h"
 #include "day_sum.h"
 #include "face_emb.h"
 #include "ai_events.h"
@@ -225,6 +226,19 @@ static int h_events(struct mg_connection *conn)
     char o[8];
     qvar(conn, "order", o, sizeof o);
     q.oldest_first = !strcmp(o, "asc");
+    /* `feed`: only what the AI Events bar may show (ai_feed), which a user
+     * of the live view need not be let read. */
+    qvar(conn, "feed", o, sizeof o);
+    config_ai_feed_t feed;
+    int is_feed = !strcmp(o, "1"), none = 0;
+    if (is_feed) {
+        vigil_config_t *c = malloc(sizeof *c);
+        if (!c) return send_error(conn, 500, "out of memory", NULL);
+        config_get(c);
+        feed = c->ai_feed;
+        free(c);
+        none = ai_feed_limit(&feed, &q) < 0;
+    }
     ai_sources_t src;
     snap_dirs_t dirs;
     char img[256];
@@ -232,8 +246,14 @@ static int h_events(struct mg_connection *conn)
     ai_sources_img(&src, img, sizeof img);
     ai_event_t *ev = malloc((size_t)limit * sizeof *ev);
     if (!ev) return send_error(conn, 500, "out of memory", NULL);
-    int n = ai_events_search(&src, &q, ev, (int)limit);
+    int n = none ? 0 : ai_events_search(&src, &q, ev, (int)limit);
     cJSON *d = cJSON_CreateObject();
+    if (is_feed) {
+        cJSON *f = cJSON_AddObjectToObject(d, "feed");
+        cJSON_AddStringToObject(f, "cameras", feed.cameras);
+        cJSON_AddStringToObject(f, "kinds", feed.kinds);
+        cJSON_AddNumberToObject(f, "repeat_s", feed.repeat_s);
+    }
     cJSON_AddNumberToObject(d, "total", n < 0 ? 0 : n);
     cJSON *a = cJSON_AddArrayToObject(d, "events");
     for (int i = 0; i < n && i < limit; ++i) {

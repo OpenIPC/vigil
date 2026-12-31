@@ -515,6 +515,7 @@ saved over it until it is fixed or removed.
 | `/config/telegram`, `hooks`, `/network/telegram/…`, `/network/hooks/…` (where the alarms' pictures and clips go) | `network` and `system` |
 | `/config/time`, `ui`, `display`, `alarm_rules`, `alarm_actions`, `models` | `system` (`GET /config/alarm_rules`: `live`, as the screen's Events pages show the rules) |
 | `/config/live` | `live` |
+| `/config/ai_feed` | `system` |
 | `/config/views` | `GET` `live`, `PUT` `system` |
 | `/config/api`, `web`, `rtsp_server` | `users` |
 | `/network/…` (the rest) | `network` |
@@ -3334,6 +3335,7 @@ read, its `plate` in the answer), not the recorder's own alarms.
 | `camera` | a channel; none: every camera. |
 | `type` | Kinds, `human,vehicle`; none: every kind. |
 | `limit`, `order` | `/ai/events` only: 1..5000 (default 500); `desc` (default) or `asc`. |
+| `feed` | `/ai/events` only. `1`: only what the live view's AI Events bar may show (`ai_feed`'s cameras and kinds), and those settings in the answer: `"feed": {"cameras", "kinds", "repeat_s"}`. |
 | `bucket` | `/ai/stats` only: `hour` or `day` (default; from local midnight). At most 96 buckets: a longer range is cut. |
 | `area` | `x,y,w,h`, fractions of the picture from its top left: only the events with a detection's box that overlaps it ([recording.md](recording.md#detection-boxes-and-activity-grids)); the alarm log's events, and the store's without a box, are left out. |
 

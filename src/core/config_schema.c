@@ -345,6 +345,27 @@ static int check_group_cams(const char *v, char *msg, size_t cap)
     return strcmp(v, "all") ? check_channels(v, msg, cap) : 0;
 }
 
+/* The AI Events bar's kinds: "all", "" or some of them. */
+const char *const config_feed_kinds[] = { "human", "face", "vehicle", "plate", "line_crossing", "intrusion", "animal",
+                                          "loitering", NULL };
+static int check_feed_kinds(const char *v, char *msg, size_t cap)
+{
+    if (!strcmp(v, "all")) return 0;
+    for (const char *p = v; *p;) {
+        size_t n = strcspn(p, ",");
+        int k = 0;
+        while (config_feed_kinds[k] && (strlen(config_feed_kinds[k]) != n || memcmp(config_feed_kinds[k], p, n))) ++k;
+        if (!config_feed_kinds[k]) {
+            snprintf(msg, cap, "all, or some of human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, "
+                               "separated by commas");
+            return -1;
+        }
+        p += n;
+        if (*p) ++p;
+    }
+    return 0;
+}
+
 /* The schedule's kinds of event, SCHED_EV_* order. */
 static const char *const k_event_words[SCHED_EV_KINDS] = { "continuous", "motion", "alarm", "ai", "pos" };
 
@@ -1666,6 +1687,22 @@ static const schema_field_t live_fields[] = {
     { .key = "ai_events", BOOL(config_live_t, ai_events), .def_int = 0, .live = 1, .label = "AI Events",
       .help = "What the cameras detect (people, faces, vehicles, plates, lines crossed, ...) in a bar at the right of the "
               "windows, the newest on top, each with its picture and time." },
+    { .key = "ai_show", STR(config_live_t, ai_show), .def_str = "", .live = 1, .check = check_feed_kinds,
+      .label = "AI Events: shown",
+      .help = "The kinds chosen in the bar's own list (human,plate); empty: every one ai_feed.kinds lets by." },
+};
+
+static const schema_field_t ai_feed_fields[] = {
+    { .key = "cameras", STR(config_ai_feed_t, cameras), .def_str = "all", .live = 1, .check = check_group_cams,
+      .label = "Cameras", .help = "Whose detections the bar shows: \"all\", or channels (1,3,5)." },
+    { .key = "kinds", STR(config_ai_feed_t, kinds), .def_str = "all", .live = 1, .check = check_feed_kinds,
+      .label = "Events",
+      .help = "\"all\", or some of human, face, vehicle, plate, line_crossing, intrusion, animal, loitering, "
+              "separated by commas." },
+    { .key = "repeat_s", INT(config_ai_feed_t, repeat_s), .def_int = 30, .min = 0, .max = 3600, .live = 1,
+      .label = "Group repeats (s)",
+      .help = "The same kind again from the same camera (the same plate, for plates) within this many seconds: one "
+              "entry, with how many. 0: each its own." },
 };
 
 static const schema_field_t view_fields[] = {
@@ -2667,6 +2704,10 @@ static const schema_section_t sections[] = {
       .help = "What the live view shows, saved by the on-screen UI a few seconds after the user changes "
               "it (and when vigild stops), so that a restart comes back to it. Through the API it applies "
               "at once." },
+    { .key = "ai_feed", .off = offsetof(vigil_config_t, ai_feed), .fields = ai_feed_fields, .n_fields = N(ai_feed_fields),
+      .label = "AI Events",
+      .help = "What the live view's AI Events bar shows, on the screen and in the web interface. Recording, the alarms "
+              "and Event search have every event all the same." },
     { .key = "api", .off = offsetof(vigil_config_t, api), .fields = api_fields,
       .n_fields = N(api_fields), .label = "HTTP API" },
     OBJECT("web", web, web_fields, "Web interface"),

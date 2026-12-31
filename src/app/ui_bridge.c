@@ -430,6 +430,7 @@ static int views_save(const ui_view_t *v, int n, const int *origin, char *err, s
         cJSON_AddNumberToObject(o, "page", live.page);
         cJSON_AddStringToObject(o, "view", renamed);
         cJSON_AddBoolToObject(o, "ai_events", live.ai_events);
+        cJSON_AddStringToObject(o, "ai_show", live.ai_show);
         text = cJSON_PrintUnformatted(o);
         cJSON_Delete(o);
         if (text) config_put_json("live", text, strlen(text), &e);

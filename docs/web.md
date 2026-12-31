@@ -395,7 +395,10 @@ beside its name (`/signal`).
 
 **AI Events** puts the screen's bar ([ui.md](ui.md#ai-events)) beside the
 tiles, on or off as this browser had it last: the newest 30, scrolled; on a
-phone a row under the tiles. It asks `/api/v1/ai/events` for the last minute
+phone a row under the tiles. The kinds ticked in its title's list are this
+browser's too; which it offers, whose cameras and how repeats are grouped is
+the recorder's (Display > AI Events, `#/settings/display/ai`), and comes with
+the answers (`feed=1`). It asks `/api/v1/ai/events` for the last minute
 and a half when `/api/v1/ws` tells of a detection.
 
 The live view is a grid of 1, 4, 9, 10, 16, 25 or 36 tiles, or one of the user's own
