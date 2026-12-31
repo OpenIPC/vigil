@@ -23,7 +23,7 @@
 
 #include "config.h"
 
-#define PLUGIN_FIELDS   16
+#define PLUGIN_FIELDS   24
 #define PLUGIN_OPTIONS  8
 #define PLUGIN_VALUE    128
 #define PLUGIN_RIGHTS   4
@@ -45,6 +45,7 @@ typedef struct {
     char           key[24];
     plugin_ftype_t type;
     char           label[64], hint[160];    /* in the language asked for */
+    char           empty[48];               /* shown in it while it is empty; with one a number may be left empty */
     int            min, max;                /* a number's range; a text's longest */
     char           def[PLUGIN_VALUE];
     char           show_if[24];             /* shown while this switch is on; "" always */

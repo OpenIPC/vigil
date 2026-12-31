@@ -71,6 +71,7 @@ static cJSON *field_json(const plugin_field_t *f)
     cJSON_AddStringToObject(o, "type", plugin_ftype_name(f->type));
     cJSON_AddStringToObject(o, "label", f->label);
     cJSON_AddStringToObject(o, "hint", f->hint);
+    if (f->empty[0]) cJSON_AddStringToObject(o, "placeholder", f->empty);
     cJSON_AddStringToObject(o, "show_if", f->show_if);
     if (f->type == PLUGIN_F_NUMBER) cJSON_AddNumberToObject(o, "min", f->min);
     if (f->type == PLUGIN_F_NUMBER || f->type == PLUGIN_F_TEXT || f->type == PLUGIN_F_PASSWORD)
@@ -85,7 +86,7 @@ static cJSON *field_json(const plugin_field_t *f)
         }
     }
     if (f->type == PLUGIN_F_BOOL) cJSON_AddBoolToObject(o, "value", !strcmp(f->value, "1"));
-    else if (f->type == PLUGIN_F_NUMBER) cJSON_AddNumberToObject(o, "value", atoi(f->value));
+    else if (f->type == PLUGIN_F_NUMBER && (f->value[0] || !f->empty[0])) cJSON_AddNumberToObject(o, "value", atoi(f->value));
     else if (f->type != PLUGIN_F_BUTTON && f->type != PLUGIN_F_BLOCK) cJSON_AddStringToObject(o, "value", f->value);
     if (f->type == PLUGIN_F_QR) cJSON_AddItemToObject(o, "qr", qr_json(f->value));
     return o;

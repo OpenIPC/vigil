@@ -199,6 +199,9 @@ lv_obj_t   *ui_set_kb(ui_set_t *s);
 void        ui_set_hide_actions(ui_set_t *s);
 /* Rebuild the sub-page shown (after a change it cannot show in place). */
 void        ui_set_reopen(ui_set_t *s);
+/* The same once the current event is handled (from a widget of the
+ * sub-page, which goes with it). Its changes are dropped: ui_set_ask. */
+void        ui_set_reopen_later(ui_set_t *s);
 /* Show sub-page `i` once the current event is handled (from a widget of
  * the sub-page shown, which goes with it). */
 void        ui_set_goto(ui_set_t *s, int i);

@@ -101,8 +101,8 @@ def page(exe, tmp, wport, api, plugin):
                  "document.querySelector('#password').value='secret'; document.querySelector('form').submit()" % lang)
             c.wait("location.pathname === '/' && window.VG && VG.me && T.lang === '%s'" % lang, 15)
             c.js("location.hash = '#/settings/network/plugins/gate'")
-            ok = c.wait("[...document.querySelectorAll('.pane h4')].some((x) => /%s 1.0/.test(x.textContent))" %
-                        ("Test gate" if lang == "en" else "Тестовый шлюз"), 10)
+            name = "Test gate" if lang == "en" else "Тестовый шлюз"
+            ok = c.wait("[...document.querySelectorAll('.shead h1 span')].some((x) => x.textContent === '%s')" % name, 10)
             check(ok, "browser, %s: the plugin's page" % lang)
             check(c.wait("!!document.querySelector('.qrbox canvas') && /gate-/.test(document.querySelector('.qrbox').textContent)", 5) and
                   not c.js("/Cannot show|Не удалось/.test(document.querySelector('.pane').textContent)"), "browser, %s: its QR code" % lang)
@@ -118,6 +118,23 @@ def page(exe, tmp, wport, api, plugin):
                 c.shot("%s/web-qr-%s.png" % (shots, lang))
             c.js("document.querySelector('.veil').click()")
             check(c.js("!document.querySelector('.veil')"), "... a click closes it")
+            mid = c.js("['canvas', 'b'].map((x) => { const r = document.querySelector('.qrbox .code ' + x).getBoundingClientRect(); return r.left + r.right; })")
+            check(abs(mid[0] - mid[1]) <= 2, "... its text under its middle (%s)" % mid)
+            c.js("document.querySelector('.shead .back').click()")
+            ok = c.wait("document.querySelectorAll('.plug').length >= 1 && /%s \\(v1.0\\)/.test(document.querySelector('.plugs').textContent)" % name, 10)
+            check(ok, "browser, %s: back to the list" % lang)
+            time.sleep(0.3)
+            if shots:
+                c.shot("%s/web-list-%s.png" % (shots, lang))
+            bad = [x for x in c.js(F.FIT) if x["kind"] != "format"]
+            check(not bad, "... its texts fit (%s)" % bad)
+            sw = "[...document.querySelectorAll('.plug')].find((x) => x.textContent.includes('%s')).querySelector('input')" % name
+            for on in (False, True):
+                c.js(sw + ".click()")
+                check(wait(lambda: plugin()["enabled"] is on), "browser, %s: switched %s" % (lang, "on" if on else "off"))
+            check(wait(lambda: plugin()["state"] == "online"), "... online again")
+            c.js("location.hash = '#/settings/network/plugins/gate'")
+            c.wait("!!document.querySelector('.pane [data-path=note] input')", 10)
             if lang == "en":
                 c.js("document.querySelector('.pane [data-path=note] input').value = 'from the web'; document.querySelector('.acts.sticky button.primary').click()")
                 check(wait(lambda: "from the web" in json.dumps(plugin())), "browser: saved")
@@ -201,8 +218,9 @@ def run(vigild, clip, tmp, procs):
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 12 and "loud" not in f,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 13 and "loud" not in f,
           "found, off, its texts translated where it has them")
+    check(f["spare"]["value"] == "" and f["spare"]["placeholder"] == "(по умолчанию)", "a number not set, what stands for it")
     f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
     check(f.get("value", "").startswith("gate-") and len(f["qr"]) == 25 and all(len(r) == 25 for r in f["qr"]) and
           f["qr"][0].startswith("11111110"), "its QR code while it is off")
@@ -223,7 +241,7 @@ def run(vigild, clip, tmp, procs):
     check(rights({"groups": {"none": {"gate.in": "view"}}})[0] == 404, "an unknown group: 404")
     check(by["open"]["state"] == "error" and "write" in by["open"]["message"], "one others may write to: %s" %
           by["open"]["message"])
-    for body, where in (({"settings": {"port": 70000}}, "port"), ({"settings": {"way": "tunnel"}}, "way"),
+    for body, where in (({"settings": {"port": 70000}}, "port"), ({"settings": {"port": ""}}, "port"), ({"settings": {"spare": 0}}, "spare"), ({"settings": {"way": "tunnel"}}, "way"),
                         ({"settings": {"address": "x"}}, "address"), ({"settings": {"note": "x" * 17}}, "note"),
                         ({"settings": {"nothing": "x"}}, "nothing"), ({"run": 1}, "run")):
         st, d = api("PUT", "/plugins/gate", body)
@@ -232,7 +250,9 @@ def run(vigild, clip, tmp, procs):
     check(api("POST", "/plugins/gate/button", {"key": "ping"})[0] == 409, "a button while off: 409")
 
     # ---- on
-    st, d = api("PUT", "/plugins/gate", {"enabled": True, "settings": {"port": gate, "secret": "hush-hush"}})
+    st, d = api("PUT", "/plugins/gate", {"settings": {"spare": 7000}})
+    check(st == 200 and {x["key"]: x for x in d["fields"]}["spare"]["value"] == 7000 and not d["enabled"], "a number, set")
+    st, d = api("PUT", "/plugins/gate", {"enabled": True, "settings": {"port": gate, "secret": "hush-hush", "spare": ""}})
     f = {x["key"]: x for x in d["fields"]}
     check(st == 200 and f["secret"]["value"] == "***" and f["port"]["value"] == gate, "set, its password ***")
     text = open(tmp + "/a.yaml").read()
@@ -243,7 +263,7 @@ def run(vigild, clip, tmp, procs):
     f = {x["key"]: x for x in d["fields"]}
     check(d["message"] == "Готов" and f["address"]["value"] == "Готов, gate:%d" % gate, "its state and values")
     m = plog()[0]
-    check(m["settings"] == {"port": str(gate), "way": "relay", "secret": "hush-hush", "note": "", "loud": "1"} and
+    check(m["settings"] == {"port": str(gate), "way": "relay", "secret": "hush-hush", "note": "", "spare": "", "loud": "1"} and
           m["netip_port"] == port and "address" not in m["settings"], "it got its settings")
     st, _ = api("POST", "/plugins/gate/button", {"key": "ping"})
     check(st == 200 and wait(lambda: any(x["op"] == "button" and x["key"] == "ping" for x in plog())), "a button")

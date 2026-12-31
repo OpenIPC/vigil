@@ -983,6 +983,7 @@ static void fill(const slot_t *s, mgmt_plugin_t *o, const char *lang, long long 
         p->type = ftype_of(str(f, "type"));
         snprintf(p->label, sizeof p->label, "%s", tr(s->man, lang, str(f, "label")));
         snprintf(p->hint, sizeof p->hint, "%s", tr(s->man, lang, str(f, "hint")));
+        snprintf(p->empty, sizeof p->empty, "%s", tr(s->man, lang, str(f, "placeholder")));
         snprintf(p->show_if, sizeof p->show_if, "%s", str(f, "show_if"));
         snprintf(p->right, sizeof p->right, "%s", str(f, "permission"));
         p->right_def = p->right[0] ? right_def(right_of(s->man, p->right, 0)) : 0;
@@ -1078,6 +1079,7 @@ static int check_value(const cJSON *f, const char *v, char *why, size_t cap)
         snprintf(why, cap, "true or false");
     } else if (t == PLUGIN_F_NUMBER) {
         char *end;
+        if (!*v && str(f, "placeholder")[0]) return 0;
         errno = 0;
         long x = strtol(v, &end, 10);
         if (*v && !*end && !errno && x >= num(f, "min", 0) && x <= max) return 0;

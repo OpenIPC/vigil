@@ -738,14 +738,17 @@ Channel (every channel), Stream (Main, Sub), Server, Stream key (dots;
 left as it is, the stored one is kept), Sound (the camera's, silence,
 none), Enabled. A build without rtmps:// or without the AAC encoder says
 so above the table. *Plugins* ([plugins.md](plugins.md); listed only while
-one is installed): the plugin (a list where there are several), its QR code
-and the text under it where it has one, Enabled, its state, its own
-settings, states and buttons, in blocks where it asks for them, and its
-clients now. Who may come in through it, and its other rights, are under
+one is installed): a list of them, each with its version, its state and a
+switch, which acts at once. A click on one opens its page: its QR code and
+the text under it where it has one, its state, its own settings, states
+and buttons, in blocks where it asks for them, and its clients now;
+*Plugins* above it leads back to the list. Who may come in through it, and its other rights, are under
 the table of *Account > Groups*, a choice for each group and the system
 account.
 
-![Network, Plugins: one online, its settings](../tests/ui/network_plugins.png)
+![Network, Plugins: the list](../tests/ui/network_plugins.png)
+
+![Network, Plugins: one online, its settings](../tests/ui/network_plugin.png)
 
 ![Network, Plugins: one with a QR code and blocks](../tests/ui/network_plugin_qr.png)
 
