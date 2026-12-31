@@ -12,7 +12,10 @@
  * Ret: the camera does not push that kind. IntelType CarPlate, FDR (face
  * detection and recognition), HumanDetection, RSP (behaviour), Face (face
  * detection only); Opr Start, Stop, Request (one result); ImgTypeMsk 1
- * the whole frame, 2 the target (the plate, the person, the face), 3 both.
+ * the whole frame, 2 the target (the plate, the person, the face), 3 both;
+ * a CarPlate's 4 more the plate cut out of the picture it was read in
+ * (OpenIPC majestic, whose target is the car's close-up:
+ * OpenIPC/majestic#537), 7 all three.
  *
  * Push: a binary record, on the connection that subscribed (majestic) or
  * on one that claimed the session's pushes (2062: stock XM cameras,
@@ -45,14 +48,16 @@
  *
  * Which picture a push carries is not said by the spec: a field that says
  * so is taken when there is one (ImgType, PicType, ... 1 or "full", 2 or
- * "target"), else the pictures of one detection (the same object id, or
+ * "target"; a plate's 3, asked for, the plate), else the pictures of one detection (the same object id, or
  * time and plate) are told apart by their size (the larger is the frame)
  * or, for one alone, by the target's box (a picture much larger than the
  * box is the frame) or, with no box in pixels, by its size (under QVGA:
  * the target; two such, both crops of it: a stock XM camera sends a face
  * as it enters and as it leaves, and no frame; the clearer is kept).
  * Asked for both, a camera may send them in either
- * order: ai_pair_t holds the first for AI_PAIR_MS for its twin.
+ * order: ai_pair_t holds the first for AI_PAIR_MS for its twin. The plate's
+ * own picture is waited for only until a camera has shown that it sends
+ * none (one that takes ImgTypeMsk 7 as 3).
  */
 #ifndef AI_PUSH_H
 #define AI_PUSH_H
@@ -79,7 +84,7 @@ const char *ai_kind_name(ai_kind_t k);
 ai_kind_t ai_kind_of(const char *name);
 
 /* Which picture (ImgTypeMsk's bits). */
-enum { AI_PIC_FULL = 1, AI_PIC_TARGET = 2, AI_PIC_BOTH = 3 };
+enum { AI_PIC_FULL = 1, AI_PIC_TARGET = 2, AI_PIC_BOTH = 3, AI_PIC_PLATE = 4, AI_PIC_ALL = 7 };
 
 /* The subscription's kinds (a camera's ai_push setting), as bits. */
 enum { AI_SUB_PLATE = 1, AI_SUB_HUMAN = 2, AI_SUB_FACE = 4 };
@@ -101,7 +106,7 @@ typedef struct {
     int            clear;                   /* Clearness, a stock XM camera's face; -1 */
     int            unconfirmed;             /* "Unconfirmed": true (OpenIPC majestic's plate guess) */
     ai_box_t       box;                     /* the target in the frame, the camera's pixels */
-    int            pic;                     /* AI_PIC_FULL / _TARGET as a field says; 0 not said */
+    int            pic;                     /* AI_PIC_FULL / _TARGET / _PLATE as a field says; 0 not said */
     const uint8_t *jpeg;                    /* into the record; NULL none */
     size_t         jpeg_len;
     int            jpeg_w, jpeg_h;          /* from its SOF; 0 not read */
@@ -139,16 +144,21 @@ const char *ai_plate_color(int c);
 /* ---- one detection's pictures ------------------------------------------------------------- */
 
 /* A detection with its pictures, resolved: `full` the frame, `target`
- * the crop (NULL either). The pointers are the pair's, valid during the
+ * the crop, `plate` the plate cut out of the picture it was read in
+ * (NULL any). The pointers are the pair's, valid during the
  * callback only. */
 typedef struct {
     ai_push_t      meta;                    /* jpeg fields unused */
-    const uint8_t *full, *target;
-    size_t         full_len, target_len;
-    int            full_w, full_h, target_w, target_h;
+    const uint8_t *full, *target, *plate;
+    size_t         full_len, target_len, plate_len;
+    int            full_w, full_h, target_w, target_h, plate_w, plate_h;
 } ai_shot_t;
 
 typedef void (*ai_shot_fn)(void *user, const ai_shot_t *s);
+
+/* Whether the camera sends the plate's own picture: not asked for it;
+ * asked, not known yet; it does; it does not. */
+enum { AI_PLATE_OFF = 0, AI_PLATE_ASKED, AI_PLATE_COMES, AI_PLATE_NONE };
 
 typedef struct {
     struct {
@@ -159,12 +169,19 @@ typedef struct {
         int       w[2], h[2], said[2];      /* said: AI_PIC_* the push's field gave, 0 */
         int       clear[2];
         int       n;
+        uint8_t  *plate;                    /* the plate's own; not one of the n */
+        size_t    plate_len;
+        int       plate_w, plate_h;
         int64_t   since_ms;
     } s[AI_PAIR_SLOTS];
     int mask;                               /* what was asked (AI_PIC_*): one picture needs no twin */
+    int plate;                              /* AI_PLATE_*: the plate's own picture beside them */
 } ai_pair_t;
 
 void ai_pair_init(ai_pair_t *p, int mask);
+/* The plates asked for with (`on`) or without their own picture, on a new
+ * connection or again. */
+void ai_pair_plate(ai_pair_t *p, int on);
 /* A push: held for its twin, or (with it, or when no twin is to come)
  * given to `fn`; a held one it pushes out (a third picture, no room)
  * goes first. Its JPEG is copied. */

@@ -1472,7 +1472,8 @@ button against a small FTP server of the test's own).
 The pictures a camera sends with its AI detections: a NETIP camera's AI
 push (XM's `OPIntelAnalysePushImg`, which OpenIPC majestic implements:
 [api.md](api.md#camera-events)) brings, per detection, the whole frame
-and the target (a car and its plate, a person, a face) with what the
+and the target (a car and its plate, a person, a face; from OpenIPC
+majestic the car's close-up, and the plate's own picture as well) with what the
 camera says of them. They are neither video nor snapshots: a chunk holds
 one camera's stream and is reused whole, and the snapshot directory's
 names are its only index. So they get a share of the recording disk of
@@ -1494,7 +1495,8 @@ vigil-images/
   2026/11/29/
     index               a line per detection, appended
     pics                the day's pictures, appended: each detection's
-                        whole frame, as the camera sent it, then its target
+                        whole frame, as the camera sent it, then its target,
+                        then the plate's own picture
     pics.1, pics.2 ...  the next ones: a pack is a sixteenth of the room,
                         1 to 64 MiB
 ```
@@ -1507,11 +1509,13 @@ are read as they are.
 
 An index line is tab-separated text, readable on a PC: seq, time (Unix
 ms), camera, kind (`plate`, `human`, `face`, `vehicle`), the pictures kept
-(1 the frame, 2 the target), each picture's bytes, width and height, the
+(1 the frame, 2 the target, 4 the plate's own: their sum), the
+frame's and the target's bytes, width and height, the
 target's box in the frame (x y w h), confidence, plate colour, the
 camera's object id, the plate, the camera's word for the detection, the
 unconfirmed mark, the frame's offset in its pack plus the pack's number
-<< 40 (the target right after it; -1 or none: a file each). A pack's
+<< 40 (the target right after it, then the plate; -1 or none: a file
+each), the plate's own picture's bytes, width and height (0 or none: none). A pack's
 number is not used again that day. A
 detection's id is its day and seq (`20261129000012`): the API and the
 screen go from an id to its day's index and its files without listing a

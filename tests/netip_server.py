@@ -136,6 +136,7 @@ then pushed a record per picture: a 32-byte header (u32 JPEG length, 0,
 u32 JSON length + 1, 0, 16 reserved bytes), the JPEG, 16 bytes of padding,
 the JSON with its NUL. The msgid is --ai-msgid (the real one is not known
 yet); --ai-split N splits a record over messages of N bytes.
+  --ai-two          an ImgTypeMsk above 3 (a plate's own picture) refused
   --ai-stock        as XM's own firmwares (measured on an NT98566 camera):
                     each login its own session; a 2060 on a connection that
                     streams is never answered; a connection that sends 2062
@@ -162,7 +163,8 @@ yet); --ai-split N splits a record over messages of N bytes.
                             [schema=old|new|both] [order=full,target] [said=1]
                       human [obj=ID] [order=target,full]
                       face, odd (a FaceDetectType nobody knows)
-                    order: which pictures and in what order (full, target);
+                    order: which pictures and in what order (full, target,
+                    and of a plate "plate", its own picture, ImgType 3);
                     said=1 puts ImgType 1/2 in each push's JSON.
                     tests/data/ai_*.jpg are the pictures.
 
@@ -576,7 +578,7 @@ AI_PICS = {}
 def ai_pics():
     if not AI_PICS:
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-        for k, f in (("car", "ai_car_640x360.jpg"), ("plate", "ai_plate_200x60.jpg"),
+        for k, f in (("car", "ai_car_640x360.jpg"), ("plate", "ai_plate_200x60.jpg"), ("own", "ai_plate_128x64.jpg"),
                      ("person", "ai_person_640x360.jpg"), ("person_t", "ai_person_90x200.jpg")):
             AI_PICS[k] = open(os.path.join(d, f), "rb").read()
     return AI_PICS
@@ -611,7 +613,7 @@ def ai_json(kind, opts, pic):
     else:
         o.update({"FaceDetectType": "SmokeDetection", "ObjectID": opts.get("obj", "odd-1")})
     if opts.get("said") == "1":
-        o["ImgType"] = 1 if pic == "full" else 2
+        o["ImgType"] = {"full": 1, "target": 2, "plate": 3}[pic]
     return {"Name": "OPIntelAnalysePushImg", "OPIntelAnalysePushImg": o}
 
 
@@ -671,7 +673,7 @@ class Client(threading.Thread):
             for pic in opts.get("order", "target" if stock else "full,target").split(","):
                 if stock:
                     opts = dict(opts, stock="1")
-                rec = ai_record(full if pic == "full" else target, ai_json(kind, opts, pic), stock)
+                rec = ai_record({"full": full, "target": target, "plate": pics["own"]}[pic], ai_json(kind, opts, pic), stock)
                 parts = [rec[i:i + split] for i in range(0, len(rec), split)] if split else [rec]
                 with to.lock:
                     for part in parts:
@@ -1044,6 +1046,8 @@ class Client(threading.Thread):
                             intel, opr), flush=True)
                         continue
                     ok = self.args.ai == "all" or intel in self.args.ai.split(",")
+                    if self.args.ai_two and (sub.get("ImgTypeMsk") or 0) > 3:
+                        ok = False
                     print("netip_server: AI subscription %s %s mask %s -> %s" % (
                         intel, opr, sub.get("ImgTypeMsk"), 100 if ok else 607), flush=True)
                     self.send(2061, {"Name": "OPIntelAnalysePushImg", "Ret": 100 if ok else 607,
@@ -1197,6 +1201,7 @@ def main():
     ap.add_argument("--ai-ctl", type=int, default=0)
     ap.add_argument("--ai-msgid", type=int, default=2062)
     ap.add_argument("--ai-split", type=int, default=0)
+    ap.add_argument("--ai-two", action="store_true", help="an ImgTypeMsk above 3 refused (607)")
     ap.add_argument("--ai-stock-drop", type=float, default=0)
     ap.add_argument("--ai-stock-beat", type=float, default=0)
     ap.add_argument("--ai-stock-mute", default="", metavar="WHICH:S")

@@ -3597,10 +3597,10 @@ static void test_plates_store(void)
     CHECK(ai_img_open(&is, iroot, err, sizeof err) == 0, "an images share: %s", err);
     static uint8_t jf[5000], jt[800];
     ai_img_rec_t ir = img_rec((int64_t)(T0 / 1000) + 5500, 1, AI_KIND_PLATE, "A123BC 77");
-    ai_img_put(&is, &ir, jf, sizeof jf, jt, sizeof jt, 1u << 30, 0, err, sizeof err);
+    ai_img_put(&is, &ir, jf, sizeof jf, jt, sizeof jt, NULL, 0, 1u << 30, 0, err, sizeof err);
     uint64_t id_ru = ir.id;
     ir = img_rec((int64_t)(T0 / 1000) + 9000, 2, AI_KIND_PLATE, "X000XX 99");       /* another plate */
-    ai_img_put(&is, &ir, jf, sizeof jf, NULL, 0, 1u << 30, 0, err, sizeof err);
+    ai_img_put(&is, &ir, jf, sizeof jf, NULL, 0, NULL, 0, 1u << 30, 0, err, sizeof err);
     ai_img_close(&is);
     src.img_root = iroot;
     aq.types = 0;
@@ -3720,20 +3720,20 @@ static void test_images_files(void)
     full[1] = crop[1] = 0xD8;
     int64_t d1 = day_ms(2026, 12, 14, 10), d2 = day_ms(2026, 12, 15, 10), d3 = day_ms(2026, 12, 16, 10);
     ai_img_rec_t r = img_rec(d1, 6, AI_KIND_PLATE, "P683KB32");
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d1, err, sizeof err) == 0, "day 1: %s", err);
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 1u << 30, d1, err, sizeof err) == 0, "day 1: %s", err);
     r = img_rec(d2, 6, AI_KIND_PLATE, "O170OE32");
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d2, err, sizeof err) == 0 && s.n_days == 2,
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 1u << 30, d2, err, sizeof err) == 0 && s.n_days == 2,
           "day 2: %s", err);
     /* the files run out: day 1 goes (as removing it frees them), bytes plenty */
     g_files_avail = 0;
     r = img_rec(d3, 6, AI_KIND_PLATE, "K259OH32");
-    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d3, err, sizeof err);
+    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 1u << 30, d3, err, sizeof err);
     CHECK(rc < 0 && errno == ENOSPC && s.n_days == 0 && s.days_gone == 2 &&
               strstr(err, "files"),
           "no files even with the older days gone: those gone, today's refused (%s, %d days)", err, s.n_days);
     g_files_avail = 50000;
     r = img_rec(d3 + 1000, 6, AI_KIND_PLATE, "K259OH32");
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 1u << 30, d3, err, sizeof err) == 0,
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 1u << 30, d3, err, sizeof err) == 0,
           "files again: kept (%s)", err);
     CHECK(s.n_days == 1 && s.days[0].ymd == 20261216, "today's day only");
     ai_img_close(&s);
@@ -3754,11 +3754,11 @@ static void test_images_store(void)
     int64_t d1 = day_ms(2026, 11, 26, 10), d2 = day_ms(2026, 11, 27, 10), d3 = day_ms(2026, 11, 28, 10);
     ai_img_rec_t r = img_rec(d1, 1, AI_KIND_PLATE, "ABC123");
     r.unconfirmed = 1;
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d1, err, sizeof err) == 0 &&
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, limit, d1, err, sizeof err) == 0 &&
               r.id == 20261126000000ull && r.pics == AI_PIC_BOTH && r.full_len == sizeof full,
           "kept: id %llu (%s)", (unsigned long long)r.id, err);
     r = img_rec(d1 + 1000, 2, AI_KIND_HUMAN, NULL);
-    CHECK(ai_img_put(&s, &r, full, sizeof full, NULL, 0, limit, d1, err, sizeof err) == 0 && r.id == 20261126000001ull &&
+    CHECK(ai_img_put(&s, &r, full, sizeof full, NULL, 0, NULL, 0, limit, d1, err, sizeof err) == 0 && r.id == 20261126000001ull &&
               r.pics == AI_PIC_FULL,
           "a person, the frame alone");
     {
@@ -3772,6 +3772,44 @@ static void test_images_store(void)
               "the pictures by id from the day's pack, the frame then the target (%d %zu, %d %zu)", rt, pn, rf, fn);
         free(pb);
         free(fb);
+        /* a plate's own picture, after the two; a line of before it has none */
+        static uint8_t own[700];
+        own[0] = 0xFF;
+        own[1] = 0xD8;
+        own[699] = 7;
+        char oroot[760];
+        snprintf(oroot, sizeof oroot, "%s-own", root);
+        rm_rf(oroot);
+        ai_img_store_t os;
+        ai_img_rec_t o = img_rec(d1, 1, AI_KIND_PLATE, "OWN777"), *ol = NULL;
+        o.plate_w = 128;
+        o.plate_h = 64;
+        CHECK(ai_img_open(&os, oroot, err, sizeof err) == 0 &&
+                  ai_img_put(&os, &o, full, sizeof full, crop, sizeof crop, own, sizeof own, limit, d1, err, sizeof err) == 0 &&
+                  o.pics == AI_PIC_ALL && os.used > sizeof full + sizeof crop + sizeof own,
+              "three pictures kept: %s", err);
+        ai_img_rec_t o2 = img_rec(d1 + 1000, 1, AI_KIND_PLATE, "OWN778");
+        CHECK(ai_img_put(&os, &o2, NULL, 0, crop, sizeof crop, own, sizeof own, limit, d1, err, sizeof err) == 0,
+              "without the frame: %s", err);
+        uint64_t used = os.used;
+        ai_img_close(&os);
+        CHECK(ai_img_open(&os, oroot, err, sizeof err) == 0 && os.used == used, "counted the same at a start");
+        ai_img_close(&os);
+        int on = ai_img_day_read(oroot, 20261126, &ol);
+        CHECK(on == 2 && ol[0].pics == AI_PIC_ALL && ol[0].plate_len == sizeof own && ol[0].plate_w == 128 &&
+                  ol[0].plate_h == 64 && ol[1].pics == (AI_PIC_TARGET | AI_PIC_PLATE),
+              "in the index (%d)", on);
+        for (int i = 0; i < on; ++i) {
+            CHECK(ai_img_read(oroot, &ol[i], AI_PIC_PLATE, &pb, &pn) == 0 && pn == sizeof own && !memcmp(pb, own, pn),
+                  "detection %d's own picture read back", i);
+            free(pb);
+            CHECK(ai_img_read(oroot, &ol[i], AI_PIC_TARGET, &pb, &pn) == 0 && pn == sizeof crop && !memcmp(pb, crop, pn),
+                  "and its target");
+            free(pb);
+        }
+        free(ol);
+        rm_rf(oroot);
+        CHECK(ai_img_read_id(root, 20261126000000ull, AI_PIC_PLATE, &pb, &pn) < 0, "none where none was kept");
         /* a day written before the pack: a file each, still read */
         ai_img_rec_t old = { .id = 20261126000042ull, .pics = AI_PIC_FULL, .full_len = sizeof crop, .pack_off = -1 };
         char op[800];
@@ -3805,11 +3843,11 @@ static void test_images_store(void)
     free(all);
     CHECK(n == 2, "a torn last line is left out");
     r = img_rec(d2, 1, AI_KIND_PLATE, "XYZ789");
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d2, err, sizeof err) == 0 &&
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, limit, d2, err, sizeof err) == 0 &&
               r.id == 20261127000000ull,
           "the next day starts at 0");
     r = img_rec(d1 + 2000, 3, AI_KIND_FACE, NULL);
-    CHECK(ai_img_put(&s, &r, NULL, 0, crop, sizeof crop, limit, d2, err, sizeof err) == 0 && r.id == 20261126000002ull,
+    CHECK(ai_img_put(&s, &r, NULL, 0, crop, sizeof crop, NULL, 0, limit, d2, err, sizeof err) == 0 && r.id == 20261126000002ull,
           "a late one into its own day: seq 2");
     n = ai_img_day_read(root, 20261126, &all);
     CHECK(n == 3 && all[2].kind == AI_KIND_FACE, "after the torn line: %d", n);
@@ -3837,7 +3875,7 @@ static void test_images_store(void)
     /* The ring: a third day that does not fit beside the others takes
      * the oldest day's room, whole. */
     r = img_rec(d3, 1, AI_KIND_PLATE, "LAST01");
-    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, d3, err, sizeof err) == 0 &&
+    CHECK(ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, limit, d3, err, sizeof err) == 0 &&
               s.n_days == 2 && s.days[0].ymd == 20261127 && s.days_gone == 1 && s.used <= limit,
           "the oldest day gone for room: %d days from %d, %llu bytes", s.n_days, s.n_days ? s.days[0].ymd : 0,
           (unsigned long long)s.used);
@@ -3848,10 +3886,10 @@ static void test_images_store(void)
     CHECK(stat(path, &st) == 0, "the month stays while it has days");
     /* One that would not fit in all of the room: refused, nothing removed. */
     r = img_rec(d3 + 1000, 1, AI_KIND_PLATE, "BIG001");
-    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 20000, d3, err, sizeof err);
+    int rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 20000, d3, err, sizeof err);
     CHECK(rc < 0 && errno == ENOSPC && s.n_days == 2, "larger than the room: refused (%s), nothing removed for it", err);
     /* Room for one: today's older one goes, the new one is kept. */
-    rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, 30000, d3, err, sizeof err);
+    rc = ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, 30000, d3, err, sizeof err);
     n = ai_img_day_read(root, 20261128, &all);
     CHECK(rc == 0 && s.n_days == 1 && s.days[0].ymd == 20261128 && n == 2 && !all[0].pics && !strcmp(all[0].plate, "LAST01") &&
               all[1].pics == AI_PIC_BOTH && r.id == 20261128000001ull,
@@ -3933,7 +3971,7 @@ static void test_images_ring(void)
         ai_img_rec_t r = img_rec((t) + (i) * 1000, 1, AI_KIND_HUMAN, NULL);                                       \
         ring_pic(full, sizeof full, i);                                                                          \
         ring_pic(crop, sizeof crop, (i) + 1000);                                                                 \
-        bad += ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, limit, t, err, sizeof err) < 0 ||        \
+        bad += ai_img_put(&s, &r, full, sizeof full, crop, sizeof crop, NULL, 0, limit, t, err, sizeof err) < 0 ||        \
                ai_img_id_seq(r.id) != (i);                                                                       \
         over += s.used > limit;                                                                                  \
     } while (0)

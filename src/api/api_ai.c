@@ -205,7 +205,7 @@ static cJSON *kinds_obj(const unsigned *counts)
 }
 
 /* An event's pictures in the images share: "image" (the id) and
- * "pictures" (["full", "target"]). */
+ * "pictures" (["full", "target", "plate"], those kept). */
 static void add_image(cJSON *e, uint64_t id, int pics)
 {
     if (!id || !pics) return;
@@ -213,6 +213,7 @@ static void add_image(cJSON *e, uint64_t id, int pics)
     cJSON *p = cJSON_AddArrayToObject(e, "pictures");
     if (pics & AI_PIC_FULL) cJSON_AddItemToArray(p, cJSON_CreateString("full"));
     if (pics & AI_PIC_TARGET) cJSON_AddItemToArray(p, cJSON_CreateString("target"));
+    if (pics & AI_PIC_PLATE) cJSON_AddItemToArray(p, cJSON_CreateString("plate"));
 }
 
 static int h_events(struct mg_connection *conn)
@@ -456,6 +457,12 @@ static cJSON *img_json(const ai_img_rec_t *r)
         cJSON_AddNumberToObject(t, "width", r->target_w);
         cJSON_AddNumberToObject(t, "height", r->target_h);
     }
+    if (r->pics & AI_PIC_PLATE) {
+        cJSON *t = cJSON_AddObjectToObject(p, "plate");
+        cJSON_AddNumberToObject(t, "bytes", r->plate_len);
+        cJSON_AddNumberToObject(t, "width", r->plate_w);
+        cJSON_AddNumberToObject(t, "height", r->plate_h);
+    }
     return e;
 }
 
@@ -546,17 +553,20 @@ static int h_image(struct mg_connection *conn, uint64_t id, int pic_only)
     if (!pic_only) return send_json(conn, 200, img_json(&r));
     char k[16];
     qvar(conn, "kind", k, sizeof k);
-    int pic = !k[0] ? (r.pics & AI_PIC_TARGET ? AI_PIC_TARGET : AI_PIC_FULL)
-            : !strcmp(k, "full") ? AI_PIC_FULL : !strcmp(k, "target") ? AI_PIC_TARGET : 0;
-    if (!pic) return send_error(conn, 400, "kind: full or target", NULL);
-    if (!(r.pics & pic)) return send_error(conn, 404, pic == AI_PIC_FULL ? "no frame kept" : "no target kept", NULL);
+    int pic = !k[0] ? (r.pics & AI_PIC_TARGET ? AI_PIC_TARGET : r.pics & AI_PIC_FULL ? AI_PIC_FULL : AI_PIC_PLATE)
+            : !strcmp(k, "full") ? AI_PIC_FULL : !strcmp(k, "target") ? AI_PIC_TARGET
+            : !strcmp(k, "plate") ? AI_PIC_PLATE : 0;
+    if (!pic) return send_error(conn, 400, "kind: full, target or plate", NULL);
+    if (!(r.pics & pic)) return send_error(conn, 404, pic == AI_PIC_FULL ? "no frame kept"
+                                                       : pic == AI_PIC_TARGET ? "no target kept" : "no plate kept", NULL);
+    const char *what = pic == AI_PIC_FULL ? "full" : pic == AI_PIC_TARGET ? "target" : "plate";
     uint8_t *b, *s;
     size_t got, sn;
     char file[48], name[60];
-    snprintf(file, sizeof file, "%llu-%s.jpg", (unsigned long long)id, pic == AI_PIC_FULL ? "full" : "target");
+    snprintf(file, sizeof file, "%llu-%s.jpg", (unsigned long long)id, what);
     /* its length with it: numbers may start again once the pictures were cleared */
-    snprintf(name, sizeof name, "%llu-%c-%u", (unsigned long long)id, pic == AI_PIC_FULL ? 'f' : 't',
-             (unsigned)(pic == AI_PIC_FULL ? r.full_len : r.target_len));
+    snprintf(name, sizeof name, "%llu-%c-%u", (unsigned long long)id, what[0],
+             (unsigned)(pic == AI_PIC_FULL ? r.full_len : pic == AI_PIC_TARGET ? r.target_len : r.plate_len));
     if (api_small(conn, name, NULL, 0, &s, &sn) < 0) {
         if (ai_img_read(root, &r, pic, &b, &got) < 0) return send_error(conn, 404, "the picture is gone", NULL);
         if (api_small(conn, name, b, got, &s, &sn) < 0) s = b, sn = got;

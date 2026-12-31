@@ -1410,8 +1410,9 @@ typedef struct {
 
 /* A detection's pictures the camera sent (the images share): picture
  * keys "img:<id>:f" (the whole frame) and "img:<id>:t" (the target: the
- * plate, the person, the face). */
-enum { UI_AI_PIC_FULL = 1, UI_AI_PIC_TARGET = 2 };
+ * plate, the person, the face; the car's close-up from OpenIPC majestic),
+ * "img:<id>:p" (the plate cut out of the picture it was read in). */
+enum { UI_AI_PIC_FULL = 1, UI_AI_PIC_TARGET = 2, UI_AI_PIC_PLATE = 4 };
 typedef struct {
     unsigned long long id;
     long long time_ms;

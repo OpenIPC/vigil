@@ -157,6 +157,7 @@ typedef struct {
     /* AI pictures (source_t.ai, ai_push.h) */
     unsigned ai_on;                 /* AI_SUB_* the camera pushes on this connection */
     unsigned ai_asked;              /* bit e: k_ai[e] asked on this connection */
+    int      ai_two;                /* it refused ImgTypeMsk 7: 3 on this connection */
     int      ai_wait;               /* k_ai entry waiting for its answer; -1 */
     time_t   ai_wait_until;
     time_t   ai_retry[AI_ENTRIES];  /* not asked again before (refused, unanswered); per source */
@@ -549,6 +550,7 @@ static void ai_reset(source_t *s)
     ai_pair_flush(&n->pair, shot_cb, s);
     push_reset(n);
     n->ai_on = n->ai_asked = 0;
+    n->ai_two = 0;
     ai_push_set_accepted(s->index, 0);
     n->ai_wait = -1;
 }
@@ -651,8 +653,13 @@ static int ai_send(source_t *s, int e, const char *opr)
 {
     netip_t *n = s->priv;
     char req[320];
+    /* A plate's own picture too, from a camera that answers here (OpenIPC
+     * majestic). A stock XM one, on its side connections, is asked as XM's
+     * recorders ask: what it makes of 7 is not known. */
+    int own = k_ai[e].bit == AI_SUB_PLATE && !n->side_pref && !n->ai_two;
+    if (k_ai[e].bit == AI_SUB_PLATE) ai_pair_plate(&n->pair, own);
     size_t len = ai_push_sub_json(req, sizeof req, n->side == SIDE_UP ? n->ctl.session : n->session, n->channel,
-                                  k_ai[e].intel, opr, AI_PIC_BOTH);
+                                  k_ai[e].intel, opr, own ? AI_PIC_ALL : AI_PIC_BOTH);
     if (!len) return -1;
     if (n->side != SIDE_UP) return send_msg(n, MSG_AI_SUB, req);
     if (netip_ctl_send(&n->ctl, MSG_AI_SUB, req, len, 1) == 0) return 0;
@@ -728,6 +735,12 @@ static void ai_answer(source_t *s, const uint8_t *body, size_t len)
     if (e < 0) return;                      /* a Stop's */
     n->ai_wait = -1;
     int ret = ai_push_ret((const char *)body, len);
+    if (ret != 100 && n->pair.plate != AI_PLATE_OFF && k_ai[e].bit == AI_SUB_PLATE) {
+        /* the mask it does not know, or the plates: asked again with 3 */
+        n->ai_two = 1;
+        n->ai_asked &= ~(1u << e);
+        return;
+    }
     if (ret == 100) {
         n->ai_on |= k_ai[e].bit;
         ai_accepted_tell(s);

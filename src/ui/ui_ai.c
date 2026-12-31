@@ -547,8 +547,8 @@ static void pic_dsc(lv_image_dsc_t *dsc, const ui_pic_t *p)
  * its frame, or `pic` when given), else the snapshot taken; "" none. */
 static void img_key(unsigned long long img, int pics, int pic, char *out, size_t cap)
 {
-    if (!pic) pic = pics & UI_AI_PIC_TARGET ? UI_AI_PIC_TARGET : UI_AI_PIC_FULL;
-    if (img && (pics & pic)) snprintf(out, cap, "img:%llu:%c", img, pic == UI_AI_PIC_FULL ? 'f' : 't');
+    if (!pic) pic = pics & UI_AI_PIC_TARGET ? UI_AI_PIC_TARGET : pics & UI_AI_PIC_FULL ? UI_AI_PIC_FULL : UI_AI_PIC_PLATE;
+    if (img && (pics & pic)) snprintf(out, cap, "img:%llu:%c", img, pic == UI_AI_PIC_FULL ? 'f' : pic == UI_AI_PIC_PLATE ? 'p' : 't');
     else if (cap) out[0] = 0;
 }
 
@@ -622,12 +622,13 @@ void ui_thumb_poll(ui_thumb_t *t)
 #define VIEW_FH    UI_PX(315)
 #define VIEW_TW    UI_PX(260)           /* the target's */
 #define VIEW_TH    UI_PX(150)
+#define VIEW_PH    UI_PX(64)            /* the plate's own picture, under it */
 
 static struct {
-    lv_obj_t      *panel, *full, *target, *fbox, *tbox;
-    lv_image_dsc_t fdsc, tdsc;
-    char           fkey[48], tkey[48];
-    int            fdone, tdone, fw, fh;        /* the frame as shown */
+    lv_obj_t      *panel, *full, *target, *plate, *fbox, *tbox, *pbox;
+    lv_image_dsc_t fdsc, tdsc, pdsc;
+    char           fkey[48], tkey[48], pkey[48];
+    int            fdone, tdone, pdone, fw, fh;      /* the frame as shown */
     ui_ai_image_t  im;
     lv_timer_t    *timer;
     int            cam;
@@ -661,6 +662,15 @@ static void view_poll(lv_timer_t *tm)
             pic_dsc(&V.tdsc, &p);
             lv_image_set_src(V.target, &V.tdsc);
             lv_obj_center(V.target);
+        }
+    }
+    if (!V.pdone && V.pkey[0]) {
+        int rc = AI()->picture(V.pkey, VIEW_TW, VIEW_PH, &p);
+        if (rc) V.pdone = 1;
+        if (rc > 0) {
+            pic_dsc(&V.pdsc, &p);
+            lv_image_set_src(V.plate, &V.pdsc);
+            lv_obj_center(V.plate);
         }
     }
 }
@@ -746,6 +756,7 @@ static void view_open(unsigned long long id, int cam, long long t)
     V.t = t;
     img_key(id, im.pics, UI_AI_PIC_FULL, V.fkey, sizeof V.fkey);
     img_key(id, im.pics, UI_AI_PIC_TARGET, V.tkey, sizeof V.tkey);
+    img_key(id, im.pics, UI_AI_PIC_PLATE, V.pkey, sizeof V.pkey);
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(panel, VG_SPACE_SM, 0);
     char when[48], cam_s[48], title[160];
@@ -785,6 +796,15 @@ static void view_open(unsigned long long id, int cam, long long t)
         ui_inert(V.target);
     } else {
         lv_obj_center(ui_label(V.tbox, _("No target picture"), VG_FONT_SM_LV, UI_C(TEXT2)));
+    }
+    if (V.pkey[0]) {
+        V.pbox = lv_obj_create(col);
+        ui_plain(V.pbox);
+        lv_obj_set_size(V.pbox, VIEW_TW, VIEW_PH);
+        lv_obj_set_style_bg_color(V.pbox, UI_C(CHIP), 0);
+        lv_obj_set_style_bg_opa(V.pbox, LV_OPA_COVER, 0);
+        V.plate = lv_image_create(V.pbox);
+        ui_inert(V.plate);
     }
     char conf[16] = "", size[48] = "";
     if (im.conf >= 0) snprintf(conf, sizeof conf, "%d %%", im.conf);
@@ -1403,7 +1423,7 @@ typedef struct {
 } plates_t;
 
 /* Each row's pictures: the car (or the one picture) and its plate. */
-static ui_thumb_t g_pl_thumb[ROWS_MAX][2];
+static ui_thumb_t g_pl_thumb[ROWS_MAX][3];
 
 static void pl_build(plates_t *k);
 
@@ -1571,7 +1591,8 @@ static void pl_build(plates_t *k)
         lv_obj_set_user_data(row, (void *)(intptr_t)i);
         lv_obj_add_event_cb(row, pl_play_cb, LV_EVENT_CLICKED, k);
         lv_group_add_obj(ui_set_group(k->s), row);
-        /* The car and its plate, as the camera sent them, side by side;
+        /* The car and its plate, as the camera sent them, side by side (from
+         * one that sends three: the frame, the car, the plate);
          * else the picture taken as it was read; else the recording's;
          * else the icon. */
         char key[72];
@@ -1583,6 +1604,11 @@ static void pl_build(plates_t *k)
             img_key(p->img, p->img_pics, UI_AI_PIC_TARGET, key, sizeof key);
             ui_thumb_make(&g_pl_thumb[r][1], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
             thumb_clickable(&g_pl_thumb[r][1], k->s, pl_view_cb, i);
+        }
+        if (p->img && (p->img_pics & UI_AI_PIC_PLATE) && (p->img_pics & (UI_AI_PIC_FULL | UI_AI_PIC_TARGET))) {
+            img_key(p->img, p->img_pics, UI_AI_PIC_PLATE, key, sizeof key);
+            ui_thumb_make(&g_pl_thumb[r][2], row, THUMB_W, THUMB_H, key, &ui_icon_nav_plates, VG_COLOR_EV_VEHICLE);
+            thumb_clickable(&g_pl_thumb[r][2], k->s, pl_view_cb, i);
         }
         lv_obj_t *col = vbox(row);
         ui_inert(col);
@@ -1614,7 +1640,7 @@ static void pl_thumbs_cb(lv_timer_t *t)
 {
     (void)t;
     for (int r = 0; r < ROWS; ++r)
-        for (int j = 0; j < 2; ++j) ui_thumb_poll(&g_pl_thumb[r][j]);
+        for (int j = 0; j < 3; ++j) ui_thumb_poll(&g_pl_thumb[r][j]);
 }
 
 static void *plates_open(ui_set_t *s, lv_obj_t *pane)

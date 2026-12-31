@@ -1790,7 +1790,8 @@ not count: the twelve Cyrillic letters of Russian plates match their
 Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin
 letters finds `А123ВС 77`. The plates, newest first, a page of them, each
 with its pictures: the car and the plate side by side as the camera sent
-them (a NETIP camera's AI push), else the picture taken as it was read
+them (a NETIP camera's AI push; from OpenIPC majestic three: the frame,
+the car close up, the plate cut out of the picture it was read in), else the picture taken as it was read
 (the Snapshot week's AI row), else the recording's of that moment, else
 the plate icon; the plate large, when, the
 camera, its country and confidence when the camera gave them, and whether

@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 CAR = open(os.path.join(DATA, "ai_car_640x360.jpg"), "rb").read()
 PLATE = open(os.path.join(DATA, "ai_plate_200x60.jpg"), "rb").read()
+OWN = open(os.path.join(DATA, "ai_plate_128x64.jpg"), "rb").read()
 PERSON = open(os.path.join(DATA, "ai_person_640x360.jpg"), "rb").read()
 PERSON_T = open(os.path.join(DATA, "ai_person_90x200.jpg"), "rb").read()
 
@@ -191,7 +192,7 @@ def main():
     cam_logs = [os.path.join(tmp, "cam1.log"), os.path.join(tmp, "cam2.log")]
     fakes = [
         subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam1),
-                          "--fps", "10", "--ai", "all", "--ai-ctl", str(ctl1)],
+                          "--fps", "10", "--ai", "all", "--ai-two", "--ai-ctl", str(ctl1)],
                          stdout=open(cam_logs[0], "w"), stderr=subprocess.STDOUT),
         subprocess.Popen([sys.executable, os.path.join(HERE, "netip_server.py"), clip, "--port", str(cam2),
                           "--fps", "10", "--ai", "CarPlate", "--ai-ctl", str(ctl2), "--ai-msgid", "3001",
@@ -237,6 +238,13 @@ def main():
         check(wait_for(lambda: all("AI subscription %s Start mask 3 -> 100" % k in cam_said(1)
                                    for k in ("CarPlate", "HumanDetection", "Face")), 30),
               "CAM1: CarPlate, HumanDetection and Face asked for with both pictures, accepted")
+        check("AI subscription CarPlate Start mask 7 -> 607" in cam_said(1) and
+              "the camera does not push CarPlate" not in vlog(),
+              "CAM1: a plate's own picture asked for first and refused, no refusal of the plates")
+        check("AI subscription CarPlate Start mask 7 -> 100" in cam_said(2) and
+              "CarPlate Start mask 3" not in cam_said(2) and
+              "HumanDetection Start mask 7" not in cam_said(1) + cam_said(2),
+              "CAM2: the plate's own picture asked for and accepted; not of a person")
         check(wait_for(lambda: "AI subscription Face Start mask 3 -> 607" in cam_said(2) and
                        "AI subscription FDR Start mask 3 -> 607" in cam_said(2), 30),
               "CAM2: Face refused, then FDR asked for and refused")
@@ -305,7 +313,7 @@ def main():
             check(st == 200 and body == PERSON, "and the frame the frame")
 
         # ---- CAM2: split records on another msgid, the crop first, the new schema
-        push(2, "plate text=XYZ789 schema=new order=target,full obj=car-2")
+        push(2, "plate text=XYZ789 schema=new order=target,plate,full said=1 obj=car-2")
         check(wait_for(lambda: "records arrive as msgid 3001" in vlog(), 5), "CAM2's msgid logged")
         check(wait_for(lambda: plates("&camera=2").get("total") == 1 and plates("&camera=2")["plates"][0].get("image"),
                        10), "CAM2's plate from records split over messages: %s" % plates("&camera=2"))
@@ -315,6 +323,15 @@ def main():
             check(st == 200 and body == CAR, "reassembled: the frame whole")
             st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=target" % p2["image"])
             check(st == 200 and body == PLATE, "and the crop")
+            check(p2.get("pictures") == ["full", "target", "plate"], "three pictures of it: %s" % p2.get("pictures"))
+            st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=plate" % p2["image"])
+            check(st == 200 and body == OWN, "and the plate's own (%s, %d bytes)" % (st, len(body)))
+            st, _, body = api.call("GET", "/api/v1/ai/images/%d/image?kind=plate&small=1" % p2["image"])
+            check(st == 200 and body == OWN, "small=1 of the plate: itself")
+            doc = q("/api/v1/ai/images/%d" % p2["image"]).get("pictures", {}).get("plate", {})
+            check(doc == {"bytes": len(OWN), "width": 128, "height": 64}, "its size: %s" % doc)
+        s, _, _ = api.call("GET", "/api/v1/ai/images/%d/image?kind=plate" % img)
+        check(s == 404, "CAM1's has none (%d)" % s)
         push(2, "human obj=x")
         time.sleep(1.5)
         check("AI push human" not in cam_said(2), "CAM2 pushes no person: it was not subscribed")
