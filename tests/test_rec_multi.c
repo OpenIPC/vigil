@@ -809,7 +809,8 @@ static void test_unplug(void)
 
     g_disks.there[0] = 1;               /* back */
     CHECK(wait_state("usb", RP_READY, 10) == 0, "unplug: usb back, recovered");
-    target("usb", &tu);
+    /* the pool says ready a moment before the store ends the alarm */
+    for (int k = 0; k < 40 && target("usb", &tu) == 0 && tu.fault; ++k) sleep_ms(50);
     CHECK(tu.fault == 0, "unplug: its alarm ends");
     int np = plan_check(1, t0, t_cut, &srcs, &dur, &off);
     printf("unplug: back: CAM1 before the cut %d fragments from %#x, offline %d\n", np, srcs, off);
