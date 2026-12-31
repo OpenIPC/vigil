@@ -486,6 +486,86 @@
     document.body.appendChild(veil);
   }
 
+  // ---- the live view's AI events (ui_feed.c) ----
+  // What the cameras detected, the newest on top, in a bar beside the
+  // tiles: `/ai/events`' own, the last hour first, then the last day while
+  // there is room; after that the last FEED_WIN s, when a camera's event
+  // comes (the page's WebSocket gives `event`), and for a while after it: the
+  // camera's picture comes seconds behind its event.
+  const FEED_TYPES = ['human', 'face', 'vehicle', 'line_crossing', 'intrusion', 'plate', 'animal', 'loitering'];
+  const FEED_MAX = 30, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12, FEED_FRESH = 8;
+  VG.aiFeed = (onClose) => {
+    const list = h('div.ai-feed-list', h('p.muted', T('Loading...')));
+    const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
+    let rows = [], span = 3600, looked = 0, busy = false, want = true, asked = 0, stopped = false;
+    // the recorder's clock: its events are told by it
+    const now = () => Math.floor(Date.now() / 1000 + skew);
+    let skew = 0;
+    const clock = () => { if (VG.status && VG.status.time) skew = VG.status.time - Date.now() / 1000; };
+    clock();
+    const offStatus = VG.on('status', clock);
+    const key = (e) => [e.time, e.camera, e.type, e.plate || ''].join();
+    // Which picture the event has now ('' none yet): the camera's, the
+    // snapshot, the recording's once it is written; with nowhere to have one
+    // from (no recording disk), the recorder's of the moment it comes.
+    function picOf(e, was) {
+      if (e.image && (e.pictures || []).length) return 'img' + e.image + e.pictures.join();
+      if (e.snapshot) return 'snap';
+      if (e.recorded && now() - e.time >= FEED_REC) return 'rec';
+      if (was) return was;
+      return e.source === 'alarm_log' && Math.abs(now() - e.time) <= FEED_FRESH ? 'now' : '';
+    }
+    function pic(e, p) {
+      const none = () => h('span.ai-th', { style: { color: colorOf(e.type) } }, icon(e.type === 'plate' ? 'vehicle' : e.type));
+      if (!p) return none();
+      const im = p === 'now' ? h('img.ai-th', { src: '/api/v1/channels/' + e.camera + '/snapshot.jpg?source=nvr&width=384', alt: '' }) : thumb(e);
+      im.addEventListener('error', () => im.replaceWith(none()));   // gone, or not to be made
+      return im;
+    }
+    const time = (t) => (ymdOf(new Date(t * 1000)) === ymdOf(new Date(now() * 1000)) ? VG.fmt.time(t) : when(t));
+    function row(e, p) {
+      const el = h('div.ai-feed-row', { on: { click: () => { if (e.image) viewer(e.image, e.camera, e.time); else play(e.camera, e.time); } } }, pic(e, p),
+        h('div', h('i.dot', { style: { background: colorOf(e.type) } }), h('span', EV_WORD[e.type] || T('Event')), e.plate ? h('b', e.plate) : null),
+        h('div', h('span', time(e.time)), h('span.muted', 'CAM' + e.camera)));
+      return { k: key(e), e, p, el };
+    }
+    function take(evs, from) {
+      const old = new Map(rows.map((r) => [r.k, r]));
+      const next = evs.map((e) => { const o = old.get(key(e)), p = picOf(e, o && o.p); return o && o.p === p ? Object.assign(o, { e }) : row(e, p); })
+        .concat(rows.filter((r) => r.e.time < from)).slice(0, FEED_MAX);
+      rows = next;
+      if (!rows.length) list.replaceChildren(h('p.muted', span ? T('Loading...') : T('No events yet')));
+      else if (rows.length !== list.children.length || rows.some((r, i) => list.children[i] !== r.el)) list.replaceChildren(...rows.map((r) => r.el));
+    }
+    async function ask() {
+      const t = now();
+      if (looked && (t - looked > 3600 || t < looked - 1)) span = 3600;
+      const from = span ? t - span : Math.min(t, looked) - FEED_WIN;
+      busy = true; want = false; asked = Date.now();
+      const r = await VG.api('GET', '/ai/events?from=' + from + '&to=' + (t + 1) + '&type=' + FEED_TYPES.join() + '&limit=' + FEED_MAX);
+      busy = false;
+      if (stopped) return;
+      if (r.ok) {
+        const evs = r.data.events || [];
+        looked = t;
+        if (span) { span = evs.length >= FEED_MAX || span >= 86400 ? 0 : 86400; want = !!span; }
+        take(evs, from);
+      } else if (span) { span = 0; looked = t; take([], from); }
+    }
+    const waits = () => rows.some((r) => now() - r.e.time <= FEED_PIC && (!r.p || r.p === 'now'));
+    const iv = setInterval(() => {
+      if (busy || document.hidden) return;
+      const ago = Date.now() - asked;
+      if ((want && ago >= 2000) || (ago >= 5000 && waits())) ask();
+    }, 500);
+    recTimes().then(() => { if (!stopped && !busy) ask(); });
+    return {
+      el,
+      event(d) { if (d.plate || (d.state === 'start' && FEED_TYPES.includes(d.event))) want = true; },
+      stop() { stopped = true; clearInterval(iv); offStatus(); el.remove(); },
+    };
+  };
+
   // An area of camera `ch`'s picture drawn with a drag: a window with its
   // snapshot; resolves [x, y, w, h] (fractions), undefined when cancelled.
   function drawArea(ch, cur, title, hint) {

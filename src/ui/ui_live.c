@@ -19,7 +19,8 @@
  * Changing the layout or the page, and double-clicking a tile (that channel
  * full screen, and back), moves the video through model->show_tiles. The
  * right button opens a context menu: the main menu, Channels, Playback,
- * Record, PTZ, Display, Split and Exit.
+ * Record, PTZ, AI events (a bar at the right the tiles make room for,
+ * ui_feed.c), Display, Split and Exit.
  *
  * A tile's toolbar: while the pointer moves on a camera's tile (gone
  * TB_IDLE after it stops, unless on the toolbar), buttons on
@@ -102,6 +103,7 @@
 #include "hal_ui.h"
 #include "icons.h"
 #include "ui_app.h"
+#include "ui_feed.h"
 #include "ui_i18n.h"
 #include "ui_play.h"
 #include "ui_settings.h"
@@ -147,7 +149,7 @@
 
 enum { ACT_MENU = 1, ACT_PREV, ACT_NEXT, ACT_PIN, ACT_FULL, ACT_CONTEXT, ACT_ESC, ACT_CHANNELS, ACT_RECORD,
        ACT_DISPLAY, ACT_EXIT, ACT_SNAPSHOT, ACT_PTZ, ACT_AUDIO, ACT_PLAYBACK, ACT_ZOOM_IN, ACT_ZOOM_OUT,
-       ACT_QUICK, ACT_UTC, ACT_COLOR, ACT_LAYOUT = 100 };
+       ACT_QUICK, ACT_UTC, ACT_COLOR, ACT_FEED, ACT_LAYOUT = 100 };
 
 typedef struct {
     int         ch;
@@ -197,6 +199,7 @@ static struct {
     uint32_t   arrow_moved_ms;          /* ... and when it last moved */
     lv_obj_t  *layout_btn[N_LAYOUTS];
     int        sw, sh;
+    int        gw;                      /* the tiles' width: the screen's, less the AI events' bar */
     int        layout, page;
     int        fs, fs_layout, fs_page;  /* full screen by double click: where back goes */
     int        want_layout, want_page;  /* the grid to keep in live.* (never the double click's) */
@@ -236,6 +239,7 @@ static struct {
     uint32_t   q_due;
     int        menu_ch;                 /* the channel the context menu was opened on */
     int        ptz_ch, ptz_switched;    /* PTZ open on: full screen for it (back on close) */
+    int        feed, feed_away;         /* the AI events wanted; put away while a PTZ panel is open */
     /* An alarm's popup: the camera full screen until the timer, then
      * the view it came from (pop_*); pop_ch -1: none. */
     ui_view_t *views;               /* UI_VIEWS_MAX of them, the user's own (ui_layout_views) */
@@ -960,7 +964,7 @@ static void toggle_full_screen(int ch)
         /* the page it was opened from, when the camera is on it (a view's
          * window may keep one on every page) */
         ui_cell_t g[UI_LAYOUT_MAX];
-        int page = ui_layout_page_of(L.fs_layout, ch), n = ui_layout_cells(L.sw, L.sh, L.fs_layout, L.fs_page, n_channels(), g);
+        int page = ui_layout_page_of(L.fs_layout, ch), n = ui_layout_cells(L.gw, L.sh, L.fs_layout, L.fs_page, n_channels(), g);
         for (int i = 0; i < n; ++i)
             if (g[i].ch == ch) page = L.fs_page;
         set_layout(L.fs_layout, page);
@@ -1366,7 +1370,7 @@ static void cells_build(ui_rect_t *tiles)
     zoom_reset_all();                           /* the tiles go: 1x */
     lv_obj_clean(L.grid);
     ui_cell_t g[UI_LAYOUT_MAX];
-    L.n_cells = ui_layout_cells(L.sw, L.sh, L.layout, L.page, n_channels(), g);
+    L.n_cells = ui_layout_cells(L.gw, L.sh, L.layout, L.page, n_channels(), g);
     memset(tiles, 0, sizeof *tiles * UI_MAX_CHANNELS);
     int sel = 0;
     for (int i = 0; i < L.n_cells; ++i) {
@@ -1513,6 +1517,21 @@ static void live_stored(int *layout, int *page)
     if (view) *layout = view;
 }
 
+/* live.ai_events, on a build that has them. */
+static int feed_stored(void)
+{
+    int s = section_of("live");
+    if (s < 0 || !ui_feed_offered()) return 0;
+    const ui_section_t *u = &ui_model()->sections[s];
+    for (int f = 0; f < u->n_fields; ++f) {
+        char v[8];
+        if (strcmp(u->fields[f].key, "ai_events")) continue;
+        ui_model()->get_value(s, -1, f, v, sizeof v);
+        return v[0] == '1';
+    }
+    return 0;
+}
+
 static int default_layout(void) { return n_channels() > 1 && layout_offered(4) ? 4 : 1; }
 
 /* What `layout` windows become on this board: the largest layout offered
@@ -1543,7 +1562,7 @@ static void live_save(void)
     int s = section_of("live"), layout, page;
     if (s < 0 || !L.want_layout) return;
     live_stored(&layout, &page);
-    if (layout == L.want_layout && page == L.want_page) return;
+    if (layout == L.want_layout && page == L.want_page && feed_stored() == L.feed) return;
     const ui_section_t *u = &ui_model()->sections[s];
     char buf[4][sizeof((ui_view_t *)0)->name];
     int view = L.want_layout >= UI_LAYOUT_VIEW;
@@ -1554,6 +1573,7 @@ static void live_save(void)
         else if (!strcmp(u->fields[f].key, "layout") && !view)
             snprintf(buf[f], sizeof buf[f], "%s", ui_layout_name(L.want_layout));
         else if (!strcmp(u->fields[f].key, "page")) snprintf(buf[f], sizeof buf[f], "%d", L.want_page + 1);
+        else if (!strcmp(u->fields[f].key, "ai_events")) snprintf(buf[f], sizeof buf[f], "%d", L.feed);
         else ui_model()->get_value(s, -1, f, buf[f], sizeof buf[f]);
         v[f] = buf[f];
     }
@@ -1597,6 +1617,51 @@ void ui_live_flush(void)
 }
 
 static void show_layout(int layout, int page);
+
+/* ---- the AI events beside the tiles (ui_feed.c) ---------------------------------------- */
+
+static void feed_off_cb(void);
+
+/* The bar there or not, and what is left of the screen the tiles': the
+ * clock, the bell, the arrows and the navigation bar keep to that too (the
+ * screen's padding). Where the platform places the tiles itself, the bar
+ * lies over them. */
+static void feed_room(int on)
+{
+    if (on) ui_feed_open(L.scr, L.sw, L.sh, feed_off_cb);
+    else ui_feed_close();
+    int w = ui_feed_is_open() ? ui_feed_width(L.sw) : 0;
+    L.gw = ui_model()->fixed_tiles ? L.sw : L.sw - w;
+    lv_obj_set_style_pad_right(L.scr, w, 0);
+    lv_obj_set_width(L.grid, L.gw);
+    lv_obj_update_layout(L.scr);
+}
+
+/* The same view in the room there is now. */
+static void feed_relayout(void)
+{
+    int fs = L.fs;                              /* one camera by a double click stays so */
+    show_layout(L.layout, L.page);
+    L.fs = fs;
+}
+
+static void feed_show(int on)
+{
+    if (on == L.feed) return;
+    if (ui_ptz_is_open()) ui_ptz_close();       /* the picture it was over changes */
+    L.feed = on;
+    feed_room(on);
+    feed_relayout();
+}
+
+/* The user's choice, kept at once. */
+static void feed_now(void *on)
+{
+    feed_show(on != NULL);
+    live_save();
+}
+
+static void feed_off_cb(void) { feed_now(NULL); }
 
 /* The views as they are now. What is shown, or gone back to, follows its
  * view by name; one that is gone gives way to what live.* says. 1 when the
@@ -1643,6 +1708,7 @@ static void live_cfg_cb(lv_observer_t *o, lv_subject_t *s)
     (void)o;
     (void)s;
     int layout, page;
+    feed_show(feed_stored());
     if (views_changed()) return;
     live_stored(&layout, &page);
     if (!layout || (layout == L.cfg_layout && page == L.cfg_page)) return;
@@ -1872,6 +1938,10 @@ static void do_action(int act, int ch)
     case ACT_COLOR:
         ui_live_color(ch);
         break;
+    case ACT_FEED:
+        if (L.feed) feed_now(NULL);
+        else ui_with_perm(UI_PERM_PLAYBACK, feed_now, &L);
+        break;
     case ACT_PLAYBACK:
         /* The camera under the pointer, from five minutes ago. */
         quick_stop();
@@ -1941,7 +2011,7 @@ static void arrows_poll(void)
     if (has && lv_screen_active() == L.scr && !ui_popup_is_open() && !ui_ptz_is_open() &&
         ui_layout_pages(L.layout, n_channels()) > 1 && !ui_model()->fixed_tiles &&
         lv_tick_elaps(L.arrow_moved_ms) < ARROW_IDLE && p.y >= L.sh / 3 && p.y < L.sh * 2 / 3)
-        side = p.x < ARROW_EDGE ? 0 : p.x >= L.sw - ARROW_EDGE ? 1 : -1;
+        side = p.x < ARROW_EDGE ? 0 : p.x >= L.gw - ARROW_EDGE && p.x < L.gw ? 1 : -1;
     for (int i = 0; i < 2; ++i) show(L.arrow[i], i == side);
 }
 
@@ -2207,7 +2277,7 @@ static int has_no_ptz(int ch)
     return ui_model()->ptz_info(ch, &p) == 0 && p.state == UI_PTZ_NONE;
 }
 
-/* Main menu, Channels, Playback, Record, PTZ, Display, Split, Exit: nothing
+/* Main menu, Channels, Playback, Record, PTZ, AI events, Display, Split, Exit: nothing
  * else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button; a camera's snapshot, quick
  * playback, talk and sound its tile's toolbar). Playback and PTZ are for
@@ -2230,6 +2300,10 @@ void ui_live_context_menu(const lv_point_t *at)
         menu_item(panel, LV_SYMBOL_KEYBOARD, _("UTC Control"), ACT_UTC, L.menu_ch);
     if (ui_model()->pic_get && L.menu_ch >= 0 && !ui_chan_lacks(L.menu_ch, UI_CAP_PICTURE, NULL, 0))
         menu_item(panel, LV_SYMBOL_IMAGE, _("Color"), ACT_COLOR, L.menu_ch);
+    if (ui_feed_offered()) {
+        lv_obj_t *b = menu_item(panel, L.feed ? LV_SYMBOL_OK : LV_SYMBOL_EYE_OPEN, _("AI events"), ACT_FEED, -1);
+        if (L.feed) lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
+    }
     menu_item(panel, LV_SYMBOL_SETTINGS, _("Display"), ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {
         lv_obj_t *split = menu_item(panel, LV_SYMBOL_BARS, _("Split"), 0, -1);
@@ -2674,8 +2748,11 @@ static void quick_toggle(int ch)
 /* The panel closed: the grid it came from back, if PTZ made it full screen. */
 static void ptz_closed(void)
 {
-    int ch = L.ptz_ch;
+    int ch = L.ptz_ch, away = L.feed_away;
+    L.feed_away = 0;
+    if (away) feed_room(1);
     if (L.ptz_switched && L.fs && L.layout == 1 && L.page == ch) toggle_full_screen(ch);
+    else if (away) feed_relayout();
     L.ptz_switched = 0;
 }
 
@@ -2697,11 +2774,19 @@ static void panel_now(int ch, int kind)
     zoom_reset_ch(ch);                          /* the camera's own zoom, not the display's */
     L.ptz_ch = ch;
     L.ptz_switched = 0;
+    /* The panel takes the right edge, and aims by the middle of the screen:
+     * the AI events are away meanwhile. */
+    L.feed_away = L.feed;
+    if (L.feed_away) {
+        feed_room(0);
+        if (L.layout == 1 && L.page == ch) feed_relayout();
+    }
     if (!ui_model()->fixed_tiles && !(L.layout == 1 && L.page == ch)) {
         toggle_full_screen(ch);                 /* the grid is kept to come back to */
         L.ptz_switched = 1;
     }
     ui_ptz_open_kind(L.scr, ch, kind, ptz_closed);
+    if (!ui_ptz_is_open()) ptz_closed();        /* it did not open: all as before */
 }
 
 static void ptz_now(void *arg) { panel_now((int)(intptr_t)arg, UI_PANEL_PTZ); }
@@ -2741,7 +2826,7 @@ static void key_async(void *arg)
         /* Single view of the selected camera; the grid around it. */
         set_layout(layout, ui_layout_page_of(layout, L.sel_ch < 0 ? 0 : L.sel_ch));
     } else if (act == ACT_CONTEXT) {
-        lv_point_t at = { L.sw / 2, L.sh / 2 };
+        lv_point_t at = { L.gw / 2, L.sh / 2 };
         for (int i = 0; i < L.n_cells; ++i)
             if (L.cells[i].ch == L.sel_ch && L.sel_ch >= 0) {
                 lv_area_t a;
@@ -3288,6 +3373,7 @@ lv_obj_t *ui_live_create(void)
     L.sel_ch = 0;
     L.sw = lv_display_get_horizontal_resolution(NULL);
     L.sh = lv_display_get_vertical_resolution(NULL);
+    L.gw = L.sw;
     hal_ui_hole(&L.hole, &L.hole_opa);
 
     L.scr = lv_obj_create(NULL);
@@ -3327,6 +3413,8 @@ lv_obj_t *ui_live_create(void)
     L.views = calloc(UI_VIEWS_MAX, sizeof *L.views);
     L.n_views = L.views ? views_read(L.views) : 0;
     ui_layout_views(L.views, L.n_views);
+    L.feed = feed_stored();
+    feed_room(L.feed);
     /* As it was left (live.*), on this board's layouts. */
     live_stored(&L.cfg_layout, &L.cfg_page);
     L.want_layout = L.cfg_layout ? layout_fit(L.cfg_layout) : default_layout();

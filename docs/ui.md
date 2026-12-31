@@ -320,13 +320,41 @@ the menu was opened on, from five minutes ago: [below](#playback));
 **Record** (the recording settings); **PTZ** (the camera the menu was
 opened on, [below](#ptz)); for an analog camera whose decoder chip can,
 **UTC Control** and **Color** ([below](#utc-control-and-color)), not there
-for other channels; **Display** (the Display settings screen,
+for other channels; **AI events** (a bar beside the tiles on or off,
+[below](#ai-events)); **Display** (the Display settings screen,
 below); **Split**, a submenu of the layouts; and **Exit**: Logout, Reboot,
 Shutdown, Cancel (below). Nothing else: full screen is a double click or
 Enter, pages the arrows, pinning the bar its own button, and what is done
 to one camera its tile's toolbar. Backing recordings up is BACKUP's.
 
 ![Context menu with Split](../tests/ui/split_menu16.png)
+
+### AI events
+
+The context menu's **AI events** puts a bar at the right edge of the live
+view: what the cameras detected (people, faces, vehicles, plates, lines
+crossed, intrusions, animals, loitering; not plain motion), the newest on
+top, as many as the screen is high. Each has its picture (the plate, the
+person where the camera sent that), its kind, a plate's text, the time (with
+the day when it is not today's) and the camera. A click opens the pictures
+the camera sent larger, with Play in there; an event without them plays its
+recording. The menu's item again, or the bar's cross, puts it away; it is kept over
+a restart (`live.ai_events`). Turning it on and opening an event need the
+`playback` permission.
+
+![AI events beside the live view](../tests/ui/ai_feed.png)
+
+The tiles, the clock and the navigation bar keep to the rest of the screen,
+so the bar covers no picture (but where the platform places the tiles
+itself). While a camera's PTZ, UTC Control or Color is open it is away.
+
+The events are Event search's, asked for off the UI's thread: the last hour
+as the bar opens, then the last day while it has room; after that only the
+last minute and a half, when a camera reports something, every 2 s at most.
+The camera's own picture may come seconds after its event: until then the
+kind's icon stands there. A camera that sends none: the recording's picture, 12 s
+after the event, when it is on the disk. With no recording disk nothing is
+kept to make one from: the recorder's picture of the moment the event comes.
 
 ### A tile's toolbar
 
@@ -2172,6 +2200,7 @@ src/app/input_evdev.c   mice / touch screens -> LVGL pointer, right button -> ba
         v  ui_model.h (no core types)
 src/ui/ui_app.c         screen stack, subjects, popups, toasts, questions
 src/ui/ui_notes.c       notifications (what came unasked) and the bell that counts them
+src/ui/ui_feed.c        the AI events beside the live view
 src/ui/ui_live.c        live view, clock, navigation bar, context menu, events as notifications
 src/ui/ui_menu.c        main menu
 src/ui/ui_form.c        settings forms and lists, from the schema

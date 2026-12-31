@@ -1378,6 +1378,10 @@ typedef struct {
     unsigned char box[4][4];
 } ui_ai_event_t;
 #define UI_AI_EV_BOXES 4
+/* What the live view's AI events lists: a person, a face, a vehicle, a
+ * line crossed, an intrusion, a plate, an animal, loitering. Not plain
+ * motion, nor what is no detection (video loss, an alarm input). */
+#define UI_AI_FEED_TYPES (1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 12 | 1u << 13 | 1u << 14)
 
 /* An area of the picture, fractions from its top left. */
 typedef struct {
@@ -1500,6 +1504,14 @@ typedef struct {
     int  (*picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
     /* Every picture given is forgotten (none of them is shown any more). */
     void (*pictures_drop)(void);
+    /* The live view's AI events: `picture` with a store of its own (those
+     * keys, and "now:<ch>:<anything>": the decoder's picture as it is
+     * asked for), and all but `keys` forgotten. */
+    int  (*feed_picture)(const char *key, int max_w, int max_h, ui_pic_t *out);
+    void (*feed_keep)(const char *const *keys, int n);
+    /* How many detections (UI_AI_FEED_TYPES) the cameras have reported
+     * since the start: moves when there is one to look for. */
+    unsigned (*detections)(void);
     /* Events of `cams` (bit cam-1; 0 every one) and `types` (bit type; 0
      * every kind) that began in [from, to), newest first, the first `max`;
      * how many there are, or -1. */

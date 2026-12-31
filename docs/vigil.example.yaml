@@ -1154,6 +1154,10 @@ live:
   # View: A view of your own (views[].name) shown instead of the layout;
   # empty, or one that is not there: the layout.
   view: ""
+  # AI events: What the cameras detect (people, faces, vehicles, plates, lines
+  # crossed, ...) in a bar at the right of the windows, the newest on top,
+  # each with its picture and time. Default false.
+  ai_events: false
 
 # HTTP API
 api:
