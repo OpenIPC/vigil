@@ -26,6 +26,8 @@ static const struct { const char *key; unsigned perm; } SECTIONS[] = {
     { "telegram", PERM_NETWORK | PERM_SYSTEM }, { "hooks", PERM_NETWORK | PERM_SYSTEM },
     /* The cameras' streams sent to a server: as the alarms' pictures. */
     { "rtmp_push", PERM_NETWORK | PERM_SYSTEM },
+    /* Who gets in from outside, and through what. */
+    { "plugins", PERM_NETWORK | PERM_USERS },
     { "alarm", PERM_NETWORK }, { "qos", PERM_NETWORK }, { "lldp", PERM_NETWORK }, { "onvif_server", PERM_NETWORK },
     /* What leaves the recorder for the OpenIPC Club, and its key. */
     { "samples", PERM_NETWORK },
@@ -78,6 +80,8 @@ unsigned api_perm_needed(const char *method, const char *uri)
     if (at(uri, "/api/v1/logs/alarms")) return PERM_LIVE;
     /* Their tests send a picture there too. */
     if (at(uri, "/api/v1/network/telegram") || at(uri, "/api/v1/network/hooks")) return PERM_NETWORK | PERM_SYSTEM;
+    if (at(uri, "/api/v1/plugins")) return PERM_NETWORK | PERM_USERS;
+    if (at(uri, "/api/v1/rights")) return PERM_USERS;
     if (at(uri, "/api/v1/network")) return PERM_NETWORK;
     /* The whole configuration, the accounts with it, in or out; a reset
      * removes every user. */

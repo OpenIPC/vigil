@@ -146,6 +146,10 @@ main { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .pane .lead { color: var(--vg-color-text2); margin: 0 0 var(--vg-space-md); }
 .panel { background: var(--vg-color-panel); border: 1px solid var(--vg-color-line); border-radius: var(--vg-radius-md);
          padding: 0 var(--vg-space-md); margin-bottom: var(--vg-space-md); }
+.qrbox { display: flex; flex-direction: column; align-items: flex-start; gap: var(--vg-space-sm); padding: var(--vg-space-sm) 0; border-bottom: 1px solid var(--vg-color-line); }
+.qrbox canvas { display: block; }
+.qrbtn, .qrbtn:hover { padding: 0; border: 0; background: none; height: auto; min-height: 0; cursor: zoom-in; }
+.veil > canvas { cursor: zoom-out; }
 .panel.wide { padding: var(--vg-space-sm) var(--vg-space-md); }
 .row { display: grid; grid-template-columns: minmax(140px, 243px) minmax(0, 1fr); gap: 4px var(--vg-space-md);
        padding: 8px 0; border-bottom: 1px solid var(--vg-color-line); align-items: start; }

@@ -371,6 +371,12 @@ typedef struct {
     lv_obj_t   *list, *new_ta;
     lv_obj_t   *box[UI_GROUPS_MAX][32];
     int         remove_i;
+    /* the plugins' rights: a control per group and, last, the system account */
+    ui_right_t  r[UI_RIGHTS];
+    int         n_r;
+    lv_obj_t   *rights;
+    lv_obj_t   *rc[UI_RIGHTS][UI_GROUPS_MAX + 1];
+    int         level[UI_RIGHTS][UI_GROUPS_MAX + 1];
 } groups_t;
 
 static unsigned row_perms(groups_t *g, int i)
@@ -393,6 +399,7 @@ static void tick_text(lv_obj_t *b)
 static void tick_cb(lv_event_t *e) { tick_text(lv_event_get_target(e)); }
 
 static void groups_list(groups_t *g);
+static void rights_list(groups_t *g);
 
 static void group_remove_yes(void *user)
 {
@@ -403,6 +410,7 @@ static void group_remove_yes(void *user)
         ui_toast(UI_TOAST_BAD, _("Not removed: %s"), ui_tm(err));
     else ui_toast(UI_TOAST_OK, _("Group %s removed"), g->g[g->remove_i].name);
     groups_list(g);
+    rights_list(g);
 }
 
 static void group_remove_cb(lv_event_t *e)
@@ -427,6 +435,7 @@ static void group_add_cb(lv_event_t *e)
     }
     ui_toast(UI_TOAST_OK, _("Group %s added: tick what it may do, then Save"), name);
     groups_list(g);
+    rights_list(g);
 }
 
 /* A column of `w` px (at 100 %), wider where its head's word in the
@@ -510,6 +519,64 @@ static void groups_list(groups_t *g)
     }
 }
 
+static int right_level(const groups_t *g, int r, int i)
+{
+    if (!g->r[r].clients) return lv_obj_has_state(g->rc[r][i], LV_STATE_CHECKED) ? UI_RIGHT_FULL : UI_RIGHT_OFF;
+    return (int)lv_dropdown_get_selected(g->rc[r][i]);
+}
+
+/* What the plugins let each group do (docs/plugins.md): the admin group
+ * and the system account too, as they have none by being what they are. */
+static void rights_list(groups_t *g)
+{
+    lv_obj_clean(g->rights);
+    memset(g->rc, 0, sizeof g->rc);
+    g->n_r = MG()->rights && MG()->right_of && MG()->rights_set ? MG()->rights(g->r, UI_RIGHTS, ui_plugins_lang()) : 0;
+    /* none: not even its gap */
+    if (g->n_r) lv_obj_remove_flag(g->rights, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(g->rights, LV_OBJ_FLAG_HIDDEN);
+    char sys[64] = "root", me[64];
+    if (MG()->system_user) MG()->system_user(sys, sizeof sys);
+    snprintf(me, sizeof me, "%s", ui_session_user());
+    for (int r = 0; r < g->n_r; ++r) {
+        char t[128];
+        snprintf(t, sizeof t, "%s: %s", g->r[r].plugin, g->r[r].label);
+        lv_obj_t *sec = ui_set_section(g->rights, t);
+        for (int i = 0; i <= g->n; ++i) {
+            const char *who = i < g->n ? g->g[i].name : sys;
+            lv_obj_t *box = ui_set_row(sec, i < g->n ? who : _("System account"), NULL);
+            g->level[r][i] = MG()->right_of(i < g->n ? who : NULL, g->r[r].id, g->r[r].def);
+            if (g->r[r].clients)
+                g->rc[r][i] = ui_set_dropdown(g->s, box, _("Off\nView only\nFull"), g->level[r][i], 0);
+            else g->rc[r][i] = ui_set_switch(g->s, box, g->level[r][i] != UI_RIGHT_OFF);
+            /* as its password: its own to change */
+            if (i == g->n && ui_login_required() && strcmp(me, sys)) lv_obj_add_state(g->rc[r][i], LV_STATE_DISABLED);
+        }
+    }
+}
+
+static int rights_dirty(const groups_t *g)
+{
+    for (int r = 0; r < g->n_r; ++r)
+        for (int i = 0; i <= g->n; ++i)
+            if (right_level(g, r, i) != g->level[r][i]) return 1;
+    return 0;
+}
+
+static int rights_save(groups_t *g)
+{
+    static ui_right_set_t s[UI_RIGHTS * (UI_GROUPS_MAX + 1)];
+    int n = 0;
+    char err[160] = "";
+    for (int r = 0; r < g->n_r; ++r)
+        for (int i = 0; i <= g->n; ++i)
+            if (right_level(g, r, i) != g->level[r][i])
+                s[n++] = (ui_right_set_t){ i < g->n ? g->g[i].name : NULL, g->r[r].id, right_level(g, r, i) };
+    if (!n || MG()->rights_set(s, n, err, sizeof err) == 0) return 0;
+    ui_toast(UI_TOAST_BAD, _("Not saved: %s"), ui_tm(err));
+    return -1;
+}
+
 static void *groups_open(ui_set_t *s, lv_obj_t *pane)
 {
     if (!have_accounts()) {
@@ -529,7 +596,15 @@ static void *groups_open(ui_set_t *s, lv_obj_t *pane)
     lv_obj_set_size(g->list, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_layout(g->list, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(g->list, LV_FLEX_FLOW_COLUMN);
+    g->rights = lv_obj_create(pane);
+    ui_plain(g->rights);
+    ui_ring_room(g->rights);
+    lv_obj_set_size(g->rights, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_layout(g->rights, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(g->rights, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(g->rights, VG_SPACE_MD, 0);
     groups_list(g);
+    rights_list(g);
     lv_obj_t *box = ui_set_row(ui_set_section(pane, _("Add a group")), _("Name"), NULL);
     g->new_ta = ui_set_text(s, box, "", 31, 240);
     lv_obj_t *add = ui_set_button(s, box, LV_SYMBOL_PLUS, TR(S_ADD));
@@ -543,14 +618,14 @@ static int groups_dirty(void *st)
     if (!g) return 0;
     for (int i = 0; i < g->n; ++i)
         if (g->g[i].editable && row_perms(g, i) != g->g[i].perms) return 1;
-    return 0;
+    return rights_dirty(g);
 }
 
 static int groups_save(void *st)
 {
     groups_t *g = st;
     if (!g) return 0;
-    int failed = 0, saved = 0;
+    int failed = rights_save(g) < 0, saved = 0;
     for (int i = 0; i < g->n; ++i) {
         unsigned p = row_perms(g, i);
         if (!g->g[i].editable || p == g->g[i].perms) continue;
@@ -564,12 +639,15 @@ static int groups_save(void *st)
     }
     if (!failed) ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
     groups_list(g);
+    rights_list(g);
     return failed ? -1 : 0;
 }
 
 static void groups_cancel(void *st)
 {
-    if (st) groups_list(st);
+    if (!st) return;
+    groups_list(st);
+    rights_list(st);
 }
 
 /* ---- the screen ------------------------------------------------------------------------ */

@@ -100,7 +100,9 @@ Rules that keep the layers apart:
   return an error, and `hal_caps()` reports what it can do. The core reads
   those capabilities at run time and does not assume them.
 - CMake picks exactly one platform (`-DVIGIL_PLATFORM=…`) and links its
-  files into `vigild`. There is no plugin loading.
+  files into `vigild`. Nothing is loaded at run time: a plugin
+  ([plugins.md](plugins.md)) is a program of its own, spoken to over a
+  socket (`src/sys/mgmt_plugin.c`).
 - Vendor SDKs, kernel modules and libraries stay outside the repository.
   Their paths are given to CMake or to the scripts.
 

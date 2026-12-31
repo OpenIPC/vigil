@@ -476,20 +476,38 @@ static int real_klog(char *buf, size_t cap)
     return (int)keep;
 }
 
-static pid_t real_spawn(const char *const *argv, const char *log)
+static pid_t real_spawn_fd(const char *const *argv, const char *log, int give)
 {
     char prog[512], lp[512];
     if (which(argv[0], prog, sizeof prog) < 0) {
         errno = ENOENT;
         return -1;
     }
-    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+    /* In /tmp anybody may have put something of that name: a link to a file
+     * of root's, or a pipe, which would never open. */
+    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || ftruncate(fd, 0) < 0 ||
+        fcntl(fd, F_SETFL, O_APPEND) < 0) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    /* Above 3 first: a dup2 onto itself would leave it close-on-exec. */
+    int up = give >= 0 ? fcntl(give, F_DUPFD_CLOEXEC, 10) : -1;
+    if (give >= 0 && up < 0) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&fa, fd, 1);
     posix_spawn_file_actions_adddup2(&fa, fd, 2);
+    if (up >= 0) posix_spawn_file_actions_adddup2(&fa, up, 3);
     posix_spawnattr_t at;
     posix_spawnattr_init(&at);
     sigset_t none, all;
@@ -511,12 +529,15 @@ static pid_t real_spawn(const char *const *argv, const char *log)
     posix_spawn_file_actions_destroy(&fa);
     posix_spawnattr_destroy(&at);
     close(fd);
+    if (up >= 0) close(up);
     if (rc != 0) {
         errno = rc;
         return -1;
     }
     return pid;
 }
+
+static pid_t real_spawn(const char *const *argv, const char *log) { return real_spawn_fd(argv, log, -1); }
 
 static int real_reach(const char *host, int port, int timeout_ms)
 {
@@ -543,7 +564,7 @@ static int real_reach(const char *host, int port, int timeout_ms)
 static const sys_ops_t REAL = {
     .run = real_run, .have = real_have, .sethostname = real_sethostname, .settime = real_settime,
     .mount = real_mount, .umount = real_umount, .reread_parts = real_reread_parts, .ifaddr = real_ifaddr, .klog = real_klog,
-    .spawn = real_spawn, .reach = real_reach, .link_speed = real_link_speed,
+    .spawn = real_spawn, .spawn_fd = real_spawn_fd, .reach = real_reach, .link_speed = real_link_speed,
 };
 
 static sys_ops_t g_ops = REAL;

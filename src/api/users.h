@@ -154,6 +154,26 @@ users_rc_t users_delete(const char *name, users_err_t *e);
 users_rc_t users_group_set(const char *name, unsigned perms, int create, users_err_t *e);
 users_rc_t users_group_delete(const char *name, users_err_t *e);
 
+/* What the plugins' rights are given to (docs/plugins.md, "Rights"): not
+ * permissions of vigil's own, so not among the bits. What nobody has set
+ * is as the plugin's plugin.json has it (`def`), for admin and the system
+ * account too. `right` is "<plugin>.<key>"; one of a plugin that is gone
+ * is kept. */
+enum { RIGHT_OFF = 0, RIGHT_VIEW, RIGHT_FULL };     /* a switch: off or RIGHT_FULL */
+#define USERS_RIGHT_MAX 48
+/* Account `name`'s (its group's, or the system account's own); RIGHT_OFF
+ * for one that is unknown or may not log in. */
+int users_right(const char *name, const char *right, int def);
+/* Group `group`'s; NULL: the system account's. */
+int users_right_of(const char *group, const char *right, int def);
+typedef struct {
+    const char *group;                  /* NULL: the system account */
+    const char *right;
+    int         level;
+} users_right_set_t;
+/* All of them in one write, or none. */
+users_rc_t users_rights_set(const users_right_set_t *s, int n, users_err_t *e);
+
 /* Check a login. Returns 1 with `*perms`, 0 when the password is
  * wrong or the user unknown or disabled, -1 when it cannot be checked
  * (`why`, for the log: no shadow file, a locked account, ...). */

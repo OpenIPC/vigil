@@ -261,6 +261,10 @@ defaults, commented.
 | `p2p[].server_pubkey` | base64, 44 characters | `""` | The server's `public_key` (`camex --genkey`); empty: the key the server gives first is kept and checked from then on. |
 | `p2p[].client_id` | 0..31 of letters, digits, `.`, `_`, `-` | `""` | The client's ID on the server, which its tunnel address follows from; empty: the MAC of the default route's interface. |
 | `p2p[].options` | string | `""` | More of camex's client options, `--name=value` or `--name value`: `--mtu`, `--transport` (`udp`, `tcp`), `--keepalive`, `--server-timeout`, `--network-selector`, `--create-network`, `--web-port`, `--bind-dev`, `--verbose`; nothing else. |
+| `plugins[]` | array, up to 4 | `[]` | The plugins set up ([plugins.md](plugins.md)); [Plugins](#plugins) sets them one at a time. |
+| `plugins[].id` | the plugin's directory; required, unique | | |
+| `plugins[].enabled` | boolean | `false` | Run it. |
+| `plugins[].settings` | a JSON object as text | `""` | Its own settings: shown as `***`, sealed in the file. |
 
 `GET /api/v1/schema` returns this table as data (below), so it is never out
 of date for a client.
@@ -2227,6 +2231,25 @@ reboot. `{"level": "factory"}`: OpenIPC's `firstboot` after vigild stops,
 the whole overlay erased, then a reboot. Answer `{"level", "rebooting"}`;
 `409` (`unmanaged`) where vigild does not manage the system (the factory
 reset, the network). Recordings stay.
+
+### Plugins
+
+The plugins installed ([plugins.md](plugins.md)), permissions `network` and
+`users`: they decide who comes in from outside.
+
+| Endpoint | |
+|---|---|
+| `GET /api/v1/plugins[?lang=]` | `{"plugins": [plugin], "clients": [{"from", "user", "seconds", "streams"}], "netip"}`: those installed, their clients now, whether the NETIP server runs. `lang` translates the plugins' texts. |
+| `GET /api/v1/plugins/<id>[?lang=]` | One plugin: `id`, `name`, `version`, `about`, `enabled`, `state` (`off`, `starting`, `online`, `offline`, `error`, or `missing`: set up, its directory gone), `message`, `pid`, `restarts`, `retry_in` (s), `clients` (it brings some), `fields` (each with its `value`; a password `***`; a `qr` one its code as `qr`, rows of `0` and `1`; one whose right the account lacks is left out). `404` when there is none. |
+| `PUT /api/v1/plugins/<id>` | `{"enabled", "settings": {key: value}}`, what is left out stays; a password `***` stays. → the plugin; `400` with the field that is wrong. |
+| `POST /api/v1/plugins/<id>/button` | `{"key"}`: a button of its page. `409` while it does not run. |
+
+The rights they bring ([plugins.md](plugins.md#rights)), permission `users`:
+
+| Request | |
+|---|---|
+| `GET /api/v1/rights[?lang=]` | `{"rights": [{"id": "gate.in", "plugin", "label", "type"}], "groups": {name: {id: level}}, "system": {id: level}, "system_user", "system_editable"}`: a level is `"off"`, `"view"` or `"full"` for the type `clients`, `true` or `false` for a `switch`; `system` is the system account's. |
+| `PUT /api/v1/rights` | `{"groups": {name: {id: level}}, "system": {id: level}}`, what is left out stays; all or nothing. `system` is taken from the system account only (`403`). → as GET; `400`, or `404` for an unknown group. |
 
 ## Mode
 

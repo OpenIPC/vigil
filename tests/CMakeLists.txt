@@ -548,6 +548,12 @@ if(Python3_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/viewers_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264 81920)
     set_tests_properties(viewers_e2e viewers_small_e2e PROPERTIES TIMEOUT 180)
+    # A plugin (tests/plugin): its settings, state and events, clients it
+    # brings from outside, every stream through it, its page, its end.
+    add_test(NAME plugin_e2e
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/plugin_test.py $<TARGET_FILE:vigild>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
+    set_tests_properties(plugin_e2e PROPERTIES TIMEOUT 180)
     # Talking to the cameras' speakers: a tone through the talk WebSocket
     # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
     # the cameras without talk, one talker at a time, the permission.

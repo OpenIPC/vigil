@@ -86,6 +86,7 @@
 #include "log.h"
 #include "logs.h"
 #include "mgmt.h"
+#include "mgmt_plugin.h"
 #include "nas_up.h"
 #include "net.h"
 #include "source.h"
@@ -1205,8 +1206,17 @@ static void tell_mode(const vigil_config_t *c)
                nvr_disp_name(m.display));
     hal_mode_set(&m);
 }
+/* A client a plugin carries: the NETIP server's, with where it came from. */
+static int plugin_take(int fd, const plugin_client_t *c)
+{
+    netip_origin_t o = { .via = c->slot, .plugin = c->plugin, .path = c->path, .client = c->client,
+                         .right = c->right, .right_def = c->right_def };
+    return netip_server_take(fd, &o);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], PLUGIN_EXEC)) return mgmt_plugin_exec(argc, argv);
     const char *cfg_path = CONFIG_DEFAULT_PATH, *rec_dir = NULL, *seg = NULL, *keep = NULL;
     const char *write_path = NULL;
     const char *audio_wav = NULL;
@@ -1505,6 +1515,9 @@ int main(int argc, char **argv)
         /* Snapshots and event clips to the FTP shares, the clips read as a backup reads them. */
         nas_up_apply(running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
+        static const plugin_hooks_t plugin_hooks = { plugin_take, netip_server_drop, netip_server_port,
+                                                      netip_server_recheck };
+        mgmt_plugin_hooks(&plugin_hooks);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);
         disc_set_max_channels(caps->max_channels);

@@ -524,6 +524,17 @@ typedef struct {
     char options[128];              /* more of camex's client options */
 } config_p2p_t;
 
+/* Plugins (docs/plugins.md): programs of their own that vigild starts. An
+ * entry is made when one is first set up; what is installed is found in
+ * the plugins' directories (mgmt_plugin.h). */
+#define CONFIG_PLUGINS       4
+#define CONFIG_PLUGIN_ID_MAX 23
+typedef struct {
+    char id[24];                    /* its directory's name */
+    int  enabled;
+    char settings[1024];            /* its own, a JSON object of texts (sealed in the file) */
+} config_plugin_t;
+
 /* RTMP: the cameras' streams pushed to servers (rtmp_push.h, docs/rtmp.md). */
 #define CONFIG_RTMP_MAX      8
 #define CONFIG_RTMP_NAME_MAX 23
@@ -619,6 +630,8 @@ typedef struct {
     config_rtsp_server_t rtsp_server;
     int             n_p2ps;
     config_p2p_t    p2p[CONFIG_P2P_MAX];
+    int             n_plugins;
+    config_plugin_t plugins[CONFIG_PLUGINS];
     int             n_rtmp_push;
     config_rtmp_push_t rtmp_push[CONFIG_RTMP_MAX];
     config_models_t models;
@@ -676,6 +689,10 @@ int config_check_targets(const vigil_config_t *c, schema_errors_t *errs);
  * (a redacted one sent for a new entry). 0, or -1 with the error at the
  * later one's path. config_put_json checks it. */
 int config_check_p2p(const vigil_config_t *c, schema_errors_t *errs);
+
+/* plugins: ids unique, the settings a JSON object. */
+int config_check_plugins(const vigil_config_t *c, schema_errors_t *errs);
+
 /* The RTMP pushes: unique names, an address that parses with its key,
  * a key sent for each new one. 0, or -1 with errs. */
 int config_check_rtmp(const vigil_config_t *c, schema_errors_t *errs);

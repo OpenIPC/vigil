@@ -1786,6 +1786,29 @@ static const cam_addr_t *stored_login(const vigil_config_t *nc, const vigil_conf
     return NULL;
 }
 
+/* A plugin's settings sent back as "***" are those of the plugin of that
+ * id, wherever it stands in the list now: another's would hand it their
+ * passwords. */
+static int keep_plugins(vigil_config_t *c, const vigil_config_t *old, schema_errors_t *errs)
+{
+    int rc = 0;
+    for (int i = 0; i < c->n_plugins; ++i) {
+        config_plugin_t *p = &c->plugins[i];
+        if (strcmp(p->settings, SCHEMA_REDACTED) != 0) continue;
+        int k = 0;
+        while (k < old->n_plugins && strcmp(old->plugins[k].id, p->id)) ++k;
+        if (k < old->n_plugins) {
+            snprintf(p->settings, sizeof p->settings, "%s", old->plugins[k].settings);
+            continue;
+        }
+        char path[48];
+        snprintf(path, sizeof path, "plugins[%d].settings", i);
+        schema_error(errs, path, "*** keeps stored settings, and there are none of %s", p->id);
+        rc = -1;
+    }
+    return rc;
+}
+
 static int resolve_secrets(vigil_config_t *nc, const vigil_config_t *old, schema_errors_t *errs)
 {
     int rc = 0;
@@ -2047,12 +2070,14 @@ config_rc_t config_put_json_at(const char *section, const char *body, size_t len
      * a value loaded from an older .json file is not the client's to fix. */
     if (rc == 0) rc = schema_check_utf8(&config_schema, sec, np, errs);
     if (rc == 0) rc = resolve_secrets(np, op, errs);
+    if (rc == 0) rc = keep_plugins(np, op, errs);
     if (rc == 0)
         for (int i = 0; i < config_schema.n_sections; ++i)
             if (!sec || sec == &config_schema.sections[i])
                 schema_keep_secrets(&config_schema.sections[i], np, op);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_plugins(np, errs);
     if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);
@@ -2141,6 +2166,7 @@ config_rc_t config_replace_at(const vigil_config_t *c, unsigned gen, schema_erro
     int rc = schema_check_utf8(&config_schema, NULL, np, errs);
     if (rc == 0) rc = schema_validate(&config_schema, np, errs);
     if (rc == 0) rc = config_check_p2p(np, errs);
+    if (rc == 0) rc = config_check_plugins(np, errs);
     if (rc == 0) rc = config_check_rtmp(np, errs);
     if (rc == 0) rc = config_check_ports(np, errs);
     if (rc == 0) rc = config_check_targets(np, errs);

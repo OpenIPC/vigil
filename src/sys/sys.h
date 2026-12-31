@@ -61,6 +61,9 @@ typedef struct {
      * or be watched while it runs (a download); the caller reaps it
      * (waitpid) or leaves that to init. */
     pid_t (*spawn)(const char *const *argv, const char *log);
+    /* The same, with `fd` as the program's descriptor 3 (a plugin's
+     * socket); nothing else of vigild's is open there. */
+    pid_t (*spawn_fd)(const char *const *argv, const char *log, int fd);
     /* Does `host` (a name or an IPv4 address) take a TCP connection on
      * `port` within `timeout_ms`? 0 yes, -1 no. A mounted network share's
      * server is asked this way: looking at the mount itself would hang

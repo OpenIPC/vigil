@@ -900,6 +900,135 @@
     return () => clearInterval(timer);
   }
 
+  // Plugins (GET /plugins; docs/plugins.md), as the screen's Network >
+  // Plugins: which one, on or off, who may come in through it, its own
+  // settings and states as it describes them, who is connected.
+  // A QR code from its rows of 0 and 1, dark on white whatever the theme, with the margin a reader needs.
+  // `side`: about how wide, in CSS pixels; whole device pixels a module, so that its edges are sharp.
+  function qrCanvas(rows, side) {
+    const n = rows.length + 8, dpr = window.devicePixelRatio || 1, px = Math.max(2, Math.floor(side * dpr / n)), c = h('canvas', { width: n * px, height: n * px });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, n * px, n * px);
+    g.fillStyle = '#000';
+    rows.forEach((r, y) => { for (let x = 0; x < r.length; ++x) if (r[x] === '1') g.fillRect((x + 4) * px, (y + 4) * px, px, px); });
+    c.style.width = c.style.height = n * px / dpr + 'px';
+    return c;
+  }
+
+  // A click opens it large, for a phone's camera; any click or Escape closes it.
+  function drawQr(box, rows) {
+    box.textContent = '';
+    if (!rows || !rows.length) return;
+    box.appendChild(h('button.qrbtn', { type: 'button', title: T('Enlarge'), 'aria-label': T('Enlarge'), on: { click: () => {
+      const veil = h('div.veil', qrCanvas(rows, Math.min(640, window.innerWidth * 0.94, window.innerHeight * 0.94)));
+      const end = () => { veil.remove(); document.removeEventListener('keydown', key); };
+      const key = (e) => { if (e.key === 'Escape') end(); };
+      veil.onclick = end;
+      document.addEventListener('keydown', key);
+      document.body.appendChild(veil);
+    } } }, qrCanvas(rows, 200)));
+  }
+
+  async function pluginsPage(pane, args) {
+    const load = () => VG.get('/plugins?lang=' + T.lang);
+    let d = await load();
+    if (!d.plugins.length) { pane.appendChild(h('p.muted', T('No plugins.'))); return null; }
+    const p = d.plugins.find((x) => x.id === args[0]) || d.plugins[0];
+    if (d.plugins.length > 1) {
+      const pick = h('select', d.plugins.map((x) => h('option', { value: x.id }, x.name)));
+      pick.value = p.id;
+      pick.onchange = () => { location.hash = '#/settings/network/plugins/' + pick.value; };
+      pane.appendChild(h('div.panel', row(T('Plugin'), pick)));
+    }
+    const box = (v) => { const el = h('input.switch', { type: 'checkbox' }); el.checked = !!v; return el; };
+    const on = box(p.enabled), state = h('span'), rows = {}, get = {}, shows = {};
+    // A QR code, what one comes to the page for, goes first, the switch under it; its blocks say how each part does.
+    const qr = p.fields.find((f) => f.type === 'qr'), pic = h('div.qr'), idText = h('b');
+    const stateRow = h('div.row.ro', h('label', T('State')), h('div.ctl', state));
+    const main = h('div.panel', qr ? h('div.qrbox', pic, idText) : null, row(T('Enabled'), on, null, 'enabled'), stateRow);
+    let into = main;
+    pane.appendChild(h('h4', p.name + (p.version ? ' ' + p.version : '')));
+    if (p.about && !qr) pane.appendChild(h('p.help', p.about));
+    pane.appendChild(main);
+    for (const f of p.fields) {
+      let el;
+      if (f.type === 'qr') continue;
+      if (f.type === 'block') {
+        pane.appendChild(h('h4', f.label));
+        pane.appendChild(into = h('div.panel'));
+        continue;
+      }
+      if (f.type === 'state') {
+        el = shows[f.key] = h('span', f.value || '—');
+        rows[f.key] = h('div.row.ro', h('label', f.label), h('div.ctl', el));
+      } else if (f.type === 'button') {
+        el = h('button', { type: 'button', on: { click: async () => {
+          const r = await VG.api('POST', '/plugins/' + p.id + '/button', { key: f.key });
+          VG.toast(r.ok ? T('Sent') : VG.why(r), r.ok ? 'ok' : 'bad');
+        } } }, f.label);
+        rows[f.key] = row('', el, f.hint);
+        shows[f.key] = el;
+      } else {
+        if (f.type === 'bool') { el = box(f.value); get[f.key] = () => el.checked; }
+        else if (f.type === 'list') { el = h('select', f.options.map((o) => h('option', { value: o.value }, o.label))); el.value = f.value; get[f.key] = () => el.value; }
+        else if (f.type === 'number') { el = h('input', { type: 'number', min: f.min, max: f.max, value: f.value }); get[f.key] = () => Number(el.value); }
+        else { el = h('input', { type: f.type === 'password' ? 'password' : 'text', maxlength: f.max, value: f.value, autocomplete: 'new-password', spellcheck: 'false' }); get[f.key] = () => el.value; }
+        rows[f.key] = row(f.label, el, f.hint, f.key);
+      }
+      into.appendChild(rows[f.key]);
+    }
+    const hide = () => { for (const f of p.fields) if (f.show_if && get[f.show_if] && rows[f.key]) rows[f.key].classList.toggle('hidden', !get[f.show_if]()); };
+    pane.addEventListener('change', hide);
+    hide();
+    let who = null;
+    if (p.clients) {
+      who = h('div.scroll');
+      pane.appendChild(h('h4', T('Connected')));
+      pane.appendChild(who);
+    }
+    const now = () => { const o = { enabled: on.checked, settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
+    let was = JSON.stringify(now());
+    pane.vgDirty = () => JSON.stringify(now()) !== was;
+    pane.appendChild(saveBar(async () => {
+      const r = await VG.api('PUT', '/plugins/' + p.id, now());
+      if (!r.ok) { showErrors(pane, r); return; }
+      was = JSON.stringify(now());
+      for (const x of pane.querySelectorAll('.row')) if (x.err) x.err('');
+      VG.toast(T('Saved'), 'ok');
+      draw(await load());
+    }, () => VG.route()));
+    function draw(n) {
+      const x = n.plugins.find((q) => q.id === p.id);
+      state.textContent = '';
+      const S = { off: ['none', T('off')], missing: ['bad', T('not installed')], starting: ['none', T('starting...')], offline: ['bad', T('offline')], online: ['ok', T('online')], error: ['bad', T('error')] };
+      const [dot, text] = S[x ? x.state : 'missing'];
+      state.appendChild(h('span', h('span.dot.' + dot), text + (x && x.message ? ': ' + x.message : '') + (x && x.retry_in ? ' ' + T('(again in {0} s)', x.retry_in) : '')));
+      stateRow.classList.toggle('hidden', !!qr && !!x && !x.message && x.state !== 'error' && x.state !== 'missing');
+      for (const f of x ? x.fields : []) {
+        if (f.type === 'qr' && f === x.fields.find((q) => q.type === 'qr') && idText.textContent !== (f.value || '—')) {
+          idText.textContent = f.value || '—';
+          drawQr(pic, f.qr);
+        }
+        if (!shows[f.key]) continue;            // come since the page was opened: there the next time
+        if (f.type === 'state') shows[f.key].textContent = f.value || '—';
+        if (f.type === 'button') shows[f.key].disabled = !x.pid;
+      }
+      if (!who) return;
+      who.textContent = '';
+      if (!n.clients.length) { who.appendChild(h('p.muted', T('Nobody.'))); return; }
+      who.appendChild(h('table.t', h('thead', h('tr', [T('User'), T('Address'), T('Streams')].map((t) => h('th', t)))),
+        h('tbody', n.clients.map((c) => h('tr', h('td', c.user), h('td', c.from), h('td', String(c.streams)))))));
+    }
+    draw(d);
+    const timer = setInterval(async () => {
+      if (!pane.isConnected) { clearInterval(timer); return; }
+      const r = await VG.api('GET', '/plugins?lang=' + T.lang);
+      if (r.ok) draw(r.data);
+    }, 3000);
+    return () => clearInterval(timer);
+  }
+
   // ---- the list (settings.js's S: the group, id, title, permission, page, order, icon) ----
   S('network', 'ethernet', T('Ethernet'), 'network', ethernet, 10, 'network');
   S('network', 'wifi', T('Wi-Fi'), 'network', wifi, 20, 'wifi');
@@ -919,4 +1048,7 @@
   // The cameras' streams sent away: the network's and the system's both (the API asks the same).
   VG.subpage({ group: 'network', id: 'rtmp', title: 'RTMP', perm: 'network', perms: ['network', 'system'], order: 87, icon: 'broadcast',
                render: rtmpPage });
+  // There while a plugin is; who gets in from outside: the network's and the users' both.
+  VG.subpage({ group: 'network', id: 'plugins', title: T('Plugins'), perm: 'network', perms: ['network', 'users'], order: 90, icon: 'puzzle', gone: true,
+               there: async () => { const r = await VG.api('GET', '/plugins'); return r.ok && r.data.plugins.length > 0; }, render: pluginsPage });
 })();

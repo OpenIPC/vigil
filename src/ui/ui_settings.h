@@ -67,6 +67,13 @@ void ui_set_columns(lv_obj_t *pane, lv_obj_t *col[2]);
 void ui_network_open(int first);
 /* Network > P2P (ui_set_p2p.c): the Camex networks joined. */
 void *ui_p2p_open(ui_set_t *s, lv_obj_t *pane);
+/* Network > Plugins (ui_set_plugins.c): there while a plugin is. */
+const char *ui_plugins_lang(void);      /* the menus' language, for the plugins' own texts */
+void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane);
+int   ui_plugins_dirty(void *st);
+int   ui_plugins_save(void *st);
+void  ui_plugins_cancel(void *st);
+void  ui_plugins_close(void *st);
 void *ui_rtmp_open(ui_set_t *s, lv_obj_t *pane);
 void  ui_rtmp_close(void *st);
 void  ui_p2p_close(void *st);

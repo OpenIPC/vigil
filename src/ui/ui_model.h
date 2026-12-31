@@ -633,6 +633,48 @@ typedef struct {
     int       direct[UI_P2P_PEERS];
 } ui_p2p_state_t;
 
+/* A plugin (vigil.yaml's plugins, mgmt_plugin.h): what it is, its own
+ * settings and what it says, its texts in the language asked for. */
+#define UI_PLUGINS       4
+#define UI_PLUGIN_FIELDS 16
+#define UI_PLUGIN_OPTS   8
+#define UI_QR_MAX        49      /* the largest QR code's side */
+enum { UI_PLUGIN_BOOL, UI_PLUGIN_TEXT, UI_PLUGIN_PASSWORD, UI_PLUGIN_NUMBER, UI_PLUGIN_LIST, UI_PLUGIN_STATE,
+       UI_PLUGIN_BUTTON, UI_PLUGIN_QR, UI_PLUGIN_BLOCK };
+enum { UI_PLUGIN_OFF, UI_PLUGIN_MISSING, UI_PLUGIN_STARTING, UI_PLUGIN_OFFLINE, UI_PLUGIN_ONLINE, UI_PLUGIN_ERROR };
+typedef struct {
+    char key[24], label[64], hint[160], value[128], show_if[24];
+    char right[24];                 /* a right of the plugin's that it takes to see it; "" none */
+    int  right_def;                 /* ... its level where none is set */
+    int  type, min, max, n_opt;     /* UI_PLUGIN_BOOL ... */
+    struct { char value[32], label[48]; } opt[UI_PLUGIN_OPTS];
+} ui_plugin_field_t;
+typedef struct {
+    char id[24], name[48], version[16], about[200], message[160];
+    int  enabled, clients, state, retry_in;    /* clients: it brings some; UI_PLUGIN_OFF ... */
+    int  n_fields;
+    ui_plugin_field_t field[UI_PLUGIN_FIELDS];
+} ui_plugin_t;
+/* A client logged in through one. */
+typedef struct {
+    char from[48], user[32];
+    int  streams;
+} ui_plugin_client_t;
+
+/* A right a plugin brings (users.h), given to a group or to the system
+ * account: who comes in through it (`clients`: off, view, full) or a
+ * switch of its own (off, full). */
+#define UI_RIGHTS 16
+enum { UI_RIGHT_OFF, UI_RIGHT_VIEW, UI_RIGHT_FULL };
+typedef struct {
+    char id[48], plugin[48], label[64];
+    int  clients, def;              /* def: its level until set */
+} ui_right_t;
+typedef struct {
+    const char *group, *right;      /* group NULL: the system account */
+    int         level;
+} ui_right_set_t;
+
 /* An RTMP push (vigil.yaml's rtmp_push list, rtmp_push.h): its state. */
 #define UI_RTMP_MAX 8
 enum { UI_RTMP_OFF, UI_RTMP_WAITING, UI_RTMP_CONNECTING, UI_RTMP_LIVE, UI_RTMP_ERROR };
@@ -1106,6 +1148,12 @@ typedef struct {
     int (*group_set)(const char *name, unsigned perms, int create, char *field, size_t fcap, char *err,
                      size_t cap);
     int (*group_delete)(const char *name, char *err, size_t cap);
+    /* the plugins' rights: which there are, a group's (NULL: the system
+     * account's), a user's; set all at once (0, or -1 with err). NULL: none */
+    int (*rights)(ui_right_t *out, int max, const char *lang);
+    int (*right_of)(const char *group, const char *right, int def);
+    int (*right_user)(const char *user, const char *right, int def);
+    int (*rights_set)(const ui_right_set_t *s, int n, char *err, size_t cap);
     /* the system account's password (root's, also the console and SSH
      * login), given its current one ("current" names it when wrong) */
     int (*system_password)(const char *current, const char *pass, char *field, size_t fcap, char *err,
@@ -1143,6 +1191,18 @@ typedef struct {
      * client in their order (the count) */
     int  (*p2p_available)(char *path, size_t cap);
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
+
+    /* plugins: how many there are, themselves, who is connected through
+     * them; plugin_save (0, or -1 with the field and why) takes `n` of
+     * its own settings by key; plugin_press one of its buttons */
+    int  (*plugin_count)(void);
+    int  (*plugins)(ui_plugin_t *out, int max, const char *lang);
+    int  (*plugin_clients)(ui_plugin_client_t *out, int max);
+    int  (*plugin_save)(const char *id, int enabled, int n, const char *const *key, const char *const *value,
+                        char *field, size_t fcap, char *err, size_t cap);
+    int  (*plugin_press)(const char *id, const char *key);
+    /* `text` as a QR code: its side, m[y * side + x] 1 where dark; 0: none */
+    int  (*qr)(const char *text, unsigned char *m);
 
     /* RTMP: each saved push's state in their order (the count); what the
      * build has (rtmps://, the AAC encoder) */

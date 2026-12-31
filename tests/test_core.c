@@ -100,6 +100,7 @@
 #include "view_mem.h"
 #include "mem_budget.h"
 #include "rtsp_client.h"
+#include "qr.h"
 #include "schema.h"
 #include "schema_yaml.h"
 #include "seg_writer.h"
@@ -11332,6 +11333,44 @@ static void test_analog_worker(void)
 
 /* LLDP (lldp.h): our frame read back; a switch's, tagged, with the
  * 802.1 PVID; the shutdown frame; malformed ones refused. */
+/* QR codes (qr.h): one as another encoder writes it (byte mode, M), by
+ * its rows' sum; the limits. */
+static void test_qr(void)
+{
+    static uint8_t m[QR_MAX * QR_MAX];
+    int n = qr_encode("0123456789abcdef", m);
+    unsigned h = 2166136261u;
+    for (int i = 0; i < n * n; ++i) h = (h ^ m[i]) * 16777619u;
+    CHECK(n == 25 && h == 3423000079u, "a 16 character ID: %d, %u", n, h);
+    char t[QR_CHARS + 2];
+    memset(t, 'a', sizeof t);
+    t[QR_CHARS] = 0;
+    CHECK(qr_encode(t, m) == QR_MAX, "the longest");
+    t[QR_CHARS] = 'a';
+    t[QR_CHARS + 1] = 0;
+    CHECK(!qr_encode(t, m) && !qr_encode("", m), "too long, nothing: none");
+}
+
+/* The plugins set up (docs/plugins.md): the settings' form. */
+static void test_plugins_config(void)
+{
+    static vigil_config_t c;
+    schema_errors_t e;
+    memset(&c, 0, sizeof c);
+    c.n_plugins = 2;
+    snprintf(c.plugins[0].id, sizeof c.plugins[0].id, "gate");
+    snprintf(c.plugins[1].id, sizeof c.plugins[1].id, "door");
+    snprintf(c.plugins[0].settings, sizeof c.plugins[0].settings, "{\"port\":\"1\"}");
+    memset(&e, 0, sizeof e);
+    CHECK(config_check_plugins(&c, &e) == 0, "two plugins, one with settings");
+    snprintf(c.plugins[1].settings, sizeof c.plugins[1].settings, "[1]");
+    CHECK(config_check_plugins(&c, &e) < 0 && !strcmp(e.e[0].path, "plugins[1].settings"), "settings that are no object");
+    c.plugins[1].settings[0] = 0;
+    snprintf(c.plugins[1].id, sizeof c.plugins[1].id, "gate");
+    memset(&e, 0, sizeof e);
+    CHECK(config_check_plugins(&c, &e) < 0 && !strcmp(e.e[0].path, "plugins[1].id"), "one plugin twice");
+}
+
 static void test_hook_tmpl(void)
 {
     hook_vars_t v = { .id = 7, .camera = 2, .name = "Gate \"A\"", .event = "motion", .label = "Motion",
@@ -12015,6 +12054,8 @@ int main(int argc, char **argv)
     test_analog_worker();
     test_lldp();
     test_hook_tmpl();
+    test_plugins_config();
+    test_qr();
     test_yolo();
     test_models_catalogue();
     test_models_why();
