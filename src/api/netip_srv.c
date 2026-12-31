@@ -773,8 +773,10 @@ static int fail_slot(uint32_t ip, int via, int make)
     time_t now = mono();
     for (int i = 0; i < n; ++i) {
         if (g_fail[i].last && g_fail[i].ip == ip && g_fail[i].via == via) return i;
-        /* One locked out now is forgotten last: guesses elsewhere do not free it. */
-        int li = g_fail[i].until > now, lo = g_fail[old].until > now;
+        /* One locked out now, or a plugin's count of all its clients', is
+         * forgotten last: guesses elsewhere do not free it. */
+        int li = g_fail[i].until > now || (g_fail[i].via && g_fail[i].ip == VIA_ALL);
+        int lo = g_fail[old].until > now || (g_fail[old].via && g_fail[old].ip == VIA_ALL);
         if (li != lo ? lo : g_fail[i].last < g_fail[old].last) old = i;
     }
     if (!make) return -1;
