@@ -1455,7 +1455,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
              " snapshot: 'ch01_20261126-143204-001_plate.jpg' });"
              " window.__feedAsked.length = 0; performance.clearResourceTimings(); VG.emit('event', { camera: 1, plate: 'A123BC77', event: 'plate' })")
         check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return r.length === 2 && /Plate/.test(r[0].textContent) &&"
-                     " /A123BC77/.test(r[0].textContent) && performance.getEntriesByType('resource').some((x) => x.name.endsWith('/snapshots/ch01_20261126-143204-001_plate.jpg')) && window.__feedAsked[0][0] < 200; })()", 10),
+                     " /A123BC77/.test(r[0].textContent) && performance.getEntriesByType('resource').some((x) => x.name.endsWith('/snapshots/ch01_20261126-143204-001_plate.jpg?small=1')) && window.__feedAsked[0][0] < 200; })()", 10),
               "browser: ... a plate as it is read: its text and picture, only the last minutes asked for")
         if shots:
             time.sleep(2)
@@ -2370,6 +2370,30 @@ def custom_views(c, file_config, shots):
           and f.get("cameras") != "all", "Display > AI Events: saved (%s, %s)" % (f, on))
     r = c.js("VG.get('/ai/events?feed=1&from=1&to=2').then((d) => JSON.stringify(d.feed))")
     check('"repeat_s":60' in str(r), "/ai/events feed=1: tells what the bar may show (%s)" % r)
+    # one set elsewhere is shown as it is, and saving another setting writes only that one
+    c.js("VG.get('/config/ai_feed').then((d) => VG.api('PUT', '/config/ai_feed', Object.assign(d, { repeat_s: 45 }))).then(() => { window.__put = 1; })")
+    c.wait("window.__put === 1", 5)
+    c.js("location.hash = '#/settings/display/views'")
+    c.wait("!document.querySelector('.pane .chpick')", 5)
+    c.js("location.hash = '#/settings/display/ai'")
+    check(c.wait("(() => { const s = document.querySelector('.pane select'); return s && s.selectedOptions.length === 1 && s.selectedOptions[0].textContent === '45 s'; })()", 10),
+          "Display > AI Events: 45 s, set elsewhere, shown so")
+    c.js("VG.get('/config/ai_feed').then((d) => VG.api('PUT', '/config/ai_feed', Object.assign(d, { kinds: 'plate' }))).then(() => { window.__put = 2; })")
+    c.wait("window.__put === 2", 5)
+    c.js("(() => { const s = document.querySelector('.pane select'); s.value = '300'; s.dispatchEvent(new Event('change')); })()")
+    save()
+    for _ in range(50):
+        if want()[0].get("repeat_s") == 300:
+            break
+        time.sleep(0.1)
+    check(want()[0].get("repeat_s") == 300 and want()[0].get("kinds") == "plate", "... and the kinds changed elsewhere meanwhile stay (%s)" % want()[0])
+    # a login with the system right alone: no cameras or live view to read
+    c.js("window.__can = VG.can; VG.can = (x) => x === 'system'; location.hash = '#/settings/display/views'")
+    c.wait("!document.querySelector('.pane .chpick')", 5)
+    c.js("location.hash = '#/settings/display/ai'")
+    check(c.wait("document.querySelectorAll('.pane .chpick').length === 1 && !!document.querySelector('.pane select')", 10),
+          "Display > AI Events: with the system right alone, its own settings only")
+    c.js("VG.can = window.__can")
     c.js("location.hash = '#/settings/display/views'")
     check(c.wait("[...document.querySelectorAll('.pane p')].some(p => /^No views yet/.test(p.textContent))", 10), "views: none yet")
     c.js("location.hash = '#/settings/display/views/new'")

@@ -119,6 +119,7 @@ static void remap_refs(vigil_config_t *c, const int *map)
         c->schedule[ns++].camera = map[k] + 1;
     }
     c->n_schedules = ns;
+    remap_list(c->ai_feed.cameras, sizeof c->ai_feed.cameras, map);
     for (int i = 0; i < c->n_quotas; ++i) remap_list(c->quota[i].cameras, sizeof c->quota[i].cameras, map);
     for (int i = 0; i < c->n_rec_groups; ++i) {
         config_rec_group_t *g = &c->rec_group[i];

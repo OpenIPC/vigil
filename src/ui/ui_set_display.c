@@ -1024,7 +1024,12 @@ static void ai_load(aipage_t *a)
     ai_kinds_sync(a);
     stored("ai_feed", "repeat_s", v, sizeof v);
     a->rep0 = 0;
-    while (a->rep0 < N(REPEATS) - 1 && REPEATS[a->rep0] < atoi(v)) ++a->rep0;
+    while (a->rep0 < N(REPEATS) && REPEATS[a->rep0] != atoi(v)) ++a->rep0;
+    char opts[200];
+    int o = snprintf(opts, sizeof opts, "%s\n%s\n%s\n%s\n%s\n%s", _("Off"), _("10 s"), _("30 s"), _("1 min"), _("5 min"), _("15 min"));
+    if (a->rep0 == N(REPEATS))                  /* one set elsewhere: "45 s" */
+        snprintf(opts + o, sizeof opts - (size_t)o, "\n%d%s", atoi(v), _("30 s") + 2);
+    lv_dropdown_set_options(a->rep, opts);
     lv_dropdown_set_selected(a->rep, (uint32_t)a->rep0);
 }
 
@@ -1056,11 +1061,9 @@ static void *ai_open(ui_set_t *s, lv_obj_t *pane)
         lv_obj_add_style(b, &ui_st_btn_checked, LV_STATE_CHECKED);
         lv_obj_add_event_cb(b, ai_kind_cb, LV_EVENT_CLICKED, a);
     }
-    char opts[160];
-    snprintf(opts, sizeof opts, "%s\n%s\n%s\n%s\n%s\n%s", _("Off"), _("10 s"), _("30 s"), _("1 min"), _("5 min"), _("15 min"));
     a->rep = ui_set_dropdown(s, ui_set_row(sect, _("Group repeats"),
                                            _("The same from the same camera again within this time is one entry with a count.")),
-                             opts, 0, 160);
+                             "", 0, 160);
     ai_load(a);
     return a;
 }
@@ -1088,9 +1091,12 @@ static int ai_save(void *st)
                 if (c >> i & 1 && o < sizeof cams) o += (size_t)snprintf(cams + o, sizeof cams - o, "%s%d", o ? "," : "", i + 1);
         if (k == UI_AI_FEED_TYPES) snprintf(kinds, sizeof kinds, "all");
         else ui_feed_list(k, kinds, sizeof kinds);
-        const char *keys[3] = { "cameras", "kinds" }, *vals[3] = { cams, kinds };
-        int n = 2;
-        if (rep != a->rep0) {                   /* one between the list's stays while it is not changed */
+        /* only what was changed here: the rest may have been changed elsewhere meanwhile */
+        const char *keys[3], *vals[3];
+        int n = 0;
+        if (c != a->cams0) keys[n] = "cameras", vals[n++] = cams;
+        if (k != a->kinds0) keys[n] = "kinds", vals[n++] = kinds;
+        if (rep != a->rep0 && rep < N(REPEATS)) {
             snprintf(secs, sizeof secs, "%d", REPEATS[rep]);
             keys[n] = "repeat_s";
             vals[n++] = secs;

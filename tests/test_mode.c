@@ -814,7 +814,9 @@ static void test_swap(const char *dir)
     snprintf(c->rec_group[0].name, sizeof c->rec_group[0].name, "g");
     snprintf(c->rec_group[0].cameras, sizeof c->rec_group[0].cameras, "3");
     snprintf(c->rec_group[0].snap, sizeof c->rec_group[0].snap, "1,4");
+    snprintf(c->ai_feed.cameras, sizeof c->ai_feed.cameras, "1,3");
     CHECK(config_swap_channels(c, 2, 3) == 0, "3 and 4 swapped");
+    CHECK(!strcmp(c->ai_feed.cameras, "1,4"), "the events bar's cameras too: %s", c->ai_feed.cameras);
     CHECK(!strcmp(c->cameras[2].name, "B") && !c->cameras[2].enabled && !strcmp(c->cameras[3].name, "A") &&
               c->cameras[3].enabled,
           "the cameras with their settings");

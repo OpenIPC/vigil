@@ -1081,21 +1081,24 @@ int snapshot_result(int id, char *msg, size_t cap)
 /* Camera `ch` is in no recording now: nothing is written (no disk, or only a
  * store that is played from: a read-only share, another recorder's), or
  * this camera is not recorded. */
-static int unrecorded(int ch)
+static int unrecorded(int ch, unsigned kind, time_t t)
 {
     if (!rec_store_ready()) return 1;
     channel_status_t st;
     channels_status(ch, &st);
-    return !st.recording;
+    if (st.recording || st.sub_recording) return 0;
+    /* recorded on events, and this one is just starting it */
+    return !((!strcmp(st.rec_state, "waiting for motion") || !strcmp(st.sub_rec_state, "waiting for motion")) &&
+             rec_sched_slot(REC_SCHED_RECORD, ch, t) & kind);
 }
 
 /* A detection no recording can show later: its picture is kept in
  * memory, the camera's own if it sends one, the recorder's of this moment
  * meanwhile. With a disk the camera's own go there (ai_img.h), and Event
  * search takes those first. */
-static void ram_note(int ch, int type, time_t t, const char *plate, int unconfirmed)
+static void ram_note(int ch, int type, unsigned kind, time_t t, const char *plate, int unconfirmed)
 {
-    if (type < 1 || !unrecorded(ch)) return;
+    if (type < 1 || !unrecorded(ch, kind, t)) return;
     unsigned id = ev_ram_note(ch + 1, type, t, plate, unconfirmed);
     pthread_mutex_lock(&W.lock);
     int n = 0;
@@ -1117,7 +1120,7 @@ static void on_event(void *user, const cam_event_t *ev)
         int b = 0;
         while (!(ev->type >> b & 1)) ++b;
         const char *n = ch_event_name(b);
-        ram_note(ev->channel, n ? rec_event_type(n) : 0, ev->time, NULL, 0);
+        ram_note(ev->channel, n ? rec_event_type(n) : 0, rec_sched_kind(ev->type), ev->time, NULL, 0);
     }
     if (!(rec_sched_snap(ev->channel, ev->time) & rec_sched_kind(ev->type))) return;
     int bit = 0;
@@ -1137,7 +1140,7 @@ static void on_plate(void *user, const plate_t *p)
     (void)user;
     if (p->ch < 0 || p->ch >= CHANNEL_MAX || p->again) return;
     /* with a disk the plates' log has it, and its picture is below */
-    if (!rec_store_ready()) ram_note(p->ch, REC_EV_PLATE, (time_t)(p->time_us / 1000000), p->text, p->unconfirmed);
+    if (!rec_store_ready()) ram_note(p->ch, REC_EV_PLATE, SCHED_EV_AI, (time_t)(p->time_us / 1000000), p->text, p->unconfirmed);
     int snap = rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI;
     pthread_mutex_lock(&W.lock);
     if (snap && W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));

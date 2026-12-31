@@ -663,36 +663,36 @@
   S('display', 'ai', T('AI Events'), 'system', async function (pane) {
     const REP = [[0, T('Off')], [10, T('10 s')], [30, T('30 s')], [60, T('1 min')], [300, T('5 min')], [900, T('15 min')]];
     title(pane, T('AI Events'));
-    const ch = await channelList(), docs = {};
-    docs.live = await VG.get('/config/live');
-    docs.ai_feed = await VG.get('/config/ai_feed');
+    // what this login may not read (its cameras, the live view) is not offered
+    const ch = VG.can('cameras') ? await channelList() : null, live = VG.can('live') ? await VG.get('/config/live') : null;
+    const feed = await VG.get('/config/ai_feed');
     const names = VG.feedTypes.map((x) => x[0]);
-    const on = h('input', { type: 'checkbox', checked: !!docs.live.ai_events });
-    const cams = chansSet(docs.ai_feed.cameras, ch.n);
-    const kinds = new Set(docs.ai_feed.kinds === 'all' ? names : names.filter((x) => docs.ai_feed.kinds.split(',').includes(x)));
+    const on = h('input', { type: 'checkbox', checked: !!(live && live.ai_events) });
+    const cams = ch && chansSet(feed.cameras, ch.n);
+    const kinds = new Set(feed.kinds === 'all' ? names : names.filter((x) => feed.kinds.split(',').includes(x)));
     const kbox = h('span.chpick');
     const draw = () => kbox.replaceChildren(...VG.feedTypes.map(([k, t]) => h('button' + (kinds.has(k) ? '.on' : ''), { type: 'button', on: { click: () => { if (!kinds.delete(k)) kinds.add(k); draw(); } } }, t)),
       h('button' + (kinds.size === names.length ? '.on' : ''), { type: 'button', on: { click: () => { const all = kinds.size === names.length; names.forEach((k) => (all ? kinds.delete(k) : kinds.add(k))); draw(); } } }, T('All')));
     draw();
-    const near = (REP.find((x) => x[0] >= docs.ai_feed.repeat_s) || REP[REP.length - 1])[0];
+    if (!REP.some((x) => x[0] === feed.repeat_s)) REP.push([feed.repeat_s, T('30 s').replace('30', feed.repeat_s)]);     // one set elsewhere
     const rep = h('select', REP.map(([v, t]) => h('option', { value: v }, t)));
-    rep.value = near;
-    pane.appendChild(h('div.panel', row(T('Show'), on, T('In a bar beside the live view, on the recorder\'s screen.'), 'live.ai_events'),
-      row(T('Cameras'), chanTicks(ch, cams), null, 'ai_feed.cameras'), row(T('Events'), kbox, null, 'ai_feed.kinds'),
+    rep.value = feed.repeat_s;
+    pane.appendChild(h('div.panel', live ? row(T('Show'), on, T('In a bar beside the live view, on the recorder\'s screen.'), 'live.ai_events') : null,
+      ch ? row(T('Cameras'), chanTicks(ch, cams), null, 'ai_feed.cameras') : null, row(T('Events'), kbox, null, 'ai_feed.kinds'),
       row(T('Group repeats'), rep, T('The same from the same camera again within this time is one entry with a count.'), 'ai_feed.repeat_s')));
-    const mine = () => ({ live: { ai_events: on.checked }, ai_feed: { cameras: chansText(cams, ch.n), kinds: kinds.size === names.length ? 'all' : names.filter((k) => kinds.has(k)).join(),
-      repeat_s: +rep.value === near ? docs.ai_feed.repeat_s : +rep.value } });
+    const mine = () => ({ live: live ? { ai_events: on.checked } : {}, ai_feed: Object.assign(ch ? { cameras: chansText(cams, ch.n) } : {},
+      { kinds: kinds.size === names.length ? 'all' : names.filter((k) => kinds.has(k)).join(), repeat_s: +rep.value }) });
     const at0 = mine();
-    const changed = (sec) => JSON.stringify(mine()[sec]) !== JSON.stringify(at0[sec]);
-    pane.vgDirty = () => changed('live') || changed('ai_feed');
+    // only what was changed here is written: the rest may have been changed elsewhere meanwhile
+    const changed = (sec) => { const m = mine()[sec], o = {}; for (const k in m) if (m[k] !== at0[sec][k]) o[k] = m[k]; return Object.keys(o).length ? o : null; };
+    pane.vgDirty = () => !!(changed('live') || changed('ai_feed'));
     pane.appendChild(saveBar(async () => {
       for (const sec of ['ai_feed', 'live']) {
-        if (!changed(sec)) continue;
-        // the live view saves its own layout meanwhile: what it has now
-        const doc = sec === 'live' ? await VG.get('/config/live') : docs[sec];
-        const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, doc, mine()[sec]));
+        const put = changed(sec);
+        if (!put) continue;
+        const r = await VG.api('PUT', '/config/' + sec, Object.assign({}, await VG.get('/config/' + sec), put));
         if (!r.ok) { showErrors(pane, r); return; }
-        at0[sec] = mine()[sec];
+        Object.assign(at0[sec], put);
       }
       VG.toast(T('Saved'), 'ok');
     }, () => VG.route()));
