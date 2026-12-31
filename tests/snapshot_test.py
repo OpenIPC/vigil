@@ -507,6 +507,21 @@ def main():
         else:
             print("skip mail: no curl here")
 
+        # ---- a camera that is not recorded (CAM6 has no video), on a recorder with a disk: its detection's
+        # picture is kept in memory
+        now = int(time.time())
+        req(api_port, "POST", "/api/v1/channels/6/events", basic(), json.dumps({"events": ["human"]}).encode())
+        name, ev = "", []
+        end = time.time() + 15
+        while time.time() < end and not name:
+            st, _, b = req(api_port, "GET", "/api/v1/ai/events?from=%d&to=%d&camera=6&type=human" % (now - 5, now + 60), basic())
+            ev = json.loads(b).get("events", []) if st == 200 else []
+            name = ev[0].get("snapshot", "") if ev else ""
+            time.sleep(0.2)
+        st, _, b = req(api_port, "GET", "/api/v1/snapshots/" + (name or "none"), basic())
+        check(name and not ev[0]["recorded"] and st == 200 and jpeg_size(b) is not None and
+              not os.path.exists(os.path.join(snapdir, name)), "CAM6's person, not recorded: its picture in memory (%s, %s)" % (ev, st))
+
         # ---- the cap: the oldest go
         os.makedirs(snapdir, exist_ok=True)
         old = ["ch03_20200101-000000-000_manual.jpg", "ch03_20200101-000001-000_manual.jpg"]
