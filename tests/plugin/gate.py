@@ -7,6 +7,7 @@ clients do not come over TCP. What vigild says is printed (its log)."""
 import json
 import selectors
 import socket
+import subprocess
 import sys
 
 ctl = socket.socket(fileno=3)
@@ -55,6 +56,12 @@ while True:
                                  "me": "gate-" + m["mac"], "nonsense": "x"}})
             elif m["op"] == "button" and m["key"] == "die":
                 sys.exit(3)
+            elif m["op"] == "button" and m["key"] == "odd":
+                tell({"op": "state", "online": True, "message": "Odd", "values": ["no", {"text": "names"}]})
+                print("worker %d" % subprocess.Popen(["sleep", "300"]).pid, flush=True)
+            elif m["op"] == "button" and m["key"] == "shut":
+                sel.unregister(ctl)
+                ctl.close()
             elif m["op"] == "button" and m["key"] == "eat":
                 try:
                     bytearray(200 << 20)

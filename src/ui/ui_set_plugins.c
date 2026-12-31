@@ -333,7 +333,7 @@ void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
     /* A QR code, what one comes to the page for, goes first, the switch
      * under it; its blocks say how each part does. */
     int q = 0;
-    while (q < g->n_fields && g->field[q].type != UI_PLUGIN_QR) ++q;
+    while (q < g->n_fields && (g->field[q].type != UI_PLUGIN_QR || !may(g, &g->field[q]))) ++q;
     p->quiet = q < g->n_fields;
     if (p->quiet) qr(p, sect, q);
     else if (g->about[0]) ui_set_note(sect, g->about, UI_C(TEXT2));

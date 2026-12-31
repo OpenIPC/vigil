@@ -37,6 +37,7 @@
 
 #define TICK_MS   250
 #define STOP_MS   3000              /* SIGTERM, then SIGKILL */
+#define END_MS    700               /* ... as vigild ends */
 #define LOOK_MS   10000             /* the directories looked at again */
 #define LOG_KEEP  (64 * 1024)
 #define FILE_MAX  (32 * 1024)       /* a plugin.json */
@@ -51,7 +52,7 @@
 typedef struct {
     int           used;
     char          id[24], dir[256], prog[320];
-    time_t        mtime;
+    time_t        mtime, run_mtime; /* its plugin.json's; the one running's */
     int           installed;
     cJSON        *man;              /* its plugin.json; NULL while missing */
     char          bad[160];         /* why it cannot be run */
@@ -63,7 +64,9 @@ typedef struct {
     char          message[160];
     struct { char key[24], value[PLUGIN_VALUE], detail[64]; } state[PLUGIN_FIELDS];
     int           port;             /* the NETIP server's, as it was told */
+    int           told;             /* its settings reached it */
     long long     mem_at;           /* its memory looked at next */
+    long long     gone_at;          /* it closed its socket: killed then; 0 it has not */
     int           fat;              /* ended for using too much */
     int           peek;             /* it runs only to say its QR code's text */
     time_t        peeked;           /* ... the plugin.json that was done for */
@@ -259,6 +262,9 @@ static slot_t *slot_new(const char *id)
 
 static void look_in(const char *root, int *seen)
 {
+    struct stat rs;
+    /* Who may write to it may put another directory in a plugin's place. */
+    if (stat(root, &rs) < 0 || !safe(&rs)) return;
     DIR *d = opendir(root);
     struct dirent *e;
     while (d && (e = readdir(d))) {
@@ -267,13 +273,15 @@ static void look_in(const char *root, int *seen)
         if (snprintf(dir, sizeof dir, "%s/%s", root, e->d_name) >= (int)sizeof dir) continue;
         struct stat st;
         if (stat(dir, &st) < 0 || !S_ISDIR(st.st_mode)) continue;
+        /* Read before the lock: the screen and the events wait for that, and
+         * a disk may take its time. */
+        time_t mt = 0;
+        cJSON *m = manifest(dir, prog, sizeof prog, &mt, why, sizeof why);
         pthread_mutex_lock(&L);
         slot_t *s = slot_new(e->d_name);
         int i = s ? (int)(s - g_slot) : -1;
         if (i >= 0 && !seen[i]) {               /* the firmware's comes before a disk's */
             seen[i] = 1;
-            time_t mt = 0;
-            cJSON *m = manifest(dir, prog, sizeof prog, &mt, why, sizeof why);
             if (strcmp(s->bad, why)) {
                 snprintf(s->bad, sizeof s->bad, "%s", why);
                 if (why[0]) vg_log("plugin %s: %s", s->id, why);
@@ -285,8 +293,10 @@ static void look_in(const char *root, int *seen)
             s->installed = 1;
             snprintf(s->dir, sizeof s->dir, "%s", dir);
             snprintf(s->prog, sizeof s->prog, "%s", prog);
+            m = NULL;
         }
         pthread_mutex_unlock(&L);
+        cJSON_Delete(m);
     }
     if (d) closedir(d);
 }
@@ -398,6 +408,8 @@ static int tell(slot_t *s, cJSON *o)
     return rc;
 }
 
+/* s->told says whether it got them: a socket full of events refuses, and
+ * step() tells it again. */
 static void tell_settings(slot_t *s)
 {
     cJSON *o = cJSON_CreateObject(), *v = cJSON_AddObjectToObject(o, "settings");
@@ -416,7 +428,7 @@ static void tell_settings(slot_t *s)
     s->port = g_hooks.port ? g_hooks.port() : 0;
     cJSON_AddNumberToObject(o, "netip_port", s->port);
     cJSON_AddBoolToObject(o, "enabled", !s->peek);
-    tell(s, o);
+    s->told = tell(s, o) == 0;
 }
 
 /* ---- running it ------------------------------------------------------------------------ */
@@ -451,6 +463,10 @@ int mgmt_plugin_exec(int argc, char **argv)
      * looked at by vigild. Twice as much: threads' stacks count whole. */
     struct rlimit r = { .rlim_cur = 2 * mem, .rlim_max = 2 * mem };
     if (setrlimit(RLIMIT_DATA, &r) < 0) perror("memory limit");
+    /* Only its log and its socket: a file of the recorder's left open here
+     * (a recording's, say) could be written by nobody too. */
+    long most = sysconf(_SC_OPEN_MAX);
+    for (int k = 4; k < (most > 0 && most < 65536 ? most : 65536); ++k) close(k);
     if (!root && geteuid() == 0 && (setgroups(0, NULL) < 0 || setgid(NOBODY) < 0 || setuid(NOBODY) < 0)) {
         perror("cannot become nobody");
         return 126;
@@ -508,15 +524,23 @@ static void start(slot_t *s, long long now)
     s->up_at = now;
     s->mem_at = now + MEM_MS;
     s->fat = 0;
+    s->gone_at = 0;
     s->run = s->want;
+    s->run_mtime = s->mtime;
     if (!s->peek) vg_log("plugin %s: started (pid %d)", s->id, (int)pid);
     tell_settings(s);
+}
+
+/* To it and what it started: it leads a process group (sys.c). */
+static void signal_all(pid_t pid, int sig)
+{
+    if (kill(-pid, sig) < 0) kill(pid, sig);
 }
 
 static void stop_now(slot_t *s, long long now)
 {
     if (s->pid <= 0 || s->stopping) return;
-    kill(s->pid, SIGTERM);
+    signal_all(s->pid, SIGTERM);
     s->stopping = 1;
     s->kill_at = now + STOP_MS;
 }
@@ -528,11 +552,12 @@ static int reap(slot_t *s, long long now)
     pid_t w = waitpid(s->pid, &status, WNOHANG);
     if (w != s->pid && !(w < 0 && errno == ECHILD)) {
         if (s->stopping && now >= s->kill_at) {
-            kill(s->pid, SIGKILL);
+            signal_all(s->pid, SIGKILL);
             s->kill_at = now + STOP_MS;
         }
         return 0;
     }
+    kill(-s->pid, SIGKILL);                 /* whatever it left running */
     if (s->fd >= 0) close(s->fd);
     s->fd = -1;
     s->pid = 0;
@@ -593,11 +618,15 @@ static void on_state(slot_t *s, const cJSON *o)
     clean(s->message);
     if (was != s->online || first)
         vg_log("plugin %s: %s%s%s", s->id, s->online ? "online" : "offline", s->message[0] ? ": " : "", s->message);
-    cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(o, "values")) {
+    const cJSON *vals = cJSON_GetObjectItemCaseSensitive(o, "values");
+    if (!cJSON_IsObject(vals)) return;      /* an array's have no names */
+    cJSON_ArrayForEach(v, vals) {
         const cJSON *f = field_of(s->man, v->string);
         /* a text, or {"text", "detail"}: the detail (an address) is no language's */
         const char *t = cJSON_IsString(v) ? v->valuestring : str(v, "text");
         if (!f || !is_state(ftype_of(str(f, "type")))) continue;
+        /* Half a code is another code. */
+        if (ftype_of(str(f, "type")) == PLUGIN_F_QR && strlen(t) >= PLUGIN_VALUE) t = "";
         for (int i = 0; i < PLUGIN_FIELDS; ++i) {
             if (s->state[i].key[0] && strcmp(s->state[i].key, v->string)) continue;
             snprintf(s->state[i].key, sizeof s->state[i].key, "%s", v->string);
@@ -638,15 +667,17 @@ static void on_client(int i, const cJSON *o, int fd)
     if (!ok || strcmp(str(o, "service"), "netip") || !g_hooks.take || g_hooks.take(fd, &c) < 0) close(fd);
 }
 
-static void read_from(int i, int fd)
+/* -1: it closed its end, or sent an empty packet, which looks the same. */
+static int read_from(int i, int fd)
 {
+    int rc = 0;
     char *b = malloc(PKT_MAX + 1);
     for (int k = 0; b && k < PKTS; ++k) {
         union { char b[CMSG_SPACE(4 * sizeof(int))]; struct cmsghdr h; } cb;
         struct iovec iov = { .iov_base = b, .iov_len = PKT_MAX };
         struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb.b, .msg_controllen = sizeof cb.b };
         ssize_t n = recvmsg(fd, &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
-        if (n <= 0) break;                      /* nothing, or it closed: reap() sees it end */
+        if (n < 0) break;
         int got = -1;
         for (struct cmsghdr *h = CMSG_FIRSTHDR(&m); h; h = CMSG_NXTHDR(&m, h)) {
             if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
@@ -657,6 +688,11 @@ static void read_from(int i, int fd)
                 if (got < 0) got = x;
                 else close(x);
             }
+        }
+        if (n == 0) {
+            if (got >= 0) close(got);           /* an empty one may still bring some */
+            rc = -1;
+            break;
         }
         cJSON *o = m.msg_flags & MSG_TRUNC ? NULL : cJSON_ParseWithLength(b, (size_t)n);
         const char *op = str(o, "op");
@@ -672,6 +708,7 @@ static void read_from(int i, int fd)
         cJSON_Delete(o);
     }
     free(b);
+    return rc;
 }
 
 /* ---- the cameras' events, for those that asked ------------------------------------------ */
@@ -736,17 +773,21 @@ static void step(long long now)
                 drop |= 1u << i;
             } else if (s->peek ? s->want.enabled || !s->man || now - s->up_at >= PEEK_MS : !s->want.enabled || !s->man) {
                 stop_now(s, now);
+            } else if (s->mtime != s->run_mtime && !s->stopping) {
+                /* Another version: the clients of the old one end with it. */
+                vg_log("plugin %s: its plugin.json changed: started again", s->id);
+                stop_now(s, now);
             } else if (now >= s->mem_at && !s->stopping && !s->fat) {
                 s->mem_at = now + MEM_MS;
                 if (memory_of(s->pid) > (long long)num(s->man, "memory", MEM_MB) << 20) {
                     s->fat = 1;
-                    kill(s->pid, SIGKILL);
+                    signal_all(s->pid, SIGKILL);
                 }
             } else if (!s->stopping && !s->peek) {
                 /* Its own settings it takes as it runs. */
                 int port = g_hooks.port ? g_hooks.port() : 0;
                 /* The server may come up after it, at the start too, and go. */
-                if (strcmp(s->run.settings, s->want.settings) || port != s->port) tell_settings(s);
+                if (!s->told || strcmp(s->run.settings, s->want.settings) || port != s->port) tell_settings(s);
                 s->run = s->want;
             }
         }
@@ -825,8 +866,15 @@ static void *thread_main(void *arg)
         if (pf[0].revents && read(g_wake, &b, sizeof b) < 0) { /* taken */ }
         int hup = 0;
         for (int k = 1; k < n; ++k) {
-            if (pf[k].revents & POLLIN) read_from(at[k], pf[k].fd);
-            else hup |= pf[k].revents & (POLLHUP | POLLERR);
+            if (!(pf[k].revents & POLLIN ? read_from(at[k], pf[k].fd) < 0 : pf[k].revents & (POLLHUP | POLLERR))) continue;
+            hup = 1;
+            /* No way to it any more: ended, if it does not itself, and
+             * started again as any that ended. */
+            pthread_mutex_lock(&L);
+            slot_t *s = &g_slot[at[k]];
+            if (!s->gone_at) s->gone_at = now + STOP_MS;
+            else if (now >= s->gone_at && s->pid > 0 && !s->stopping) signal_all(s->pid, SIGKILL);
+            pthread_mutex_unlock(&L);
         }
         if (hup) usleep(50 * 1000);             /* its end comes; not a busy wait until then */
     }
@@ -836,6 +884,7 @@ static void *thread_main(void *arg)
     for (int i = 0; i < CONFIG_PLUGINS; ++i) {
         g_slot[i].want.enabled = 0;
         stop_now(&g_slot[i], now);
+        if (g_slot[i].kill_at > now + END_MS) g_slot[i].kill_at = now + END_MS;
     }
     for (int left = 1; left;) {
         left = 0;
@@ -863,6 +912,10 @@ int mgmt_plugin_init(void)
     g_wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     int rc = g_wake < 0 || pthread_create(&g_thr, NULL, thread_main, NULL) != 0 ? -1 : 0;
     g_up = rc == 0;
+    if (rc < 0 && g_wake >= 0) {
+        close(g_wake);
+        g_wake = -1;
+    }
     pthread_mutex_unlock(&L);
     return rc;
 }

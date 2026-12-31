@@ -483,9 +483,17 @@ static pid_t real_spawn_fd(const char *const *argv, const char *log, int give)
         errno = ENOENT;
         return -1;
     }
-    /* In /tmp anybody may have put a link of that name to a file of root's. */
-    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+    /* In /tmp anybody may have put something of that name: a link to a file
+     * of root's, or a pipe, which would never open. */
+    int fd = open(sys_path(lp, sizeof lp, log), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || ftruncate(fd, 0) < 0 ||
+        fcntl(fd, F_SETFL, O_APPEND) < 0) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
     /* Above 3 first: a dup2 onto itself would leave it close-on-exec. */
     int up = give >= 0 ? fcntl(give, F_DUPFD_CLOEXEC, 10) : -1;
     if (give >= 0 && up < 0) {

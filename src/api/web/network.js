@@ -978,7 +978,7 @@
       }
       into.appendChild(rows[f.key]);
     }
-    const hide = () => { for (const f of p.fields) if (f.show_if && get[f.show_if]) rows[f.key].classList.toggle('hidden', !get[f.show_if]()); };
+    const hide = () => { for (const f of p.fields) if (f.show_if && get[f.show_if] && rows[f.key]) rows[f.key].classList.toggle('hidden', !get[f.show_if]()); };
     pane.addEventListener('change', hide);
     hide();
     let who = null;
@@ -1010,6 +1010,7 @@
           idText.textContent = f.value || '—';
           drawQr(pic, f.qr);
         }
+        if (!shows[f.key]) continue;            // come since the page was opened: there the next time
         if (f.type === 'state') shows[f.key].textContent = f.value || '—';
         if (f.type === 'button') shows[f.key].disabled = !x.pid;
       }

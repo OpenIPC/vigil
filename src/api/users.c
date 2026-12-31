@@ -31,7 +31,7 @@
 #define ENC_MAX  SECRET_SEALED_SIZE(PASS_MAX)
 #define KEY_MAX  176                    /* base64 of a password of 128 bytes, and the NUL */
 #define NETIP_HASH 16                   /* Xiongmai's hash is 8 characters */
-#define RIGHTS_MAX 384                  /* "xmpl.access=view,..." */
+#define RIGHTS_MAX 1024                 /* "xmpl.access=view,...": every right of every plugin */
 
 const char *const users_perm_names[PERM_N] = {
     "live", "playback", "ptz", "cameras", "storage", "network", "system", "users", "remote", "backup", "talk",

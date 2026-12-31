@@ -22,7 +22,9 @@
     {"key": "address", "type": "state", "label": "Address"},
     {"key": "ping", "type": "button", "label": "Send a test"},
     {"key": "die", "type": "button", "label": "End"},
-    {"key": "eat", "type": "button", "label": "Eat"}
+    {"key": "eat", "type": "button", "label": "Eat"},
+    {"key": "odd", "type": "button", "label": "Odd"},
+    {"key": "shut", "type": "button", "label": "Shut"}
   ],
   "i18n": {"ru": {"Port": "Порт", "Test gate": "Тестовый шлюз", "Ready": "Готов", "Access": "Доступ"}}
 }

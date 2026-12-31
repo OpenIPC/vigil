@@ -138,7 +138,7 @@
 #define LOGIN_SECS   15                 /* to log in or claim after connecting */
 #define SEND_SECS    5                  /* a client that takes no data this long is gone */
 #define BURST        (512u << 10)       /* media sent between looks at the requests */
-#define VIA_CONNS    192                /* a plugin's clients' connections: the rest stay the LAN's */
+#define VIA_CONNS    192                /* the plugins' clients' connections, together: the rest stay the LAN's */
 #define VIA_WAITING  16                 /* ... not logged in yet, of a plugin */
 #define VIA_FAILS    20                 /* wrong logins through a plugin, whoever sent them, in LOCK_SECS */
 #define FAILS_MAX    5                  /* wrong logins from an address ... */
@@ -770,9 +770,12 @@ static int locked_out(uint32_t ip, int via)
 static int fail_slot(uint32_t ip, int via, int make)
 {
     int n = (int)(sizeof g_fail / sizeof g_fail[0]), old = 0;
+    time_t now = mono();
     for (int i = 0; i < n; ++i) {
         if (g_fail[i].last && g_fail[i].ip == ip && g_fail[i].via == via) return i;
-        if (g_fail[i].last < g_fail[old].last) old = i;
+        /* One locked out now is forgotten last: guesses elsewhere do not free it. */
+        int li = g_fail[i].until > now, lo = g_fail[old].until > now;
+        if (li != lo ? lo : g_fail[i].last < g_fail[old].last) old = i;
     }
     if (!make) return -1;
     memset(&g_fail[old], 0, sizeof g_fail[old]);
@@ -2720,7 +2723,7 @@ static int do_ptz(conn_t *c, const netip_hdr_t *h, const cJSON *req)
     const cJSON *par = cJSON_GetObjectItemCaseSensitive(op, "Parameter");
     const char *cmd = jstr(op, "Command");
     int ch = jint(par, "Channel", 0);
-    if (!(c->perms & PERM_PTZ)) return reply_ret(c, h, "OPPTZControl", 107);
+    if (!(c->perms & PERM_PTZ) || (c->via && c->via_level != RIGHT_FULL)) return reply_ret(c, h, "OPPTZControl", 107);
     if (!cmd || ch < 0 || ch >= channels_count()) return reply_ret(c, h, "OPPTZControl", 103);
     int rc = ptz_op(ch, cmd, jint(par, "Preset", 65535), jint(par, "Step", 5), jint(par, "Tour", 0));
     if (rc == PTZ_ENOTSUP) tell_once(h->msgid, cmd, "PTZ command not served (102)");
@@ -4021,6 +4024,10 @@ static void talk_data(conn_t *c, const uint8_t *b, size_t len)
     }
 }
 
+/* Its account's right, and from outside all of the way's: View looks and
+ * plays, no more. */
+static int may_talk(const conn_t *c) { return c->perms & PERM_TALK && (!c->via || c->via_level == RIGHT_FULL); }
+
 static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 {
     const cJSON *op = cJSON_GetObjectItemCaseSensitive(req, "OPTalk");
@@ -4043,7 +4050,7 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
                 snprintf(c->user, sizeof c->user, "%s", o->user);
             }
         }
-        if (ret == 100 && !(c->perms & PERM_TALK)) ret = 107;
+        if (ret == 100 && !may_talk(c)) ret = 107;
         if (ret == 100 && ch >= channels_count()) ret = 103;
         if (ret == 100 && c->tk != TK_NONE) ret = 503;              /* XM's "talk is already open" */
         if (ret == 100) {
@@ -4060,7 +4067,7 @@ static int do_talk(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         conn_t *x = &g_conn[i];
         if (x->used && !x->done && c->session && x->owner == c->session && x->tk != TK_NONE) m = x;
     }
-    if (!(c->perms & PERM_TALK)) ret = 107;
+    if (!may_talk(c)) ret = 107;
     else if (action && !strcasecmp(action, "Start")) {
         if (!m) ret = 504;                                          /* XM's "not open": no claim */
         else if (m->tk == TK_CLAIMED) {
@@ -4612,9 +4619,9 @@ static conn_t *slot_take(int via)
     for (int i = 0; i < CONN_MAX; ++i) {
         if (!g_conn[i].used) {
             if (!c) c = &g_conn[i];
-        } else if (via && g_conn[i].via == via && !g_conn[i].done) {
+        } else if (via && g_conn[i].via && !g_conn[i].done) {
             ++n;
-            waiting += !g_conn[i].session && !g_conn[i].owner;
+            waiting += g_conn[i].via == via && !g_conn[i].session && !g_conn[i].owner;
         }
     }
     if (via && (n >= VIA_CONNS || waiting >= VIA_WAITING)) c = NULL;

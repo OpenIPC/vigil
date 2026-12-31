@@ -161,7 +161,7 @@ def run(vigild, clip, tmp, procs):
     with open(tmp + "/shadow", "w") as f:
         f.write("root:%s:19000:0:99999:7:::\n" % HASH)
     with open(tmp + "/users.yaml", "w") as f:
-        f.write("groups:\n" + "".join("  - name: %s\n    live: true\n    cameras: true\n" % g for g in ("seeing", "all")) + "users:\n")
+        f.write("groups:\n" + "".join("  - name: %s\n    live: true\n    cameras: true\n    ptz: true\n    talk: true\n" % g for g in ("seeing", "all")) + "users:\n")
         for u, g in (("viewer", "seeing"), ("other", "all")):
             f.write("  - name: %s\n    group: %s\n    password: \"%s\"\n    netip_password: \"%s\"\n"
                     % (u, g, HASH, sofia("secret")))
@@ -172,7 +172,8 @@ def run(vigild, clip, tmp, procs):
                 "web:\n  listen: \"127.0.0.1:%d\"\nnetip_server:\n  port: %d\n  changes: true\nonvif_server:\n  enabled: false\n"
                 % (aport, tmp, tmp, wport, port))
     log = open(tmp + "/a.log", "w")
-    p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT,
+    mark = open(tmp + "/mark", "w")         # left open in vigild, as the files it records into are
+    p = subprocess.Popen([vigild, "-f", tmp + "/a.yaml"], stdout=log, stderr=subprocess.STDOUT, pass_fds=[mark.fileno()],
                          env=dict(os.environ, VIGIL_SYS_ROOT=root))
     procs.append(p)
 
@@ -200,7 +201,7 @@ def run(vigild, clip, tmp, procs):
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 10 and "loud" not in f,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 12 and "loud" not in f,
           "found, off, its texts translated where it has them")
     f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
     check(f.get("value", "").startswith("gate-") and len(f["qr"]) == 25 and all(len(r) == 25 for r in f["qr"]) and
@@ -274,6 +275,10 @@ def run(vigild, clip, tmp, procs):
     check(len(d) == 1 and d[0]["user"] == "viewer" and "198.51.100.7" in d[0]["from"], "who is connected: %s" % d)
     title = {"Name": "ChannelTitle", "SessionID": "0x%08X" % c.session, "ChannelTitle": ["A"] * CAMS}
     check(c.reply(1040, title)[1].get("Ret") == 107, "a change is refused")
+    ptz = {"Name": "OPPTZControl", "OPPTZControl": {"Command": "DirectionUp", "Parameter": {"Channel": 0, "Step": 1}}}
+    talk = {"Name": "OPTalk", "OPTalk": {"Action": "Claim", "AudioFormat": {"EncodeType": "G711_ALAW"}}}
+    got = c.reply(1400, ptz)[1].get("Ret"), c.reply(1434, talk)[1].get("Ret")
+    check(got == (107, 107), "to move a camera and to talk too, whatever its group may (%s, %s)" % got)
     r = Conn(gate)
     check(r.login("root", "secret")[1].get("Ret") == 203, "the system account without the right is refused")
     r.close()
@@ -290,14 +295,18 @@ def run(vigild, clip, tmp, procs):
     ok = wait(lambda: api("GET", "/rights")[1]["groups"]["all"]["gate.in"] == "full", 20)
     d = api("GET", "/rights")[1]
     check(ok and d["groups"]["seeing"]["gate.in"] == "view" and d["system"]["gate.in"] == "off", "full by default, what is set stays")
+    check(closed(c, 12), "another plugin.json: started again, its clients end")
     wait(lambda: plugin()["state"] == "online")
     o = Conn(gate)
     check(o.login("other", "secret")[1].get("Ret") == 100, "... and lets them in")
     o.close()
     with open(man, "w") as f:
         f.write(text)
+    was = plugin()["pid"]
     wait(lambda: api("GET", "/rights")[1]["groups"]["all"]["gate.in"] == "off", 20)
-    wait(lambda: plugin()["state"] == "online")
+    wait(lambda: plugin()["state"] == "online" and plugin()["pid"] != was)
+    c = Conn(gate)
+    c.login("viewer", "secret")
     lan = Conn(port)
     lan.login("other", "secret")
     title["SessionID"] = "0x%08X" % lan.session
@@ -316,6 +325,8 @@ def run(vigild, clip, tmp, procs):
     c.login("viewer", "secret")
     title["SessionID"] = "0x%08X" % c.session
     check(c.reply(1040, title)[1].get("Ret") == 100, "changes allowed: taken")
+    r = c.reply(1400, ptz)[1].get("Ret")
+    check(r != 107, "... and the camera's moves (%s)" % r)
     c.close()
 
     # ---- its page
@@ -385,6 +396,34 @@ def run(vigild, clip, tmp, procs):
     check(wait(lambda: "no 200 MB" in open(root + "/tmp/vigil-plugin-gate.log").read(), 4), "200 MB at once: refused it")
     check(wait(lambda: "more than 64 MB" in plugin()["message"], 12), "too much memory: ended, said (%s)" % plugin()["message"])
     check(wait(lambda: plugin()["state"] == "online"), "... and started again")
+
+    # ---- its settings in the configuration, as ***: by its name, not its place
+    was = plugin("/config/plugins")
+    st, _ = api("PUT", "/config/plugins", [{"id": "first", "enabled": False, "settings": ""}] + was)
+    d = plugin("/config/plugins")
+    note = {x["key"]: x.get("value") for x in plugin()["fields"]}["note"]
+    check(st == 200 and [x["id"] for x in d] == ["first", "gate"] and note, "another before it: its settings stay its own (%s)" % note)
+    st, d = api("PUT", "/config/plugins", was + [{"id": "second", "enabled": False, "settings": "***"}])
+    check(st == 400, "*** for one with none stored: refused (%s)" % st)
+    api("PUT", "/config/plugins", was)
+
+    # ---- one that misbehaves
+    pid = plugin()["pid"]
+    fds = [os.readlink("/proc/%d/fd/%s" % (pid, x)) for x in os.listdir("/proc/%d/fd" % pid)]
+    check(not any(x.endswith("/mark") for x in fds), "no file of vigild's is open in it")
+    api("POST", "/plugins/gate/button", {"key": "odd"})
+    check(wait(lambda: plugin()["message"] == "Odd"), "values without names: vigild goes on")
+    line = wait(lambda: [x for x in open(root + "/tmp/vigil-plugin-gate.log") if x.startswith("worker ")])
+    api("POST", "/plugins/gate/button", {"key": "shut"})
+    check(wait(lambda: plugin()["pid"] not in (0, None, pid) and plugin()["state"] == "online", 20),
+          "it closes its socket: ended, and started again")
+
+    def alive(n):
+        try:
+            return open("/proc/%d/stat" % n).read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+    check(line and wait(lambda: not alive(int(line[0].split()[1])), 3), "... what it had started ended with it")
     restarts = plugin()["restarts"]
 
     # ---- its end
