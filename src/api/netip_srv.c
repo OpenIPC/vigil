@@ -4517,11 +4517,18 @@ static int do_encrypt_info(conn_t *c, const netip_hdr_t *h)
 
 /* A request's body opened with the connection's key; on a media connection,
  * which has no login of its own, with its session's, and answered so from
- * then on. NULL: as it came. */
-static uint8_t *enc_open(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t *len)
+ * then on. NULL: as it came; `*bad`: not to be served, a clear one where
+ * the client encrypts (it may be somebody else's, put in on the way), or
+ * one that does not open. */
+static uint8_t *enc_open(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t *len, int *bad)
 {
     uint8_t key[NETIP_AES_KEY];
-    if (!*len || body[0] == '{' || netip_is_clear(h->msgid)) return NULL;
+    if (!*len || netip_is_clear(h->msgid)) return NULL;
+    if (body[0] == '{') {
+        *bad = c->enc;
+        if (*bad) tell_once(h->msgid, "", "refused: in the clear from a client that encrypts (124)");
+        return NULL;
+    }
     pthread_mutex_lock(&g_lock);
     const conn_t *o = c->enc || !c->owner ? c : session_conn(c->owner);
     int enc = o && o->enc;
@@ -4530,6 +4537,10 @@ static uint8_t *enc_open(conn_t *c, const netip_hdr_t *h, const uint8_t *body, s
     if (!enc) return NULL;
     size_t n = 0;
     uint8_t *open = netip_body_open(key, body, *len, &n);
+    if (open && open[0] != '{') {           /* another key's gives noise, not an error */
+        free(open);
+        open = NULL;
+    }
     if (open) {
         *len = n;
         if (!c->enc) {
@@ -4539,7 +4550,8 @@ static uint8_t *enc_open(conn_t *c, const netip_hdr_t *h, const uint8_t *body, s
             pthread_mutex_unlock(&g_lock);
         }
     } else {
-        tell_once(h->msgid, "", "encrypted, and does not open");
+        tell_once(h->msgid, "", "refused: encrypted, and does not open (124)");
+        *bad = 1;
     }
     secret_wipe(key, sizeof key);
     return open;
@@ -4554,8 +4566,9 @@ static int request(conn_t *c, const netip_hdr_t *h, const uint8_t *body, size_t 
         talk_data(c, body, len);
         return 0;
     }
-    uint8_t *open = enc_open(c, h, body, &len);
-    int rc = request_json(c, h, open ? open : body, len);
+    int bad = 0;
+    uint8_t *open = enc_open(c, h, body, &len, &bad);
+    int rc = bad ? reply_ret(c, h, "", 124) : request_json(c, h, open ? open : body, len);
     free(open);
     return rc;
 }
@@ -4575,7 +4588,8 @@ static int request_json(conn_t *c, const netip_hdr_t *h, const uint8_t *body, si
     if (h->msgid == 1010) {
         rc = do_encrypt_info(c, h);
     } else if (enc_offer(h, req, name, logged || media)) {
-        rc = h->msgid == NETIP_MONITOR_CLAIM ? enc_accept(c, h) : -2;
+        /* Only before the login: a session stays as it began. */
+        rc = h->msgid == NETIP_MONITOR_CLAIM && !logged && !media ? enc_accept(c, h) : -2;
         if (rc == -2) rc = enc_refuse(c, h, name);
     } else if (h->msgid == NETIP_LOGIN) {
         rc = logged ? reply_ret(c, h, "", 104) : do_login(c, h, req);

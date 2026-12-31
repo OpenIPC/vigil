@@ -149,7 +149,7 @@ def closed(conn, secs=3):
 
 
 OFFER = 0x0001869F
-CLEAR = {1000, 1001, 1010, 1011, 1412, 1413, 1414, 1424, 1425, 1426, 1434, 1435, 2062, 2063}
+CLEAR = {1000, 1001, 1010, 1011, 1412, 1413, 1414, 1424, 1425, 1426, 1434, 1435, 2062, 2063, 2064, 3016}
 
 
 def aes(key, data, back=False):
@@ -589,7 +589,16 @@ def run(vigild, h264, h265, tmp, procs):
     check(rid == 1007 and r.get("Ret") == 100, "its keepalive, encrypted both ways")
     rid, r = e.get(1042, "ChannelTitle")
     check(r.get("Ret") == 100 and len(r.get("ChannelTitle", [])) == 2, "and a configuration (%s)" % r)
-    rid, data = 0, b""
+    Conn.send(e, 1042, {"Name": "ChannelTitle", "SessionID": "0x%08X" % e.session})
+    rid, data, _ = e.msg()
+    check(rid == 1043 and json.loads(data.rstrip(b"\0\n")).get("Ret") == 124, "a request in the clear among them: refused, 124")
+    e.key, key = b"another key 0000", e.key
+    e.send(1042, {"Name": "ChannelTitle", "SessionID": "0x%08X" % e.session})
+    e.key = key
+    rid, data, _ = e.msg()
+    check(rid == 1043 and json.loads(data.rstrip(b"\0\n")).get("Ret") == 124, "... one with another key too")
+    rid, r = e.offer()
+    check(rid == 1414 and r.get("Ret") == 103, "the offer again once logged in: 103 (%s)" % str(r)[:60])
     e.send(1560, {"Name": "OPSNAP", "SessionID": "0x%08X" % e.session, "OPSNAP": {"Channel": 0}})
     rid, data, _ = e.msg()
     check(rid == 1561 and (data[:2] == b"\xff\xd8" or data[:1] == b"{"), "a snapshot's answer too (%s)" % data[:40])

@@ -176,8 +176,10 @@ What it is worth, all of it the protocol's own choice:
 - **Video and sound are never encrypted**, nor are recordings played back or
   downloaded.
 
-A login that does not open with the key is answered and counted exactly as a
-wrong password, so the answers do not help to open a recorded one. For
+A login that does not open with the key is answered and counted as a wrong
+password, so a recorded one cannot be opened by trying variations of it and
+watching the answers: five, and the address is locked out. After an
+encrypted login a request in the clear is refused (`Ret 124`). For
 anything beyond a network you trust, use a VPN.
 
 ## Migration

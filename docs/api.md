@@ -735,7 +735,8 @@ logs in. `Ret 103` says there is none; `Ret 100` comes with `PublicKey`
 hex digits; its answer is clear. Every other body from then on is
 AES-128-CBC with an IV of zeros, padded with 1 to 16 zero bytes, in base64
 with a NUL behind. Without `CommunicateKey` only the login is wrapped. A
-clear login where encryption is forced, or a wrapped one where it is
+request in the clear after an encrypted login, a clear login where encryption
+is forced, or a wrapped one where it is
 disabled, gets `Ret 124`.
 
 **What they may do**, each as the user's group allows (otherwise `Ret

@@ -128,10 +128,11 @@ int netip_rsa_open(const char *hex, char *out, size_t cap)
 }
 
 /* An XM camera's list: the logins and the key exchange, and what carries
- * media (live, playback, download, talk, upgrades, AI pictures). */
+ * media (live, playback, download, talk, upgrades, AI pictures); and 2064,
+ * the licence plates' pictures, which vigil sends clear as the other ones. */
 static const uint16_t k_clear[] = {
     1000, 1001, 1008, 1009, 1010, 1011, 1050, 1054, 1412, 1413, 1414, 1422, 1424, 1425, 1426, 1432,
-    1433, 1434, 1435, 1449, 1522, 1572, 1576, 1580, 1582, 1645, 2062, 2063, 2123, 2140, 3016, 3502,
+    1433, 1434, 1435, 1449, 1522, 1572, 1576, 1580, 1582, 1645, 2062, 2063, 2064, 2123, 2140, 3016, 3502,
 };
 
 const uint16_t *netip_clear_ids(size_t *n)
@@ -147,14 +148,28 @@ int netip_is_clear(int msgid)
     return 0;
 }
 
+/* CBC with an IV of zeros, out of single blocks: OpenIPC's mbedTLS leaves
+ * its own CBC out of the images without Wi-Fi. */
 static int cbc(const uint8_t key[NETIP_AES_KEY], int mode, uint8_t *buf, size_t len)
 {
-    uint8_t iv[16] = { 0 };
+    uint8_t prev[16] = { 0 }, in[16];
     mbedtls_aes_context a;
     mbedtls_aes_init(&a);
     int rc = mode == MBEDTLS_AES_ENCRYPT ? mbedtls_aes_setkey_enc(&a, key, 8 * NETIP_AES_KEY)
                                          : mbedtls_aes_setkey_dec(&a, key, 8 * NETIP_AES_KEY);
-    if (rc == 0) rc = mbedtls_aes_crypt_cbc(&a, mode, len, iv, buf, buf);
+    for (size_t at = 0; at < len && rc == 0; at += 16) {
+        uint8_t *b = buf + at;
+        if (mode == MBEDTLS_AES_ENCRYPT) {
+            for (int i = 0; i < 16; ++i) b[i] ^= prev[i];
+            rc = mbedtls_aes_crypt_ecb(&a, mode, b, b);
+            memcpy(prev, b, 16);
+        } else {
+            memcpy(in, b, 16);
+            rc = mbedtls_aes_crypt_ecb(&a, mode, b, b);
+            for (int i = 0; i < 16; ++i) b[i] ^= prev[i];
+            memcpy(prev, in, 16);
+        }
+    }
     mbedtls_aes_free(&a);
     return rc;
 }
