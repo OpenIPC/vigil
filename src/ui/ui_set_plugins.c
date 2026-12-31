@@ -148,12 +148,14 @@ static void refresh(page_t *p)
     ui_plugin_t *now = calloc(UI_PLUGINS, sizeof *now);
     if (!now) return;
     int n = MG()->plugins(now, UI_PLUGINS, ui_plugins_lang()), same = n == p->n;
-    for (int i = 0; same && i < n; ++i) same = !strcmp(now[i].id, p->all[i].id);
+    for (int i = 0; same && i < n; ++i)
+        same = !strcmp(now[i].id, p->all[i].id) && !strcmp(now[i].name, p->all[i].name) &&
+               !strcmp(now[i].version, p->all[i].version) && !strcmp(now[i].about, p->all[i].about);
     if (p->sel < 0) {
         if (same) memcpy(p->all, now, sizeof p->all);
         free(now);
         if (same) show(p);
-        else ui_set_reopen_later(p->s); /* one came or went */
+        else ui_set_reopen_later(p->s); /* one came, went or was replaced */
         return;
     }
     ui_plugin_t *g = &p->all[p->sel];
@@ -331,7 +333,8 @@ static void field(page_t *p, lv_obj_t *sect, int i)
         p->ctl[i] = ui_set_switch(p->s, box, x->value[0] == '1');
         lv_obj_add_event_cb(p->ctl[i], follow_cb, LV_EVENT_VALUE_CHANGED, p);
     } else if (x->type == UI_PLUGIN_NUMBER && x->empty[0]) {
-        p->ctl[i] = ui_set_text(p->s, box, x->value, snprintf(NULL, 0, "%d", x->max), 110);
+        int lo = snprintf(NULL, 0, "%d", x->min), hi = snprintf(NULL, 0, "%d", x->max);
+        p->ctl[i] = ui_set_text(p->s, box, x->value, LV_MAX(lo, hi), 110);
         lv_obj_add_flag(p->ctl[i], LV_OBJ_FLAG_USER_2);         /* numeric keyboard */
         lv_textarea_set_accepted_chars(p->ctl[i], x->min < 0 ? "-0123456789" : "0123456789");
     } else if (x->type == UI_PLUGIN_NUMBER) {

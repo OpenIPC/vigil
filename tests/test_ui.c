@@ -2513,6 +2513,7 @@ static void fm_plugins_init(void)
         pl_field(p, UI_PLUGIN_TEXT, "server", "Server", "");
         pl_field(p, UI_PLUGIN_NUMBER, "at", "Port", "");
         for (int i = p->n_fields - 2; i < p->n_fields; ++i) snprintf(p->field[i].empty, sizeof p->field[i].empty, "(default)");
+        p->field[p->n_fields - 1].min = -100000;
         return;
     }
     pl_field(p, UI_PLUGIN_BOOL, "relay", "Relay", "1");
@@ -7815,6 +7816,11 @@ static void test_plugins_page(void)
     CHECK(find("Not saved: ", 1) && !lv_obj_has_state(nth_of(&lv_switch_class, 1), LV_STATE_CHECKED), "refused: it stays off");
     press_btn(nth_of(&lv_switch_class, 0));
     CHECK(g_pl_saves == 2 && g_plug[0].enabled, "... and on");
+    snprintf(g_plug[0].version, sizeof g_plug[0].version, "1.1");
+    run(1200);
+    CHECK(find("(v1.1)", 0) && !find("(v1.0)", 0), "replaced meanwhile: the new version");
+    snprintf(g_plug[0].version, sizeof g_plug[0].version, "1.0");
+    run(1200);
     g_pl_saves = 0;
     click_text("Gateway");
     run(100);
@@ -7867,6 +7873,7 @@ static void test_plugins_page(void)
     run(100);
     CHECK(g_pl_saves == was + 1 && !strcmp(g_plug[0].field[8].value, "7999") && g_plug[0].enabled, "... or set");
     empty = row_ctl("Port", &lv_textarea_class);
+    CHECK(empty && lv_textarea_get_max_length(empty) == 7, "room for the longest, its minus too");
     if (empty) lv_textarea_set_text(empty, "");
     click_text(SAVE);
     run(100);

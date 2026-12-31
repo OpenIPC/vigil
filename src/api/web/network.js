@@ -954,7 +954,7 @@
     const box = pane.appendChild(h('div.panel.plugs'));
     let ids = '', at = {};
     const draw = (n) => {
-      const now = n.plugins.map((p) => p.id).join();
+      const now = n.plugins.map((p) => [p.id, p.name, p.version, p.about].join('\n')).join('\n');
       if (now !== ids || !now) {
         ids = now;
         at = {};
