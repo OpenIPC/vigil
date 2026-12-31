@@ -72,6 +72,11 @@ void api_set_frame(int (*fn)(int cam1, time_t t, int within_s, unsigned max_w, u
  * without it such a picture is refused (422). */
 void api_set_jpeg_dec(int (*fn)(const uint8_t *jpg, size_t len, int max_w, int max_h, uint32_t **px, int *w, int *h));
 
+/* A kept picture made small for a list (src/app/rec_thumb.h's
+ * rec_thumb_small), for ?small=1; without it, or where it makes none, the
+ * picture itself is sent. */
+void api_set_small(int (*fn)(const char *name, const uint8_t *jpg, size_t len, uint8_t **out, size_t *out_len));
+
 /* The buzzer (src/app/buzzer.c's app_buzzer) for POST
  * /api/v1/alarms/buzzer_test; without it that answers 503. */
 void api_set_buzzer(int (*fn)(int on, char *err, size_t cap));

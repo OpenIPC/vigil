@@ -34,6 +34,8 @@
 #include <sys/wait.h>
 #include <linux/input.h>
 
+#include "jpeg_enc.h"
+#include "rec_thumb.h"
 #include "qr.h"
 #include "schema.h"
 #include "lvgl.h"
@@ -13440,6 +13442,52 @@ static int feed_cfg(void)
     config_get(&c);
     return c.live.ai_events;
 }
+/* A camera's full-size JPEG made small for the web's lists
+ * (rec_thumb_small): its size, its shape, its colours. */
+static void test_small_picture(void)
+{
+    enum { BW = 2688, BH = 1520 };
+    /* 4 colours, a quarter each: R G / B grey, and noise in the luma so that it is large */
+    static const unsigned char q[4][3] = { { 100, 100, 200 }, { 140, 70, 60 }, { 70, 200, 110 }, { 120, 128, 128 } };
+    static const int rgb[4][3] = { { 201, 58, 51 }, { 45, 211, 19 }, { 45, 58, 197 }, { 120, 120, 120 } };
+    unsigned char *y = malloc((size_t)BW * BH * 3 / 2), *u = y + BW * BH, *v = u + BW * BH / 4;
+    unsigned seed = 1;
+    for (int r = 0; r < BH; ++r)
+        for (int c = 0; c < BW; ++c) {
+            int k = (r >= BH / 2) * 2 + (c >= BW / 2);
+            seed = seed * 1103515245u + 12345;
+            y[r * BW + c] = (unsigned char)(q[k][0] + (int)(seed >> 16 & 15) - 8);
+            u[r / 2 * (BW / 2) + c / 2] = q[k][1];
+            v[r / 2 * (BW / 2) + c / 2] = q[k][2];
+        }
+    jpeg_planes_t p = { y, u, v, BW, BH, BW, BW / 2 };
+    jpeg_buf_t big = { 0 };
+    CHECK(jpeg_encode(&p, 0, 0, BW, BH, 85, &big) > 100000, "a 2688x1520 JPEG");
+    free(y);
+    uint8_t *out = NULL;
+    size_t n = 0;
+    CHECK(rec_thumb_small("test-small", big.p, big.len, &out, &n) == -1, "no decoder: the picture itself");
+    rec_thumb_set_dec(jpeg_dec_xrgb);
+    CHECK(rec_thumb_small("test-small", big.p, 1000, &out, &n) == -1, "small already");
+    CHECK(rec_thumb_small("test-small", big.p, big.len, &out, &n) == 0 && n < 60000, "made small: %zu bytes of %zu", n, big.len);
+    uint32_t *px = NULL;
+    int w = 0, h = 0;
+    CHECK(out && jpeg_dec_xrgb(out, n, 4096, 4096, &px, &w, &h) == 0 && w <= REC_SMALL_W && h <= REC_SMALL_H && w > 460 && h > 260,
+          "%dx%d", w, h);
+    for (int k = 0; px && k < 4; ++k) {
+        uint32_t c = px[(h / 4 + (k >> 1) * h / 2) * w + w / 4 + (k & 1) * w / 2];
+        int d = abs((int)(c >> 16 & 255) - rgb[k][0]) + abs((int)(c >> 8 & 255) - rgb[k][1]) + abs((int)(c & 255) - rgb[k][2]);
+        CHECK(d < 45, "quarter %d: %06x, %d off", k, (unsigned)(c & 0xffffff), d);
+    }
+    free(px);
+    free(out);
+    big.p[700] ^= 0xff;
+    memset(big.p + 100, 0xff, 400);
+    CHECK(rec_thumb_small("test-broken", big.p, big.len, &out, &n) == -1, "a broken one: the picture itself");
+    free(big.p);
+    rec_thumb_set_dec(NULL);
+}
+
 static void test_feed(void)
 {
     time_t now0 = g_now;
@@ -13818,7 +13866,7 @@ static int run_split(int channels, int restart)
               path, sizeof path) < 0)
         return 1;
     if (restart) test_layout_restart();
-    else if (channels == 16) test_split16(), test_views(), test_feed(), test_layout_kept();
+    else if (channels == 16) test_split16(), test_views(), test_small_picture(), test_feed(), test_layout_kept();
     else test_split64();
     input_evdev_delete();
     if (restart || channels != 16) unlink(path);

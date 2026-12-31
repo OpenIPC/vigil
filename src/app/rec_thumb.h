@@ -50,4 +50,18 @@ int rec_thumb_get(int cam1, time_t t, const uint8_t *box, unsigned char **jpeg, 
 int rec_thumb_frame(int cam1, time_t t, int within_s, unsigned max_w, unsigned max_h, unsigned char **jpeg,
                     size_t *len, unsigned *w, unsigned *h, char *err, size_t cap);
 
+/* A kept picture (a camera's, a snapshot: `jpg`, a few hundred KiB and up
+ * to 4K) made small for a list, at most REC_SMALL_W x REC_SMALL_H with its
+ * shape kept, and kept in the same directory as `name`.jpg (letters,
+ * digits, - and _; the caller's name for that very picture). `jpg` NULL:
+ * only one kept already. 0 with *out (malloc'd) and *out_len; -1: the
+ * picture itself is to be shown (small enough already, not to be decoded
+ * here, no memory). Any thread; blocks while it is made. */
+#define REC_SMALL_W     480
+#define REC_SMALL_H     270
+#define REC_SMALL_BYTES (24u << 10)     /* not made for a picture of less */
+int rec_thumb_small(const char *name, const uint8_t *jpg, size_t len, uint8_t **out, size_t *out_len);
+/* What decodes for it (jpeg_dec.h's jpeg_dec_xrgb); without one none is made. */
+void rec_thumb_set_dec(int (*fn)(const uint8_t *jpg, size_t len, int max_w, int max_h, uint32_t **px, int *w, int *h));
+
 #endif /* REC_THUMB_INC_H */

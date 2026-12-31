@@ -522,6 +522,33 @@ def main():
         check(name and not ev[0]["recorded"] and st == 200 and jpeg_size(b) is not None and
               not os.path.exists(os.path.join(snapdir, name)), "CAM6's person, not recorded: its picture in memory (%s, %s)" % (ev, st))
 
+        # ---- small=1: a camera's full-size picture for a list
+        if Image is not None:
+            from PIL import ImageChops, ImageStat
+            big = io.BytesIO()
+            src = Image.open(io.BytesIO(JPEG)).convert("RGB").resize((2688, 1520), Image.BICUBIC)
+            src.save(big, "JPEG", quality=95)
+            name = "ch04_20200101-000000-000_manual.jpg"
+            os.makedirs(snapdir, exist_ok=True)
+            with open(os.path.join(snapdir, name), "wb") as f:
+                f.write(big.getvalue())
+            t = time.time()
+            st, hdr, b = req(api_port, "GET", "/api/v1/snapshots/%s?small=1" % name, basic())
+            t1 = time.time() - t
+            same = st == 200 and b == big.getvalue()
+            check(st == 200 and (same or jpeg_size(b) == (476, 270) or jpeg_size(b) == (478, 270)),
+                  "small=1: 2688x1520, %d bytes -> %s, %d bytes in %.2f s" % (len(big.getvalue()), jpeg_size(b), len(b), t1))
+            if same:
+                print("skip small=1: this build has no JPEG decoder")
+            else:
+                im = Image.open(io.BytesIO(b)).convert("RGB")
+                d = ImageStat.Stat(ImageChops.difference(im, src.resize(im.size, Image.BOX))).mean
+                check(len(b) < 60000 and max(d) < 10, "the same picture, its colours too (%s)" % ["%.1f" % x for x in d])
+                check(req(api_port, "GET", "/api/v1/snapshots/%s?small=1" % name, basic())[2] == b, "again: the one kept")
+            check(req(api_port, "GET", "/api/v1/snapshots/%s" % name, basic())[2] == big.getvalue(), "without it: as it is")
+            os.unlink(os.path.join(snapdir, name))
+            check(req(api_port, "GET", "/api/v1/snapshots/%s?small=1" % name, basic())[0] == 404, "the picture gone, its small one too")
+
         # ---- the cap: the oldest go
         os.makedirs(snapdir, exist_ok=True)
         old = ["ch03_20200101-000000-000_manual.jpg", "ch03_20200101-000001-000_manual.jpg"]

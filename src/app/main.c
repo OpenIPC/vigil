@@ -1533,6 +1533,8 @@ int main(int argc, char **argv)
         api_set_outputs(app_alarm_outs);
 #ifdef VIGIL_JPEG_DEC
         api_set_jpeg_dec(jpeg_dec_xrgb);
+        rec_thumb_set_dec(jpeg_dec_xrgb);
+        api_set_small(rec_thumb_small);
 #endif
         {
             vg_mode_t dm[API_DISPLAY_MODES];

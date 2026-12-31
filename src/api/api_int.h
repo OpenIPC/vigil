@@ -162,6 +162,12 @@ int api_camset_request(struct mg_connection *conn, const char *uri, const char *
 
 /* /api/v1/channels/N/detection, /api/v1/ai/... (api_ai.c); 0 when not one of them. */
 int api_ai_request(struct mg_connection *conn, const char *uri, const char *method);
+/* ?small=1 asked for, and the picture `name` made small (api_set_small): 0
+ * with *out (malloc'd), or -1. `jpg` NULL: only one made before. */
+int api_small(struct mg_connection *conn, const char *name, const uint8_t *jpg, size_t len, uint8_t **out, size_t *out_len);
+/* A picture that never changes under its address: a browser may keep it. */
+int api_send_kept_jpeg(struct mg_connection *conn, const uint8_t *b, size_t len, const char *filename);
+
 /* Camera `cam1`'s recorded picture at `t`, whole (api_set_thumb's maker:
  * rec_thumb.h, REC_THUMB_W x REC_THUMB_H): 0 with *jpeg (malloc'd), -1
  * none (no maker, nothing recorded then). Blocks while it is made. */

@@ -417,6 +417,8 @@
   const camItems = (chans) => chans.map((x) => [String(x.n), [x.n], '']);
   const kindItems = () => KIND_CHIPS.map(([t, ks]) => [t, ks, '']);
   const imgSrc = (id, kind) => '/api/v1/ai/images/' + encodeURIComponent(id) + '/image' + (kind ? '?kind=' + kind : '');
+  // For a list: the recorder makes it small (the picture may be a 4K frame).
+  const small = (src) => src + (src.includes('?') ? '&' : '?') + 'small=1';
   // A result's picture: what the camera sent (`kind`, else its target, else
   // its frame), else the snapshot taken, else the recording's (GET
   // /api/v1/ai/thumb, made as it is shown), else nothing. The camera's own
@@ -433,7 +435,7 @@
   }
   function thumb(e, kind) {
     const mine = e.image && (e.pictures || []).length;
-    const src = mine ? imgSrc(e.image, kind) : e.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(e.snapshot)
+    const src = mine ? small(imgSrc(e.image, kind)) : e.snapshot ? small('/api/v1/snapshots/' + encodeURIComponent(e.snapshot))
       : e.recorded ? '/api/v1/ai/thumb?camera=' + e.camera + '&time=' + Math.floor(e.time) : null;
     if (!src) return h('span.ai-th');
     const im = h('img.ai-th', { src, alt: '', loading: 'lazy' });
@@ -551,6 +553,7 @@
     clock();
     const offStatus = VG.on('status', clock);
     const offOpen = VG.on('ws-open', () => { want = true; });     // what came while it was away
+    const offConf = VG.on('config', () => { want = true; });      // what may show was maybe changed
     const key = (e) => [e.time, e.camera, e.type, e.plate || ''].join();
     // Which picture the event has now ('' none yet): the camera's, the
     // snapshot, the recording's once it is written.
@@ -638,7 +641,7 @@
     return {
       el,
       event(d) { if (d.plate || (d.state === 'start' && FEED_TYPES.includes(d.event))) want = true; },
-      stop() { stopped = true; menuClose(); clearInterval(iv); offStatus(); offOpen(); el.remove(); },
+      stop() { stopped = true; menuClose(); clearInterval(iv); offStatus(); offOpen(); offConf(); el.remove(); },
     };
   };
 
@@ -851,14 +854,14 @@
   }
   function sumPic(t) {
     if (t.image && (t.pictures || []).includes('target'))
-      return h('img.ai-sum-img', { src: '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=target', alt: '', loading: 'lazy' });
+      return h('img.ai-sum-img', { src: '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=target&small=1', alt: '', loading: 'lazy' });
     const src = t.image ? '/api/v1/ai/images/' + encodeURIComponent(t.image) + '/image?kind=full' : t.snapshot ? '/api/v1/snapshots/' + encodeURIComponent(t.snapshot) : null;
     if (src && t.box) {
       const c = sumCrop(t.box);
       return h('span.ai-sum-pic', h('img', { src, alt: '', loading: 'lazy',
         style: { width: (TW / c[2]) + 'px', height: (TH / c[3]) + 'px', left: (-c[0] * TW / c[2]) + 'px', top: (-c[1] * TH / c[3]) + 'px' } }));
     }
-    if (src) return h('img.ai-sum-img', { src, alt: '', loading: 'lazy' });
+    if (src) return h('img.ai-sum-img', { src: small(src), alt: '', loading: 'lazy' });
     if (t.recorded) return again(h('img.ai-sum-img', { src: '/api/v1/ai/thumb?camera=' + t.camera + '&time=' + Math.floor(t.picture_time) + (t.box_key ? '&box=' + t.box_key : ''), alt: '', loading: 'lazy' }));
     return h('span.ai-sum-pic', h('span.ai-sum-ic', icon(t.type === 'plate' ? 'vehicle' : t.type)));
   }
