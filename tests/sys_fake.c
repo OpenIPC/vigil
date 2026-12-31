@@ -311,8 +311,8 @@ char *fake_read(const char *path)
     snprintf(p, sizeof p, "%s%s", fake_root, path);
     FILE *f = fopen(p, "rb");
     if (!f) return NULL;
-    char *b = calloc(1, 1 << 16);
-    size_t n = b ? fread(b, 1, (1 << 16) - 1, f) : 0;
+    char *b = calloc(1, 1 << 18);
+    size_t n = b ? fread(b, 1, (1 << 18) - 1, f) : 0;
     (void)n;
     fclose(f);
     return b;
