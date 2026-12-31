@@ -153,7 +153,7 @@
 #define SEARCH_RATE  20                 /* search answers a second, at most */
 #define TOLD_MAX     64
 #define ALARMS_Q     16                 /* AlarmInfo pushes waiting for a connection's thread */
-#define AIQ_MAX      8                  /* AI push records waiting for one (the oldest dropped) */
+#define AIQ_MAX      12                 /* AI push records waiting for one (the oldest dropped) */
 #define AIQ_BYTES    (6u << 20)         /* ... their bytes at most, a connection; all
                                          * connections' together: mem_budget()->netip_ai */
 #define AIQ_BURST    2                  /* records sent a turn of the connection's loop */
@@ -1984,13 +1984,14 @@ static conn_t *session_conn(uint32_t session);
  * vigil's camera side reads it, ai_push.h): u32 the picture's length, 0,
  * the JSON's with its NUL, 0, 16 reserved bytes, the JPEG, the JSON and
  * its NUL, little-endian. One picture a record: ImgType 1 the whole
- * frame, 2 the target. The JSON: the plate's in both of XM's schemas,
+ * frame, 2 the target, 3 the plate cut out of the picture it was read
+ * in (as OpenIPC majestic says it), given to who asks with 4. The JSON: the plate's in both of XM's schemas,
  * a person's or a face's as Pedestrian / Face. */
-static uint8_t *ai_record(int ch, const ai_shot_t *sh, int target, size_t *len)
+static uint8_t *ai_record(int ch, const ai_shot_t *sh, int type, size_t *len)
 {
     const ai_push_t *m = &sh->meta;
-    const uint8_t *jpg = target ? sh->target : sh->full;
-    size_t jl = target ? sh->target_len : sh->full_len;
+    const uint8_t *jpg = type == 1 ? sh->full : type == 2 ? sh->target : sh->plate;
+    size_t jl = type == 1 ? sh->full_len : type == 2 ? sh->target_len : sh->plate_len;
     if (!jpg || !jl) return NULL;
     cJSON *doc = cJSON_CreateObject(), *o = cJSON_CreateObject();
     if (!doc || !o) {
@@ -2005,7 +2006,7 @@ static uint8_t *ai_record(int ch, const ai_shot_t *sh, int target, size_t *len)
     strftime(t1, sizeof t1, "%Y-%m-%d %H:%M:%S", &tm);
     strftime(t2, sizeof t2, "%Y%m%d%H%M%S", &tm);
     cJSON_AddNumberToObject(o, "Channel", ch);
-    cJSON_AddNumberToObject(o, "ImgType", target ? 2 : 1);
+    cJSON_AddNumberToObject(o, "ImgType", type);
     cJSON_AddNumberToObject(o, "EnterOrLeave", m->enter >= 0 ? m->enter : 0);
     cJSON_AddStringToObject(o, "PictureType", "jpg");
     /* the recorder's clock, as its recordings and file lists are: an app
@@ -2133,19 +2134,19 @@ static void on_shot(void *user, int ch, const ai_shot_t *sh)
         if (g_conn[i].used && !g_conn[i].done && g_conn[i].session && (g_conn[i].ai_k[ch] & k)) want |= g_conn[i].ai_m[ch][ix];
     pthread_mutex_unlock(&g_lock);
     if (!want) return;
-    size_t fl = 0, tl = 0;
-    uint8_t *full = (want & 1) ? ai_record(ch, sh, 0, &fl) : NULL, *tgt = (want & 2) ? ai_record(ch, sh, 1, &tl) : NULL;
+    size_t rl[3] = { 0 };
+    uint8_t *rec[3];                        /* ImgTypeMsk's bits, ImgType less 1 */
+    for (int j = 0; j < 3; ++j) rec[j] = want & 1 << j ? ai_record(ch, sh, j + 1, &rl[j]) : NULL;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < CONN_MAX; ++i) {
         conn_t *c = &g_conn[i];
         if (!c->used || c->done || !c->session || !(c->ai_k[ch] & k) || !(c->perms & PERM_LIVE)) continue;
         conn_t *d = ai_dest(c);
-        if (full && (c->ai_m[ch][ix] & 1)) ai_enqueue(d, ai_msgid(k), full, fl);
-        if (tgt && (c->ai_m[ch][ix] & 2)) ai_enqueue(d, ai_msgid(k), tgt, tl);
+        for (int j = 0; j < 3; ++j)
+            if (rec[j] && (c->ai_m[ch][ix] & 1 << j)) ai_enqueue(d, ai_msgid(k), rec[j], rl[j]);
     }
     pthread_mutex_unlock(&g_lock);
-    free(full);
-    free(tgt);
+    for (int j = 0; j < 3; ++j) free(rec[j]);
 }
 
 /* Send what on_shot queued (the connection's thread): each record in
@@ -2238,7 +2239,7 @@ static int do_ai_push(conn_t *c, const netip_hdr_t *h, const cJSON *req)
         if (reply_ret(c, h, "", ret) < 0) return -1;
         return ret == 100 || c->session ? 0 : -1;
     }
-    int ch = jint(op, "Channel", -1), mask = jint(op, "ImgTypeMsk", 1) & 3;
+    int ch = jint(op, "Channel", -1), mask = jint(op, "ImgTypeMsk", 1) & AI_PIC_ALL;
     unsigned k = !intel ? 0 : !strcasecmp(intel, "CarPlate") ? AI_SUB_PLATE
                : !strcasecmp(intel, "HumanDetection") || !strcasecmp(intel, "Pedestrian") ? AI_SUB_HUMAN
                : !strcasecmp(intel, "Face") ? AI_SUB_FACE : 0;

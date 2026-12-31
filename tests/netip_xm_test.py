@@ -476,10 +476,10 @@ def main():
             "Channel": 0, "IntelType": "CarPlate", "Opr": "Claim"}})
         check(r.get("Ret") == 100 and r.get("Name") == "", "2062 claim on a second connection: 2063 Ret 100 (%s)" % r)
 
-        def pushed(msgid, secs=15):
-            """Two records that came as `msgid`: (JPEG, JSON)."""
+        def pushed(msgid, want=2, secs=15):
+            """`want` records that came as `msgid`: (JPEG, JSON)."""
             buf, recs, t_end = b"", [], time.time() + secs
-            while time.time() < t_end and len(recs) < 2:
+            while time.time() < t_end and len(recs) < want:
                 try:
                     m, b = p3.recv(2)
                 except (socket.timeout, TimeoutError):
@@ -495,7 +495,7 @@ def main():
                     buf = buf[32 + il + jl:]
             return recs
 
-        udp.sendto(b"plate text=XY777Z", ("127.0.0.1", aictl))
+        udp.sendto(b"plate text=XY777Z order=full,target,plate said=1", ("127.0.0.1", aictl))
         recs = pushed(2064)
         js = [r[1].get("OPIntelAnalysePushImg") or {} for r in recs]
         check(len(recs) == 2 and all(r[0][:2] == b"\xff\xd8" for r in recs) and all(j.get("CarPlate") == "XY777Z" and
@@ -505,6 +505,15 @@ def main():
         check(js and all(abs(t - time.time()) < 120 for t in pt) and all(j.get("CameraTime") for j in js),
               "2064: Time the recorder's clock, as its recordings, the camera's 45 min off in CameraTime (%s)"
               % [(j.get("Time"), j.get("CameraTime")) for j in js])
+        # its own picture (ImgTypeMsk 4) to who asks; a record of the first plate's here would be one not asked for
+        r = c.json(2060, {"Name": "OPIntelAnalysePushImg", "SessionID": c.sid(), "OPIntelAnalysePushImg": {
+            "Channel": 0, "IntelType": "CarPlate", "Opr": "Start", "ImgTypeMsk": 7}})
+        udp.sendto(b"plate text=XY888Z order=full,target,plate said=1", ("127.0.0.1", aictl))
+        recs = pushed(2064, 3)
+        js = [x[1].get("OPIntelAnalysePushImg") or {} for x in recs]
+        check(r.get("Ret") == 100 and [j.get("ImgType") for j in js] == [1, 2, 3] and
+              all(j.get("CarPlate") == "XY888Z" for j in js) and len({x[0] for x in recs}) == 3,
+              "2064, asked with 7: the plate's own picture third (%s)" % js)
 
         # the cameras' event pictures in the archive: listed (Type jpg), downloaded, as thumbnails (2038)
         nowp = time.time()

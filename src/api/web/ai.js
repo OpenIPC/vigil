@@ -477,12 +477,14 @@
       frame = h('span', { style: { position: 'relative', display: 'inline-block', lineHeight: '0' } }, h('img.ai-big', { src: imgSrc(id, 'full'), alt: '' }), mark);
     }
     const tgt = p.target ? h('img.ai-tgt', { src: imgSrc(id, 'target'), alt: '' }) : noPic(260, T('No target picture'));
+    // the plate cut out of the picture it was read in, under the car's close-up
+    const own = p.plate ? h('img.ai-tgt', { src: imgSrc(id, 'plate'), alt: '', style: { display: 'block', marginTop: '6px' } }) : null;
     const lines = [[T('Plate'), im.plate], [T('Colour'), im.plate_color], [T('Confidence'), im.confidence != null ? im.confidence + ' %' : ''], [T('Time'), when(im.time)],
       [T('Camera'), 'CAM' + im.camera], [T('Object'), im.object], [T('Detection'), im.detect], [T('Frame'), full.width ? full.width + ' x ' + full.height : '']].filter((x) => x[1]);
     const veil = h('div.veil'), close = () => veil.remove();
     veil.appendChild(h('div.ask.win', h('h3', { style: { whiteSpace: 'pre' } }, h('i.dot', { style: { background: colorOf(im.type) } }), ' ',
       'CAM' + im.camera + '   ' + when(im.time) + '   ' + (EV_WORD[im.type] || T('Detection')) + (im.plate ? ' ' + im.plate : '')),
-    h('div.acts', { style: { alignItems: 'flex-start' } }, frame, h('div', tgt, F.kv(lines))),
+    h('div.acts', { style: { alignItems: 'flex-start' } }, frame, h('div', tgt, own, F.kv(lines))),
     h('div.acts', h('button', { type: 'button', on: { click: () => { close(); play(cam, t); } } }, icon('play'), T(' Play')), h('button', { type: 'button', on: { click: close } }, T('Close')))));
     veil.addEventListener('mousedown', (x) => { if (x.target === veil) close(); });
     document.body.appendChild(veil);
@@ -808,8 +810,8 @@
       if (!r.list.length) { out.appendChild(h('p.muted', P.text ? T('No such plate in that time.') : T('No plates in that time.'))); return; }
       out.appendChild(resultTable(r.list, [
         // the car and its plate side by side, as the camera sent them; else the one picture
-        ['', (e) => { const both = e.image && ['full', 'target'].every((k) => (e.pictures || []).includes(k));
-          return both ? h('span.acts', { style: { flexWrap: 'nowrap' } }, thumb(e, 'full'), thumb(e, 'target')) : thumb(e); }],
+        ['', (e) => { const kinds = e.image ? ['full', 'target', 'plate'].filter((k) => (e.pictures || []).includes(k)) : [];
+          return kinds.length > 1 ? h('span.acts', { style: { flexWrap: 'nowrap' } }, kinds.map((k) => thumb(e, k))) : thumb(e); }],
         [T('Plate'), (e) => h('b', { style: { fontSize: '1.25em', letterSpacing: '2px' } }, e.plate)],
         ['', (e) => h('span.muted', { style: { whiteSpace: 'pre' } }, when(e.time) + '   CAM' + e.camera + (e.country ? '   ' + e.country : '') +
           (e.confidence != null ? '   ' + e.confidence + ' %' : '') + '   ' + (e.recorded ? T('recorded') : T('not recorded')))],

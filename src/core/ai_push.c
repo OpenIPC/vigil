@@ -156,6 +156,9 @@ static int pic_said(const cJSON *o)
         if (cJSON_IsString(pt) && strcasecmp(pt->valuestring, "jpg") && strcasecmp(pt->valuestring, "jpeg")) v = pt;
         else if (cJSON_IsNumber(pt)) v = pt;
     }
+    /* 3 in ImgType alone: in a mask (ImgTypeMsk) it is both of the others. */
+    if (cJSON_IsNumber(v) && v->valueint == 3)
+        return v == cJSON_GetObjectItemCaseSensitive(o, "ImgType") ? AI_PIC_PLATE : 0;
     if (cJSON_IsNumber(v)) return v->valueint == 1 ? AI_PIC_FULL : v->valueint == 2 ? AI_PIC_TARGET : 0;
     if (!cJSON_IsString(v)) return 0;
     const char *s = v->valuestring;
@@ -327,8 +330,11 @@ void ai_pair_init(ai_pair_t *p, int mask)
     p->mask = mask ? mask : AI_PIC_BOTH;
 }
 
+void ai_pair_plate(ai_pair_t *p, int on) { p->plate = on ? AI_PLATE_ASKED : AI_PLATE_OFF; }
+
 static void slot_free(ai_pair_t *p, int i)
 {
+    free(p->s[i].plate);
     free(p->s[i].pic[0]);
     free(p->s[i].pic[1]);
     memset(&p->s[i], 0, sizeof p->s[i]);
@@ -400,6 +406,12 @@ static void emit(ai_pair_t *p, int i, ai_shot_fn fn, void *user)
             shot.target_h = s->h[k];
         }
     }
+    if (s->plate) {
+        shot.plate = s->plate;
+        shot.plate_len = s->plate_len;
+        shot.plate_w = s->plate_w;
+        shot.plate_h = s->plate_h;
+    }
     if (fn) fn(user, &shot);
     slot_free(p, i);
 }
@@ -412,14 +424,25 @@ static int same(const ai_push_t *a, const ai_push_t *b)
     return !strcmp(a->cam_time, b->cam_time) && !strcmp(a->plate, b->plate);
 }
 
+/* Slot `i`'s plate may still have a picture of its own coming. */
+static int plate_due(const ai_pair_t *p, int i)
+{
+    return p->s[i].meta.kind == AI_KIND_PLATE && (p->plate == AI_PLATE_ASKED || p->plate == AI_PLATE_COMES);
+}
+
 void ai_pair_add(ai_pair_t *p, const ai_push_t *push, int64_t now_ms, ai_shot_fn fn, void *user)
 {
     int i = -1;
+    /* the plate's own picture, where it was asked for: beside the two, not one of them */
+    int own = push->pic == AI_PIC_PLATE && push->kind == AI_KIND_PLATE && p->plate != AI_PLATE_OFF;
+    int said = push->pic == AI_PIC_PLATE ? 0 : push->pic;
+    if (own) p->plate = AI_PLATE_COMES;
     for (int k = 0; k < AI_PAIR_SLOTS && i < 0; ++k)
         if (p->s[k].used && same(&p->s[k].meta, push)) i = k;
     /* Its twin's place is taken already (a picture said the same kind as
      * the one held, or a third one): the held one is complete as it is. */
-    if (i >= 0 && (p->s[i].n == 2 || (push->pic && p->s[i].said[0] == push->pic))) {
+    if (i >= 0 && (own ? p->s[i].plate != NULL
+                       : p->s[i].n == 2 || (said && p->s[i].n && p->s[i].said[0] == said))) {
         emit(p, i, fn, user);
         i = -1;
     }
@@ -445,7 +468,15 @@ void ai_pair_add(ai_pair_t *p, const ai_push_t *push, int64_t now_ms, ai_shot_fn
         if (!m->plate[0]) snprintf(m->plate, sizeof m->plate, "%s", push->plate);
     }
     __typeof__(p->s[0]) *s = &p->s[i];
-    if (push->jpeg && push->jpeg_len && s->n < 2) {
+    if (own && push->jpeg && push->jpeg_len) {
+        s->plate = malloc(push->jpeg_len);
+        if (s->plate) {
+            memcpy(s->plate, push->jpeg, push->jpeg_len);
+            s->plate_len = push->jpeg_len;
+            s->plate_w = push->jpeg_w;
+            s->plate_h = push->jpeg_h;
+        }
+    } else if (push->jpeg && push->jpeg_len && s->n < 2) {
         uint8_t *c = malloc(push->jpeg_len);
         if (c) {
             memcpy(c, push->jpeg, push->jpeg_len);
@@ -453,19 +484,25 @@ void ai_pair_add(ai_pair_t *p, const ai_push_t *push, int64_t now_ms, ai_shot_fn
             s->len[s->n] = push->jpeg_len;
             s->w[s->n] = push->jpeg_w;
             s->h[s->n] = push->jpeg_h;
-            s->said[s->n] = push->pic;
+            s->said[s->n] = said;
             s->clear[s->n] = push->clear;
             ++s->n;
         }
     }
     int want = p->mask == AI_PIC_BOTH ? 2 : 1;
-    if (s->n >= want) emit(p, i, fn, user);
+    if (s->n >= want && (s->plate || !plate_due(p, i))) emit(p, i, fn, user);
 }
 
 void ai_pair_due(ai_pair_t *p, int64_t now_ms, ai_shot_fn fn, void *user)
 {
     for (int k = 0; k < AI_PAIR_SLOTS; ++k)
-        if (p->s[k].used && now_ms - p->s[k].since_ms >= AI_PAIR_MS) emit(p, k, fn, user);
+        if (p->s[k].used && now_ms - p->s[k].since_ms >= AI_PAIR_MS) {
+            /* The two came and no third: this camera takes 7 as 3, and its
+             * next plates do not wait. (One that has sent it once is
+             * always waited for.) */
+            if (p->plate == AI_PLATE_ASKED && plate_due(p, k) && p->s[k].n == 2) p->plate = AI_PLATE_NONE;
+            emit(p, k, fn, user);
+        }
 }
 
 void ai_pair_flush(ai_pair_t *p, ai_shot_fn fn, void *user)

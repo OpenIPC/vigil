@@ -217,7 +217,7 @@ static int read_file(const char *path, uint8_t **out, size_t *len)
     return 0;
 }
 
-/* A detection's picture (img:<id>:f|t) or a kept snapshot's JPEG. */
+/* A detection's picture (img:<id>:f|t|p) or a kept snapshot's JPEG. */
 static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, size_t *len)
 {
     unsigned long long id;
@@ -226,7 +226,7 @@ static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, s
     if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
         char root[256];
         if (ai_img_root(root, sizeof root) < 0) return -1;
-        return ai_img_read_id(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, data, len);
+        return ai_img_read_id(root, id, which == 'f' ? AI_PIC_FULL : which == 'p' ? AI_PIC_PLATE : AI_PIC_TARGET, data, len);
     }
     if (strchr(key, '/') || strchr(key, ':')) return -1;
     if (ev_ram_read(key, data, len) == 0) return 0;     /* no disk: kept in memory */
@@ -806,7 +806,8 @@ static int stats(uint64_t cams, long long from, long long to, int bucket_s, ui_a
     return rc;
 }
 
-_Static_assert((int)UI_AI_PIC_FULL == (int)AI_PIC_FULL && (int)UI_AI_PIC_TARGET == (int)AI_PIC_TARGET, "the pictures' bits");
+_Static_assert((int)UI_AI_PIC_FULL == (int)AI_PIC_FULL && (int)UI_AI_PIC_TARGET == (int)AI_PIC_TARGET &&
+                   (int)UI_AI_PIC_PLATE == (int)AI_PIC_PLATE, "the pictures' bits");
 
 /* What the camera said of detection `id` (ai_img.h), as the viewer shows it. */
 static int image(unsigned long long id, ui_ai_image_t *out)

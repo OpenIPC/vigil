@@ -13413,7 +13413,7 @@ static int ffeed_picture(const char *key, int w, int h, ui_pic_t *out)
     unsigned long long id;
     char which, k[24];
     if (sscanf(key, "img:%llu:%c", &id, &which) == 2)
-        snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
+        snprintf(k, sizeof k, "live:%d", which == 'p' ? 94 : (id % 10 == 1 ? 92 : 90) + (which == 't'));
     else
         snprintf(k, sizeof k, "live:9");
     int rc = ui_ai_model()->feed_picture(k, w, h, out);
@@ -14738,7 +14738,7 @@ static void play_images(void)
         r.kind = k_img[i].kind;
         r.conf = r.color = -1;
         snprintf(r.plate, sizeof r.plate, "%s", k_img[i].plate);
-        CHECK(ai_img_put(&st, &r, f, fl, t, tl, 1u << 30, 0, err, sizeof err) == 0, "a detection's pictures: %s", err);
+        CHECK(ai_img_put(&st, &r, f, fl, t, tl, NULL, 0, 1u << 30, 0, err, sizeof err) == 0, "a detection's pictures: %s", err);
         free(f);
         free(t);
     }
@@ -16208,16 +16208,18 @@ static const det_ops_t k_fdet = { fd_read, fd_write };
 /* The camera's own JPEG is 4:4:0 (the NETIP fake's test card), which
  * TJpgDec cannot take; the decoder's is 4:2:0, as jpeg_enc.c writes. */
 static int g_fake_jpeg_nvr;
-/* Channels 90..93 stand for the pictures a camera sent with its
- * detections (fake_ai_picture): a car, its plate, a person, the crop. */
+/* Channels 90..94 stand for the pictures a camera sent with its
+ * detections (fake_ai_picture): a car, its plate, a person, the crop,
+ * the plate's own picture. */
 static const char *const k_ai_jpegs[] = { VIGIL_TEST_DATA "/ai_car_640x360.jpg", VIGIL_TEST_DATA "/ai_plate_200x60.jpg",
                                           VIGIL_TEST_DATA "/ai_person_640x360.jpg",
-                                          VIGIL_TEST_DATA "/ai_person_90x200.jpg" };
+                                          VIGIL_TEST_DATA "/ai_person_90x200.jpg",
+                                          VIGIL_TEST_DATA "/ai_plate_128x64.jpg" };
 static int fake_jpeg(int ch, int nvr, unsigned char **jpeg, size_t *len)
 {
-    if (ch >= 90 && ch <= 93 && nvr) return -1;
-    if (!(ch >= 90 && ch <= 93)) g_fake_jpeg_nvr += nvr;
-    FILE *f = fopen(ch >= 90 && ch <= 93 ? k_ai_jpegs[ch - 90]
+    if (ch >= 90 && ch <= 94 && nvr) return -1;
+    if (!(ch >= 90 && ch <= 94)) g_fake_jpeg_nvr += nvr;
+    FILE *f = fopen(ch >= 90 && ch <= 94 ? k_ai_jpegs[ch - 90]
                     : nvr ? VIGIL_TEST_DATA "/snapshot_640x360_420.jpg" : VIGIL_TEST_DATA "/snapshot_640x360.jpg", "rb");
     if (!f) return -1;
     *jpeg = malloc(65536);
@@ -16242,7 +16244,7 @@ static int fake_ai_picture_of(const char *key, int w, int h, ui_pic_t *out)
         if (i == g_fai_rec_n && i < 16) snprintf(g_fai_rec[g_fai_rec_n++], sizeof g_fai_rec[0], "%s", key);
     }
     if (sscanf(key, "img:%llu:%c", &id, &which) == 2) {
-        snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
+        snprintf(k, sizeof k, "live:%d", which == 'p' ? 94 : (id % 10 == 1 ? 92 : 90) + (which == 't'));
         return real->picture(k, w, h, out);
     }
     return real->picture(strncmp(key, "live:", 5) ? "live:9" : key, w, h, out);
@@ -16308,6 +16310,7 @@ static int fake_ai_image(unsigned long long id, ui_ai_image_t *o)
         o->time_ms = ((long long)g_now - 120) * 1000;
         o->cam = 2;
         o->type = 12;
+        o->pics |= UI_AI_PIC_PLATE;
         o->target_w = 200;
         o->target_h = 60;
         o->box_x = 270, o->box_y = 255, o->box_w = 100, o->box_h = 30;
@@ -16457,7 +16460,7 @@ static int fake_ai_plates(uint64_t cams, const char *match, long long from, long
             snprintf(o->snapshot, sizeof o->snapshot, "%s", P[i].snap);
             if (i == 0) {                       /* the car and its plate, as the camera sent them */
                 o->img = 20261126000002ull;
-                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET;
+                o->img_pics = UI_AI_PIC_FULL | UI_AI_PIC_TARGET | UI_AI_PIC_PLATE;
             }
         }
         ++n;

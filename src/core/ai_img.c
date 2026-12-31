@@ -106,19 +106,21 @@ static int line_put(char *out, size_t cap, int seq, const ai_img_rec_t *r)
      * the 20th, and a line from before it has none (confirmed). */
     /* A 22nd, the pack's offset: a reader from before it stops at the 21st
      * (and finds no file for the picture). */
-    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%lld\n",
+    /* 23rd to 25th, the plate's own picture. */
+    int n = snprintf(out, cap, "%d\t%lld\t%d\t%s\t%d\t%u\t%u\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%lld\t%u\t%d\t%d\n",
                      seq, (long long)r->time_ms, r->cam, ai_kind_name(r->kind), r->pics, r->full_len, r->target_len,
                      r->full_w, r->full_h, r->target_w, r->target_h, r->box.x, r->box.y, r->box.w, r->box.h, r->conf,
-                     r->color, obj, pl, det, r->unconfirmed ? 1 : 0, (long long)r->pack_off);
+                     r->color, obj, pl, det, r->unconfirmed ? 1 : 0, (long long)r->pack_off, r->plate_len,
+                     r->plate_w, r->plate_h);
     return n > 0 && (size_t)n < cap ? n : -1;
 }
 
 /* One line (without its newline) of day `ymd`. 0, or -1. */
 static int line_get(char *line, int ymd, ai_img_rec_t *r)
 {
-    char *f[22];
+    char *f[25];
     int n = 0;
-    for (char *p = line; n < 22;) {
+    for (char *p = line; n < 25;) {
         f[n++] = p;
         char *t = strchr(p, '\t');
         if (!t) break;
@@ -134,7 +136,7 @@ static int line_get(char *line, int ymd, ai_img_rec_t *r)
     r->time_ms = strtoll(f[1], NULL, 10);
     r->cam = atoi(f[2]);
     r->kind = ai_kind_of(f[3]);
-    r->pics = atoi(f[4]) & AI_PIC_BOTH;
+    r->pics = atoi(f[4]) & AI_PIC_ALL;
     r->full_len = (uint32_t)strtoul(f[5], NULL, 10);
     r->target_len = (uint32_t)strtoul(f[6], NULL, 10);
     r->full_w = atoi(f[7]);
@@ -149,6 +151,12 @@ static int line_get(char *line, int ymd, ai_img_rec_t *r)
     snprintf(r->detect, sizeof r->detect, "%s", f[19]);
     r->unconfirmed = n > 20 && atoi(f[20]) == 1;
     r->pack_off = n > 21 ? strtoll(f[21], NULL, 10) : -1;
+    if (n > 24) {
+        r->plate_len = (uint32_t)strtoul(f[22], NULL, 10);
+        r->plate_w = atoi(f[23]);
+        r->plate_h = atoi(f[24]);
+    }
+    if (!r->plate_len) r->pics &= ~AI_PIC_PLATE;
     return r->cam > 0 && r->kind != AI_KIND_NONE ? 0 : -1;
 }
 
@@ -221,7 +229,7 @@ int ai_img_day_read(const char *root, int ymd, ai_img_rec_t **out)
         }
         if (there) continue;
         r->pics = 0;                            /* gone for room; the line stays */
-        r->full_len = r->target_len = 0;
+        r->full_len = r->target_len = r->plate_len = 0;
         r->pack_off = -1;
     }
     return n;
@@ -255,8 +263,8 @@ int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out,
 {
     *out = NULL;
     *len = 0;
-    if ((pic != AI_PIC_FULL && pic != AI_PIC_TARGET) || !(r->pics & pic)) return -1;
-    uint32_t want = pic == AI_PIC_FULL ? r->full_len : r->target_len;
+    if ((pic != AI_PIC_FULL && pic != AI_PIC_TARGET && pic != AI_PIC_PLATE) || !(r->pics & pic)) return -1;
+    uint32_t want = pic == AI_PIC_FULL ? r->full_len : pic == AI_PIC_TARGET ? r->target_len : r->plate_len;
     if (!want || want > AI_PUSH_IMG_MAX) return -1;
     char path[340];
     off_t at = 0;
@@ -264,7 +272,9 @@ int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out,
         char d[300];
         day_dir(root, ai_img_id_day(r->id), d, sizeof d);
         pack_path(d, pack_of(r->pack_off), path, sizeof path);
-        at = (off_t)(r->pack_off & ((1ll << PACK_SHIFT) - 1)) + (pic == AI_PIC_TARGET && (r->pics & AI_PIC_FULL) ? (off_t)r->full_len : 0);
+        at = (off_t)(r->pack_off & ((1ll << PACK_SHIFT) - 1));
+        if (pic != AI_PIC_FULL && (r->pics & AI_PIC_FULL)) at += (off_t)r->full_len;
+        if (pic == AI_PIC_PLATE && (r->pics & AI_PIC_TARGET)) at += (off_t)r->target_len;
     } else if (ai_img_path(root, r->id, pic, path, sizeof path) < 0) {
         return -1;
     }
@@ -391,7 +401,7 @@ static void day_count(const char *root, ai_img_day_t *d)
     d->bytes = stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
     d->n = 0;
     for (int i = 0; i < n; ++i) {
-        d->bytes += (uint64_t)r[i].full_len + r[i].target_len;
+        d->bytes += (uint64_t)r[i].full_len + r[i].target_len + r[i].plate_len;
         int seq = ai_img_id_seq(r[i].id);
         if ((uint32_t)seq + 1 > d->n) d->n = (uint32_t)seq + 1;
     }
@@ -624,14 +634,16 @@ static void pack_choose(ai_img_store_t *s, int ymd, uint64_t need, uint64_t max)
 
 /* Append `a` then `b` to day dir `d`'s pack `k`: 0 with *off where `a`
  * starts, or -1 with the pack as it was (a part written cut off). */
-static int pack_append(const char *d, int k, const void *a, size_t al, const void *b, size_t bl, int64_t *off)
+static int pack_append(const char *d, int k, const void *a, size_t al, const void *b, size_t bl, const void *c, size_t cl,
+                       int64_t *off)
 {
     char path[340];
     pack_path(d, k, path, sizeof path);
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
     off_t end = lseek(fd, 0, SEEK_END);
-    int rc = end < 0 || (al && write_all(fd, a, al) < 0) || (bl && write_all(fd, b, bl) < 0) ? -1 : 0;
+    int rc = end < 0 || (al && write_all(fd, a, al) < 0) || (bl && write_all(fd, b, bl) < 0) ||
+             (cl && write_all(fd, c, cl) < 0) ? -1 : 0;
     if (rc < 0 && end >= 0) {
         int e = errno;
         if (ftruncate(fd, end) < 0) { /* the line is not written: the bytes are unreachable */ }
@@ -685,13 +697,15 @@ static int files_short(const ai_img_store_t *s, unsigned need)
 }
 
 int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
-               size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap)
+               size_t target_len, const void *plate, size_t plate_len, uint64_t limit, int64_t now_ms, char *err, size_t cap)
 {
     if (!full) full_len = 0;
     if (!target) target_len = 0;
+    if (!plate) plate_len = 0;
+    uint64_t all = (uint64_t)full_len + target_len + plate_len;
     int ymd = ai_img_day_of(r->time_ms);
     char line[LINE_MAX_];
-    uint64_t need = (uint64_t)full_len + target_len + LINE_MAX_;
+    uint64_t need = all + LINE_MAX_;
     /* The oldest pictures go while it would not fit, today's too: the
      * newest are the ones looked for. Not for one that never would. */
     while (need <= limit && s->used + need > limit && oldest_remove(s, ymd) == 0) { }
@@ -729,29 +743,30 @@ int ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full
     int seq = (int)day->n;
     r->id = (uint64_t)ymd * 1000000u + (uint64_t)seq;
     r->pics = 0;
-    r->full_len = r->target_len = 0;
+    r->full_len = r->target_len = r->plate_len = 0;
     r->pack_off = -1;
-    if (full_len || target_len) {
+    if (all) {
         int64_t off;
         uint64_t max = s->pack_max ? s->pack_max : limit / 16 < PACK_MIN ? PACK_MIN : limit / 16 > PACK_MAX ? PACK_MAX : limit / 16;
-        pack_choose(s, ymd, (uint64_t)full_len + target_len, max);
-        if (pack_append(d, s->pack, full, full_len, target, target_len, &off) < 0) {
+        pack_choose(s, ymd, all, max);
+        if (pack_append(d, s->pack, full, full_len, target, target_len, plate, plate_len, &off) < 0) {
             snprintf(err, cap, "cannot write into %s: %s", d, strerror(errno));
             s->pack_ymd = 0;                    /* looked at again */
             return -1;
         }
-        s->pack_len = (uint64_t)off + full_len + target_len;
+        s->pack_len = (uint64_t)off + all;
         r->pack_off = (int64_t)s->pack << PACK_SHIFT | off;
-        r->pics = (full_len ? AI_PIC_FULL : 0) | (target_len ? AI_PIC_TARGET : 0);
+        r->pics = (full_len ? AI_PIC_FULL : 0) | (target_len ? AI_PIC_TARGET : 0) | (plate_len ? AI_PIC_PLATE : 0);
         r->full_len = (uint32_t)full_len;
         r->target_len = (uint32_t)target_len;
+        r->plate_len = (uint32_t)plate_len;
     }
     int ll = line_put(line, sizeof line, seq, r);
     if (ll < 0 || index_append(d, line, (size_t)ll) < 0) {
         snprintf(err, cap, "cannot write %s/index: %s", d, strerror(errno));
         return -1;
     }
-    uint64_t bytes = (uint64_t)r->full_len + r->target_len + (uint64_t)ll;
+    uint64_t bytes = (uint64_t)r->full_len + r->target_len + r->plate_len + (uint64_t)ll;
     day->bytes += bytes;
     day->n = (uint32_t)seq + 1;
     /* Only the newest day is counted again at a start: another one (the
@@ -795,9 +810,12 @@ uint64_t ai_img_limit(const char *root, int pct, uint64_t used, uint64_t *share)
 
 typedef struct {
     ai_img_rec_t rec;
-    uint8_t     *full, *target;
-    size_t       full_len, target_len;
+    uint8_t     *full, *target, *plate;
+    size_t       full_len, target_len, plate_len;
 } item_t;
+
+static size_t item_bytes(const item_t *it) { return it->full_len + it->target_len + it->plate_len; }
+static size_t shot_bytes(const ai_shot_t *s) { return s->full_len + s->target_len + s->plate_len; }
 
 static struct {
     pthread_mutex_t mu;
@@ -947,8 +965,8 @@ static void store(item_t *it)
         pthread_mutex_unlock(&G.mu);
         uint64_t share, limit = fl ? fl : ai_img_limit(G.st.root, pct, G.st.used, &share);
         unsigned gone = G.st.days_gone;
-        ok = ai_img_put(&G.st, &it->rec, it->full, it->full_len, it->target, it->target_len, limit, now, err,
-                        sizeof err) == 0;
+        ok = ai_img_put(&G.st, &it->rec, it->full, it->full_len, it->target, it->target_len, it->plate, it->plate_len, limit,
+                        now, err, sizeof err) == 0;
         if (G.st.days_gone != gone)
             vg_log("event images: %u oldest day%s removed for room", G.st.days_gone - gone,
                    G.st.days_gone - gone == 1 ? "" : "s");
@@ -986,12 +1004,13 @@ static void *writer(void *arg)
         item_t it = G.q[0];
         memmove(&G.q[0], &G.q[1], (size_t)(G.qn - 1) * sizeof G.q[0]);
         --G.qn;
-        G.qbytes -= it.full_len + it.target_len;
+        G.qbytes -= item_bytes(&it);
         pthread_mutex_unlock(&G.mu);
         store(&it);
         if (G.open) ai_img_save(&G.st, 0, wall_ms());
         free(it.full);
         free(it.target);
+        free(it.plate);
         pthread_mutex_lock(&G.mu);
     }
     pthread_mutex_unlock(&G.mu);
@@ -1162,30 +1181,35 @@ static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
     r->full_h = shot->full ? shot->full_h : 0;
     r->target_w = shot->target ? shot->target_w : 0;
     r->target_h = shot->target ? shot->target_h : 0;
+    r->plate_w = shot->plate ? shot->plate_w : 0;
+    r->plate_h = shot->plate ? shot->plate_h : 0;
     r->box = m->box;
     r->conf = m->conf;
     r->color = m->color;
     snprintf(r->object, sizeof r->object, "%s", m->object);
     snprintf(r->detect, sizeof r->detect, "%s", m->detect);
     item_t it = { *r, dup_bytes(shot->full, shot->full_len), dup_bytes(shot->target, shot->target_len),
-                  shot->full ? shot->full_len : 0, shot->target ? shot->target_len : 0 };
+                  dup_bytes(shot->plate, shot->plate_len), shot->full ? shot->full_len : 0,
+                  shot->target ? shot->target_len : 0, shot->plate ? shot->plate_len : 0 };
     if (!it.full) it.full_len = 0;
     if (!it.target) it.target_len = 0;
+    if (!it.plate) it.plate_len = 0;
     pthread_mutex_lock(&G.mu);
     /* the room asked again, with the bytes counted under the same lock:
      * two producers (a camera's report, a recorder's face) both passed
      * room_for before either queued */
-    if (fits(it.full_len + it.target_len)) {
+    if (fits(item_bytes(&it))) {
         G.q[G.qn++] = it;
-        G.qbytes += it.full_len + it.target_len;
+        G.qbytes += item_bytes(&it);
         pthread_cond_signal(&G.cv);
-        it.full = it.target = NULL;
+        it.full = it.target = it.plate = NULL;
     } else {
         ++G.dropped;
     }
     pthread_mutex_unlock(&G.mu);
     free(it.full);
     free(it.target);
+    free(it.plate);
 }
 
 
@@ -1241,8 +1265,8 @@ void ai_img_report(int ch, const ai_shot_t *shot)
     pthread_mutex_unlock(&G.mu);
     if (!kept && (shot->full || shot->target)) to_ram(ch, shot, r.plate, now, 1);
     pthread_mutex_lock(&G.mu);
-    if (seen_again(ch, m->kind, key, now) || (!shot->full && !shot->target) ||
-        !room_for(shot->full_len + shot->target_len)) {
+    if (seen_again(ch, m->kind, key, now) || (!shot->full && !shot->target && !shot->plate) ||
+        !room_for(shot_bytes(shot))) {
         pthread_mutex_unlock(&G.mu);
         return;
     }
@@ -1254,7 +1278,7 @@ void ai_img_keep(int ch, const ai_shot_t *shot)
 {
     if (ch < 0 || ch >= CHANNEL_MAX || !shot || (!shot->full && !shot->target)) return;
     pthread_mutex_lock(&G.mu);
-    int kept = G.open, ok = room_for(shot->full_len + shot->target_len);
+    int kept = G.open, ok = room_for(shot_bytes(shot));
     pthread_mutex_unlock(&G.mu);
     if (!kept) to_ram(ch, shot, shot->meta.plate, wall_ms(), shot->target != NULL);
     if (!ok) return;

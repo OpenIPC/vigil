@@ -27,7 +27,8 @@
  * target's bytes, width and height (each), the box (x y w h, in the
  * frame's pixels), confidence, plate colour, object id, plate, the
  * camera's word for it, the unconfirmed mark, the frame's offset in the
- * pack plus the pack's number << 40 (-1 or none: a file each). A torn last line (a power cut) has no
+ * pack plus the pack's number << 40 (-1 or none: a file each), the plate's
+ * own picture's bytes, width and height (0 or none: none). A torn last line (a power cut) has no
  * newline and is not read; the pictures are written before their line,
  * so a cut leaves at most bytes in the pack no line points to. A file a
  * picture would cost thousands of inodes a day (a plate camera's 17,000)
@@ -68,12 +69,12 @@ typedef struct {
     int       cam;                      /* 1-based */
     ai_kind_t kind;
     int       pics;                     /* AI_PIC_* kept */
-    uint32_t  full_len, target_len;
-    int       full_w, full_h, target_w, target_h;
+    uint32_t  full_len, target_len, plate_len;
+    int       full_w, full_h, target_w, target_h, plate_w, plate_h;
     ai_box_t  box;
     int       conf, color;              /* -1 not said */
     int       unconfirmed;              /* a plate: the camera's unconfirmed guess */
-    int64_t   pack_off;                 /* the frame in the day's pack (its number << 40), the target after it; -1 a file each */
+    int64_t   pack_off;                 /* the frame in the day's pack (its number << 40), the target after it, then the plate; -1 a file each */
     char      object[AI_TEXT], plate[AI_TEXT], detect[AI_DETECT];
 } ai_img_rec_t;
 
@@ -99,7 +100,7 @@ int ai_img_get(const char *root, uint64_t id, ai_img_rec_t *r);
 /* Its picture's file, for a day written before the pack (pic
  * AI_PIC_FULL or AI_PIC_TARGET). 0, or -1. */
 int ai_img_path(const char *root, uint64_t id, int pic, char *out, size_t cap);
-/* Detection `r`'s picture `pic` (AI_PIC_FULL, AI_PIC_TARGET), from the
+/* Detection `r`'s picture `pic` (AI_PIC_FULL, _TARGET, _PLATE), from the
  * day's pack or its own file: 0 with *out (malloc'd) and *len, or -1
  * (not kept, gone with its day, unreadable). Any thread. */
 int ai_img_read(const char *root, const ai_img_rec_t *r, int pic, uint8_t **out, size_t *len);
@@ -158,7 +159,7 @@ void ai_img_close(ai_img_store_t *s);
  * oldest days (not this one) while the disk is short of files
  * (ai_img_files_short). 0, or -1 with `err` (errno ENOSPC: no room). */
 int  ai_img_put(ai_img_store_t *s, ai_img_rec_t *r, const void *full, size_t full_len, const void *target,
-                size_t target_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);
+                size_t target_len, const void *plate, size_t plate_len, uint64_t limit, int64_t now_ms, char *err, size_t cap);
 /* The days file now when it changed (and `force`, or a minute since). */
 void ai_img_save(ai_img_store_t *s, int force, int64_t now_ms);
 

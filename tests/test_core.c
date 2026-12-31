@@ -6633,7 +6633,7 @@ static void test_ai_push_parse(void)
 typedef struct {
     int     n;
     ai_shot_t s[8];
-    size_t  full_len[8], target_len[8];
+    size_t  full_len[8], target_len[8], plate_len[8];
 } shots_t;
 
 static void shot_keep(void *user, const ai_shot_t *s)
@@ -6641,9 +6641,10 @@ static void shot_keep(void *user, const ai_shot_t *s)
     shots_t *k = user;
     if (k->n < 8) {
         k->s[k->n] = *s;
-        k->s[k->n].full = k->s[k->n].target = NULL;     /* the pair's, gone after this */
+        k->s[k->n].full = k->s[k->n].target = k->s[k->n].plate = NULL;     /* the pair's, gone after this */
         k->full_len[k->n] = s->full ? s->full_len : 0;
         k->target_len[k->n] = s->target ? s->target_len : 0;
+        k->plate_len[k->n] = s->plate ? s->plate_len : 0;
     }
     ++k->n;
 }
@@ -6722,6 +6723,69 @@ static void test_ai_push_pair(void)
     ai_pair_add(&pr, &b, 8100, shot_keep, &k);
     CHECK(k.n == 1 && k.full_len[0] == 2000 && k.target_len[0] == 0, "a second frame starts a new detection");
     ai_pair_flush(&pr, NULL, NULL);
+    /* A plate's own picture (ImgType 3), asked for: with the two. */
+    {
+        uint8_t *own = fake_jpeg(128, 64, 1500);
+        ai_push_t t[3];
+        char js[3][256];
+        const uint8_t *j[3] = { full, crop, own };
+        size_t l[3] = { 30000, 2000, 1500 };
+        for (int i = 0; i < 3; ++i) {
+            snprintf(js[i], sizeof js[i], "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                     "\"VehicleDetection\",\"VehicleID\":\"v1\",\"CarPlate\":\"ABC123\",\"ImgType\":%d}}", i + 1);
+            push_of(&t[i], js[i], j[i], l[i]);
+        }
+        CHECK(t[2].pic == AI_PIC_PLATE, "ImgType 3: the plate");
+        static const int order[4][3] = { { 0, 1, 2 }, { 2, 1, 0 }, { 0, 2, 1 }, { 1, 2, 0 } };
+        for (int o = 0; o < 4; ++o) {
+            ai_pair_plate(&pr, 1);
+            memset(&k, 0, sizeof k);
+            for (int i = 0; i < 3; ++i) {
+                CHECK(k.n == 0, "waits for all three");
+                ai_pair_add(&pr, &t[order[o][i]], 8200 + i, shot_keep, &k);
+            }
+            CHECK(k.n == 1 && k.full_len[0] == 30000 && k.target_len[0] == 2000 && k.plate_len[0] == 1500 &&
+                      k.s[0].plate_w == 128 && k.s[0].plate_h == 64,
+                  "order %d: one detection, three pictures (%d)", o, k.n);
+        }
+        /* it has sent one: waited for the next time too, however long none comes */
+        memset(&k, 0, sizeof k);
+        for (int r = 0; r < 2; ++r) {
+            ai_pair_add(&pr, &t[0], 9000 + r * 5000, shot_keep, &k);
+            ai_pair_add(&pr, &t[1], 9001 + r * 5000, shot_keep, &k);
+            CHECK(k.n == r, "the third waited for");
+            ai_pair_due(&pr, 9000 + r * 5000 + AI_PAIR_MS, shot_keep, &k);
+            CHECK(k.n == r + 1 && !k.plate_len[r] && k.target_len[r] == 2000, "and given up after %d ms", AI_PAIR_MS);
+        }
+        /* a camera that never does: only its first plate waits */
+        ai_pair_plate(&pr, 1);
+        memset(&k, 0, sizeof k);
+        ai_pair_add(&pr, &t[0], 20000, shot_keep, &k);
+        ai_pair_add(&pr, &t[1], 20001, shot_keep, &k);
+        CHECK(k.n == 0, "not known yet: waited for");
+        ai_pair_due(&pr, 20000 + AI_PAIR_MS, shot_keep, &k);
+        ai_pair_add(&pr, &t[0], 25000, shot_keep, &k);
+        ai_pair_add(&pr, &t[1], 25001, shot_keep, &k);
+        CHECK(k.n == 2 && k.full_len[1] == 30000 && k.target_len[1] == 2000, "it sends two: the next at once (%d)", k.n);
+        /* a person has no such picture: never waited for */
+        ai_pair_plate(&pr, 1);
+        memset(&k, 0, sizeof k);
+        ai_pair_add(&pr, &a, 26000, shot_keep, &k);
+        ai_pair_add(&pr, &b, 26001, shot_keep, &k);
+        CHECK(k.n == 1, "a person's two pictures: at once");
+        /* alone, it is neither the frame nor the target */
+        memset(&k, 0, sizeof k);
+        ai_pair_add(&pr, &t[2], 27000, shot_keep, &k);
+        ai_pair_flush(&pr, shot_keep, &k);
+        CHECK(k.n == 1 && k.plate_len[0] == 1500 && !k.full_len[0] && !k.target_len[0], "the plate's picture alone");
+        /* a mask that comes back is no ImgType */
+        static const char msk[] = "{\"Name\":\"OPIntelAnalysePushImg\",\"OPIntelAnalysePushImg\":{\"FaceDetectType\":"
+                                  "\"VehicleDetection\",\"CarPlate\":\"ABC123\",\"ImgTypeMsk\":3}}";
+        push_of(&t[0], msk, full, 30000);
+        CHECK(t[0].pic == 0, "ImgTypeMsk 3 says not which picture");
+        ai_pair_plate(&pr, 0);
+        free(own);
+    }
     /* No box in pixels (a stock XM IPC's face: OriginalCoordinates in
      * 0..8191), one picture alone: a crop under QVGA is the target, a
      * picture as large as a frame the frame. */
