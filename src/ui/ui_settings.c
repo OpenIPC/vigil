@@ -253,7 +253,9 @@ static void goto_cb(void *user)
     ui_set_t *s = user;
     int i = s->go;
     s->go = -1;
-    if (i >= 0 && i < s->n && ui_page_top() == s->page) leave(s, i);
+    if (i < 0 || i >= s->n || ui_page_top() != s->page) return;
+    if (i == s->cur) ui_set_reopen(s);
+    else leave(s, i);
 }
 
 void ui_set_goto(ui_set_t *s, int i)
@@ -261,6 +263,8 @@ void ui_set_goto(ui_set_t *s, int i)
     s->go = i;
     lv_async_call(goto_cb, s);
 }
+
+void ui_set_reopen_later(ui_set_t *s) { ui_set_goto(s, s->cur); }
 
 static void nav_cb(lv_event_t *e)
 {

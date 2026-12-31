@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* ui_set_plugins.c — Network > Plugins (docs/plugins.md): the programs of
- * their own installed on this recorder. Which one, whether it runs, its
- * own settings and states as its plugin.json describes them, who is
- * connected through it (who may: Account > Groups). In the list only
- * while one is installed. */
+ * their own installed on this recorder: a list, each with its switch and
+ * its state, and behind a name its page, its own settings and states as
+ * its plugin.json describes them and who is connected through it (who
+ * may: Account > Groups). In the menu only while one is installed. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,16 +24,15 @@ typedef struct {
 typedef struct {
     ui_set_t   *s;
     ui_plugin_t all[UI_PLUGINS];
-    int         n, sel;
-    lv_obj_t   *state, *on, *who;
+    int         n, sel;                 /* sel: whose page; -1: the list */
+    lv_obj_t   *state[UI_PLUGINS], *on[UI_PLUGINS];     /* the list's; a page's state: [0] */
+    lv_obj_t   *who, *qr_box;
     lv_obj_t   *ctl[UI_PLUGIN_FIELDS], *row[UI_PLUGIN_FIELDS];
     lv_timer_t *timer;
     qr_t        qr;
-    int         quiet;                  /* quiet: the State row only where something is wrong */
-    lv_obj_t   *qr_box, *main;
 } page_t;
 
-static char g_last[24], g_want[24];     /* the one shown, kept over a rebuild; the one asked for */
+static char g_open[24];                 /* whose page the next build is; "": the list */
 
 const char *ui_plugins_lang(void)
 {
@@ -50,7 +49,7 @@ static void value(const page_t *p, int f, char *out, size_t cap)
     const ui_plugin_field_t *x = &p->all[p->sel].field[f];
     lv_obj_t *c = p->ctl[f];
     if (x->type == UI_PLUGIN_BOOL) snprintf(out, cap, "%d", is_on(c));
-    else if (x->type == UI_PLUGIN_NUMBER) snprintf(out, cap, "%d", ui_set_number_get(c));
+    else if (x->type == UI_PLUGIN_NUMBER && !x->empty[0]) snprintf(out, cap, "%d", ui_set_number_get(c));
     else if (x->type == UI_PLUGIN_LIST) {
         int k = (int)lv_dropdown_get_selected(c);
         snprintf(out, cap, "%s", k < x->n_opt ? x->opt[k].value : "");
@@ -83,29 +82,37 @@ static int32_t qr_side(int n)
     return LV_MAX(UI_PX(260) / m, 2) * m;
 }
 
-/* What changes by itself: the state, its values, who is connected. */
-static void show(page_t *p)
+static void show_state(lv_obj_t *l, const ui_plugin_t *g)
 {
     static const char *const names[] = { N_("off"), N_("not installed"), N_("starting..."), N_("offline"), N_("online"),
                                          N_("error") };
-    const ui_plugin_t *g = &p->all[p->sel];
     char t[300];
-    int l = snprintf(t, sizeof t, "%s%s%s", _(names[g->state]), g->message[0] ? ": " : "", g->message);
-    if (g->retry_in && l < (int)sizeof t - 1) {
-        t[l++] = ' ';
-        snprintf(t + l, sizeof t - (size_t)l, _("(again in %d s)"), g->retry_in);
+    int k = snprintf(t, sizeof t, "%s%s%s", _(names[g->state]), g->message[0] ? ": " : "", g->message);
+    if (g->retry_in && k < (int)sizeof t - 1) {
+        t[k++] = ' ';
+        snprintf(t + k, sizeof t - (size_t)k, _("(again in %d s)"), g->retry_in);
     }
-    lv_label_set_text(p->state, t);
-    lv_obj_t *row = lv_obj_get_parent(lv_obj_get_parent(p->state));
-    while (lv_obj_get_parent(row) != p->main) row = lv_obj_get_parent(row);
-    if (p->quiet && !g->message[0] && g->state != UI_PLUGIN_ERROR && g->state != UI_PLUGIN_MISSING)
-        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_text_color(p->state,
+    lv_label_set_text(l, t);
+    lv_obj_set_style_text_color(l,
                                 g->state == UI_PLUGIN_ONLINE                                   ? UI_C(OK)
                                 : g->state == UI_PLUGIN_OFF || g->state == UI_PLUGIN_STARTING  ? UI_C(TEXT2)
                                 : g->state == UI_PLUGIN_OFFLINE                                ? UI_C(WARN)
                                                                                                : UI_C(BAD), 0);
+}
+
+/* What changes by itself: the states, their values, who is connected. */
+static void show(page_t *p)
+{
+    if (p->sel < 0) {
+        for (int i = 0; i < p->n; ++i) {
+            show_state(p->state[i], &p->all[i]);
+            if (p->all[i].enabled) lv_obj_add_state(p->on[i], LV_STATE_CHECKED);
+            else lv_obj_remove_state(p->on[i], LV_STATE_CHECKED);
+        }
+        return;
+    }
+    const ui_plugin_t *g = &p->all[p->sel];
+    show_state(p->state[0], g);
     for (int i = 0; i < g->n_fields; ++i) {
         if (!p->ctl[i]) continue;
         if (g->field[i].type == UI_PLUGIN_QR) {
@@ -133,12 +140,19 @@ static void show(page_t *p)
     lv_label_set_text(p->who, n ? w : _("Nobody."));
 }
 
-static void tick(lv_timer_t *t)
+static void refresh(page_t *p)
 {
-    page_t *p = lv_timer_get_user_data(t);
     ui_plugin_t *now = calloc(UI_PLUGINS, sizeof *now);
     if (!now) return;
-    int n = MG()->plugins(now, UI_PLUGINS, ui_plugins_lang());
+    int n = MG()->plugins(now, UI_PLUGINS, ui_plugins_lang()), same = n == p->n;
+    for (int i = 0; same && i < n; ++i) same = !strcmp(now[i].id, p->all[i].id);
+    if (p->sel < 0) {
+        if (same) memcpy(p->all, now, sizeof p->all);
+        free(now);
+        if (same) show(p);
+        else ui_set_reopen_later(p->s); /* one came or went */
+        return;
+    }
     ui_plugin_t *g = &p->all[p->sel];
     for (int i = 0; i < n; ++i) {
         if (strcmp(now[i].id, g->id)) continue;
@@ -153,21 +167,40 @@ static void tick(lv_timer_t *t)
     show(p);
 }
 
+static void tick(lv_timer_t *t) { refresh(lv_timer_get_user_data(t)); }
+
 /* `user`: the screen, not the page, which discarding its changes frees. */
-static void go_pick(void *user)
+static void go_list(void *user)
 {
-    memcpy(g_last, g_want, sizeof g_last);
-    ui_set_reopen(user);
+    g_open[0] = 0;
+    ui_set_reopen_later(user);
 }
 
-static void pick_cb(lv_event_t *e)
+static void back_cb(lv_event_t *e)
 {
     page_t *p = lv_event_get_user_data(e);
-    int k = (int)lv_dropdown_get_selected(lv_event_get_target(e));
-    if (k == p->sel || k >= p->n) return;
-    memcpy(g_want, p->all[k].id, sizeof g_want);
-    lv_dropdown_set_selected(lv_event_get_target(e), (uint32_t)p->sel);     /* until the changes may go */
-    ui_set_ask(p->s, go_pick, p->s);
+    ui_set_ask(p->s, go_list, p->s);
+}
+
+static int at(lv_event_t *e) { return (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target(e)); }
+
+static void open_cb(lv_event_t *e)
+{
+    page_t *p = lv_event_get_user_data(e);
+    memcpy(g_open, p->all[at(e)].id, sizeof g_open);
+    ui_set_reopen_later(p->s);
+}
+
+/* The list's switch: at once, as there is nothing else to save there. */
+static void switch_cb(lv_event_t *e)
+{
+    page_t *p = lv_event_get_user_data(e);
+    const ui_plugin_t *g = &p->all[at(e)];
+    char field[32] = "", err[160] = "";
+    int on = is_on(lv_event_get_current_target(e));
+    if (!MG()->plugin_save || MG()->plugin_save(g->id, on, 0, NULL, NULL, field, sizeof field, err, sizeof err) < 0)
+        ui_toast(UI_TOAST_BAD, _("Not saved: %s"), ui_tm(err));
+    refresh(p);
 }
 
 static void press_cb(lv_event_t *e)
@@ -247,28 +280,47 @@ static void qr_large(lv_event_t *e)
     lv_obj_center(panel);
 }
 
+static lv_obj_t *flex(lv_obj_t *parent, lv_flex_flow_t flow, lv_flex_align_t cross, int32_t gap)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    ui_plain(c);
+    lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_layout(c, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(c, flow);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, cross, cross);
+    lv_obj_set_style_pad_gap(c, gap, 0);
+    return c;
+}
+
+/* The code, its text under its middle; beside them how the plugin does
+ * and what it is for. */
 static void qr(page_t *p, lv_obj_t *sect, int i)
 {
-    lv_obj_t *c = lv_obj_create(sect);
-    ui_plain(c);
-    lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_layout(c, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_ver(c, VG_SPACE_SM, 0);
-    lv_obj_set_style_pad_row(c, VG_SPACE_SM, 0);
-    p->qr_box = lv_obj_create(c);
+    lv_obj_t *c = flex(sect, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, VG_SPACE_XL);
+    lv_obj_set_width(c, LV_PCT(100));
+    lv_obj_set_style_pad_ver(c, VG_SPACE_MD, 0);
+    lv_obj_t *l = flex(c, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_CENTER, VG_SPACE_SM);
+    ui_ring_room(l);
+    p->qr_box = lv_obj_create(l);
     ui_plain(p->qr_box);
     lv_obj_set_style_bg_opa(p->qr_box, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(p->qr_box, lv_color_white(), 0);
+    lv_obj_set_style_radius(p->qr_box, VG_RADIUS_MD, 0);
     lv_obj_set_size(p->qr_box, qr_side(0), qr_side(0));
     lv_obj_add_event_cb(p->qr_box, qr_draw, LV_EVENT_DRAW_MAIN_END, &p->qr);
     lv_obj_add_flag(p->qr_box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(p->qr_box, qr_large, LV_EVENT_CLICKED, &p->qr);
     lv_group_add_obj(ui_set_group(p->s), p->qr_box);
     ui_focus_style(p->qr_box);
-    p->ctl[i] = ui_label(c, "-", VG_FONT_MD_LV, UI_C(TEXT));
+    p->ctl[i] = ui_label(l, "-", VG_FONT_MD_LV, UI_C(TEXT));
     p->row[i] = c;
+    lv_obj_t *t = flex(c, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_START, VG_SPACE_SM);
+    lv_obj_set_width(t, 0);
+    lv_obj_set_flex_grow(t, 1);
+    p->state[0] = ui_label(t, "", VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_set_width(p->state[0], LV_PCT(100));
+    lv_label_set_long_mode(p->state[0], LV_LABEL_LONG_WRAP);
+    if (p->all[p->sel].about[0]) ui_set_note(t, p->all[p->sel].about, UI_C(TEXT2));
 }
 
 static void field(page_t *p, lv_obj_t *sect, int i)
@@ -284,6 +336,10 @@ static void field(page_t *p, lv_obj_t *sect, int i)
     if (x->type == UI_PLUGIN_BOOL) {
         p->ctl[i] = ui_set_switch(p->s, box, x->value[0] == '1');
         lv_obj_add_event_cb(p->ctl[i], follow_cb, LV_EVENT_VALUE_CHANGED, p);
+    } else if (x->type == UI_PLUGIN_NUMBER && x->empty[0]) {
+        p->ctl[i] = ui_set_text(p->s, box, x->value, snprintf(NULL, 0, "%d", x->max), 110);
+        lv_obj_add_flag(p->ctl[i], LV_OBJ_FLAG_USER_2);         /* numeric keyboard */
+        lv_textarea_set_accepted_chars(p->ctl[i], x->min < 0 ? "-0123456789" : "0123456789");
     } else if (x->type == UI_PLUGIN_NUMBER) {
         p->ctl[i] = ui_set_number(p->s, box, atoi(x->value), x->min, x->max);
     } else if (x->type == UI_PLUGIN_LIST) {
@@ -303,6 +359,47 @@ static void field(page_t *p, lv_obj_t *sect, int i)
     } else {
         p->ctl[i] = ui_set_text(p->s, box, x->value, x->max, 320);
     }
+    if (x->empty[0] && lv_obj_check_type(p->ctl[i], &lv_textarea_class)) lv_textarea_set_placeholder_text(p->ctl[i], x->empty);
+}
+
+/* A plugin of the list: its name, a way to its page, what it is for under
+ * it; its state; its switch. */
+static void entry(page_t *p, lv_obj_t *sect, int i)
+{
+    const ui_plugin_t *g = &p->all[i];
+    char v[24];
+    lv_obj_t *r = flex(sect, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, VG_SPACE_LG);
+    ui_ring_room(r);
+    lv_obj_set_width(r, LV_PCT(100));
+    lv_obj_set_style_pad_ver(r, VG_SPACE_XS, 0);
+    lv_obj_set_style_border_color(r, UI_C(LINE), 0);
+    lv_obj_set_style_border_side(r, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(r, i ? 1 : 0, 0);
+    lv_obj_t *b = flex(r, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_START, VG_SPACE_XS);
+    lv_obj_set_width(b, 0);
+    lv_obj_set_flex_grow(b, 1);
+    lv_obj_set_style_pad_all(b, VG_SPACE_SM, 0);
+    lv_obj_set_style_radius(b, VG_RADIUS_SM, 0);
+    lv_obj_set_style_bg_color(b, UI_C(HOVER), LV_STATE_HOVERED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_HOVERED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(b, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(b, open_cb, LV_EVENT_CLICKED, p);
+    lv_group_add_obj(ui_set_group(p->s), b);
+    ui_focus_style(b);
+    lv_obj_t *n = flex(b, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, VG_SPACE_SM);
+    ui_inert(n);                        /* a click is the entry's */
+    ui_label(n, g->name, VG_FONT_MD_LV, UI_C(TEXT));
+    snprintf(v, sizeof v, "(v%s)", g->version);
+    if (g->version[0]) ui_label(n, v, VG_FONT_MD_LV, UI_C(TEXT2));
+    ui_label(n, LV_SYMBOL_RIGHT, VG_FONT_SM_LV, UI_C(TEXT2));
+    if (g->about[0]) ui_set_note(b, g->about, UI_C(TEXT2));
+    p->state[i] = ui_label(r, "", VG_FONT_MD_LV, UI_C(TEXT2));
+    lv_obj_set_style_max_width(p->state[i], LV_PCT(40), 0);
+    lv_label_set_long_mode(p->state[i], LV_LABEL_LONG_WRAP);
+    p->on[i] = ui_set_switch(p->s, r, g->enabled);
+    lv_obj_set_user_data(p->on[i], (void *)(intptr_t)i);
+    lv_obj_add_event_cb(p->on[i], switch_cb, LV_EVENT_VALUE_CHANGED, p);
 }
 
 void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
@@ -317,28 +414,32 @@ void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
         ui_set_hide_actions(s);
         return p;
     }
+    p->sel = -1;
     for (int i = 0; i < p->n; ++i)
-        if (!strcmp(p->all[i].id, g_last)) p->sel = i;
-    const ui_plugin_t *g = &p->all[p->sel];
-    if (p->n > 1) {
-        char t[UI_PLUGINS * 50] = "";
-        for (int i = 0, l = 0; i < p->n; ++i)
-            l += snprintf(t + l, sizeof t - (size_t)l, "%s%s", i ? "\n" : "", p->all[i].name);
-        lv_obj_t *d = ui_set_dropdown(s, ui_set_row(ui_set_section(pane, NULL), _("Plugin"), NULL), t, p->sel, 0);
-        lv_obj_add_event_cb(d, pick_cb, LV_EVENT_VALUE_CHANGED, p);
+        if (g_open[0] && !strcmp(p->all[i].id, g_open)) p->sel = i;
+    g_open[0] = 0;                      /* come back to from elsewhere: the list */
+    if (p->sel < 0) {
+        lv_obj_t *l = ui_set_section(pane, NULL);
+        for (int i = 0; i < p->n; ++i) entry(p, l, i);
+        ui_set_hide_actions(s);
+        show(p);
+        p->timer = lv_timer_create(tick, 1000, p);
+        return p;
     }
-    char head[80];
-    snprintf(head, sizeof head, "%s %s", g->name, g->version);
-    lv_obj_t *sect = p->main = ui_set_section(pane, head);
-    /* A QR code, what one comes to the page for, goes first, the switch
-     * under it; its blocks say how each part does. */
+    const ui_plugin_t *g = &p->all[p->sel];
+    lv_obj_t *head = ui_set_hbox(pane);
+    lv_obj_set_style_pad_column(head, VG_SPACE_MD, 0);
+    lv_obj_add_event_cb(ui_set_button(s, head, LV_SYMBOL_LEFT, _("Plugins")), back_cb, LV_EVENT_CLICKED, p);
+    ui_label(head, g->name, VG_FONT_LG_LV, UI_C(TEXT));
+    lv_obj_t *sect = ui_set_section(pane, NULL);
+    /* A QR code, what one comes to the page for, goes first. */
     int q = 0;
     while (q < g->n_fields && (g->field[q].type != UI_PLUGIN_QR || !may(g, &g->field[q]))) ++q;
-    p->quiet = q < g->n_fields;
-    if (p->quiet) qr(p, sect, q);
-    else if (g->about[0]) ui_set_note(sect, g->about, UI_C(TEXT2));
-    p->on = ui_set_switch(s, ui_set_row(sect, _("Enabled"), NULL), g->enabled);
-    p->state = ui_set_info(sect, _("State"), "");
+    if (q < g->n_fields) qr(p, sect, q);
+    else {
+        if (g->about[0]) ui_set_note(sect, g->about, UI_C(TEXT2));
+        p->state[0] = ui_set_info(sect, _("State"), "");
+    }
     for (int i = 0; i < g->n_fields; ++i) {
         if (i == q || g->field[i].type == UI_PLUGIN_QR || !may(g, &g->field[i])) continue;
         if (g->field[i].type == UI_PLUGIN_BLOCK) sect = ui_set_section(pane, g->field[i].label);
@@ -354,9 +455,8 @@ void *ui_plugins_open(ui_set_t *s, lv_obj_t *pane)
 int ui_plugins_dirty(void *st)
 {
     const page_t *p = st;
-    if (!p || !p->n) return 0;
+    if (!p || !p->n || p->sel < 0) return 0;
     const ui_plugin_t *g = &p->all[p->sel];
-    if (is_on(p->on) != !!g->enabled) return 1;
     for (int i = 0; i < g->n_fields; ++i) {
         char v[128];
         if (!setting(&g->field[i]) || !p->ctl[i]) continue;
@@ -369,7 +469,7 @@ int ui_plugins_dirty(void *st)
 int ui_plugins_save(void *st)
 {
     page_t *p = st;
-    if (!p || !p->n || !MG()->plugin_save) return 0;
+    if (!p || !p->n || p->sel < 0 || !MG()->plugin_save) return 0;
     ui_plugin_t *g = &p->all[p->sel];
     char v[UI_PLUGIN_FIELDS][128], field_[32] = "", err[160] = "";
     const char *key[UI_PLUGIN_FIELDS], *val[UI_PLUGIN_FIELDS];
@@ -381,7 +481,7 @@ int ui_plugins_save(void *st)
         val[n] = v[n];
         ++n;
     }
-    int rc = MG()->plugin_save(g->id, is_on(p->on), n, key, val, field_, sizeof field_, err, sizeof err);
+    int rc = MG()->plugin_save(g->id, -1, n, key, val, field_, sizeof field_, err, sizeof err);
     memset(v, 0, sizeof v);
     if (rc < 0) {
         const char *label = "";
@@ -392,6 +492,7 @@ int ui_plugins_save(void *st)
         return -1;
     }
     ui_toast(UI_TOAST_OK, "%s", TR(S_SAVED));
+    memcpy(g_open, g->id, sizeof g_open);
     ui_set_reopen(p->s);
     return 0;
 }
@@ -399,7 +500,9 @@ int ui_plugins_save(void *st)
 void ui_plugins_cancel(void *st)
 {
     page_t *p = st;
-    if (p) ui_set_reopen(p->s);
+    if (!p) return;
+    if (p->n && p->sel >= 0) memcpy(g_open, p->all[p->sel].id, sizeof g_open);
+    ui_set_reopen(p->s);
 }
 
 void ui_plugins_close(void *st)

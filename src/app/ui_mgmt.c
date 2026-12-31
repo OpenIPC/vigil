@@ -1451,6 +1451,7 @@ static int plugins_(ui_plugin_t *out, int max, const char *lang)
             CP(u->label, f->label);
             CP(u->hint, f->hint);
             CP(u->value, f->value);
+            CP(u->empty, f->empty);
             CP(u->show_if, f->show_if);
             CP(u->right, f->right);
             u->right_def = f->right_def;

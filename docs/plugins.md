@@ -18,7 +18,7 @@ up to 23), in
 
 It holds `plugin.json` and the program it names. Up to 4 plugins are taken;
 the directories are looked at every 10 s. A new one is **off** until it is
-switched on in Network > Plugins (the page is there while a plugin is) or
+switched on in the list of Network > Plugins (there while a plugin is) or
 through the [API](api.md#plugins).
 
 The directory, `plugin.json` and the program must belong to root (or
@@ -61,17 +61,18 @@ the network, and what its rights and `events` give it.
 | Key | |
 |---|---|
 | `api` | `1`, this page's interface. |
-| `name`, `version`, `about` | Shown on its page. |
+| `name`, `version`, `about` | Shown in the list; `about`, what it is for in a few words, on its page too. |
 | `program` | A file in the plugin's directory. |
 | `root` | `true`: it runs as root. Only for what cannot be done otherwise. |
 | `memory` | What it may use, MB: 4 to 256, 32 without it. |
 | `events` | It is told of the cameras' events. |
 | `permissions` | The rights it adds to the accounts, up to 4: [Rights](#rights). |
-| `fields` | Its settings and states, up to 16, shown in this order. |
+| `fields` | Its settings and states, up to 24, shown in this order. |
 | `i18n` | Per language (`es`, `pt`, `ru`, `zh`) the English text and its translation: labels, hints, options, and the states and messages it sends. A text without one is shown as it is. |
 
 A field has a `key` (up to 23), a `type`, a `label`, and where it applies a
-`hint`, a `default`, and `show_if`, the key of a `bool` field that must be
+`hint`, a `default`, a `placeholder` (shown grey in a `text`, `password` or
+`number` left empty, such as `(default)`), and `show_if`, the key of a `bool` field that must be
 on for this one to be shown (not for `qr` and `block`), and `permission`, the key of a `switch` of its
 own `permissions` that an account needs to see and set it. The types:
 
@@ -79,11 +80,11 @@ own `permissions` that an account needs to see and set it. The types:
 |---|---|
 | `bool` | A switch. |
 | `text`, `password` | Up to `max` characters (127 at most). A password is shown to nobody; every plugin's settings are kept sealed ([security.md](security.md)). |
-| `number` | `min`, `max`. |
+| `number` | `min`, `max`. One with a `placeholder` may be left empty: the plugin gets an empty text. |
 | `list` | One of `options` (up to 8): `{"value", "label"}`. |
 | `state` | A text the plugin sends; read only. |
 | `button` | Tells the plugin it was pressed. |
-| `qr` | A `state` shown as a QR code, large at a click, with the text alone under it (up to 127 bytes; a longer one is not shown). The first one opens the page, the plugin's own switch under it; the State row is then shown only when something is wrong. |
+| `qr` | A `state` shown as a QR code, large at a click, with the text alone under it (up to 127 bytes; a longer one is not shown). The first one opens the page, the plugin's state and `about` beside it. |
 | `block` | A heading; the fields after it stand under it. |
 
 A plugin of the firmware image that has a `qr` field is run for a moment

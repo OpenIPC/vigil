@@ -2510,6 +2510,9 @@ static void fm_plugins_init(void)
         pl_field(p, UI_PLUGIN_BLOCK, "b2", "Relay", "");
         pl_field(p, UI_PLUGIN_BOOL, "relay", "Enabled", "1");
         pl_field(p, UI_PLUGIN_STATE, "relay_now", "State", "online, 203.0.113.17");
+        pl_field(p, UI_PLUGIN_TEXT, "server", "Server", "");
+        pl_field(p, UI_PLUGIN_NUMBER, "at", "Port", "");
+        for (int i = p->n_fields - 2; i < p->n_fields; ++i) snprintf(p->field[i].empty, sizeof p->field[i].empty, "(default)");
         return;
     }
     pl_field(p, UI_PLUGIN_BOOL, "relay", "Relay", "1");
@@ -2561,7 +2564,10 @@ static int fm_plugin_save(const char *id, int enabled, int n, const char *const 
             snprintf(err, cap, "no such setting");
             return -1;
         }
-    g_plug[0].enabled = enabled;
+    if (enabled >= 0) {
+        g_plug[0].enabled = enabled;
+        g_plug[0].state = enabled ? UI_PLUGIN_ONLINE : UI_PLUGIN_OFF;
+    }
     for (int i = 0; i < n; ++i)
         for (int k = 0; k < g_plug[0].n_fields; ++k)
             if (!strcmp(g_plug[0].field[k].key, key[i]))
@@ -7800,9 +7806,21 @@ static void test_plugins_page(void)
     g_mg_plugins = 2;
     click_text("NETWORK");
     nav_to("Plugins");
-    CHECK(find("Gateway 1.0", 0) && find("online: server.example.org", 0) && find("203.0.113.9", 0) &&
-              find("viewer  198.51.100.7 (Gateway relay)  4 streams", 0), "the plugin, its state, who is connected");
+    CHECK(find("Gateway", 0) && find("(v1.0)", 0) && find("online: server.example.org", 0) && find("Other", 0) &&
+              find("error: others than root may write to its files", 0) && !find(SAVE, 0), "the list: each and how it does");
     nas_shot("network_plugins");
+    press_btn(nth_of(&lv_switch_class, 0));
+    CHECK(g_pl_saves == 1 && !g_plug[0].enabled && find("off: server.example.org", 0), "off at once");
+    press_btn(nth_of(&lv_switch_class, 1));
+    CHECK(find("Not saved: ", 1) && !lv_obj_has_state(nth_of(&lv_switch_class, 1), LV_STATE_CHECKED), "refused: it stays off");
+    press_btn(nth_of(&lv_switch_class, 0));
+    CHECK(g_pl_saves == 2 && g_plug[0].enabled, "... and on");
+    g_pl_saves = 0;
+    click_text("Gateway");
+    run(100);
+    CHECK(find("online: server.example.org", 0) && find("203.0.113.9", 0) && !find("Other", 0) &&
+              find("viewer  198.51.100.7 (Gateway relay)  4 streams", 0), "its page: its state, who is connected");
+    nas_shot("network_plugin");
     lv_obj_t *port = row_ctl("Port", &lv_textarea_class), *relay = row_ctl("Relay", &lv_switch_class);
     CHECK(port && relay && visible(port), "its settings");
     press_btn(relay);
@@ -7821,13 +7839,12 @@ static void test_plugins_page(void)
           "saved, its password as it was");
     press_btn(button_near("Send a test", 0));
     CHECK(g_pl_press == 1, "its button");
-    lv_obj_t *dd = nth_of(&lv_dropdown_class, 0);
-    if (dd) {
-        lv_dropdown_set_selected(dd, 1);
-        lv_obj_send_event(dd, LV_EVENT_VALUE_CHANGED, NULL);
-        run(100);
-    }
-    CHECK(find("error: others than root may write to its files", 0), "the other one");
+    lv_textarea_set_text(row_ctl("Port", &lv_textarea_class), "7001");
+    press_btn(button_near(LV_SYMBOL_LEFT "  Plugins", 0));
+    CHECK(ui_popup_is_open(), "back with a change: asked");
+    click_text("Discard");
+    run(100);
+    CHECK(find("(v1.0)", 0) && find("Other", 0) && g_pl_saves == 1, "the list again");
     button(BTN_RIGHT);
     CHECK(find("Main menu", 0), "back in the menu");
 
@@ -7837,17 +7854,33 @@ static void test_plugins_page(void)
     g_mg_plugins = 1;
     click_text("NETWORK");
     nav_to("Plugins");
-    lv_obj_t *id = find("0123456789abcdef", 0), *on = row_ctl("Enabled", &lv_switch_class);
-    CHECK(id && on && find("online, 203.0.113.9", 0) && find("online, 203.0.113.17", 0) && !find("online", 0),
-          "its ID, its blocks");
+    click_text("Gateway");
+    run(100);
+    lv_obj_t *id = find("0123456789abcdef", 0), *on = find("online", 0);
+    CHECK(id && on && find("online, 203.0.113.9", 0) && find("online, 203.0.113.17", 0), "its ID, its blocks");
+    lv_obj_t *empty = row_ctl_in(lv_obj_get_parent(lv_obj_get_parent(lv_obj_get_parent(find("Server", 0)))), "Port", &lv_textarea_class);
+    CHECK(empty && !lv_textarea_get_text(empty)[0] && !strcmp(lv_textarea_get_placeholder_text(empty), "(default)"),
+          "a number left empty says so");
+    int was = g_pl_saves;
+    if (empty) lv_textarea_set_text(empty, "7999");
+    click_text(SAVE);
+    run(100);
+    CHECK(g_pl_saves == was + 1 && !strcmp(g_plug[0].field[8].value, "7999") && g_plug[0].enabled, "... or set");
+    empty = row_ctl("Port", &lv_textarea_class);
+    if (empty) lv_textarea_set_text(empty, "");
+    click_text(SAVE);
+    run(100);
+    CHECK(g_pl_saves == was + 2 && !g_plug[0].field[8].value[0], "... and empty again");
+    id = find("0123456789abcdef", 0);
+    on = find("online", 0);
     lv_area_t a, b;
     if (id && on) {
         lv_obj_get_coords(id, &a);
         lv_obj_get_coords(on, &b);
-        CHECK(a.y2 < b.y1, "the switch under the ID");
+        CHECK(a.x2 < b.x1, "how it does beside the code");
         lv_obj_t *code = lv_obj_get_child(lv_obj_get_parent(id), 0);
         lv_obj_get_coords(code, &b);
-        CHECK(a.x1 == b.x1 && !find("ID", 0), "the ID alone, in line with the code");
+        CHECK(abs(a.x1 + a.x2 - b.x1 - b.x2) <= 2 && a.y1 > b.y2 && !find("ID", 0), "the ID alone, under the code's middle");
         nas_shot("network_plugin_qr");
         int w = lv_area_get_width(&b);
         press_btn(code);

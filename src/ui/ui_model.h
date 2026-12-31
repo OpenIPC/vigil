@@ -636,7 +636,7 @@ typedef struct {
 /* A plugin (vigil.yaml's plugins, mgmt_plugin.h): what it is, its own
  * settings and what it says, its texts in the language asked for. */
 #define UI_PLUGINS       4
-#define UI_PLUGIN_FIELDS 16
+#define UI_PLUGIN_FIELDS 24
 #define UI_PLUGIN_OPTS   8
 #define UI_QR_MAX        49      /* the largest QR code's side */
 enum { UI_PLUGIN_BOOL, UI_PLUGIN_TEXT, UI_PLUGIN_PASSWORD, UI_PLUGIN_NUMBER, UI_PLUGIN_LIST, UI_PLUGIN_STATE,
@@ -644,6 +644,7 @@ enum { UI_PLUGIN_BOOL, UI_PLUGIN_TEXT, UI_PLUGIN_PASSWORD, UI_PLUGIN_NUMBER, UI_
 enum { UI_PLUGIN_OFF, UI_PLUGIN_MISSING, UI_PLUGIN_STARTING, UI_PLUGIN_OFFLINE, UI_PLUGIN_ONLINE, UI_PLUGIN_ERROR };
 typedef struct {
     char key[24], label[64], hint[160], value[128], show_if[24];
+    char empty[48];                 /* shown in it while it is empty; with one a number may be left empty */
     char right[24];                 /* a right of the plugin's that it takes to see it; "" none */
     int  right_def;                 /* ... its level where none is set */
     int  type, min, max, n_opt;     /* UI_PLUGIN_BOOL ... */
@@ -1193,8 +1194,9 @@ typedef struct {
     int  (*p2p_states)(ui_p2p_state_t *out, int max);
 
     /* plugins: how many there are, themselves, who is connected through
-     * them; plugin_save (0, or -1 with the field and why) takes `n` of
-     * its own settings by key; plugin_press one of its buttons */
+     * them; plugin_save (0, or -1 with the field and why) switches one
+     * (`enabled` -1: as it is) and takes `n` of its own settings by key;
+     * plugin_press one of its buttons */
     int  (*plugin_count)(void);
     int  (*plugins)(ui_plugin_t *out, int max, const char *lang);
     int  (*plugin_clients)(ui_plugin_client_t *out, int max);

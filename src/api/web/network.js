@@ -911,8 +911,8 @@
   }
 
   // Plugins (GET /plugins; docs/plugins.md), as the screen's Network >
-  // Plugins: which one, on or off, who may come in through it, its own
-  // settings and states as it describes them, who is connected.
+  // Plugins: a list, each with its switch and state, and behind a name its
+  // page: its own settings and states as it describes them, who is connected.
   // A QR code from its rows of 0 and 1, dark on white whatever the theme, with the margin a reader needs.
   // `side`: about how wide, in CSS pixels; whole device pixels a module, so that its edges are sharp.
   function qrCanvas(rows, side) {
@@ -940,26 +940,73 @@
     } } }, qrCanvas(rows, 200)));
   }
 
+  // How plugin `x` does, a dot and words.
+  function plugState(x) {
+    const S = { off: ['none', T('off')], missing: ['bad', T('not installed')], starting: ['none', T('starting...')], offline: ['bad', T('offline')], online: ['ok', T('online')], error: ['bad', T('error')] };
+    const [dot, text] = S[x ? x.state : 'missing'];
+    return h('span', h('span.dot.' + dot), text + (x && x.message ? ': ' + x.message : '') + (x && x.retry_in ? ' ' + T('(again in {0} s)', x.retry_in) : ''));
+  }
+  const switchBox = (v) => { const el = h('input.switch', { type: 'checkbox' }); el.checked = !!v; return el; };
+  const PLUGS = '#/settings/network/plugins';
+
+  // The list; its switches at once, as there is nothing else to save there.
+  function pluginList(pane, load, d) {
+    const box = pane.appendChild(h('div.panel.plugs'));
+    let ids = '', at = {};
+    const draw = (n) => {
+      const now = n.plugins.map((p) => p.id).join();
+      if (now !== ids || !now) {
+        ids = now;
+        at = {};
+        box.textContent = '';
+        if (!now) box.appendChild(h('p.muted', T('No plugins.')));
+        for (const p of n.plugins) {
+          const sw = switchBox(p.enabled), st = h('span.st');
+          sw.setAttribute('aria-label', p.name);
+          sw.onchange = async () => {
+            const r = await VG.api('PUT', '/plugins/' + p.id, { enabled: sw.checked });
+            if (!r.ok) { sw.checked = !sw.checked; VG.toast(VG.why(r), 'bad'); return; }
+            draw(await load());
+          };
+          at[p.id] = { sw, st };
+          box.appendChild(h('div.plug', h('a', { href: PLUGS + '/' + p.id },
+            h('b', p.name, p.version ? h('span.muted', ' (v' + p.version + ')') : null, icon('next')), p.about ? h('span.help', p.about) : null), st, sw));
+        }
+      }
+      for (const p of n.plugins) { const x = at[p.id]; x.st.replaceChildren(plugState(p)); if (document.activeElement !== x.sw) x.sw.checked = p.enabled; }
+    };
+    draw(d);
+    return draw;
+  }
+
   async function pluginsPage(pane, args) {
     const load = () => VG.get('/plugins?lang=' + T.lang);
-    let d = await load();
-    if (!d.plugins.length) { pane.appendChild(h('p.muted', T('No plugins.'))); return null; }
-    const p = d.plugins.find((x) => x.id === args[0]) || d.plugins[0];
-    if (d.plugins.length > 1) {
-      const pick = h('select', d.plugins.map((x) => h('option', { value: x.id }, x.name)));
-      pick.value = p.id;
-      pick.onchange = () => { location.hash = '#/settings/network/plugins/' + pick.value; };
-      pane.appendChild(h('div.panel', row(T('Plugin'), pick)));
+    const d = await load();
+    const p = args[0] && d.plugins.find((x) => x.id === args[0]);
+    const draw = p ? pluginPage(pane, load, d, p) : pluginList(pane, load, d);
+    const timer = setInterval(async () => {
+      if (!pane.isConnected) { clearInterval(timer); return; }
+      const r = await VG.api('GET', '/plugins?lang=' + T.lang);
+      if (r.ok) draw(r.data);
+    }, 3000);
+    return () => clearInterval(timer);
+  }
+
+  function pluginPage(pane, load, d, p) {
+    // The header leads back to the list, and names the plugin.
+    const head = pane.closest('.set') && pane.closest('.set').querySelector('.shead');
+    if (head) {
+      head.querySelector('.back').href = PLUGS;
+      head.querySelector('h1').classList.add('deep');
+      head.querySelector('h1').append(icon('next'), h('span', { title: p.name }, p.name));
     }
-    const box = (v) => { const el = h('input.switch', { type: 'checkbox' }); el.checked = !!v; return el; };
-    const on = box(p.enabled), state = h('span'), rows = {}, get = {}, shows = {};
-    // A QR code, what one comes to the page for, goes first, the switch under it; its blocks say how each part does.
+    const state = h('div.st'), rows = {}, get = {}, shows = {};
+    // A QR code, what one comes to the page for, goes first, its text under its middle, how the plugin does beside it.
     const qr = p.fields.find((f) => f.type === 'qr'), pic = h('div.qr'), idText = h('b');
-    const stateRow = h('div.row.ro', h('label', T('State')), h('div.ctl', state));
-    const main = h('div.panel', qr ? h('div.qrbox', pic, idText) : null, row(T('Enabled'), on, null, 'enabled'), stateRow);
+    const about = p.about ? h('span.help', p.about) : null;
+    const main = h('div.panel', qr ? h('div.qrbox', h('div.code', pic, idText), h('div.what', state, about))
+      : h('div.row.ro', h('label', T('State')), h('div.ctl', state, about)));
     let into = main;
-    pane.appendChild(h('h4', p.name + (p.version ? ' ' + p.version : '')));
-    if (p.about && !qr) pane.appendChild(h('p.help', p.about));
     pane.appendChild(main);
     for (const f of p.fields) {
       let el;
@@ -980,10 +1027,10 @@
         rows[f.key] = row('', el, f.hint);
         shows[f.key] = el;
       } else {
-        if (f.type === 'bool') { el = box(f.value); get[f.key] = () => el.checked; }
+        if (f.type === 'bool') { el = switchBox(f.value); get[f.key] = () => el.checked; }
         else if (f.type === 'list') { el = h('select', f.options.map((o) => h('option', { value: o.value }, o.label))); el.value = f.value; get[f.key] = () => el.value; }
-        else if (f.type === 'number') { el = h('input', { type: 'number', min: f.min, max: f.max, value: f.value }); get[f.key] = () => Number(el.value); }
-        else { el = h('input', { type: f.type === 'password' ? 'password' : 'text', maxlength: f.max, value: f.value, autocomplete: 'new-password', spellcheck: 'false' }); get[f.key] = () => el.value; }
+        else if (f.type === 'number') { el = h('input', { type: 'number', min: f.min, max: f.max, value: f.value, placeholder: f.placeholder || '' }); get[f.key] = () => (el.value === '' && f.placeholder ? '' : Number(el.value)); }
+        else { el = h('input', { type: f.type === 'password' ? 'password' : 'text', maxlength: f.max, value: f.value, placeholder: f.placeholder || '', autocomplete: 'new-password', spellcheck: 'false' }); get[f.key] = () => el.value; }
         rows[f.key] = row(f.label, el, f.hint, f.key);
       }
       into.appendChild(rows[f.key]);
@@ -997,7 +1044,7 @@
       pane.appendChild(h('h4', T('Connected')));
       pane.appendChild(who);
     }
-    const now = () => { const o = { enabled: on.checked, settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
+    const now = () => { const o = { settings: {} }; for (const k in get) o.settings[k] = get[k](); return o; };
     let was = JSON.stringify(now());
     pane.vgDirty = () => JSON.stringify(now()) !== was;
     pane.appendChild(saveBar(async () => {
@@ -1010,11 +1057,7 @@
     }, () => VG.route()));
     function draw(n) {
       const x = n.plugins.find((q) => q.id === p.id);
-      state.textContent = '';
-      const S = { off: ['none', T('off')], missing: ['bad', T('not installed')], starting: ['none', T('starting...')], offline: ['bad', T('offline')], online: ['ok', T('online')], error: ['bad', T('error')] };
-      const [dot, text] = S[x ? x.state : 'missing'];
-      state.appendChild(h('span', h('span.dot.' + dot), text + (x && x.message ? ': ' + x.message : '') + (x && x.retry_in ? ' ' + T('(again in {0} s)', x.retry_in) : '')));
-      stateRow.classList.toggle('hidden', !!qr && !!x && !x.message && x.state !== 'error' && x.state !== 'missing');
+      state.replaceChildren(plugState(x));
       for (const f of x ? x.fields : []) {
         if (f.type === 'qr' && f === x.fields.find((q) => q.type === 'qr') && idText.textContent !== (f.value || '—')) {
           idText.textContent = f.value || '—';
@@ -1031,12 +1074,7 @@
         h('tbody', n.clients.map((c) => h('tr', h('td', c.user), h('td', c.from), h('td', String(c.streams)))))));
     }
     draw(d);
-    const timer = setInterval(async () => {
-      if (!pane.isConnected) { clearInterval(timer); return; }
-      const r = await VG.api('GET', '/plugins?lang=' + T.lang);
-      if (r.ok) draw(r.data);
-    }, 3000);
-    return () => clearInterval(timer);
+    return draw;
   }
 
   // ---- the list (settings.js's S: the group, id, title, permission, page, order, icon) ----
