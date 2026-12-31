@@ -908,7 +908,7 @@
       if (cam && c.status !== 'empty' && !VG.lacks(cam, 'ptz') && !noPtz.has(cam)) items.push(item('ptz', 'PTZ', () => { if (big !== cam) enlarge(cam); setTimeout(() => { const x = tiles.find((y) => y.cam === cam); if (x && !x.ptzPad) ptzToggle(x); }, 300); }, need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'coax')) items.push(item('keyboard', T('UTC Control'), () => utcPanel(t), need('ptz')));
       if (cam && c.kind === 'analog' && !VG.lacks(cam, 'picture')) items.push(item('adjust', T('Color'), () => colorPanel(t), need('cameras')));
-      const fe = item(feed ? 'check' : 'eye', T('AI events'), () => feedSet(!feed), need('playback'));
+      const fe = item(feed ? 'check' : 'eye', T('AI Events'), () => feedSet(!feed), need('playback'));
       fe.classList.toggle('on', !!feed);
       items.push(fe);
       items.push(item('display', T('Display'), () => VG.go('#/settings/display/output'), need('system')));

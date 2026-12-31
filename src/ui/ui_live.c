@@ -19,7 +19,7 @@
  * Changing the layout or the page, and double-clicking a tile (that channel
  * full screen, and back), moves the video through model->show_tiles. The
  * right button opens a context menu: the main menu, Channels, Playback,
- * Record, PTZ, AI events (a bar at the right the tiles make room for,
+ * Record, PTZ, AI Events (a bar at the right the tiles make room for,
  * ui_feed.c), Display, Split and Exit.
  *
  * A tile's toolbar: while the pointer moves on a camera's tile (gone
@@ -2277,7 +2277,7 @@ static int has_no_ptz(int ch)
     return ui_model()->ptz_info(ch, &p) == 0 && p.state == UI_PTZ_NONE;
 }
 
-/* Main menu, Channels, Playback, Record, PTZ, AI events, Display, Split, Exit: nothing
+/* Main menu, Channels, Playback, Record, PTZ, AI Events, Display, Split, Exit: nothing
  * else (full screen is a double click or Enter, pages the edge arrows or
  * PgUp/PgDn, pinning the bar its own button; a camera's snapshot, quick
  * playback, talk and sound its tile's toolbar). Playback and PTZ are for
@@ -2301,7 +2301,7 @@ void ui_live_context_menu(const lv_point_t *at)
     if (ui_model()->pic_get && L.menu_ch >= 0 && !ui_chan_lacks(L.menu_ch, UI_CAP_PICTURE, NULL, 0))
         menu_item(panel, LV_SYMBOL_IMAGE, _("Color"), ACT_COLOR, L.menu_ch);
     if (ui_feed_offered()) {
-        lv_obj_t *b = menu_item(panel, L.feed ? LV_SYMBOL_OK : LV_SYMBOL_EYE_OPEN, _("AI events"), ACT_FEED, -1);
+        lv_obj_t *b = menu_item(panel, L.feed ? LV_SYMBOL_OK : LV_SYMBOL_EYE_OPEN, _("AI Events"), ACT_FEED, -1);
         if (L.feed) lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
     }
     menu_item(panel, LV_SYMBOL_SETTINGS, _("Display"), ACT_DISPLAY, -1);

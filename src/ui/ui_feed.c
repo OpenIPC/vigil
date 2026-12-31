@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* ui_feed.c — the AI events beside the live view (docs/ui.md, AI events).
+/* ui_feed.c — the AI events beside the live view (docs/ui.md, AI Events).
  *
  * A bar at the right edge, turned on and off in the context menu
  * (live.ai_events): what the cameras detected, the newest on top, as many
@@ -349,7 +349,7 @@ void ui_feed_open(lv_obj_t *scr, int sw, int sh, void (*on_close)(void))
     lv_obj_add_flag(F.bar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(F.bar, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_event_cb(F.bar, deleted_cb, LV_EVENT_DELETE, NULL);
-    lv_obj_t *h = ui_label(F.bar, _("AI events"), VG_FONT_MD_LV, UI_C(TEXT));
+    lv_obj_t *h = ui_label(F.bar, _("AI Events"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_align(h, LV_ALIGN_TOP_LEFT, VG_SPACE_SM, (HEAD_H - (int)lv_font_get_line_height(VG_FONT_MD_LV)) / 2);
     lv_obj_t *x = ui_label(F.bar, LV_SYMBOL_CLOSE, VG_FONT_MD_LV, UI_C(TEXT2));
     lv_obj_align(x, LV_ALIGN_TOP_RIGHT, -VG_SPACE_SM, (HEAD_H - (int)lv_font_get_line_height(VG_FONT_MD_LV)) / 2);

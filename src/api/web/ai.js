@@ -496,7 +496,7 @@
   const FEED_MAX = 30, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12;
   VG.aiFeed = (onClose) => {
     const list = h('div.ai-feed-list', h('p.muted', T('Loading...')));
-    const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
+    const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI Events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
     let rows = [], span = 3600, looked = 0, busy = false, want = true, asked = 0, stopped = false;
     // the recorder's clock: its events are told by it
     const now = () => Math.floor(Date.now() / 1000 + skew);

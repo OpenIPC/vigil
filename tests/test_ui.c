@@ -13451,7 +13451,7 @@ static void test_feed(void)
     ffeed_put(300, 1, 2, 1, 20261126000001ull, "");
     move_to(300, 200);
     button(BTN_RIGHT);
-    click_text("AI events");
+    click_text("AI Events");
     /* 1280 less the bar is a multiple of 16: 1104 for the tiles */
     CHECK(rect_is(0, 0, 0, 544, 360) && rect_is(3, 544, 360, 560, 360) && feed_cfg() == 1,
           "the tiles beside the bar, the setting kept at once");
@@ -13490,7 +13490,7 @@ static void test_feed(void)
     ai_settle("A123BC 77");
     shot("ai_feed");
     button(BTN_RIGHT);
-    CHECK(find("AI events", 0) != NULL, "in the menu");
+    CHECK(find("AI Events", 0) != NULL, "in the menu");
     shot("ai_feed_menu");
     key(KEY_ESC);
     run(100);

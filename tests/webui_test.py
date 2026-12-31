@@ -1441,7 +1441,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
             const l = window.__feed.filter((e) => e.time >= from);
             return Promise.resolve({ ok: true, status: 200, data: { total: l.length, events: l } });
           };
-          [...document.querySelectorAll('.ctxmenu button')].find((b) => b.textContent.trim() === 'AI events').click();
+          [...document.querySelectorAll('.ctxmenu button')].find((b) => b.textContent.trim() === 'AI Events').click();
         })()""")
         check(c.wait("/Person/.test((document.querySelector('.lbody .ai-feed .ai-feed-row') || {}).textContent) &&"
                      " window.__feedAsked.length >= 2 && !/motion/.test(window.__feedAsked[0][1])", 15),
