@@ -271,10 +271,10 @@ static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
 static char            g_platform[48], g_serial[24];
 
-/* Wrong logins: per address and way in; `ip` VIA_ALL a plugin's clients
- * together. Under g_lock. */
-#define VIA_ALL 0xffffffffu
-static struct { uint32_t ip; int via, fails; time_t last, until; } g_fail[32];
+/* Wrong logins: per address and way in, and of each plugin's clients
+ * together, apart, so that neither pushes the other out. Under g_lock. */
+typedef struct { uint32_t ip; int via, fails; time_t last, until; } fail_t;
+static fail_t g_fail[32], g_fail_via[CONFIG_PLUGINS + 1];       /* the second by `via` */
 static struct { int msgid; char name[40]; } g_told[TOLD_MAX];         /* under g_lock */
 static int g_ntold;
 
@@ -759,8 +759,8 @@ static int locked_out(uint32_t ip, int via)
     int out = 0;
     pthread_mutex_lock(&g_lock);
     for (size_t i = 0; i < sizeof g_fail / sizeof g_fail[0]; ++i)
-        if (g_fail[i].via == via && (g_fail[i].ip == ip || (via && g_fail[i].ip == VIA_ALL)) && g_fail[i].until > now)
-            out = 1;
+        if (g_fail[i].via == via && g_fail[i].ip == ip && g_fail[i].until > now) out = 1;
+    if (via && g_fail_via[via].until > now) out = 1;
     pthread_mutex_unlock(&g_lock);
     return out;
 }
@@ -773,10 +773,8 @@ static int fail_slot(uint32_t ip, int via, int make)
     time_t now = mono();
     for (int i = 0; i < n; ++i) {
         if (g_fail[i].last && g_fail[i].ip == ip && g_fail[i].via == via) return i;
-        /* One locked out now, or a plugin's count of all its clients', is
-         * forgotten last: guesses elsewhere do not free it. */
-        int li = g_fail[i].until > now || (g_fail[i].via && g_fail[i].ip == VIA_ALL);
-        int lo = g_fail[old].until > now || (g_fail[old].via && g_fail[old].ip == VIA_ALL);
+        /* One locked out now is forgotten last: guesses elsewhere do not free it. */
+        int li = g_fail[i].until > now, lo = g_fail[old].until > now;
         if (li != lo ? lo : g_fail[i].last < g_fail[old].last) old = i;
     }
     if (!make) return -1;
@@ -786,14 +784,13 @@ static int fail_slot(uint32_t ip, int via, int make)
     return old;
 }
 
-static int fail_count(uint32_t ip, int via, int most, time_t now)
+static int fail_count(fail_t *f, int most, time_t now)
 {
-    int k = fail_slot(ip, via, 1);
-    if (now - g_fail[k].last > LOCK_SECS) g_fail[k].fails = 0;
-    g_fail[k].last = now;
-    if (++g_fail[k].fails < most) return 0;
-    g_fail[k].fails = 0;
-    g_fail[k].until = now + LOCK_SECS;
+    if (now - f->last > LOCK_SECS) f->fails = 0;
+    f->last = now;
+    if (++f->fails < most) return 0;
+    f->fails = 0;
+    f->until = now + LOCK_SECS;
     return 1;
 }
 
@@ -810,8 +807,8 @@ static int login_result(const conn_t *c, int ok)
         int k = fail_slot(c->peer, c->via, 0);
         if (k >= 0) memset(&g_fail[k], 0, sizeof g_fail[k]);
     } else {
-        if (c->peer || !c->via) locked = fail_count(c->peer, c->via, FAILS_MAX, now);
-        if (c->via) locked |= fail_count(VIA_ALL, c->via, VIA_FAILS, now);
+        if (c->peer || !c->via) locked = fail_count(&g_fail[fail_slot(c->peer, c->via, 1)], FAILS_MAX, now);
+        if (c->via) locked |= fail_count(&g_fail_via[c->via], VIA_FAILS, now);
     }
     pthread_mutex_unlock(&g_lock);
     if (locked) {
@@ -4686,7 +4683,7 @@ int netip_server_take(int fd, const netip_origin_t *o)
 {
     int type = 0, fl = fcntl(fd, F_GETFL);
     socklen_t l = sizeof type;
-    if (o->via <= 0 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &l) < 0 || type != SOCK_STREAM || fl < 0) return -1;
+    if (o->via <= 0 || o->via > CONFIG_PLUGINS || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &l) < 0 || type != SOCK_STREAM || fl < 0) return -1;
     int rc = -1;
     /* Held against halt(): no connection starts once it counts them. */
     pthread_mutex_lock(&g_take);
