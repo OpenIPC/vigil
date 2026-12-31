@@ -24,6 +24,7 @@
 #include "jpeg_enc.h"
 #include "log.h"
 #include "dahua_proto.h"
+#include "ev_ram.h"
 #include "hik_proto.h"
 #include "snap_cam.h"
 #include "nas_up.h"
@@ -935,7 +936,7 @@ typedef struct {
     char      kind[SNAP_KIND_MAX];
     /* Taken for a camera event (its settings apply): 1, or 2 a licence
      * plate; 3 a Snapshot week's continuous half hour (one picture). */
-    int       event;
+    int       event;                /* ... 5 a detection with no disk: its picture into memory (ev_ram.h) */
     int       dec;                  /* >= 0: from that decoder (snapshot_request_still) */
     long long at_ms;                /* ... the moment it shows */
     int       taken, left;          /* event: pictures so far and to come */
@@ -981,7 +982,7 @@ static int job_add(int ch, const char *kind, int event, time_t when)
          * starting with it (motion, then a person) adds none. */
         if (j->id && (event == 1 || event == 3) && j->event == event && j->ch == ch) return -1;
         /* a detection's picture still to take: the one taken serves */
-        if (j->id && event == 4 && j->event == 4 && j->ch == ch && !strcmp(j->kind, kind)) return -1;
+        if (j->id && event >= 4 && j->event == event && j->ch == ch && !strcmp(j->kind, kind)) return -1;
         if (!j->id && !free_job) free_job = j;
     }
     if (!free_job) return -1;
@@ -1077,10 +1078,41 @@ int snapshot_result(int id, char *msg, size_t cap)
 /* A camera event began (on the reporting thread: only queued here), in
  * a half hour of its channel's Snapshot week that takes pictures of its
  * kind (rec_sched.h). */
+/* Nothing is written now: no disk, or only a store that is played from
+ * (a read-only share, another recorder's). */
+static int no_store(void)
+{
+    rec_store_status_t *st = malloc(sizeof *st);
+    int none = 0;
+    if (st) {
+        rec_store_status(st);
+        none = st->state != RP_READY;
+    }
+    free(st);
+    return none;
+}
+
+/* Then a detection's picture is kept in memory: the camera's own
+ * if it sends one, the recorder's of this moment meanwhile. */
+static void ram_note(int ch, int type, time_t t, const char *plate, int unconfirmed)
+{
+    if (type < 1 || !no_store()) return;
+    ev_ram_note(ch + 1, type, t, plate, unconfirmed);
+    pthread_mutex_lock(&W.lock);
+    if (W.up && !W.stop) job_add(ch, rec_event_name(type), 5, t);
+    pthread_mutex_unlock(&W.lock);
+}
+
 static void on_event(void *user, const cam_event_t *ev)
 {
     (void)user;
     if (!ev->active || ev->channel < 0 || ev->channel >= CHANNEL_MAX) return;
+    if (ev->type & CH_EV_DETECTIONS & ~CH_EV_MOTION) {
+        int b = 0;
+        while (!(ev->type >> b & 1)) ++b;
+        const char *n = ch_event_name(b);
+        ram_note(ev->channel, n ? rec_event_type(n) : 0, ev->time, NULL, 0);
+    }
     if (!(rec_sched_snap(ev->channel, ev->time) & rec_sched_kind(ev->type))) return;
     int bit = 0;
     while (bit < CH_EV_TYPES && !(ev->type & 1u << bit)) ++bit;
@@ -1098,6 +1130,7 @@ static void on_plate(void *user, const plate_t *p)
 {
     (void)user;
     if (p->ch < 0 || p->ch >= CHANNEL_MAX || p->again) return;
+    ram_note(p->ch, REC_EV_PLATE, (time_t)(p->time_us / 1000000), p->text, p->unconfirmed);
     int snap = rec_sched_snap(p->ch, (time_t)(p->time_us / 1000000)) & SCHED_EV_AI;
     pthread_mutex_lock(&W.lock);
     if (snap && W.up && !W.stop) job_add(p->ch, "plate", 2, (time_t)(p->time_us / 1000000));
@@ -1230,10 +1263,39 @@ static void ai_job(const vigil_config_t *c, job_t *j)
     free(jpg);
 }
 
+/* Event 5: the picture now, the screen's decoder's first (at once), else
+ * whatever snapshot the channel has. Not taken when the camera's came. */
+static void ram_job(const vigil_config_t *c, job_t *j)
+{
+    int type = rec_event_type(j->kind);
+    if (!ev_ram_wants(j->ch + 1, type, j->when)) return;
+    snapshot_size_t sz = { .w = AI_SHOT_W, .h = AI_SHOT_H, .quality = AI_SHOT_Q, .asked = 1 };
+    unsigned char *jpg = NULL;
+    size_t len = 0;
+    unsigned w, h;
+    char used[24], err[160];
+    int status, rc = -1;
+    static const snapshot_src_t from[] = { SNAPSHOT_NVR, SNAPSHOT_AUTO };
+    for (int i = 0; rc < 0 && i < 2; ++i)
+        rc = take_cfg(c, j->ch, -1, from[i], &sz, &jpg, &len, &w, &h, used, sizeof used, &status, err, sizeof err);
+    if (rc < 0) {
+        vg_log("CAM%d: no picture of its %s: %s", j->ch + 1, j->kind, err);
+        return;
+    }
+    ev_ram_put(j->ch + 1, type, j->when, NULL, 0, jpg, len);
+    free(jpg);
+}
+
 static void run_job(job_t *j)
 {
     vigil_config_t *c = cfg_get();
     if (!c) return;
+    if (j->event == 5) {
+        ram_job(c, j);
+        j->left = 0;
+        free(c);
+        return;
+    }
     if (j->event == 4) {
         ai_job(c, j);
         j->left = 0;

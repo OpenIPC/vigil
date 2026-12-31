@@ -34,11 +34,10 @@
 #define ROWS_MAX   16
 #define TICK_MS    250
 #define ASK_MS     2000         /* between two questions at least: a busy recorder's cameras report all the time */
-#define AGAIN_MS   5000         /* ... while an event still waits for its picture */
+#define AGAIN_MS   3000         /* ... while an event still waits for its picture */
 #define WINDOW_S   90           /* what is asked for again */
 #define PICS_S     40           /* an event's picture may come this long after it (ai_events.h's AI_SNAP_WINDOW, and some) */
 #define REC_S      12           /* a recording's picture made this long after: the camera's own first, and it is written */
-#define FRESH_S    8            /* the picture now is still the event's */
 #define AWAY_S     3600         /* not looked at for longer: from the start again */
 
 typedef struct {
@@ -78,16 +77,13 @@ int ui_feed_is_open(void) { return F.bar != NULL; }
 
 /* ---- the rows ------------------------------------------------------------------------------ */
 
-/* The row's picture as the event is known now. With nowhere to have one
- * from (no recording disk), what the camera shows as the event comes. */
+/* The row's picture as the event is known now. */
 static void row_pic(row_t *r, long long now)
 {
     const ui_ai_event_t *e = &r->ev;
     char k[sizeof r->key];
     ui_ai_row_key(e->img, e->img_pics, 0, e->snapshot, e->recorded && now - e->time >= REC_S, e->cam, e->time, k, sizeof k);
     if (k[0]) snprintf(r->key, sizeof r->key, "%s", k);
-    else if (!r->key[0] && e->from_log && llabs(now - e->time) <= FRESH_S)
-        snprintf(r->key, sizeof r->key, "now:%d:%lld:%d", e->cam - 1, e->time, e->type);
 }
 
 static void open_now(void *u)
@@ -281,7 +277,7 @@ static int waits_for_picture(long long now)
             r->key[0] = 0;                      /* not on the disk yet: asked for anew with the next answer */
             keep();
         }
-        if (!r->key[0] || !strncmp(r->key, "now:", 4)) return 1;
+        if (!r->key[0]) return 1;
     }
     return 0;
 }

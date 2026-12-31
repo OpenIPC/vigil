@@ -1450,11 +1450,12 @@ def browser(port, tmp, cfg_path, file_config, shots):
         check(c.js("(() => { const g = document.querySelector('.grid').getBoundingClientRect(), f = document.querySelector('.ai-feed').getBoundingClientRect();"
                    " return g.right <= f.left + 1 && g.width > 300 && Math.abs(f.height - g.height) < 2; })()"),
               "browser: ... the tiles make room for it")
-        c.js("window.__feed.unshift({ time: Math.floor(Date.now() / 1000), camera: 1, type: 'plate', plate: 'A123BC77', recorded: false, source: 'alarm_log' });"
+        c.js("window.__feed.unshift({ time: Math.floor(Date.now() / 1000), camera: 1, type: 'plate', plate: 'A123BC77', recorded: false, source: 'alarm_log',"
+             " snapshot: 'ch01_20261126-143204-001_plate.jpg' });"
              " window.__feedAsked.length = 0; performance.clearResourceTimings(); VG.emit('event', { camera: 1, plate: 'A123BC77', event: 'plate' })")
         check(c.wait("(() => { const r = [...document.querySelectorAll('.ai-feed-row')]; return r.length === 2 && /Plate/.test(r[0].textContent) &&"
-                     " /A123BC77/.test(r[0].textContent) && performance.getEntriesByType('resource').some((x) => x.name.includes('/channels/1/snapshot.jpg?source=nvr')) && window.__feedAsked[0][0] < 200; })()", 10),
-              "browser: ... a plate as it is read: its text, the picture of the moment, only the last minutes asked for")
+                     " /A123BC77/.test(r[0].textContent) && performance.getEntriesByType('resource').some((x) => x.name.endsWith('/snapshots/ch01_20261126-143204-001_plate.jpg')) && window.__feedAsked[0][0] < 200; })()", 10),
+              "browser: ... a plate as it is read: its text and picture, only the last minutes asked for")
         if shots:
             time.sleep(2)
             c.shot(os.path.join(shots, "web-ai-events.png"))

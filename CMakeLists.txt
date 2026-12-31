@@ -269,6 +269,7 @@ add_library(vigil_core STATIC
   src/core/rec_depth.c
   src/core/seg_writer.c
   src/core/snap_cam.c
+  src/core/ev_ram.c
   src/core/snap_store.c
   src/core/snap_where.c
   src/core/stream_tap.c

@@ -353,8 +353,8 @@ as the bar opens, then the last day while it has room; after that only the
 last minute and a half, when a camera reports something, every 2 s at most.
 The camera's own picture may come seconds after its event: until then the
 kind's icon stands there. A camera that sends none: the recording's picture, 12 s
-after the event, when it is on the disk. With no recording disk nothing is
-kept to make one from: the recorder's picture of the moment the event comes.
+after the event, when it is on the disk. With no recording disk: the ones
+kept in memory ([recording.md](recording.md#without-a-disk)).
 
 ### A tile's toolbar
 

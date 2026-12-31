@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "ai_events.h"
+#include "ev_ram.h"
 #include "ai_img.h"
 #include "au_blk.h"
 #include "au_norm.h"
@@ -3245,6 +3246,59 @@ static void test_ai_events(void)
     ai_sources_t only_log = { NULL, lb, NULL };
     n = ai_events_search(&only_log, &q, ev, 16);
     CHECK(n == 2, "the log alone: its motion and line crossing (%d)", n);
+    /* ... with the pictures and plates kept in memory (ev_ram.h) */
+    ev_ram_clear();
+    unsigned char *mem = NULL;
+    size_t ml = 0;
+    CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 600, NULL, 0, "none", 4) < 0, "a picture of nothing noted: not kept");
+    ev_ram_note(4, REC_EV_LINE, t0 - 601, NULL, 0);
+    ev_ram_note(2, REC_EV_PLATE, t0 + 50, "A123BC77", 1);
+    CHECK(ev_ram_wants(4, REC_EV_LINE, t0 - 600) && !ev_ram_wants(3, REC_EV_LINE, t0 - 600), "a picture wanted");
+    CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 599, NULL, 0, "recorder", 8) == 0 &&
+              ev_ram_put(4, REC_EV_LINE, t0 - 598, NULL, 0, "again", 5) < 0 && !ev_ram_wants(4, REC_EV_LINE, t0 - 600),
+          "the recorder's, once");
+    CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 598, NULL, 1, "camera", 6) == 0 &&
+              ev_ram_put(4, REC_EV_LINE, t0 - 597, NULL, 1, "later", 5) < 0, "the camera's in its place, the first one");
+    CHECK(ev_ram_put(2, REC_EV_PLATE, t0 + 51, "B1", 1, "x", 1) < 0 &&
+              ev_ram_put(2, REC_EV_PLATE, t0 + 51, "A123BC77", 1, "plate", 5) == 0, "a plate's by its text");
+    n = ai_events_search(&only_log, &q, ev, 16);
+    CHECK(n == 3 && ev[0].type == REC_EV_PLATE && ev[0].cam == 2 && !strcmp(ev[0].plate, "A123BC77") &&
+              ev[0].plate_unconfirmed && ev[0].snapshot[0], "the plate read, with its picture (%d)", n);
+    CHECK(n == 3 && ev[2].type == REC_EV_LINE && ev_ram_read(ev[2].snapshot, &mem, &ml) == 0 && ml == 6 &&
+              !memcmp(mem, "camera", 6), "the line crossing's picture by its name (%s)", n == 3 ? ev[2].snapshot : "");
+    free(mem);
+    CHECK(n == 3 && !ev[1].snapshot[0], "none for the motion");
+    /* a store that is there but not written to (a read-only share): the same */
+    n = ai_events_search(&src, &q, ev, 16);
+    int pi = -1, li = -1;
+    for (int i = 0; i < n; ++i)
+        if (ev[i].type == REC_EV_PLATE) pi = i;
+        else if (ev[i].type == REC_EV_LINE) li = i;
+    CHECK(n == 6 && pi >= 0 && ev[pi].snapshot[0] && li >= 0 && ev[li].snapshot[0],
+          "beside a store: the plate and the line crossing with their pictures (%d)", n);
+    ai_query_t qh = q;
+    qh.types = 1u << REC_EV_HUMAN;
+    CHECK(ai_events_search(&only_log, &qh, ev, 16) == 0, "the plate not among people");
+    /* bounded: the oldest pictures go, then the oldest detections */
+    unsigned char *big = calloc(1, EV_RAM_ONE + 1);
+    ev_ram_note(1, REC_EV_HUMAN, t0 + 100, NULL, 0);
+    CHECK(big && ev_ram_put(1, REC_EV_HUMAN, t0 + 100, NULL, 1, big, EV_RAM_ONE + 1) < 0, "too large: not kept");
+    for (int i = 0; big && i < 10; ++i) {
+        ev_ram_note(3, REC_EV_FACE, t0 + 1000 + 60 * i, NULL, 0);
+        ev_ram_put(3, REC_EV_FACE, t0 + 1000 + 60 * i, NULL, 1, big, EV_RAM_ONE);
+    }
+    free(big);
+    int have = 0;
+    char nm[SNAP_NAME_MAX];
+    for (int i = 0; i < 10; ++i) have += ev_ram_find(3, REC_EV_FACE, t0 + 1000 + 60 * i, NULL, nm) == 0;
+    CHECK(have == (int)(EV_RAM_BYTES / EV_RAM_ONE) && ev_ram_find(3, REC_EV_FACE, t0 + 1540, NULL, nm) == 0 &&
+              ev_ram_find(2, REC_EV_PLATE, t0 + 50, NULL, nm) < 0, "2 MB of them, the newest (%d)", have);
+    ev_ram_plate_t pl[4];
+    CHECK(ev_ram_plates(t0, t0 + 100, pl, 4) == 1, "the plate still known without its picture");
+    for (int i = 0; i < EV_RAM_MAX; ++i) ev_ram_note(5, REC_EV_FACE, t0 + 5000 + i, NULL, 0);
+    CHECK(ev_ram_plates(t0, t0 + 100, pl, 4) == 0 && ev_ram_find(3, REC_EV_FACE, t0 + 1540, NULL, nm) < 0,
+          "the oldest detections gone");
+    ev_ram_clear();
     logbook_destroy(lb);
     rec_pool_unmount(&p);
 }

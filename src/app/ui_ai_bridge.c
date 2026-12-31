@@ -31,6 +31,7 @@
 #include "recdet.h"
 #include "ai_events.h"
 #include "ai_img.h"
+#include "ev_ram.h"
 #include "plate.h"
 #include "detect.h"
 #include "snap_where.h"
@@ -227,8 +228,9 @@ static int load_jpeg(const char *key, const snap_dirs_t *dirs, uint8_t **data, s
         if (ai_img_root(root, sizeof root) < 0) return -1;
         return ai_img_read_id(root, id, which == 'f' ? AI_PIC_FULL : AI_PIC_TARGET, data, len);
     }
-    if (strchr(key, '/') || strchr(key, ':') || snap_find(dirs, key, path, sizeof path) < 0) return -1;
-    return read_file(path, data, len);
+    if (strchr(key, '/') || strchr(key, ':')) return -1;
+    if (ev_ram_read(key, data, len) == 0) return 0;     /* no disk: kept in memory */
+    return snap_find(dirs, key, path, sizeof path) == 0 ? read_file(path, data, len) : -1;
 }
 
 /* The part `c` (fractions) of an XRGB picture made `ow` x `oh` at most,
@@ -377,9 +379,7 @@ static void *worker(void *arg)
             }
             if (!now) pthread_mutex_unlock(&g_live_mu);
         } else if (!strchr(job.key, '/')) {
-            char path[400];
-            ok = snap_find(&dirs, job.key, path, sizeof path);
-            if (ok == 0) ok = read_file(path, &data, &len);
+            ok = load_jpeg(job.key, &dirs, &data, &len);
             if (ok == 0) ok = jpeg_dec_xrgb(data, len, job.max_w, job.max_h, &px, &w, &h);
             free(data);
         }

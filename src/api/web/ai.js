@@ -493,7 +493,7 @@
   // comes (the page's WebSocket gives `event`), and for a while after it: the
   // camera's picture comes seconds behind its event.
   const FEED_TYPES = ['human', 'face', 'vehicle', 'line_crossing', 'intrusion', 'plate', 'animal', 'loitering'];
-  const FEED_MAX = 30, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12, FEED_FRESH = 8;
+  const FEED_MAX = 30, FEED_WIN = 90, FEED_PIC = 40, FEED_REC = 12;
   VG.aiFeed = (onClose) => {
     const list = h('div.ai-feed-list', h('p.muted', T('Loading...')));
     const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
@@ -506,19 +506,17 @@
     const offStatus = VG.on('status', clock);
     const key = (e) => [e.time, e.camera, e.type, e.plate || ''].join();
     // Which picture the event has now ('' none yet): the camera's, the
-    // snapshot, the recording's once it is written; with nowhere to have one
-    // from (no recording disk), the recorder's of the moment it comes.
+    // snapshot, the recording's once it is written.
     function picOf(e, was) {
       if (e.image && (e.pictures || []).length) return 'img' + e.image + e.pictures.join();
-      if (e.snapshot) return 'snap';
+      if (e.snapshot) return 'snap' + e.snapshot;
       if (e.recorded && now() - e.time >= FEED_REC) return 'rec';
-      if (was) return was;
-      return e.source === 'alarm_log' && Math.abs(now() - e.time) <= FEED_FRESH ? 'now' : '';
+      return was || '';
     }
     function pic(e, p) {
       const none = () => h('span.ai-th', { style: { color: colorOf(e.type) } }, icon(e.type === 'plate' ? 'vehicle' : e.type));
       if (!p) return none();
-      const im = p === 'now' ? h('img.ai-th', { src: '/api/v1/channels/' + e.camera + '/snapshot.jpg?source=nvr&width=384', alt: '' }) : thumb(e);
+      const im = thumb(e);
       im.addEventListener('error', () => im.replaceWith(none()));   // gone, or not to be made
       return im;
     }
@@ -552,11 +550,11 @@
         take(evs, from);
       } else if (span) { span = 0; looked = t; take([], from); }
     }
-    const waits = () => rows.some((r) => now() - r.e.time <= FEED_PIC && (!r.p || r.p === 'now'));
+    const waits = () => rows.some((r) => now() - r.e.time <= FEED_PIC && !r.p);
     const iv = setInterval(() => {
       if (busy || document.hidden) return;
       const ago = Date.now() - asked;
-      if ((want && ago >= 2000) || (ago >= 5000 && waits())) ask();
+      if ((want && ago >= 2000) || (ago >= 3000 && waits())) ask();
     }, 500);
     recTimes().then(() => { if (!stopped && !busy) ask(); });
     return {

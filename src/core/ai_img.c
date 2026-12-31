@@ -14,6 +14,7 @@
 
 #include "ai_img.h"
 #include "det_box.h"
+#include "ev_ram.h"
 #include "cam_events.h"
 #include "channel.h"
 #include "config.h"
@@ -1142,6 +1143,15 @@ static int room_for(size_t bytes)
     return 0;
 }
 
+/* No disk for them: the detection's in memory (ev_ram.h), the target
+ * itself where there is one, else the frame when it is small. */
+static void to_ram(int ch, const ai_shot_t *shot, const char *plate, int64_t now, int own)
+{
+    int target = shot->target && shot->target_len;
+    ev_ram_put(ch + 1, ai_img_rec_type(shot->meta.kind), (time_t)(now / 1000), plate, own,
+               target ? shot->target : shot->full, target ? shot->target_len : shot->full_len);
+}
+
 static void enqueue(int ch, const ai_shot_t *shot, ai_img_rec_t *r, int64_t now)
 {
     const ai_push_t *m = &shot->meta;
@@ -1227,6 +1237,10 @@ void ai_img_report(int ch, const ai_shot_t *shot)
         return;
     }
     pthread_mutex_lock(&G.mu);
+    int kept = G.open;
+    pthread_mutex_unlock(&G.mu);
+    if (!kept && (shot->full || shot->target)) to_ram(ch, shot, r.plate, now, 1);
+    pthread_mutex_lock(&G.mu);
     if (seen_again(ch, m->kind, key, now) || (!shot->full && !shot->target) ||
         !room_for(shot->full_len + shot->target_len)) {
         pthread_mutex_unlock(&G.mu);
@@ -1240,8 +1254,9 @@ void ai_img_keep(int ch, const ai_shot_t *shot)
 {
     if (ch < 0 || ch >= CHANNEL_MAX || !shot || (!shot->full && !shot->target)) return;
     pthread_mutex_lock(&G.mu);
-    int ok = room_for(shot->full_len + shot->target_len);
+    int kept = G.open, ok = room_for(shot->full_len + shot->target_len);
     pthread_mutex_unlock(&G.mu);
+    if (!kept) to_ram(ch, shot, shot->meta.plate, wall_ms(), shot->target != NULL);
     if (!ok) return;
     ai_img_rec_t r;
     memset(&r, 0, sizeof r);

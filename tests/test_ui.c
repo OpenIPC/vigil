@@ -13461,19 +13461,21 @@ static void test_feed(void)
     int asked = g_ffeed_asked;
     run(10000);
     CHECK(g_ffeed_asked == asked, "nothing reported, no picture awaited: nothing asked (%d)", g_ffeed_asked - asked);
-    /* A plate read now, on a recorder with no disk: what the camera shows. */
+    /* A plate read now, on a recorder with no disk: its picture kept in memory, by a snapshot's name. */
     char k[64];
     ffeed_put(1, 2, 12, 0, 0, "A123BC 77");
-    snprintf(k, sizeof k, "now:1:%lld:12", g_ffeed[0].time);
+    snprintf(k, sizeof k, "ch02_20261126-143204-001_plate.jpg");
+    snprintf(g_ffeed[0].snapshot, sizeof g_ffeed[0].snapshot, "%s", k);
     ++g_ffeed_seen;
     run(2600);
     CHECK(find("Plate", 0) && find("A123BC 77", 0) && find("CAM2", 0) && ffeed_key(k),
-          "a plate as it is read: its text, and the picture of the moment");
+          "a plate as it is read: its text and its picture");
     CHECK(g_ffeed_from >= (long long)g_now - 120 && find("Line crossed", 0),
           "only the last minutes asked for, the older ones still there");
-    /* The camera's own picture comes behind: it replaces that one, nothing reported. */
+    /* The camera's own pictures come behind: they replace that one. */
     g_ffeed[0].img = 20261126000002ull;
     g_ffeed[0].img_pics = 3;
+    ++g_ffeed_seen;
     run(6000);
     CHECK(ffeed_key("img:20261126000002:t"), "the plate's picture as the camera sent it");
     /* Recorded, no picture from the camera: the recording's, once it is written. */
