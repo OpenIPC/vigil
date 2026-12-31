@@ -472,9 +472,12 @@ static void alert_show(cell_t *c)
     show(c->alert, on);
 }
 
+static void feed_perm(void);
+
 static void alert_tick_cb(lv_timer_t *t)
 {
     (void)t;
+    feed_perm();
     if (!L.osd.alert_frame) return;
     ++L.alert_tick;
     for (int i = 0; i < L.n_cells; ++i) alert_show(&L.cells[i]);
@@ -1628,7 +1631,7 @@ static void feed_off_cb(void);
  * lies over them. */
 static void feed_room(int on)
 {
-    if (on) ui_feed_open(L.scr, L.sw, L.sh, feed_off_cb);
+    if (on && ui_allowed(UI_PERM_PLAYBACK)) ui_feed_open(L.scr, L.sw, L.sh, feed_off_cb);
     else ui_feed_close();
     int w = ui_feed_is_open() ? ui_feed_width(L.sw) : 0;
     L.gw = ui_model()->fixed_tiles ? L.sw : L.sw - w;
@@ -1651,6 +1654,16 @@ static void feed_show(int on)
     if (ui_ptz_is_open()) ui_ptz_close();       /* the picture it was over changes */
     L.feed = on;
     feed_room(on);
+    feed_relayout();
+}
+
+/* What was recorded is for who may play it: with a login required the bar
+ * goes at the log-out and is back with a user who may. The choice stays. */
+static void feed_perm(void)
+{
+    if (!L.feed || ui_ptz_is_open() || lv_screen_active() != L.scr || !ui_feed_offered()) return;
+    if (ui_feed_is_open() == !!ui_allowed(UI_PERM_PLAYBACK)) return;
+    feed_room(1);
     feed_relayout();
 }
 
@@ -1939,7 +1952,7 @@ static void do_action(int act, int ch)
         ui_live_color(ch);
         break;
     case ACT_FEED:
-        if (L.feed) feed_now(NULL);
+        if (L.feed && ui_allowed(UI_PERM_PLAYBACK)) feed_now(NULL);
         else ui_with_perm(UI_PERM_PLAYBACK, feed_now, &L);
         break;
     case ACT_PLAYBACK:
@@ -2301,8 +2314,8 @@ void ui_live_context_menu(const lv_point_t *at)
     if (ui_model()->pic_get && L.menu_ch >= 0 && !ui_chan_lacks(L.menu_ch, UI_CAP_PICTURE, NULL, 0))
         menu_item(panel, LV_SYMBOL_IMAGE, _("Color"), ACT_COLOR, L.menu_ch);
     if (ui_feed_offered()) {
-        lv_obj_t *b = menu_item(panel, L.feed ? LV_SYMBOL_OK : LV_SYMBOL_EYE_OPEN, _("AI Events"), ACT_FEED, -1);
-        if (L.feed) lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
+        lv_obj_t *b = menu_item(panel, ui_feed_is_open() ? LV_SYMBOL_OK : LV_SYMBOL_EYE_OPEN, _("AI Events"), ACT_FEED, -1);
+        if (ui_feed_is_open()) lv_obj_set_style_text_color(b, UI_C(ACCENT), 0);
     }
     menu_item(panel, LV_SYMBOL_SETTINGS, _("Display"), ACT_DISPLAY, -1);
     if (!ui_model()->fixed_tiles) {

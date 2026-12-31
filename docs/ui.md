@@ -342,6 +342,9 @@ recording. The menu's item again, or the bar's cross, puts it away; it is kept o
 a restart (`live.ai_events`). Turning it on and opening an event need the
 `playback` permission.
 
+Where a login is required the bar shows only while a user who may play
+recordings is logged in; the choice stays.
+
 ![AI Events beside the live view](../tests/ui/ai_feed.png)
 
 The tiles, the clock and the navigation bar keep to the rest of the screen,

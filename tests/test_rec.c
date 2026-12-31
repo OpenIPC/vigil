@@ -3251,12 +3251,14 @@ static void test_ai_events(void)
     unsigned char *mem = NULL;
     size_t ml = 0;
     CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 600, NULL, 0, "none", 4) < 0, "a picture of nothing noted: not kept");
-    ev_ram_note(4, REC_EV_LINE, t0 - 601, NULL, 0);
+    unsigned li_id = ev_ram_note(4, REC_EV_LINE, t0 - 601, NULL, 0);
     ev_ram_note(2, REC_EV_PLATE, t0 + 50, "A123BC77", 1);
-    CHECK(ev_ram_wants(4, REC_EV_LINE, t0 - 600) && !ev_ram_wants(3, REC_EV_LINE, t0 - 600), "a picture wanted");
-    CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 599, NULL, 0, "recorder", 8) == 0 &&
-              ev_ram_put(4, REC_EV_LINE, t0 - 598, NULL, 0, "again", 5) < 0 && !ev_ram_wants(4, REC_EV_LINE, t0 - 600),
+    CHECK(ev_ram_wants(li_id) && !ev_ram_wants(0) && !ev_ram_wants(li_id + 2), "a picture wanted");
+    CHECK(ev_ram_fill(li_id, "recorder", 8) == 0 &&
+              ev_ram_put(4, REC_EV_LINE, t0 - 598, NULL, 0, "again", 5) < 0 && !ev_ram_wants(li_id),
           "the recorder's, once");
+    char nm0[SNAP_NAME_MAX], nm1[SNAP_NAME_MAX];
+    CHECK(ev_ram_find(4, REC_EV_LINE, t0 - 601, NULL, nm0) == 0, "found");
     CHECK(ev_ram_put(4, REC_EV_LINE, t0 - 598, NULL, 1, "camera", 6) == 0 &&
               ev_ram_put(4, REC_EV_LINE, t0 - 597, NULL, 1, "later", 5) < 0, "the camera's in its place, the first one");
     CHECK(ev_ram_put(2, REC_EV_PLATE, t0 + 51, "B1", 1, "x", 1) < 0 &&
@@ -3279,6 +3281,23 @@ static void test_ai_events(void)
     ai_query_t qh = q;
     qh.types = 1u << REC_EV_HUMAN;
     CHECK(ai_events_search(&only_log, &qh, ev, 16) == 0, "the plate not among people");
+    CHECK(ev_ram_find(4, REC_EV_LINE, t0 - 601, NULL, nm1) == 0 && strcmp(nm0, nm1), "another picture, another name");
+    /* two of a kind a second apart: each its own */
+    unsigned id1 = ev_ram_note(6, REC_EV_FACE, t0 + 300, NULL, 0), id2 = ev_ram_note(6, REC_EV_FACE, t0 + 301, NULL, 0);
+    CHECK(ev_ram_fill(id2, "two", 3) == 0 && ev_ram_find(6, REC_EV_FACE, t0 + 300, NULL, nm0) < 0,
+          "the first is not shown with the second's");
+    CHECK(ev_ram_fill(id1, "one", 3) == 0 && ev_ram_find(6, REC_EV_FACE, t0 + 300, NULL, nm0) == 0 &&
+              ev_ram_find(6, REC_EV_FACE, t0 + 301, NULL, nm1) == 0 && strcmp(nm0, nm1), "each its own");
+    /* an animal and a loiterer of the alarm log, asked for by kind */
+    logrec_t an = { .time = t0 + 400, .ch = 7, .active = 1 };
+    snprintf(an.type, sizeof an.type, "%s", rec_event_name(REC_EV_ANIMAL));
+    logbook_push(lb, &an);
+    snprintf(an.type, sizeof an.type, "%s", rec_event_name(REC_EV_LOITER));
+    logbook_push(lb, &an);
+    ai_query_t qa = q;
+    qa.types = 1u << REC_EV_ANIMAL | 1u << REC_EV_LOITER;
+    qa.to = t0 + 500;
+    CHECK(ai_events_search(&only_log, &qa, ev, 16) == 2, "an animal and loitering, from the log alone");
     /* bounded: the oldest pictures go, then the oldest detections */
     unsigned char *big = calloc(1, EV_RAM_ONE + 1);
     ev_ram_note(1, REC_EV_HUMAN, t0 + 100, NULL, 0);

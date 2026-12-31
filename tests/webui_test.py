@@ -1459,6 +1459,8 @@ def browser(port, tmp, cfg_path, file_config, shots):
         if shots:
             time.sleep(2)
             c.shot(os.path.join(shots, "web-ai-events.png"))
+        c.js("window.__feed.length = 0; window.__feedAsked.length = 0; VG.emit('ws-open')")
+        check(c.wait("window.__feedAsked.length > 0", 10), "browser: ... the connection back: asked for what was missed")
         c.js("VG.api = window.__apiOrig; document.querySelector('.ai-feed-h button').click()")
         check(c.js("!document.querySelector('.ai-feed') && VG.load('ai_events', true) === false"), "browser: ... its cross puts it away, kept so")
         c.js("(() => { const t = document.querySelector('.grid .tile[data-cam=\"1\"]'); const r = t.getBoundingClientRect();"

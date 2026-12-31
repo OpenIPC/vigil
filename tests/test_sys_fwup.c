@@ -281,8 +281,8 @@ static void test_job(const char *ap)
      * its words; recording and the servers back. */
     fake_file("/etc/os-release", "OPENIPC_VERSION=2.6\nBUILD_ID=local-20261127-build\nBUILD_PLATFORM=ssr621q_lite\n");
     mgmt_stop();
+    setenv("FAKE_SU_FAIL", "md5", 1);           /* before its threads run programs with the environment */
     CHECK(mgmt_start() == 0, "mgmt start");
-    setenv("FAKE_SU_FAIL", "md5", 1);
     CHECK(mgmt_fw_start(FWU_SRC_FILE, ap, 1, 1, err, sizeof err) == MGMT_OK, "start, confirmed, -n: %s", err);
     CHECK(wait_fw(FWU_FAILED, 20, &st) == FWU_FAILED && strstr(st.msg, "Wrong checksum!") &&
           strstr(st.msg, "Nothing was written") && !mgmt_fw_quiet() && !mgmt_fw_keep_screen() &&

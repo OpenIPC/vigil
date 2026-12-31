@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 #include "cam_events.h"
 #include "channel.h"
@@ -286,8 +287,8 @@ static void test_disk_period(void)
     CHECK(n == 1 && num(&out[0]) == 29, "open at one end: %d", num(&out[0]));
     /* the first rotated file two days older than the period, then an hour */
     snprintf(p, sizeof p, "%s/alarms.log.1", dir);
-    struct timespec ts[2] = { { T0 - 2 * 86400, 0 }, { T0 - 2 * 86400, 0 } };
-    CHECK(utimensat(AT_FDCWD, p, ts, 0) == 0, "utimensat");
+    struct timeval ts[2] = { { T0 - 2 * 86400, 0 }, { T0 - 2 * 86400, 0 } };
+    CHECK(utimes(p, ts) == 0, "utimes");
     char *txt = slurp(p);
     const char *d = txt ? strrchr(txt, '\t') : NULL;
     int in_old = d ? atoi(d + 2) : -1;          /* the file's last record */
@@ -296,7 +297,7 @@ static void test_disk_period(void)
     n = logbook_query(b, &f, 0, 60, out, NULL);
     CHECK(in_old > 0 && n == 0, "a file written two days before the period: not read (%d, n%d)", n, in_old);
     ts[0].tv_sec = ts[1].tv_sec = T0 + in_old * 60 - 3600;
-    CHECK(utimensat(AT_FDCWD, p, ts, 0) == 0, "utimensat");
+    CHECK(utimes(p, ts) == 0, "utimes");
     n = logbook_query(b, &f, 0, 60, out, NULL);
     CHECK(n == 1 && num(&out[0]) == in_old, "an hour before (a clock put back): read (%d, n%d)", n, in_old);
     logbook_destroy(b);

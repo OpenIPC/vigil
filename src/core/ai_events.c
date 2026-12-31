@@ -139,8 +139,8 @@ static void logs_read(logbook_t *lb, const ai_query_t *q, logs_t *l)
     if (!lb) return;
     char types[256] = "";
     size_t o = 0;
-    for (int t = REC_EV_MOTION; t <= REC_EV_OTHER; ++t)
-        if (!q->types || (q->types & (1u << t))) {
+    for (int t = REC_EV_MOTION; t < REC_EV_TYPES; ++t)
+        if (t != REC_EV_DISK && t != REC_EV_PLATE && (!q->types || (q->types & (1u << t)))) {
             int w = snprintf(types + o, sizeof types - o, "%s%s", o ? "," : "", rec_event_name(t));
             if (w > 0) o += (size_t)w;
         }

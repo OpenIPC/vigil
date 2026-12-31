@@ -31,20 +31,25 @@
 #define EV_RAM_WAIT_S 30                /* a picture may come this long after its event */
 
 /* A detection of camera `cam` (1-based), a REC_EV_* `type`, began at `t`;
- * `plate`: what was read (NULL: not a plate). Any thread, as all here. */
-void ev_ram_note(int cam, int type, time_t t, const char *plate, int unconfirmed);
+ * `plate`: what was read (NULL: not a plate). Its number, for ev_ram_fill;
+ * 0 when it was not noted. Any thread, as all here. */
+unsigned ev_ram_note(int cam, int type, time_t t, const char *plate, int unconfirmed);
 
 /* The picture of the newest detection noted of `cam` and `type` (and that
  * plate, when given) within EV_RAM_WAIT_S before `t`: copied. `own`: the
- * camera sent it, so it replaces one the recorder made; the recorder's is
- * not put over any. 0, or -1 (no such detection, it has one, too large). */
+ * camera sent it, so it replaces one the recorder made, under a name of
+ * its own: who shows the old one sees that it changed. The recorder's is not
+ * put over any. 0, or -1 (no such detection, it has one, too large). */
 int ev_ram_put(int cam, int type, time_t t, const char *plate, int own, const void *jpeg, size_t len);
 
-/* Whether that detection still wants a picture. */
-int ev_ram_wants(int cam, int type, time_t t);
+/* The recorder's own picture of the detection noted as `id` (never
+ * another's that came meanwhile), and whether it still wants one. */
+int ev_ram_fill(unsigned id, const void *jpeg, size_t len);
+int ev_ram_wants(unsigned id);
 
 /* The name of the picture of `cam`'s `type` that began at `t` (2 s either
- * way, as the logs' times differ; and that plate, when given): 0, or -1. */
+ * way, as the logs' times differ, the nearest first; and that plate, when
+ * given): 0, or -1. */
 int ev_ram_find(int cam, int type, time_t t, const char *plate, char name[SNAP_NAME_MAX]);
 
 /* The picture of that name: 0 with a copy in *jpeg (malloc'd), or -1. */

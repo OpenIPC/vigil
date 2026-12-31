@@ -2071,6 +2071,22 @@ int rec_store_groups(rec_group_status_t *out, int max)
     return n;
 }
 
+int rec_store_ready(void)
+{
+    pthread_once(&g.once, init_once);
+    pthread_mutex_lock(&g.qmu);
+    int order[REC_TARGETS], n = g.n_order, ready = 0;
+    memcpy(order, g.order, sizeof order);
+    pthread_mutex_unlock(&g.qmu);
+    for (int i = 0; i < n && !ready; ++i) {
+        rec_pool_t *p = &g.t[order[i]].pool;
+        pthread_mutex_lock(&p->mu);
+        ready = p->state == RP_READY;
+        pthread_mutex_unlock(&p->mu);
+    }
+    return ready;
+}
+
 void rec_store_status(rec_store_status_t *st)
 {
     pthread_once(&g.once, init_once);

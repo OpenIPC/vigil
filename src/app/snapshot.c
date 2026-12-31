@@ -53,6 +53,8 @@
 #define CAMERA_MS    8000           /* the camera's whole answer */
 #define STILL_MS     1000           /* a decoder's next picture (1 fps is the slowest camera) */
 #define JOBS         16
+#define RAM_JOBS     6              /* of them for pictures kept in memory: the rest stay for those asked for */
+#define RAM_LATE_MS  5000           /* such a picture so long after its event shows something else */
 #define RESULTS      16
 #define AUTH_RETRY   60             /* s before a camera that refused the password is asked again */
 
@@ -937,6 +939,7 @@ typedef struct {
     /* Taken for a camera event (its settings apply): 1, or 2 a licence
      * plate; 3 a Snapshot week's continuous half hour (one picture). */
     int       event;                /* ... 5 a detection with no disk: its picture into memory (ev_ram.h) */
+    unsigned  ram;                  /* ... which (ev_ram_note) */
     int       dec;                  /* >= 0: from that decoder (snapshot_request_still) */
     long long at_ms;                /* ... the moment it shows */
     int       taken, left;          /* event: pictures so far and to come */
@@ -982,7 +985,7 @@ static int job_add(int ch, const char *kind, int event, time_t when)
          * starting with it (motion, then a person) adds none. */
         if (j->id && (event == 1 || event == 3) && j->event == event && j->ch == ch) return -1;
         /* a detection's picture still to take: the one taken serves */
-        if (j->id && event >= 4 && j->event == event && j->ch == ch && !strcmp(j->kind, kind)) return -1;
+        if (j->id && event == 4 && j->event == 4 && j->ch == ch && !strcmp(j->kind, kind)) return -1;
         if (!j->id && !free_job) free_job = j;
     }
     if (!free_job) return -1;
@@ -1075,34 +1078,26 @@ int snapshot_result(int id, char *msg, size_t cap)
     return rc;
 }
 
-/* A camera event began (on the reporting thread: only queued here), in
- * a half hour of its channel's Snapshot week that takes pictures of its
- * kind (rec_sched.h). */
-/* Nothing is written now: no disk, or only a store that is played from
- * (a read-only share, another recorder's). */
-static int no_store(void)
-{
-    rec_store_status_t *st = malloc(sizeof *st);
-    int none = 0;
-    if (st) {
-        rec_store_status(st);
-        none = st->state != RP_READY;
-    }
-    free(st);
-    return none;
-}
-
-/* Then a detection's picture is kept in memory: the camera's own
- * if it sends one, the recorder's of this moment meanwhile. */
+/* Nothing is written now (no disk, or only a store that is played from: a
+ * read-only share, another recorder's): a detection's picture is kept in
+ * memory, the camera's own if it sends one, the recorder's of this moment
+ * meanwhile. */
 static void ram_note(int ch, int type, time_t t, const char *plate, int unconfirmed)
 {
-    if (type < 1 || !no_store()) return;
-    ev_ram_note(ch + 1, type, t, plate, unconfirmed);
+    if (type < 1 || rec_store_ready()) return;
+    unsigned id = ev_ram_note(ch + 1, type, t, plate, unconfirmed);
     pthread_mutex_lock(&W.lock);
-    if (W.up && !W.stop) job_add(ch, rec_event_name(type), 5, t);
+    int n = 0;
+    for (int i = 0; i < JOBS; ++i) n += W.jobs[i].id && W.jobs[i].event == 5;
+    int job = id && n < RAM_JOBS && W.up && !W.stop ? job_add(ch, rec_event_name(type), 5, t) : -1;
+    for (int i = 0; job > 0 && i < JOBS; ++i)
+        if (W.jobs[i].id == job) W.jobs[i].ram = id;
     pthread_mutex_unlock(&W.lock);
 }
 
+/* A camera event began (on the reporting thread: only queued here), in
+ * a half hour of its channel's Snapshot week that takes pictures of its
+ * kind (rec_sched.h). */
 static void on_event(void *user, const cam_event_t *ev)
 {
     (void)user;
@@ -1263,12 +1258,22 @@ static void ai_job(const vigil_config_t *c, job_t *j)
     free(jpg);
 }
 
+/* A picture somebody asked for, or a stop, that a slow camera would hold up. */
+static int others_wait(void)
+{
+    pthread_mutex_lock(&W.lock);
+    int n = W.stop;
+    for (int i = 0; i < JOBS; ++i) n += W.jobs[i].id && W.jobs[i].event != 5 && W.jobs[i].next_at <= mono_ms();
+    pthread_mutex_unlock(&W.lock);
+    return n;
+}
+
 /* Event 5: the picture now, the screen's decoder's first (at once), else
- * whatever snapshot the channel has. Not taken when the camera's came. */
+ * whatever snapshot the channel has, while nothing else is to be taken. Not
+ * taken when the camera's came. */
 static void ram_job(const vigil_config_t *c, job_t *j)
 {
-    int type = rec_event_type(j->kind);
-    if (!ev_ram_wants(j->ch + 1, type, j->when)) return;
+    if (mono_ms() - j->next_at > RAM_LATE_MS || !ev_ram_wants(j->ram)) return;
     snapshot_size_t sz = { .w = AI_SHOT_W, .h = AI_SHOT_H, .quality = AI_SHOT_Q, .asked = 1 };
     unsigned char *jpg = NULL;
     size_t len = 0;
@@ -1276,13 +1281,14 @@ static void ram_job(const vigil_config_t *c, job_t *j)
     char used[24], err[160];
     int status, rc = -1;
     static const snapshot_src_t from[] = { SNAPSHOT_NVR, SNAPSHOT_AUTO };
-    for (int i = 0; rc < 0 && i < 2; ++i)
+    snprintf(err, sizeof err, "%s", "other pictures wait");
+    for (int i = 0; rc < 0 && i < 2 && (!i || !others_wait()); ++i)
         rc = take_cfg(c, j->ch, -1, from[i], &sz, &jpg, &len, &w, &h, used, sizeof used, &status, err, sizeof err);
     if (rc < 0) {
         vg_log("CAM%d: no picture of its %s: %s", j->ch + 1, j->kind, err);
         return;
     }
-    ev_ram_put(j->ch + 1, type, j->when, NULL, 0, jpg, len);
+    ev_ram_fill(j->ram, jpg, len);
     free(jpg);
 }
 
@@ -1384,7 +1390,9 @@ static void *worker(void *arg)
             job_t *j = &W.jobs[i];
             if (!j->id) continue;
             if (j->next_at <= now) {
-                if (!due || j->next_at < due->next_at) due = j;
+                /* those kept in memory after all the others */
+                int a = j->event == 5, b = due && due->event == 5;
+                if (!due || a < b || (a == b && j->next_at < due->next_at)) due = j;
             } else if (j->next_at - now < wait) {
                 wait = j->next_at - now;
             }

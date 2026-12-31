@@ -497,13 +497,14 @@
   VG.aiFeed = (onClose) => {
     const list = h('div.ai-feed-list', h('p.muted', T('Loading...')));
     const el = h('div.ai-feed', h('div.ai-feed-h', h('b', T('AI Events')), h('button', { type: 'button', title: T('Close'), on: { click: onClose } }, icon('x'))), list);
-    let rows = [], span = 3600, looked = 0, busy = false, want = true, asked = 0, stopped = false;
+    let rows = [], span = 3600, looked = 0, busy = false, want = true, failed = false, asked = 0, stopped = false;
     // the recorder's clock: its events are told by it
     const now = () => Math.floor(Date.now() / 1000 + skew);
     let skew = 0;
     const clock = () => { if (VG.status && VG.status.time) skew = VG.status.time - Date.now() / 1000; };
     clock();
     const offStatus = VG.on('status', clock);
+    const offOpen = VG.on('ws-open', () => { want = true; });     // what came while it was away
     const key = (e) => [e.time, e.camera, e.type, e.plate || ''].join();
     // Which picture the event has now ('' none yet): the camera's, the
     // snapshot, the recording's once it is written.
@@ -517,7 +518,9 @@
       const none = () => h('span.ai-th', { style: { color: colorOf(e.type) } }, icon(e.type === 'plate' ? 'vehicle' : e.type));
       if (!p) return none();
       const im = thumb(e);
-      im.addEventListener('error', () => im.replaceWith(none()));   // gone, or not to be made
+      // gone, or not to be made; a recording's is asked for again first (thumb)
+      let left = p === 'rec' ? 4 : 0;
+      im.addEventListener('error', () => { if (left-- <= 0) im.replaceWith(none()); });
       return im;
     }
     const time = (t) => (ymdOf(new Date(t * 1000)) === ymdOf(new Date(now() * 1000)) ? VG.fmt.time(t) : when(t));
@@ -548,19 +551,21 @@
         looked = t;
         if (span) { span = evs.length >= FEED_MAX || span >= 86400 ? 0 : 86400; want = !!span; }
         take(evs, from);
-      } else if (span) { span = 0; looked = t; take([], from); }
+      } else want = true;
+      failed = !r.ok;
     }
-    const waits = () => rows.some((r) => now() - r.e.time <= FEED_PIC && !r.p);
+    const waits = (any) => rows.some((r) => now() - r.e.time <= FEED_PIC && (any ? !r.e.image : !r.p));
     const iv = setInterval(() => {
       if (busy || document.hidden) return;
       const ago = Date.now() - asked;
-      if ((want && ago >= 2000) || (ago >= 3000 && waits())) ask();
+      // the camera's own picture may still replace the recorder's
+      if ((want && ago >= (failed ? 10000 : 2000)) || (ago >= 3000 && waits()) || (ago >= 10000 && waits(true))) ask();
     }, 500);
     recTimes().then(() => { if (!stopped && !busy) ask(); });
     return {
       el,
       event(d) { if (d.plate || (d.state === 'start' && FEED_TYPES.includes(d.event))) want = true; },
-      stop() { stopped = true; clearInterval(iv); offStatus(); el.remove(); },
+      stop() { stopped = true; clearInterval(iv); offStatus(); offOpen(); el.remove(); },
     };
   };
 

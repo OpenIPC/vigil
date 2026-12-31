@@ -69,6 +69,7 @@
 #include "sys.h"
 #include "sys_log.h"
 #include "ui_app.h"
+#include "ui_feed.h"
 #include "ui_calendar.h"
 #include "jpeg_dec.h"
 #include "link_ping.h"
@@ -13410,7 +13411,7 @@ static int ffeed_picture(const char *key, int w, int h, ui_pic_t *out)
         snprintf(k, sizeof k, "live:%d", (id % 10 == 1 ? 92 : 90) + (which == 't'));
     else
         snprintf(k, sizeof k, "live:9");
-    int rc = ui_ai_model()->picture(k, w, h, out);
+    int rc = ui_ai_model()->feed_picture(k, w, h, out);
     if (rc == 0) g_fai_pic_wait = g_ms;
     return rc;
 }
@@ -13530,6 +13531,17 @@ static void test_feed(void)
     CHECK(config_put_json("live", j, strlen(j), &e) == CONFIG_OK, "PUT live with it");
     run(3000);
     CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "shown");
+    /* A login required and nobody in: what was recorded is not for who passes by. */
+    static const char must[] = "{\"login\":true}", open_[] = "{\"login\":false}";
+    CHECK(config_put_json("ui", must, strlen(must), &e) == CONFIG_OK, "login on");
+    ui_app_refresh();
+    run(700);
+    CHECK(rect_is(0, 0, 0, 640, 360) && !find("A123BC 77", 0) && !ui_feed_is_open() && feed_cfg() == 1,
+          "nobody logged in: no bar, the choice kept");
+    CHECK(config_put_json("ui", open_, strlen(open_), &e) == CONFIG_OK, "login off");
+    ui_app_refresh();
+    run(3000);
+    CHECK(rect_is(0, 0, 0, 544, 360) && find("A123BC 77", 0), "allowed again: back by itself");
     click_text(LV_SYMBOL_CLOSE);
     run(100);
     CHECK(rect_is(0, 0, 0, 640, 360) && !feed_cfg() && !g_ffeed_kept, "its cross: off, kept so, the pictures let go");

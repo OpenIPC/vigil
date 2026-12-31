@@ -36,6 +36,7 @@
 #define ASK_MS     2000         /* between two questions at least: a busy recorder's cameras report all the time */
 #define AGAIN_MS   3000         /* ... while an event still waits for its picture */
 #define WINDOW_S   90           /* what is asked for again */
+#define BETTER_MS  10000        /* ... while the camera's own may still replace the one there is */
 #define PICS_S     40           /* an event's picture may come this long after it (ai_events.h's AI_SNAP_WINDOW, and some) */
 #define REC_S      12           /* a recording's picture made this long after: the camera's own first, and it is written */
 #define AWAY_S     3600         /* not looked at for longer: from the start again */
@@ -268,8 +269,10 @@ static void ask(long long now)
     F.ask = a;
 }
 
+/* 1: an event has no picture yet; 2: one of the recorder's. */
 static int waits_for_picture(long long now)
 {
+    int rc = 0;
     for (int i = 0; i < F.n; ++i) {
         row_t *r = &F.row[i];
         if (now - r->ev.time > PICS_S) break;
@@ -278,8 +281,9 @@ static int waits_for_picture(long long now)
             keep();
         }
         if (!r->key[0]) return 1;
+        if (!r->ev.img) rc = 2;
     }
-    return 0;
+    return rc;
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -302,8 +306,9 @@ static void tick_cb(lv_timer_t *t)
     long long now = now_s();
     uint32_t ms = lv_tick_elaps(F.asked_ms);
     unsigned seen = AI()->detections ? AI()->detections() : 0;
+    int wait = ms >= AGAIN_MS ? waits_for_picture(now) : 0;
     if (!F.asked || (ms >= ASK_MS && (F.span || seen != F.seen || now < F.looked)) ||
-        (ms >= AGAIN_MS && (waits_for_picture(now) || !AI()->detections)))
+        wait == 1 || (wait == 2 && ms >= BETTER_MS) || (ms >= AGAIN_MS && !AI()->detections))
         ask(now);
 }
 
