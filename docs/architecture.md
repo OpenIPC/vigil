@@ -828,6 +828,7 @@ N is the camera's number (CAM1 = 1) unless said otherwise.
 | zero channel viewers (2) | `kvm-view` | one per viewer, at nice 10: composes, encodes and sends its pictures (`kvm_next`) |
 | zero channel stream's feed (no writeback: SigmaStar) | `kvm-feed` | composes the screen for the platform's encoder while the stream has a client, and 5 s after (`kvm_feed_start`) |
 | NETIP server: listener | `netip-server` | accepts NETIP connections, answers XM's LAN search (`src/api/netip_srv.c`) |
+| NETIP server: its RSA key | `netip-key` | makes it once after the start, a second or more on a small board, then ends ([security.md](security.md)) |
 | NETIP server: one per connection (256 at most) | `netip-conn` | its requests, and its stream's queue onto the socket; the camera's session thread only puts a reference in that queue |
 | audio out (where the board plays sound, or `-a CH:WAV`) | `audio-out` | the camera heard: decodes, resamples and writes its sound (`audio_out.c`) |
 | ONVIF events: one per camera that has them | `onvif-evN` | its pull-point subscription: PullMessages, Renew, subscribing again (`onvif_events.c`) |

@@ -217,6 +217,7 @@ add_library(vigil_core STATIC
   src/core/cam_maint_hik.c
   src/core/hik_proto.c
   src/core/key_req.c
+  src/core/netip_crypt.c
   src/core/netip_proto.c
   src/core/overscan.c
   src/core/analog.c

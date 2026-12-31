@@ -21,6 +21,9 @@
 
 #include <pthread.h>
 
+#include <mbedtls/rsa.h>
+#include <mbedtls/version.h>
+
 #include "view_tiles.h"
 #include "activity.h"
 #include "ai_events.h"
@@ -61,6 +64,7 @@
 #include "net.h"
 #include "netip_ctl.h"
 #include "md5.h"
+#include "netip_crypt.h"
 #include "netip_proto.h"
 #include "overscan.h"
 #include "picture.h"
@@ -10271,6 +10275,92 @@ static void test_display_config(void)
     fs_rm_rf(dir);
 }
 
+/* ---- NETIP's encryption (netip_crypt.c) ---------------------------------------------- */
+
+static int never(void) { return 0; }
+static int at_once(void) { return 1; }
+
+static int test_rng(void *ctx, unsigned char *out, size_t n)
+{
+    (void)ctx;
+    return vg_random(out, n, VG_RAND_WEAK);
+}
+
+/* `text` wrapped as a client does it, with only what the device gives out. */
+static void rsa_wrap(const char *pub, const char *text, char hex[NETIP_RSA_HEX + 1])
+{
+    char n[NETIP_RSA_HEX + 1];
+    unsigned char out[NETIP_RSA_BITS / 8] = { 0 };
+    memcpy(n, pub, NETIP_RSA_HEX);
+    n[NETIP_RSA_HEX] = 0;
+    mbedtls_rsa_context r;
+    mbedtls_mpi N, E;
+    mbedtls_mpi_init(&N);
+    mbedtls_mpi_init(&E);
+#if MBEDTLS_VERSION_MAJOR >= 3
+    mbedtls_rsa_init(&r);
+#else
+    mbedtls_rsa_init(&r, MBEDTLS_RSA_PKCS_V15, 0);
+#endif
+    int rc = mbedtls_mpi_read_string(&N, 16, n) | mbedtls_mpi_read_string(&E, 16, pub + NETIP_RSA_HEX + 1) |
+             mbedtls_rsa_import(&r, &N, NULL, NULL, NULL, &E) | mbedtls_rsa_complete(&r);
+#if MBEDTLS_VERSION_MAJOR >= 3
+    rc |= mbedtls_rsa_pkcs1_encrypt(&r, test_rng, NULL, strlen(text), (const unsigned char *)text, out);
+#else
+    rc |= mbedtls_rsa_pkcs1_encrypt(&r, test_rng, NULL, MBEDTLS_RSA_PUBLIC, strlen(text), (const unsigned char *)text, out);
+#endif
+    CHECK(rc == 0, "netip rsa: a client wraps with the key given (%d)", rc);
+    for (size_t i = 0; i < sizeof out; ++i) snprintf(hex + 2 * i, 3, "%02X", out[i]);
+    mbedtls_rsa_free(&r);
+    mbedtls_mpi_free(&N);
+    mbedtls_mpi_free(&E);
+}
+
+static void test_netip_crypt(void)
+{
+    /* The bodies: made with openssl (aes-128-cbc, a zero IV, zeros after). */
+    static const uint8_t key[] = "Ab3xQ9zK0mN7pR2s";
+    static const char ka[] = "{\"Name\":\"KeepAlive\",\"SessionID\":\"0x00000001\"}\n";
+    static const char ka_enc[] = "i3TnsLIsViPtuOoAjRV8sijG1BnGFDOKnnsA9RPnhKt+7dLvyFR84ngXfO06+ZA9";
+    static const char full_enc[] = "r/opoquehIag5yEeWXlZVhkiPve3EJev26397OWLjLU=";
+    size_t n = 0;
+    char *t = netip_body_seal(key, ka, sizeof ka - 1, &n);
+    CHECK(t && !strcmp(t, ka_enc) && n == sizeof ka_enc, "netip aes: a body sealed (%s)", t ? t : "-");
+    free(t);
+    t = netip_body_seal(key, "0123456789abcdef", 16, &n);
+    CHECK(t && !strcmp(t, full_enc), "netip aes: a whole block is padded with another (%s)", t ? t : "-");
+    free(t);
+    uint8_t *b = netip_body_open(key, ka_enc, sizeof ka_enc, &n);
+    CHECK(b && n == 48 && !strcmp((char *)b, ka), "netip aes: and opened, its NUL left out");
+    free(b);
+    b = netip_body_open(key, "i3TnsLIsViPtuOoAjRV8sg==\n", 25, &n);
+    CHECK(b && n == 16 && !memcmp(b, ka, 16), "netip aes: a newline after it");
+    free(b);
+    CHECK(!netip_body_open(key, ka, sizeof ka - 1, &n) && !netip_body_open(key, "", 0, &n) &&
+              !netip_body_open(key, "AAAA", 4, &n) && !netip_body_open(key, "\0\n", 2, &n),
+          "netip aes: a clear body, none, less than a block: not opened");
+    CHECK(netip_is_clear(1000) && netip_is_clear(1412) && netip_is_clear(1413) && !netip_is_clear(1006) &&
+              !netip_is_clear(1410) && !netip_is_clear(1504),
+          "netip: the login and the media stay clear, a keepalive, a start and an alarm do not");
+
+    char pub[NETIP_RSA_HEX + 16], hex[NETIP_RSA_HEX + 1], out[NETIP_RSA_MAX + 1], small[4];
+    CHECK(netip_rsa_public(pub, sizeof pub) < 0, "netip rsa: no key before it is made");
+    CHECK(netip_rsa_make(at_once) < 0 && netip_rsa_public(pub, sizeof pub) < 0, "netip rsa: stopped while it is made");
+    CHECK(netip_rsa_make(never) == 0 && netip_rsa_make(NULL) == 0, "netip rsa: made, once");
+    CHECK(netip_rsa_public(pub, sizeof pub) == 0 && strlen(pub) == NETIP_RSA_HEX + 7 &&
+              !strcmp(pub + NETIP_RSA_HEX, ",010001") && strspn(pub, "0123456789ABCDEF") == NETIP_RSA_HEX,
+          "netip rsa: its public half as XM writes it (%s)", pub);
+    CHECK(netip_rsa_public(pub, NETIP_RSA_HEX) < 0, "netip rsa: too small a place for it");
+    rsa_wrap(pub, "viewer", hex);
+    CHECK(netip_rsa_open(hex, out, sizeof out) == 6 && !strcmp(out, "viewer"), "netip rsa: a name opened (%s)", out);
+    CHECK(netip_rsa_open(hex, small, sizeof small) < 0 && !small[0], "netip rsa: longer than its place");
+    hex[7] = hex[7] == '0' ? '1' : '0';
+    CHECK(netip_rsa_open(hex, out, sizeof out) < 0 && !out[0], "netip rsa: changed, not opened");
+    hex[9] = 'g';
+    CHECK(netip_rsa_open(hex, out, sizeof out) < 0 && netip_rsa_open("00", out, sizeof out) < 0,
+          "netip rsa: no hex, or too short");
+}
+
 /* ---- the passwords' cipher (secret.c) and the configuration's sealed passwords ---- */
 
 static void test_secret_cipher(const char *keydir)
@@ -11937,6 +12027,7 @@ int main(int argc, char **argv)
     snprintf(key, sizeof key, "%s/vigil.key", keydir);
     secret_set_key_path(key);
     test_secret_cipher(keydir);
+    test_netip_crypt();
     test_random_pool(keydir);
     test_zip_out();
     test_export_pieces();

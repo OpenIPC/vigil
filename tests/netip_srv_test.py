@@ -25,6 +25,7 @@ import base64
 import hashlib
 import json
 import os
+import random
 import shutil
 import socket
 import struct
@@ -97,6 +98,12 @@ class Conn:
             self.session = int(r["SessionID"], 16)
         return rid, r
 
+    def offer(self):
+        """Ask whether the device encrypts, as XM's clients do."""
+        self.send(1413, monitor_req(OFFER, "Claim", 0, "Main"), session=OFFER)
+        rid, data, _ = self.msg()
+        return rid, json.loads(data.rstrip(b"\x00\x0a"))
+
     def get(self, msgid, name):
         return self.reply(msgid, {"Name": name, "SessionID": "0x%08X" % self.session})
 
@@ -139,6 +146,56 @@ def closed(conn, secs=3):
                 return True
     except (socket.timeout, OSError):
         return False
+
+
+OFFER = 0x0001869F
+CLEAR = {1000, 1001, 1010, 1011, 1412, 1413, 1414, 1424, 1425, 1426, 1434, 1435, 2062, 2063, 2064, 3016}
+
+
+def aes(key, data, back=False):
+    """AES-128-CBC, a zero IV, by openssl: not the code under test."""
+    return subprocess.run(["openssl", "enc", "-d" if back else "-e", "-aes-128-cbc", "-K", key.hex(), "-iv", "0" * 32,
+                           "-nopad"], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+def rsa(public, text):
+    """RSA PKCS#1 v1.5 with "<n>,<e>", as 256 hex digits."""
+    n, e = (int(x, 16) for x in public.split(","))
+    pad = bytes(random.randrange(1, 256) for _ in range(125 - len(text)))
+    return "%0256X" % pow(int.from_bytes(b"\x00\x02" + pad + b"\x00" + text.encode(), "big"), e, n)
+
+
+class Enc(Conn):
+    """A client that encrypts, as XM's VMS does."""
+    key = None
+
+    def send(self, msgid, body, session=None):
+        if self.key is None or msgid in CLEAR:
+            return Conn.send(self, msgid, body, session)
+        data = json.dumps(body).encode() + b"\n"
+        data = base64.b64encode(aes(self.key, data + bytes(16 - len(data) % 16))) + b"\0"
+        self.s.sendall(HDR.pack(0xFF, 0, self.session if session is None else session, self.seq, 0, 0, msgid,
+                                len(data)) + data)
+        self.seq += 1
+
+    def msg(self):
+        rid, data, b12 = Conn.msg(self)
+        if self.key is not None and rid not in CLEAR and data:
+            if data[:1] == b"{" or data[-1:] != b"\0":
+                raise ValueError("message %d in the clear" % rid)
+            data = aes(self.key, base64.b64decode(data[:-1], validate=True), back=True)
+        return rid, data, b12
+
+    def login(self, user, password, public, key="k3yOfTheClient00"):
+        body = {"EncryptType": "MD5", "LoginType": "DVRIP-Web", "UserName": rsa(public, user),
+                "PassWord": rsa(public, sofia(password))}
+        if key:
+            body["CommunicateKey"] = rsa(public, key)
+        rid, r = self.reply(1000, body)
+        if r.get("Ret") == 100:
+            self.session = int(r["SessionID"], 16)
+            self.key = key.encode() if key else None
+        return rid, r
 
 
 def monitor_req(session, action, ch, stream):
@@ -193,9 +250,9 @@ def run(vigild, h264, h265, tmp, procs):
     with open(cfg, "w") as f:
         f.write("cameras:\n  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n  - url: \"netip://admin:cam@127.0.0.1:%d/\"\n"
                 "api:\n  listen: \"127.0.0.1:%d\"\n  shadow: \"%s/shadow\"\n  users: \"%s\"\n"
-                "web:\n  enabled: false\nnetip_server:\n  port: %d\n" % (cam[0], cam[1], api_port, tmp, users, port))
+                "web:\n  enabled: false\nnetip_server:\n  encryption: disable\n  port: %d\n" % (cam[0], cam[1], api_port, tmp, users, port))
     log = open(os.path.join(tmp, "a.log"), "w")
-    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "90"], stdout=log, stderr=subprocess.STDOUT))
+    procs.append(subprocess.Popen([vigild, "-f", cfg, "-t", "120"], stdout=log, stderr=subprocess.STDOUT))
 
     def up():
         try:
@@ -294,8 +351,9 @@ def run(vigild, h264, h265, tmp, procs):
     m.close()
 
     # ---- XMEye's first word: a claim with the session 0x0001869F asks
-    # whether the device encrypts. 103 says no, the number given back; then
-    # the app logs in on the same connection, without waiting to be told.
+    # whether the device encrypts. With encryption off 103 says no, the
+    # number given back; then the app logs in on the same connection,
+    # without waiting to be told.
     offer = 0x0001869F
     x = Conn(port)
     x.send(1413, monitor_req(offer, "Claim", 0, "Main"), session=offer)
@@ -493,6 +551,111 @@ def run(vigild, h264, h265, tmp, procs):
         print("     vigild ran %.1f s; its output, by the second:" % took)
         print("".join("     | %5.1f %s\n" % x for x in stamped), end="")
     check('the camera calls it "Gate"' in out, "... and takes the names")
+
+    # ---- encryption, switched on while it runs; the key takes a moment
+    def enc_set(how):
+        st, _ = api(api_port, "PUT", "/api/v1/config/netip_server",
+                    {"enabled": True, "port": port, "encryption": how})
+        return st == 200
+
+    def offered(ret):
+        end = time.time() + 20
+        while True:
+            c = Conn(port)
+            rid, r = c.offer()
+            c.close()
+            if r.get("Ret") == ret or time.time() > end:
+                return rid, r
+            time.sleep(0.2)
+    c = Conn(port)
+    rid, r = c.reply(1010, {"Name": ""})
+    check(rid == 1011 and r.get("Ret") == 102, "encryption off: 1010 gets 102 (%s)" % r)
+    c.close()
+    check(enc_set("enable"), "encryption: enable")
+    rid, r = offered(100)
+    pub = r.get("PublicKey", "")
+    check(rid == 1414 and r.get("Ret") == 100 and len(pub) == 263 and pub.endswith(",010001") and
+          r.get("LoginEncryptionType") == {"MD5": True, "NONE": True, "RSA": True} and
+          r.get("DataEncryptionType") == {"AES": True, "AESV2": False} and r.get("EncryptAlgo") == "RSA_V1.5" and
+          r.get("Bits") == 1024 and CLEAR <= set(r.get("NotEncryptMsgID", [])),
+          "the offer taken: 100, the key, clear logins still welcome (%s)" % str(r)[:120])
+    e = Enc(port)
+    rid, r = e.reply(1010, {"Name": ""})
+    check(rid == 1011 and r.get("PublicKey") == pub and r.get("CommunicateBits") == 128, "1010 gives the same key")
+    e.offer()
+    rid, r = e.login("viewer", "secret", pub)
+    check(rid == 1001 and r.get("Ret") == 100 and e.session, "an encrypted login on the same connection (%s)" % r)
+    rid, r = e.get(1006, "KeepAlive")
+    check(rid == 1007 and r.get("Ret") == 100, "its keepalive, encrypted both ways")
+    rid, r = e.get(1042, "ChannelTitle")
+    check(r.get("Ret") == 100 and len(r.get("ChannelTitle", [])) == 2, "and a configuration (%s)" % r)
+    Conn.send(e, 1042, {"Name": "ChannelTitle", "SessionID": "0x%08X" % e.session})
+    rid, data, _ = e.msg()
+    check(rid == 1043 and json.loads(data.rstrip(b"\0\n")).get("Ret") == 124, "a request in the clear among them: refused, 124")
+    e.key, key = b"another key 0000", e.key
+    e.send(1042, {"Name": "ChannelTitle", "SessionID": "0x%08X" % e.session})
+    e.key = key
+    rid, data, _ = e.msg()
+    check(rid == 1043 and json.loads(data.rstrip(b"\0\n")).get("Ret") == 124, "... one with another key too")
+    rid, r = e.offer()
+    check(rid == 1414 and r.get("Ret") == 103, "the offer again once logged in: 103 (%s)" % str(r)[:60])
+    e.send(1560, {"Name": "OPSNAP", "SessionID": "0x%08X" % e.session, "OPSNAP": {"Channel": 0}})
+    rid, data, _ = e.msg()
+    check(rid == 1561 and (data[:2] == b"\xff\xd8" or data[:1] == b"{"), "a snapshot's answer too (%s)" % data[:40])
+    b = Conn(port)
+    b.session = e.session
+    rid, r = b.reply(1413, monitor_req(e.session, "Claim", 0, "Main"))
+    check(rid == 1414 and r.get("Ret") == 100, "a claim on a second connection, clear as ever")
+    rid, r = e.reply(1410, monitor_req(e.session, "Start", 0, "Main"))
+    fr = b.frames(3)
+    check(rid == 1411 and r.get("Ret") == 100 and len(fr) == 3 and fr[0][0] == "I", "started encrypted, it plays")
+    m2 = Enc(port)                  # a client that encrypts on its media connection as well
+    m2.session, m2.key = e.session, e.key
+    m2.reply(1413, monitor_req(e.session, "Claim", 1, "Main"))
+    m2.send(1562, {"Name": "OPForceIframe", "SessionID": "0x%08X" % e.session})
+    rid, data, _ = m2.msg()
+    check(rid == 1563 and json.loads(data.rstrip(b"\0\n")).get("Ret") == 100, "encrypted there: read, answered so")
+    m2.close()
+    b.close()
+    e2 = Enc(port)
+    rid, r = e2.login("viewer", "secret", pub, key=None)
+    check(r.get("Ret") == 100 and e2.get(1006, "KeepAlive")[1].get("Ret") == 100, "only the login wrapped: clear after it")
+    e2.close()
+    e3 = Enc(port)
+    rid, r = e3.login("viewer", "wrong", pub)
+    check(r.get("Ret") == 203 and closed(e3), "a wrong password, encrypted: 203 (%s)" % r)
+    e4 = Conn(port)
+    rid, r = e4.login("0" * 256, xm="0" * 256)
+    check(r.get("Ret") == 203 and closed(e4), "what does not open: 203, told apart by nothing (%s)" % r)
+    c = Conn(port)
+    rid, r = c.login("viewer", "secret")
+    check(r.get("Ret") == 100, "a clear login beside it (%s)" % r)
+    check(enc_set("force"), "encryption: force")
+    check(closed(c), "force ends the session that was in the clear")
+    check(e.get(1006, "KeepAlive")[1].get("Ret") == 100, "... not the encrypted one")
+    rid, r = offered(100)
+    check(r.get("LoginEncryptionType") == {"MD5": False, "NONE": False, "RSA": True} and r.get("PublicKey") == pub,
+          "forced: the offer says RSA only, the key the same")
+    c = Conn(port)
+    rid, r = c.login("viewer", "secret")
+    check(rid == 1001 and r.get("Ret") == 124, "a clear login refused, 124 (%s)" % r)
+    c.close()
+    e2 = Enc(port)
+    rid, r = e2.login("viewer", "secret", pub, key=None)
+    check(r.get("Ret") == 124, "... and one without a key for the rest (%s)" % r)
+    e2.close()
+    e2 = Enc(port)
+    rid, r = e2.login("viewer", "secret", pub)
+    check(r.get("Ret") == 100, "an encrypted one gets in (%s)" % r)
+    e2.close()
+    e.close()
+    check(enc_set("disable"), "encryption: disable")
+    rid, r = offered(103)
+    check(r.get("Ret") == 103, "off again: 103")
+    e2 = Enc(port)
+    rid, r = e2.login("viewer", "secret", pub)
+    check(r.get("Ret") == 124, "an encrypted login then: 124 (%s)" % r)
+    e2.close()
 
     # ---- five wrong logins lock the address out, even for the right one
     for _ in range(5):
