@@ -7856,8 +7856,8 @@ static void test_plugins_page(void)
     nav_to("Plugins");
     click_text("Gateway");
     run(100);
-    lv_obj_t *id = find("0123456789abcdef", 0), *on = find("online", 0);
-    CHECK(id && on && find("online, 203.0.113.9", 0) && find("online, 203.0.113.17", 0), "its ID, its blocks");
+    lv_obj_t *id = find("0123456789abcdef", 0), *on = row_ctl("Enabled", &lv_switch_class);
+    CHECK(id && on && !find("online", 0) && find("online, 203.0.113.9", 0) && find("online, 203.0.113.17", 0), "its ID, its blocks");
     lv_obj_t *empty = row_ctl_in(lv_obj_get_parent(lv_obj_get_parent(lv_obj_get_parent(find("Server", 0)))), "Port", &lv_textarea_class);
     CHECK(empty && !lv_textarea_get_text(empty)[0] && !strcmp(lv_textarea_get_placeholder_text(empty), "(default)"),
           "a number left empty says so");
@@ -7872,12 +7872,12 @@ static void test_plugins_page(void)
     run(100);
     CHECK(g_pl_saves == was + 2 && !g_plug[0].field[8].value[0], "... and empty again");
     id = find("0123456789abcdef", 0);
-    on = find("online", 0);
+    on = row_ctl("Enabled", &lv_switch_class);
     lv_area_t a, b;
     if (id && on) {
         lv_obj_get_coords(id, &a);
         lv_obj_get_coords(on, &b);
-        CHECK(a.x2 < b.x1, "how it does beside the code");
+        CHECK(a.y2 < b.y1, "the first block under the ID");
         lv_obj_t *code = lv_obj_get_child(lv_obj_get_parent(id), 0);
         lv_obj_get_coords(code, &b);
         CHECK(abs(a.x1 + a.x2 - b.x1 - b.x2) <= 2 && a.y1 > b.y2 && !find("ID", 0), "the ID alone, under the code's middle");

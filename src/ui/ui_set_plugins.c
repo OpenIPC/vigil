@@ -113,6 +113,9 @@ static void show(page_t *p)
     }
     const ui_plugin_t *g = &p->all[p->sel];
     show_state(p->state[0], g);
+    if (p->qr_box && !g->message[0] && g->state != UI_PLUGIN_ERROR && g->state != UI_PLUGIN_MISSING)
+        lv_obj_add_flag(p->state[0], LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(p->state[0], LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < g->n_fields; ++i) {
         if (!p->ctl[i]) continue;
         if (g->field[i].type == UI_PLUGIN_QR) {
@@ -292,15 +295,12 @@ static lv_obj_t *flex(lv_obj_t *parent, lv_flex_flow_t flow, lv_flex_align_t cro
     return c;
 }
 
-/* The code, its text under its middle; beside them how the plugin does
- * and what it is for. */
+/* The code, its text under its middle; under them what is wrong, when
+ * something is (the list says how it does). */
 static void qr(page_t *p, lv_obj_t *sect, int i)
 {
-    lv_obj_t *c = flex(sect, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, VG_SPACE_XL);
-    lv_obj_set_width(c, LV_PCT(100));
-    lv_obj_set_style_pad_ver(c, VG_SPACE_MD, 0);
-    lv_obj_t *l = flex(c, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_CENTER, VG_SPACE_SM);
-    ui_ring_room(l);
+    lv_obj_t *l = flex(sect, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_CENTER, VG_SPACE_SM);
+    lv_obj_set_style_pad_ver(l, VG_SPACE_MD, 0);
     p->qr_box = lv_obj_create(l);
     ui_plain(p->qr_box);
     lv_obj_set_style_bg_opa(p->qr_box, LV_OPA_COVER, 0);
@@ -313,14 +313,8 @@ static void qr(page_t *p, lv_obj_t *sect, int i)
     lv_group_add_obj(ui_set_group(p->s), p->qr_box);
     ui_focus_style(p->qr_box);
     p->ctl[i] = ui_label(l, "-", VG_FONT_MD_LV, UI_C(TEXT));
-    p->row[i] = c;
-    lv_obj_t *t = flex(c, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_START, VG_SPACE_SM);
-    lv_obj_set_width(t, 0);
-    lv_obj_set_flex_grow(t, 1);
-    p->state[0] = ui_label(t, "", VG_FONT_LG_LV, UI_C(TEXT));
-    lv_obj_set_width(p->state[0], LV_PCT(100));
-    lv_label_set_long_mode(p->state[0], LV_LABEL_LONG_WRAP);
-    if (p->all[p->sel].about[0]) ui_set_note(t, p->all[p->sel].about, UI_C(TEXT2));
+    p->row[i] = l;
+    p->state[0] = ui_set_note(sect, "", UI_C(TEXT));
 }
 
 static void field(page_t *p, lv_obj_t *sect, int i)

@@ -61,7 +61,7 @@ the network, and what its rights and `events` give it.
 | Key | |
 |---|---|
 | `api` | `1`, this page's interface. |
-| `name`, `version`, `about` | Shown in the list; `about`, what it is for in a few words, on its page too. |
+| `name`, `version`, `about` | Shown in the list; `about` is what it is for, in a few words. |
 | `program` | A file in the plugin's directory. |
 | `root` | `true`: it runs as root. Only for what cannot be done otherwise. |
 | `memory` | What it may use, MB: 4 to 256, 32 without it. |
@@ -84,7 +84,7 @@ own `permissions` that an account needs to see and set it. The types:
 | `list` | One of `options` (up to 8): `{"value", "label"}`. |
 | `state` | A text the plugin sends; read only. |
 | `button` | Tells the plugin it was pressed. |
-| `qr` | A `state` shown as a QR code, large at a click, with the text alone under it (up to 127 bytes; a longer one is not shown). The first one opens the page, the plugin's state and `about` beside it. |
+| `qr` | A `state` shown as a QR code, large at a click, with the text alone under it (up to 127 bytes; a longer one is not shown). The first one opens the page; the plugin's state is then said there only when something is wrong. |
 | `block` | A heading; the fields after it stand under it. |
 
 A plugin of the firmware image that has a `qr` field is run for a moment

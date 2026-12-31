@@ -1001,11 +1001,10 @@
       head.querySelector('h1').append(icon('next'), h('span', { title: p.name }, p.name));
     }
     const state = h('div.st'), rows = {}, get = {}, shows = {};
-    // A QR code, what one comes to the page for, goes first, its text under its middle, how the plugin does beside it.
+    // A QR code, what one comes to the page for, goes first, its text under its middle; under them what is wrong, when something is (the list says how it does).
     const qr = p.fields.find((f) => f.type === 'qr'), pic = h('div.qr'), idText = h('b');
-    const about = p.about ? h('span.help', p.about) : null;
-    const main = h('div.panel', qr ? h('div.qrbox', h('div.code', pic, idText), h('div.what', state, about))
-      : h('div.row.ro', h('label', T('State')), h('div.ctl', state, about)));
+    const main = h('div.panel', qr ? h('div.qrbox', h('div.code', pic, idText), state)
+      : h('div.row.ro', h('label', T('State')), h('div.ctl', state, p.about ? h('span.help', p.about) : null)));
     let into = main;
     pane.appendChild(main);
     for (const f of p.fields) {
@@ -1058,6 +1057,7 @@
     function draw(n) {
       const x = n.plugins.find((q) => q.id === p.id);
       state.replaceChildren(plugState(x));
+      state.classList.toggle('hidden', !!qr && !!x && !x.message && x.state !== 'error' && x.state !== 'missing');
       for (const f of x ? x.fields : []) {
         if (f.type === 'qr' && f === x.fields.find((q) => q.type === 'qr') && idText.textContent !== (f.value || '—')) {
           idText.textContent = f.value || '—';
