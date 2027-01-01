@@ -12129,12 +12129,13 @@ static void *mb_fill(void *arg)
 
 static long rss_kb(void)
 {
-    long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
+    char line[128];
+    long kb = 0;
+    FILE *f = fopen("/proc/self/status", "r");
     if (!f) return 0;
-    if (fscanf(f, "%*s %ld", &pages) != 1) pages = 0;
+    while (!kb && fgets(line, sizeof line, f)) sscanf(line, "VmRSS: %ld", &kb);
     fclose(f);
-    return pages * (sysconf(_SC_PAGESIZE) / 1024);
+    return kb;
 }
 
 static void test_mem_give_back(void)
