@@ -344,6 +344,28 @@ def main():
             check(r.get("Ret") == 100 and r2.get("Ret") == 100 and got >= 20000,
                   "the SDK's seek: Stop, Stop, Start, played again on its claim's connection (%d bytes)" % got)
             c.json(1420, stopm)
+            # XMEye: by time, the camera in Channel and always the same made-up
+            # FileName, of another camera: Channel's is played
+            m4 = Netip(nport)
+            m4.session = c.session
+            xpar = dict(tpar, FileName="/idea0/2015-10-20/002/00.00.00-00.00.09[H][@bff][0].h264")
+            xreq = lambda act: {"Name": "OPPlayBack", "SessionID": c.sid(), "OPPlayBack": {
+                "Action": act, "Parameter": xpar, "StartTime": f0["BeginTime"], "EndTime": fmt(now + 60)}}
+            r, r2 = m4.json(1424, xreq("Claim")), c.json(1420, xreq("Start"))
+            got, t_end = 0, time.time() + 10
+            while time.time() < t_end and got < 20000:
+                try:
+                    m, b = m4.recv(5)
+                except (socket.timeout, EOFError):
+                    break
+                if m == 1422:
+                    got += len(b)
+            # both cameras play the same clip: the log says which was opened
+            played = [l for l in vlog().splitlines() if ": playback of CAM" in l][-1]
+            check(r.get("Ret") == 100 and r2.get("Ret") == 100 and got >= 20000 and "playback of CAM1 main" in played,
+                  "XMEye's playback: Channel's camera, not its made-up FileName's (%d bytes, %s)" % (got, played))
+            c.json(1420, xreq("Stop"))
+            m4.s.close()
             # its playback strip (DownloadRecordThumbnail): Type *, the clip's
             # range, no event pictures: the recording's own picture
             c.send(2038, {"Name": "OPBreviaryPic", "SessionID": c.sid(), "OPBreviaryPic": {

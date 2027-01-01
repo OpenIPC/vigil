@@ -3617,18 +3617,21 @@ static int do_bytime(conn_t *c, const netip_hdr_t *h, const cJSON *req)
 
 /* What an OPPlayBack names: the camera, stream and range. 0, -1. */
 /* *named: the request names its channel and stream (Channel, or a
- * recording's FileName), not only a time. */
+ * recording's FileName), not only a time. Played by time (PlayMode
+ * ByTime) the Channel counts and the FileName does not: XMEye sends the
+ * same made-up one, of camera 001, whichever camera it plays. */
 static int play_target(const cJSON *op, int *ch, int *sub, time_t *from, time_t *to, int *named)
 {
     const cJSON *par = cJSON_GetObjectItemCaseSensitive(op, "Parameter");
-    const char *fn = jstr(par, "FileName");
+    const char *fn = jstr(par, "FileName"), *mode = jstr(par, "PlayMode");
     time_t a = netip_time_parse(jstr(op, "StartTime")), b = netip_time_parse(jstr(op, "EndTime"));
     char kind;
     time_t fa;
     *ch = jint(par, "Channel", -1);
     *sub = jint(par, "StreamType", 0) ? 1 : 0;
     *named = *ch >= 0;
-    if (fn && netip_file_parse(fn, ch, sub, &fa, &kind) == 0) {
+    int by_time = *named && mode && !strcasecmp(mode, "ByTime");
+    if (fn && !by_time && netip_file_parse(fn, ch, sub, &fa, &kind) == 0) {
         *named = 1;
         if (a < 0) a = fa;
     }

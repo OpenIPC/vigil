@@ -839,7 +839,9 @@ time), `M` (motion) or `A` (another event). A client plays one by
 claiming it (1424, `OPPlayBack` `Claim`, `Parameter.Channel`) and
 starting it (1420, `Start`, or `DownloadStart` for a download, with
 `Parameter.Channel`, `StreamType`, `FileName` and `StartTime` /
-`EndTime`). What is played is the start's: XM's SDK claims with its
+`EndTime`). Played by time (`PlayMode` `ByTime`), the camera is
+`Parameter.Channel`'s and the `FileName` is not read: XMEye sends the
+same made-up one for every camera. What is played is the start's: XM's SDK claims with its
 template's dates (2018-09-12), as stock recorders it only reserves the
 connection, and its range is used only when the start names none. The
 same two ways as live view: XM's
