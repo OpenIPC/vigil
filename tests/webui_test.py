@@ -1306,7 +1306,14 @@ def browser(port, tmp, cfg_path, file_config, shots):
                    " HTMLAnchorElement.prototype.click = function () { got.push(this.getAttribute('href').replace(/.*from=/, '')); };"
                    " document.querySelector('.pane button.primary').click();"
                    " setTimeout(() => { HTMLAnchorElement.prototype.click = was; done(got.join(' ')); }, 1500); })")
-        check(got == "1000&to=2000.5&hours=08:00-18:00&speed=240 2000.5&to=3000&hours=08:00-18:00&speed=240", "browser: ... Download: both (%s)" % got)
+        check(got == "1000&to=2000.5&hours=08:00-18:00&speed=240&fps=25 2000.5&to=3000&hours=08:00-18:00&speed=240&fps=25", "browser: ... Download: both (%s)" % got)
+        c.js("(() => { const s = " + nums + "[1]; s.value = 300; s.oninput(); })()")
+        check(c.js("document.querySelector('.pane button.primary').disabled") is True, "browser: ... another speed typed: nothing to start from until it is told")
+        # Playback's clip of 20 s within a minute, of a camera not in the list
+        c.js("location.hash = '#/settings/backup/jobs'")
+        c.wait("document.querySelector('.pane') && !document.querySelector('.pane input[type=number]')", 5)
+        c.js("window.__q = ''; VG.lapse = { camera: 31, stream: 'main', from: 1700000005, to: 1700000025 }; location.hash = '#/settings/backup/timelapse'")
+        check(c.wait("/camera=31&.*from=1700000005&to=1700000025/.test(window.__q)", 10), "browser: ... Playback's clip, to the second")
         c.js("VG.api = window.__was")
         c.js("location.hash = '#/settings/backup/jobs'")
         check(c.wait("/No backups yet|Backup \\d+/.test(document.querySelector('.pane').textContent)", 10), "browser: Backup > Jobs")

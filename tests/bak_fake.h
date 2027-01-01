@@ -22,6 +22,7 @@ typedef struct {
     int         n_ev;
     struct { int cam; bak_event_t e; } ev[FAKE_EVENTS];
     unsigned    piece_ms;               /* sleep after each piece the export writes */
+    int         lapse_bad;              /* a time-lapse of this camera cannot be told (1-based) */
     int         no_faststart;
     int         fail_cam;               /* exports of this camera fail (a chunk was reused) */
     int         exports;                /* counted */

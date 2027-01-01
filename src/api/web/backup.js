@@ -263,7 +263,8 @@
     const any = chans.some((c) => c.on), cams = chans.length ? chans.filter((c) => !any || c.on) : [{ n: 1 }];
     if (!L.to) { const d = midnight(new Date()); L.from = d - 86400; L.to = d; }
     if (VG.lapse) { Object.assign(L, VG.lapse); VG.lapse = null; }
-    if (!cams.some((c) => c.n === L.camera)) L.camera = cams[0].n;
+    if (!L.camera) L.camera = cams[0].n;
+    if (!cams.some((c) => c.n === L.camera)) cams.push({ n: L.camera });     // one Playback had open, its state not to be seen here
     const row = (t, ...x) => h('div.acts', h('span.muted.lab', { style: { width: '6em' } }, t), x);
     const clock = (s) => { s = Math.round(s); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60); };
     const cam = h('select', cams.map((c) => h('option', { value: c.n }, VG.chanName(c.n, c.name))));
@@ -271,7 +272,7 @@
     const stream = h('select', h('option', { value: 'main' }, T('Main stream')), h('option', { value: 'sub' }, T('Sub-stream')));
     stream.value = L.stream;
     const iso = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
-    const sod = (t) => t - midnight(new Date(t * 1000));
+    const sod = (t) => { const d = new Date(t * 1000); return d.getHours() * 3600 + d.getMinutes() * 60; };     // by the clock: a day may have 23 or 25 hours
     const fd = F.dateField(iso(L.from)), ft = F.timeField(sod(L.from)), td = F.dateField(iso(L.to)), tt = F.timeField(sod(L.to));
     const day = h('input.switch', { type: 'checkbox', checked: L.day }), ha = F.timeField(L.a), hb = F.timeField(L.b);
     const hours = h('span', ha, ' - ', hb);
@@ -282,11 +283,17 @@
     pane.appendChild(h('div.panel', row(T('Copy to'), dest), note, h('div.acts', go)));
     const pc = VG.can('playback');
     let dests = [], est = null, gen = 0, timer = 0;
-    const at = (d, t) => (d.value && t.seconds != null ? new Date(d.value + 'T00:00:00').getTime() / 1000 + t.seconds : null);
+    // The fields show minutes: one left as it was is the moment it came from, to the second.
+    const was = { from: L.from, to: L.to };
+    const at = (d, t, k) => {
+      if (!d.value || t.seconds == null) return null;
+      const m = new Date(d.value + 'T' + hh(t.seconds) + ':00').getTime() / 1000;
+      return m === Math.floor(was[k] / 60) * 60 ? was[k] : m;
+    };
     const hh = (s) => pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s / 60) % 60);
     function read() {
       L.camera = +cam.value; L.stream = stream.value; L.day = day.checked;
-      const a = at(fd, ft), b = at(td, tt);
+      const a = at(fd, ft, 'from'), b = at(td, tt, 'to');
       if (a == null || b == null || (!L.day && (ha.seconds == null || hb.seconds == null))) return T('Type a time as {0}', F.hint());
       L.from = a; L.to = b;
       if (!L.day) { L.a = ha.seconds; L.b = hb.seconds; }
@@ -328,7 +335,14 @@
         ...(est.files.length > 1 ? [h('br'), T('The video changes format: {0} files', est.files.length)] : []));
       sync();
     }
-    const later = () => { clearTimeout(timer); timer = setTimeout(ask, 400); };
+    const later = () => {
+      // What was told is of other choices now: nothing to start from it.
+      ++gen;
+      est = null;
+      sync();
+      clearTimeout(timer);
+      timer = setTimeout(ask, 400);
+    };
     for (const x of [cam, stream, fd, ft, td, tt, day, ha, hb]) x.addEventListener('change', later);
     length.oninput = () => { if (+length.value >= 1) { L.length = +length.value; L.speed = 0; later(); } };
     speed.oninput = () => { if (+speed.value >= 1) { L.speed = +speed.value; later(); } };
@@ -353,12 +367,14 @@
       }
       if (est.files.length > 5) { VG.toast(T('More than 5 files at once: choose fewer days.'), 'bad'); return; }
       go.disabled = true;
-      for (const f of est.files) {
-        const a = h('a', { href: '/api/v1/record/timelapse.mp4?' + query(f.from, f.to, { speed: est.speed }), download: '' });
+      // All the links before the first wait: the fields may change meanwhile.
+      const links = est.files.map((f) => '/api/v1/record/timelapse.mp4?' + query(f.from, f.to, { speed: est.speed, fps: est.fps }));
+      for (const href of links) {
+        const a = h('a', { href, download: '' });
         document.body.appendChild(a);
         a.click();
         a.remove();
-        if (est.files.length > 1) await new Promise((done) => setTimeout(done, 500));    // clicked together, a browser may keep only the last
+        if (links.length > 1) await new Promise((done) => setTimeout(done, 500));    // clicked together, a browser may keep only the last
       }
       sync();
     };

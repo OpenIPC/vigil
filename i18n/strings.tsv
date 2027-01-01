@@ -3483,6 +3483,7 @@ uw	channel: nightly or latest	canal: nightly o latest	canal: nightly ou latest	�
 uw	channels {0}..{1}, separated by commas	canales {0}..{1}, separados por comas	canais {0}..{1}, separados por vírgulas	каналы {0}..{1} через запятую	通道{0}..{1}，以逗号分隔
 uw	chat ids (123456, -1001234567890) or @channel names, separated by commas	id de chat (123456, -1001234567890) o nombres @channel, separados por comas	IDs de chat (123456, -1001234567890) ou nomes @canal, separados por vírgulas	id чатов (123456, -1001234567890) или имена @channel, через запятую	chat id（123456、-1001234567890）或@channel名称，用逗号分隔
 uw	check the airflow	compruebe la ventilación	verifique a ventilação	проверьте обдув	请检查散热
+uw	choose fewer days	elija menos días	escolha menos dias	выберите меньше дней	请选择更少的天数
 uw	chunk stream {0}	flujo de chunks {0}	chunk stream {0}	поток чанков {0}	块流{0}
 uw	classic MP4 (index first) cannot be made yet: choose fragmented MP4	aún no se puede crear MP4 clásico (índice primero): elija MP4 fragmentado	o MP4 clássico (índice primeiro) ainda não pode ser feito: escolha MP4 fragmentado	классический MP4 (индекс в начале) пока не создаётся: выберите фрагментированный MP4	暂不支持经典MP4（索引在前）：请选分片MP4
 uw	clean	correcto	limpo	исправен	正常
@@ -3683,6 +3684,7 @@ uw	more files than a configuration export has	más archivos de los que tiene una
 uw	more lines or fields than the camera takes, or one it cannot read	más líneas o zonas de las que admite la cámara, o una que no puede leer	mais linhas ou zonas do que a câmera aceita, ou uma que ela não consegue ler	линий или зон больше, чем принимает камера, или одну она не может прочитать	行数或字段数超过摄像机上限，或有其无法读取的项
 uw	more parts than one backup may have ({0} files)	más partes de las que admite un respaldo ({0} archivos)	mais partes do que um backup pode ter ({0} arquivos)	частей больше, чем допускает одно архивирование (файлов: {0})	分段数超过一次备份的上限（{0}个文件）
 uw	more streams than followed	más flujos de los que se siguen	mais streams do que os acompanhados	потоков больше, чем отслеживается	码流数超过可跟踪数
+uw	more than {0} files	más de {0} archivos	mais de {0} arquivos	больше {0} файлов	超过 {0} 个文件
 u	motion	movimiento	movimento	движение	移动
 uw	motion_region: '0' or '1' only	motion_region: solo '0' o '1'	motion_region: só '0' ou '1'	motion_region: только '0' или '1'	motion_region：只能为'0'或'1'
 uw	mount options: letters, digits and = , . _ - : / only	opciones de montaje: solo letras, dígitos y = , . _ - : /	opções de montagem: só letras, dígitos e = , . _ - : /	параметры монтирования: только буквы, цифры и = , . _ - : /	挂载选项：仅限字母、数字和= , . _ - : /

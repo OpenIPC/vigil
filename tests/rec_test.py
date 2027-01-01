@@ -331,8 +331,8 @@ def run(vigild, data, secs, here, tmp, procs):
     check(not decode_errors(out), "timelapse.mp4: it plays")
     check(abs(len(body) - tl["bytes"]) < tl["bytes"] * 0.3, "its size as told (%d, %d)" % (len(body), tl["bytes"]))
     codes = [api.call("GET", "/api/v1/record/timelapse?" + x)[0] for x in
-             (q, q + "&speed=nan", q + "&speed=0.5", q + "&length=1e99", q + "&speed=9&hours=9-10", "camera=3&from=%.3f&to=%.3f&speed=50" % (frm, to))]
-    check(codes == [400] * 5 + [404], "timelapse: bad values refused, 404 of nothing (%s)" % codes)
+             (q, q + "&speed=nan", q + "&speed=0.5", q + "&length=1e99", q + "&speed=9&hours=9-10", q + "&speed=9x", q + "&speed=9&fps=26", q + "&length=9&fps=10", "camera=3&from=%.3f&to=%.3f&speed=50" % (frm, to))]
+    check(codes == [400] * 8 + [404], "timelapse: bad values refused, 404 of nothing (%s)" % codes)
     st, _, body = api.call("HEAD", "/api/v1/record/timelapse.mp4?%s&length=2" % q)
     check(st == 200 and not body, "timelapse.mp4: HEAD answered")
 

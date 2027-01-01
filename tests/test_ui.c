@@ -9032,6 +9032,16 @@ static void test_lapse_page(void)
     click_text(LV_SYMBOL_DOWNLOAD "  Back up");
     run(300);
     CHECK(g_fl_started == 1 && g_fl.length_s == 60 && !strcmp(g_fb_last.dest, "sdb1"), "Back up: the job to the stick");
+
+    /* Playback's clip of 20 s within a minute: to the second, until a field is another. */
+    ui_vbackup_lapse(0, 1793000405, 1793000425);
+    run(900);
+    CHECK(g_fl.from_us == 1793000405000000ull && g_fl.to_us == 1793000425000000ull, "Playback's marks kept (%llu-%llu)", g_fl.from_us, g_fl.to_us);
+    lv_textarea_set_text(nth_of(&lv_textarea_class, 1), "23:58");
+    run(900);
+    CHECK(g_fl.from_us == 1793000405000000ull && g_fl.to_us > 1793000425000000ull && g_fl.to_us % 60000000 == 0, "the end typed: that minute's");
+    button(BTN_RIGHT);                  /* back to the page under it */
+    run(300);
 }
 
 static void test_backup_page(void)

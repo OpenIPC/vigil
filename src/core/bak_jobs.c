@@ -304,7 +304,10 @@ int bak_submit(const bak_req_t *r, char *err, size_t cap)
     if (r->layout != BAK_LAYOUT_FRAG && r->layout != BAK_LAYOUT_FASTSTART) FAIL("layout: frag or faststart");
     if (r->gaps < BAK_GAPS_KEEP || r->gaps > BAK_GAPS_SPLIT) FAIL("gaps: keep, remove or split");
     if (r->dir[0] != '/') FAIL("no destination");
-    if ((r->lapse > 0 || r->lapse_s > 0) && !g_src.lapse) FAIL("no time-lapse here");
+    if (r->lapse != 0 || r->lapse_s != 0) {
+        if (!(r->lapse >= 1) && !(r->lapse_s >= 1)) FAIL("time-lapse: a speed or a length, 1 and more");
+        if (!g_src.lapse) FAIL("no time-lapse here");
+    }
     bak_req_t *copy = malloc(sizeof *copy);
     if (!copy) FAIL("out of memory");
     *copy = *r;
@@ -477,6 +480,8 @@ static void file_named(const bak_req_t *r, bak_file_t *f)
     if (f->lapse > 0 && ext) snprintf(ext, sizeof f->name - (size_t)(ext - f->name), "_timelapse.mp4");
 }
 
+static int cancelled(slot_t *s);
+
 /* A time-lapse's files: one a range, more where the format changes or the
  * destination takes no larger one (write_file). */
 static int plan_lapse(slot_t *s, const bak_src_t *src)
@@ -492,8 +497,20 @@ static int plan_lapse(slot_t *s, const bak_src_t *src)
         bak_file_t f = { .cam = it->cam, .stream = it->stream, .from_us = it->from_us, .to_us = it->to_us,
                          .state = BAK_F_WAITING };
         bak_lapse_t l;
-        if (src->lapse(src->user, &x, r->lapse_s, &l, err, sizeof err) < 0) continue;
+        if (cancelled(s)) {
+            rc = -1;
+            break;
+        }
+        if (src->lapse(src->user, &x, r->lapse_s, &l, err, sizeof err) < 0) {
+            if (strstr(err, "nothing recorded")) continue;
+            /* not a backup that says done with a range missing */
+            pthread_mutex_lock(&g_lock);
+            snprintf(s->pub.msg, sizeof s->pub.msg, "CAM%d: %s", it->cam, err);
+            pthread_mutex_unlock(&g_lock);
+            return -1;
+        }
         f.lapse = l.speed;
+        f.fps = l.fps;
         f.est = l.bytes;
         file_named(r, &f);
         pthread_mutex_lock(&g_lock);
@@ -789,7 +806,7 @@ static int write_file(slot_t *s, const bak_src_t *src, int i, sink_t *k, char *m
     k->bytes = k->unsynced = 0;
     bak_export_t x = { f.cam, f.stream, f.from_us, f.to_us, r->layout,
                        r->gaps == BAK_GAPS_REMOVE ? BAK_GAPS_REMOVE : BAK_GAPS_KEEP, f.cont,
-                       f.lapse, r->day_a, r->day_b, r->split_bytes };
+                       f.lapse, r->day_a, r->day_b, r->split_bytes, f.fps };
     uint64_t end = f.to_us;
     char err[160] = "";
     int rc = src->export_mp4(src->user, &x, sink, k, &end, err, sizeof err);
@@ -901,9 +918,9 @@ static void run(slot_t *s)
         state = BAK_FAILED;
     } else if (plan(s, &src) < 0) {
         pthread_mutex_lock(&g_lock);
-        snprintf(msg, sizeof msg, "%s", s->pub.msg);
+        snprintf(msg, sizeof msg, "%s", s->cancel ? "cancelled" : s->pub.msg);
         pthread_mutex_unlock(&g_lock);
-        state = BAK_FAILED;
+        state = cancelled(s) ? BAK_CANCELLED : BAK_FAILED;
     } else if (mkdir(r->dir, 0755) < 0 && errno != EEXIST) {
         snprintf(msg, sizeof msg, "cannot make %.150s: %s", r->dir, strerror(errno));
         state = BAK_FAILED;

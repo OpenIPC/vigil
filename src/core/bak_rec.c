@@ -133,7 +133,7 @@ static int relay(void *user, const void *data, size_t len)
 static lapse_req_t lapse_req(const bak_export_t *x, double length_s)
 {
     return (lapse_req_t){ .cam = x->cam, .stream = x->stream, .from_us = x->from_us, .to_us = x->to_us,
-                          .day_a = x->day_a, .day_b = x->day_b, .speed = x->lapse, .length_s = length_s };
+                          .day_a = x->day_a, .day_b = x->day_b, .speed = x->lapse, .length_s = length_s, .fps = x->fps };
 }
 
 static int lapse(void *user, const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap)
@@ -147,7 +147,7 @@ static int lapse(void *user, const bak_export_t *x, double length_s, bak_lapse_t
     int n = p ? lapse_look(p, &r, &in, part, LAPSE_PARTS, err, cap) : -1;
     if (n <= 0) return -1;
     *out = (bak_lapse_t){ .recorded_s = (double)in.recorded_us / 1e6, .speed = in.speed, .slowest = in.key_s * LAPSE_FPS_MIN,
-                          .files = n };
+                          .files = n, .fps = in.fps };
     for (int i = 0; i < n; ++i) {
         out->bytes += part[i].bytes;
         out->length_s += (double)part[i].frames / in.fps;

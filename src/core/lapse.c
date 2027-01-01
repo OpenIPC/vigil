@@ -87,12 +87,13 @@ int lapse_resolve(rec_pool_t *p, const lapse_req_t *r, lapse_info_t *in, char *e
         snprintf(err, cap, "the range ends before it starts");
         return -1;
     }
-    if (r->speed > 0 ? !(r->speed >= 1 && r->speed <= LAPSE_SPEED_MAX) : !(r->length_s >= 1 && r->length_s <= 86400)) {
+    if (r->speed > 0 ? !(r->speed >= 1 && r->speed <= LAPSE_SPEED_MAX) || (r->fps && (r->fps < LAPSE_FPS_MIN || r->fps > LAPSE_FPS))
+                     : !(r->length_s >= 1 && r->length_s <= 86400) || r->fps) {
         snprintf(err, cap, "a speed (1 to %d) or a length (1 s and more) is needed", LAPSE_SPEED_MAX);
         return -1;
     }
     rec_span_t *sp;
-    int n = rec_q_spans(p, r->cam, r->stream, r->from_us, r->to_us, &sp);
+    int n = rec_q_spans_online(p, r->cam, r->stream, r->from_us, r->to_us, &sp);
     int long_at = 0;
     for (int i = 0; i < n; ++i) {
         in->recorded_us += in_hours_us(sp[i].from_us, sp[i].to_us, r->day_a, r->day_b);
@@ -112,10 +113,12 @@ int lapse_resolve(rec_pool_t *p, const lapse_req_t *r, lapse_info_t *in, char *e
      * takes fewer a second, down to LAPSE_FPS_MIN. */
     double fps = floor(in->speed / in->key_s + 0.001);
     in->fps = fps >= LAPSE_FPS ? LAPSE_FPS : fps < LAPSE_FPS_MIN ? LAPSE_FPS_MIN : (unsigned)fps;
-    if (in->speed / in->fps < in->key_s) in->speed = in->key_s * in->fps;
-    in->step_us = (uint64_t)(in->speed / in->fps * 1e6);
-    if (rec_s * 1e6 / (double)in->step_us > LAPSE_FRAMES_MAX) {
-        snprintf(err, cap, "too long: %d minutes at most", LAPSE_FRAMES_MAX / LAPSE_FPS / 60);
+    if (r->fps) in->fps = r->fps;
+    else if (in->speed / in->fps < in->key_s) in->speed = in->key_s * in->fps;
+    in->step_us = (uint64_t)ceil(in->speed / in->fps * 1e6);
+    /* a few more: the speed may have been rounded on its way here */
+    if (rec_s * 1e6 / (double)in->step_us > LAPSE_S_MAX * in->fps + 50) {
+        snprintf(err, cap, "too long: %d minutes at most", LAPSE_S_MAX / 60);
         return -1;
     }
     return 0;
@@ -144,9 +147,17 @@ int lapse_look(rec_pool_t *p, const lapse_req_t *r, lapse_info_t *in, lapse_part
 {
     if (lapse_resolve(p, r, in, err, cap) < 0) return -1;
     int n = 0;
-    for (uint64_t from = r->from_us; from && n < max;) {
+    for (uint64_t from = r->from_us; from;) {
         rec_plan_t pl;
-        if (lapse_plan(p, r, in, from, &pl) < 0) break;
+        if (lapse_plan(p, r, in, from, &pl) < 0) {
+            snprintf(err, cap, "cannot read the recording");
+            return -1;
+        }
+        if (pl.n && n == max) {                 /* not the whole of it, so none */
+            rec_plan_free(&pl);
+            snprintf(err, cap, "more than %d files: choose fewer days", max);
+            return -1;
+        }
         if (pl.n)
             out[n++] = (lapse_part_t){ from, pl.next_us ? pl.next_us : r->to_us, lapse_bytes(p, &pl), pl.n, pl.width, pl.height };
         from = pl.next_us > from ? pl.next_us : 0;

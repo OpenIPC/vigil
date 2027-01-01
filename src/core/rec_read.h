@@ -36,6 +36,8 @@ typedef struct {
  * returns how many, or -1. Stream REC_AUTO: those of either stream,
  * joined (what Auto plays). */
 int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
+/* The same of one stream, only what can be read now (no target offline). */
+int rec_q_spans_online(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
 
 /* Auto: what a player of several cameras at once plays of a camera
  * (docs/recording.md "Auto"), the sub-stream where it has video at the

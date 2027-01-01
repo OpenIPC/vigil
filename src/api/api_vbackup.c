@@ -364,6 +364,7 @@ static int create(struct mg_connection *conn)
         else r->split_bytes = (uint64_t)split->valuedouble << 20;
     }
     const cJSON *tl = cJSON_GetObjectItemCaseSensitive(b, "timelapse");
+    if (!bad && tl && !cJSON_IsNull(tl) && !cJSON_IsObject(tl)) bad = "timelapse", why = "a speed (times faster) or a length (s)";
     if (!bad && cJSON_IsObject(tl)) {
         const cJSON *sp = cJSON_GetObjectItemCaseSensitive(tl, "speed"), *ln = cJSON_GetObjectItemCaseSensitive(tl, "length");
         if (cJSON_IsNumber(sp)) r->lapse = sp->valuedouble;

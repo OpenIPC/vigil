@@ -128,8 +128,12 @@ static int lapse(void *user, const bak_export_t *x, double length_s, bak_lapse_t
         snprintf(err, cap, "nothing recorded then");
         return -1;
     }
+    if (x->cam == f->lapse_bad) {
+        snprintf(err, cap, "too long: 24 minutes at most");
+        return -1;
+    }
     double speed = x->lapse > 0 ? x->lapse : rec / length_s;
-    *out = (bak_lapse_t){ rec, speed, 5, rec / speed, (uint64_t)(rec / speed * 25) * 1000, 1 };
+    *out = (bak_lapse_t){ rec, speed, 5, rec / speed, (uint64_t)(rec / speed * 25) * 1000, 1, 25 };
     return 0;
 }
 

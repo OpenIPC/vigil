@@ -383,6 +383,17 @@ static void test_lapse(void)
     r.items[0].to_us = AT(160);
     id = bak_submit(&r, err, sizeof err);
     CHECK(id > 0 && wait_job((unsigned)id, 5000, &j) == BAK_FAILED && strstr(j.msg, "nothing recorded"), "nothing then: %s", j.msg);
+    /* One of two ranges cannot be made: no backup that says done without it. */
+    r.n = 2;
+    r.items[0] = (bak_item_t){ 1, 0, AT(0), AT(60) };
+    r.items[1] = (bak_item_t){ 2, 0, AT(0), AT(60) };
+    g_f.cam[2][0] = g_f.cam[1][0];
+    g_f.lapse_bad = 2;
+    id = bak_submit(&r, err, sizeof err);
+    CHECK(id > 0 && wait_job((unsigned)id, 5000, &j) == BAK_FAILED && strstr(j.msg, "CAM2: too long"), "one cannot be made: %s", j.msg);
+    g_f.lapse_bad = 0;
+    r.lapse_s = -1;
+    CHECK(bak_submit(&r, err, sizeof err) < 0, "a length of -1 is no copy: %s", err);
     bak_lapse_t l;
     bak_export_t x = { .cam = 1, .from_us = AT(0), .to_us = AT(60), .lapse = 100 };
     CHECK(bak_lapse(&x, 0, &l, err, sizeof err) == 0 && fabs(l.length_s - 36) < 0.1, "what it would be: %.1f s", l.length_s);

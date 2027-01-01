@@ -29,7 +29,7 @@
 /* What was chosen stays for the next time. */
 static struct {
     int       init, ch, stream, year, month, picking_to, from_s, to_s, all_day, a, b, length, speed, by_speed;
-    long long from_day, to_day;
+    long long from_day, to_day, x_from, x_to;  /* x_: what ui_lapse_preset was given, to the second */
     char      dest[32];
 } g;
 
@@ -74,6 +74,27 @@ static long ymd_of(long long t)
     return y * 10000L + m * 100 + d;
 }
 
+/* A time of the clock on a day; a day may have 23 or 25 hours. */
+static long long clock_on(long long day, int sec)
+{
+    time_t t = (time_t)day;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    tm.tm_hour = sec / 3600;
+    tm.tm_min = sec / 60 % 60;
+    tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    return (long long)mktime(&tm);
+}
+
+static int clock_of(long long at)
+{
+    time_t t = (time_t)at;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return tm.tm_hour * 3600 + tm.tm_min * 60;
+}
+
 static void state_init(void)
 {
     if (g.init) return;
@@ -99,10 +120,12 @@ void ui_lapse_preset(int ch, long long from, long long to)
     g.year = y;
     g.month = m;
     g.from_day = day_at(y, m, d);
-    g.from_s = (int)(from - g.from_day);
+    g.from_s = clock_of(from);
     ymd(to - 1, &y, &m, &d);
     g.to_day = day_at(y, m, d);
-    g.to_s = (int)(to - 1 - g.to_day) / 60 * 60;
+    g.to_s = clock_of(to - 1);
+    g.x_from = from;
+    g.x_to = to;
     g.picking_to = 0;
 }
 
@@ -263,7 +286,10 @@ static const char *fields(page_t *k, ui_lapse_t *l)
     g.from_s = a;
     g.to_s = b;
     if (!day) g.a = ha / 60, g.b = hb / 60;
-    long long from = g.from_day + a, to = g.to_day + b + 60;
+    long long from = clock_on(g.from_day, a), to = clock_on(g.to_day, b) + 60;
+    /* The fields show minutes: one left as it was is Playback's mark itself. */
+    if (g.x_from && from == g.x_from / 60 * 60) from = g.x_from;
+    if (g.x_to && to - 60 == (g.x_to - 1) / 60 * 60) to = g.x_to;
     if (to <= from) return _("The range ends before it starts");
     *l = (ui_lapse_t){ .cam = ch + 1, .stream = st, .from_us = (unsigned long long)from * 1000000,
                        .to_us = (unsigned long long)to * 1000000, .day_a = day ? 0 : g.a, .day_b = day ? 0 : g.b };

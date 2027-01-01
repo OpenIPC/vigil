@@ -1228,6 +1228,13 @@ static void test_lapse(rec_pool_t *p, uint64_t t0, uint64_t change, uint64_t t1)
         rec_plan_free(&pl);
     }
     free(o.b);
+    /* One of several is made as they all are, whatever its keyframes say. */
+    lapse_req_t g = { .cam = 1, .stream = 1, .from_us = part2[1].from_us, .to_us = t1, .speed = 50, .fps = 10 };
+    CHECK(lapse_resolve(p, &g, &li, err, sizeof err) == 0 && li.fps == 10 && li.step_us == 5000000, "10 a second as told (%u, %s)", li.fps, err);
+    g.fps = 26;
+    CHECK(lapse_resolve(p, &g, &li, err, sizeof err) < 0, "26 a second refused");
+    n = lapse_look(p, &f, &li, part2, 1, err, sizeof err);
+    CHECK(n < 0 && strstr(err, "more than 1 files"), "more files than there is room for: none told (%s)", err);
 
     /* Only hours it was not recorded in; nothing at all; bad values. */
     time_t ts = (time_t)(t0 / 1000000);

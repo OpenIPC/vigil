@@ -95,6 +95,7 @@ typedef struct {
     double   lapse;
     int      day_a, day_b;
     uint64_t max_bytes;
+    unsigned fps;                       /* bak_lapse_t's, so that each file of several is as they all are; 0: none said */
 } bak_export_t;
 
 typedef struct {
@@ -103,6 +104,7 @@ typedef struct {
     double   length_s;
     uint64_t bytes;                     /* an estimate */
     int      files;
+    unsigned fps;
 } bak_lapse_t;
 
 typedef struct {
@@ -209,6 +211,7 @@ typedef struct {
     int      state;                     /* BAK_F_* */
     int      cont;                      /* follows the file before it (bak_export_t.cont) */
     double   lapse;                     /* a time-lapse, this many times faster; 0: a copy */
+    unsigned fps;                       /* ... at this many pictures a second */
     char     name[96];
 } bak_file_t;
 

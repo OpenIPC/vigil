@@ -12,7 +12,9 @@
  *
  * Gaps in the recording and the hours left out take no time in it; no
  * sound. Where the video changes format the file ends (the rest is
- * another). Any thread. Times are UTC microseconds.
+ * another). Where only the parameter sets change, they go before every
+ * picture and the file still says avc1/hvc1: players that take sets only
+ * from the index refuse avc3/hev1 altogether. Any thread. Times are UTC microseconds.
  */
 #ifndef LAPSE_H
 #define LAPSE_H
@@ -21,7 +23,8 @@
 
 #define LAPSE_FPS        25
 #define LAPSE_FPS_MIN    5
-#define LAPSE_FRAMES_MAX 36000          /* 24 min at 25 a second */
+#define LAPSE_S_MAX      1440           /* 24 min of video */
+#define LAPSE_FRAMES_MAX (LAPSE_S_MAX * LAPSE_FPS + 100)    /* in a file; the 100 for what rounding adds */
 #define LAPSE_PARTS      32             /* files told of */
 #define LAPSE_SPEED_MAX  1000000
 
@@ -32,6 +35,8 @@ typedef struct {
                                            [a, b), over midnight when a > b; the same: all of it */
     double   speed;                     /* times faster than it was; 0: by length_s */
     double   length_s;                  /* the video's length wanted */
+    unsigned fps;                       /* with a speed, for one file of several: what lapse_resolve said
+                                           of them all; the keyframes may come otherwise here. 0: as they come */
 } lapse_req_t;
 
 typedef struct {
@@ -54,7 +59,7 @@ int lapse_plan(rec_pool_t *p, const lapse_req_t *r, const lapse_info_t *in, uint
 uint64_t lapse_bytes(rec_pool_t *p, const rec_plan_t *pl);
 
 /* What it would be: its files (another where the video changes format),
- * how many of them, `max` at most; *in as lapse_resolve's. 0 (never) or
+ * how many of them, more than `max` being an error; *in as lapse_resolve's. 0 (never) or
  * less: none, with `err`. */
 typedef struct {
     uint64_t from_us, to_us, bytes;

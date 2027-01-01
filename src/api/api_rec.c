@@ -1099,29 +1099,41 @@ out:
 
 /* ---- time-lapses (lapse.h) ---- */
 
-/* camera, stream, from, to, hours=08:00-18:00, speed= or length=. The pool,
- * or NULL with the answer sent. */
-static rec_pool_t *lapse_asked(struct mg_connection *conn, lapse_req_t *r, lapse_info_t *in, int *rc)
+/* A whole number or fraction, 0 when not given; -1: something else. */
+static int lapse_num(struct mg_connection *conn, const char *name, double *v)
+{
+    char s[24], *end;
+    *v = 0;
+    if (qvar(conn, name, s, sizeof s) < 0 || !s[0]) return 0;
+    *v = strtod(s, &end);
+    return *end || !isfinite(*v) ? -1 : 0;
+}
+
+static int lapse_refused(struct mg_connection *conn, const char *err)
+{
+    return send_error(conn, strstr(err, "nothing recorded") ? 404 : 400, err, NULL);
+}
+
+/* camera, stream, from, to, hours=08:00-18:00, speed= (and fps=) or
+ * length=. The pool, or NULL with the answer sent. */
+static rec_pool_t *lapse_asked(struct mg_connection *conn, lapse_req_t *r, int *rc)
 {
     memset(r, 0, sizeof *r);
-    char h[16], v[24];
+    char h[16];
+    double fps;
     if (cam_stream(conn, &r->cam, &r->stream, rc) < 0 || range(conn, &r->from_us, &r->to_us, rc) < 0) return NULL;
     qvar(conn, "hours", h, sizeof h);
     if (lapse_hours_parse(h, &r->day_a, &r->day_b) < 0) {
         *rc = send_error(conn, 400, "hours: 08:00-18:00", NULL);
         return NULL;
     }
-    qvar(conn, "speed", v, sizeof v);
-    r->speed = strtod(v, NULL);
-    qvar(conn, "length", v, sizeof v);
-    r->length_s = strtod(v, NULL);
-    rec_pool_t *p = pool_or_503(conn, rc);
-    char err[128];
-    if (p && lapse_resolve(p, r, in, err, sizeof err) < 0) {
-        *rc = send_error(conn, strstr(err, "nothing recorded") ? 404 : 400, err, NULL);
+    if (lapse_num(conn, "speed", &r->speed) < 0 || lapse_num(conn, "length", &r->length_s) < 0 ||
+        lapse_num(conn, "fps", &fps) < 0 || fps < 0 || fps > LAPSE_FPS || fps != floor(fps)) {
+        *rc = send_error(conn, 400, "speed, length and fps are numbers", NULL);
         return NULL;
     }
-    return p;
+    r->fps = (unsigned)fps;
+    return pool_or_503(conn, rc);
 }
 
 int api_rec_lapse(struct mg_connection *conn)
@@ -1131,10 +1143,10 @@ int api_rec_lapse(struct mg_connection *conn)
     lapse_part_t part[LAPSE_PARTS];
     char err[128];
     int rc;
-    rec_pool_t *p = lapse_asked(conn, &r, &in, &rc);
+    rec_pool_t *p = lapse_asked(conn, &r, &rc);
     if (!p) return rc;
     int n = lapse_look(p, &r, &in, part, LAPSE_PARTS, err, sizeof err), frames = 0;
-    if (n <= 0) return send_error(conn, 404, err, NULL);
+    if (n <= 0) return lapse_refused(conn, err);
     cJSON *d = cJSON_CreateObject();
     cJSON_AddNumberToObject(d, "recorded", secs(in.recorded_us));
     cJSON_AddNumberToObject(d, "speed", round(in.speed * 1000) / 1000);
@@ -1179,8 +1191,10 @@ static int h_lapse_mp4(struct mg_connection *conn)
     lapse_req_t r;
     lapse_info_t in;
     int rc;
-    rec_pool_t *p = lapse_asked(conn, &r, &in, &rc);
+    rec_pool_t *p = lapse_asked(conn, &r, &rc);
     if (!p) return rc;
+    char err[128];
+    if (lapse_resolve(p, &r, &in, err, sizeof err) < 0) return lapse_refused(conn, err);
     rec_plan_t pl;
     if (lapse_plan(p, &r, &in, r.from_us, &pl) < 0) return send_error(conn, 500, "out of memory", NULL);
     if (!pl.n) {

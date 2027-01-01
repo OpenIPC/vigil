@@ -299,6 +299,10 @@ def run(vigild, data, secs, here, tmp, procs):
               abs(p["duration"] - tl["length"]) < 0.3, "time-lapse: %s plays, as told before (%s, %s)" % (f["name"], p, tl))
     st, _ = api.json("DELETE", "/api/v1/backup/jobs/%d" % job["id"]) if job else (0, None)
 
+    codes = [api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": frm, "to": to, "dest": usb, "timelapse": x})[0]
+             for x in (60, "60", {}, {"speed": -1}, {"length": 0})]
+    check(codes == [400] * 5, "time-lapse: bad ones refused, no copy instead (%s)" % codes)
+
     # ---- cancelled half way: the file under way goes
     st, j = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1, 2], "from": frm, "to": to, "dest": usb,
                                                      "gaps": "split", "split_mb": 1})

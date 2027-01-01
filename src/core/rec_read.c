@@ -1293,6 +1293,13 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, 
     return q_spans(p, st_, stream, from, to, 0, out);
 }
 
+int rec_q_spans_online(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    return q_spans(p, st_, stream, from, to, 1, out);
+}
+
 int rec_q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
 {
     *bound = dir > 0 ? UINT64_MAX : 0;
