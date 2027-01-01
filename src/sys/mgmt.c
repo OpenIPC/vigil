@@ -35,6 +35,7 @@
 #include "sys_nas.h"
 #include "sys_raid.h"
 #include "rec_store.h"
+#include "vg_mem.h"
 #include "vg_random.h"
 #include "vg_thread.h"
 #include "vg_wait.h"
@@ -1132,6 +1133,10 @@ int mgmt_alarm_post(const char *json)
     return 0;
 }
 
+/* How often freed memory goes back to the system (vg_mem.h): a peak's is
+ * there again before the next one. */
+#define MEM_BACK_S 20
+
 static void *timer(void *arg)
 {
     vg_thread_name("mgmt-timer");
@@ -1145,7 +1150,7 @@ static void *timer(void *arg)
     }
     int ntp_applied = -1, nas_known = 0, n_nas_seen = 0;
     time_t now0 = mono(), ntp_at = now0 + 30, ddns_at = now0 + 20, beat_at = now0;
-    time_t mail_at = 0, started = now0;
+    time_t mail_at = 0, started = now0, mem_at = now0 + MEM_BACK_S;
     uint64_t cursor = events_head();
     char mail[MAIL_LINES * 64] = "";
     int mail_n = 0;
@@ -1220,6 +1225,11 @@ static void *timer(void *arg)
         }
 
         alarm_watch(now, started);
+
+        if (now >= mem_at) {
+            vg_mem_give_back();
+            mem_at = now + MEM_BACK_S;
+        }
 
         /* Events: to the alarm center as they come, and the troubling
          * ones by mail, gathered. */
