@@ -1217,11 +1217,21 @@ int config_write_atomic(const char *path, const char *data, size_t len, char *er
     return 0;
 }
 
-static const char yaml_header[] =
+/* The file vigild saves: without the help, which is ten times the settings.
+ * The old file and the new one lie side by side until the rename, and a
+ * board's flash overlay may have less than 100 KB free. */
+static const char file_header[] =
     "vigild configuration: https://github.com/OpenIPC/vigil/blob/main/docs/api.md\n"
-    "vigild rewrites this file when the settings are changed through its HTTP\n"
-    "API or on-screen UI. The comments come from vigild's own description of\n"
-    "each setting: comments and formatting written by hand are not kept.";
+    "Every setting explained: docs/vigil.example.yaml there, or this file printed\n"
+    "with vigild -f FILE -w -. vigild rewrites it when settings are changed:\n"
+    "comments written by hand are not kept.";
+
+/* -w -: to be read */
+static const char help_header[] =
+    "vigild configuration: https://github.com/OpenIPC/vigil/blob/main/docs/api.md\n"
+    "Printed by vigild -w -, with its own description of each setting. The file\n"
+    "vigild saves has the settings only, and is rewritten when they are changed\n"
+    "through its HTTP API or on-screen UI: comments written by hand are not kept.";
 
 int config_check_text(const vigil_config_t *c, config_format_t fmt, char *err, size_t cap)
 {
@@ -1231,7 +1241,7 @@ int config_check_text(const vigil_config_t *c, config_format_t fmt, char *err, s
     return -1;
 }
 
-static char *file_text(const vigil_config_t *c, config_format_t fmt, char *err, size_t cap)
+static char *file_text(const vigil_config_t *c, config_format_t fmt, int help, char *err, size_t cap)
 {
     cJSON *doc = schema_to_json(&config_schema, c, 0);
     char *text = NULL;
@@ -1264,7 +1274,7 @@ static char *file_text(const vigil_config_t *c, config_format_t fmt, char *err, 
     }
     if (!doc) snprintf(err, cap, "out of memory");
     if (doc && fmt == CONFIG_YAML) {
-        text = schema_yaml_emit(&config_schema, doc, yaml_header);
+        text = schema_yaml_emit(&config_schema, doc, help ? help_header : file_header, help);
     } else if (doc && (text = cJSON_Print(doc)) != NULL) {
         /* cJSON_Print's terminator becomes the newline that ends a POSIX
          * text file; the string needs one byte more for its own. */
@@ -1286,7 +1296,7 @@ static char *file_text(const vigil_config_t *c, config_format_t fmt, char *err, 
 char *config_file_text(const vigil_config_t *c, config_format_t fmt)
 {
     char err[400];
-    char *text = file_text(c, fmt, err, sizeof err);
+    char *text = file_text(c, fmt, 1, err, sizeof err);
     if (!text) vg_log("config: %s", err);
     return text;
 }
@@ -1304,7 +1314,7 @@ char *config_export_text(const vigil_config_t *c, config_secret_fn fn, void *ctx
     char *text = NULL;
     if (!doc) snprintf(err, cap, "out of memory");
     else if (seal_doc(doc, 1, &st) < 0) snprintf(err, cap, "cannot seal the passwords for the export");
-    else if (!(text = schema_yaml_emit(&config_schema, doc, export_header))) snprintf(err, cap, "out of memory");
+    else if (!(text = schema_yaml_emit(&config_schema, doc, export_header, 0))) snprintf(err, cap, "out of memory");
     /* The document held the passwords in the clear until sealed. */
     if (doc && !text) {
         char *p = cJSON_PrintUnformatted(doc);
@@ -1348,7 +1358,7 @@ int config_import_text(const char *text, size_t len, config_secret_fn fn, void *
 int config_save_file(const char *path, const vigil_config_t *c, char *err, size_t cap)
 {
     if (config_check_text(c, config_format(path), err, cap) < 0) return -1;
-    char *text = file_text(c, config_format(path), err, cap);
+    char *text = file_text(c, config_format(path), 0, err, cap);
     if (!text) return -1;
     int rc = config_write_atomic(path, text, strlen(text), err, cap);
     free(text);

@@ -276,13 +276,13 @@ static void test_users(void)
     CHECK(fits > 8 && fits < 40 && users_right_of("storage", "gate.some-long-right-00", 0) == RIGHT_FULL,
           "no room: refused, the others kept (%d)", fits);
 
-    /* The file: 0600, commented YAML, hashes only; read back as it was. */
+    /* The file: 0600, YAML, hashes only; read back as it was. */
     struct stat st;
     CHECK(stat(users, &st) == 0 && (st.st_mode & 0777) == 0600, "users file is 0600 (%o)", st.st_mode & 0777);
     char *text = slurp(users);
-    CHECK(text && strstr(text, "# Groups") && strstr(text, "name: anna") && strstr(text, "password: \"$6$") &&
+    CHECK(text && !strstr(text, "# Groups") && strstr(text, "\ngroups:\n") && strstr(text, "name: anna") && strstr(text, "password: \"$6$") &&
           strstr(text, "password_enc: \"enc:v1:") && !strstr(text, "annapw") && !strstr(text, "onvif") &&
-          !strstr(text, "netip_password") && !strstr(text, "digest"), "commented YAML: hashes, sealed passwords:\n%s",
+          !strstr(text, "netip_password") && !strstr(text, "digest"), "YAML: hashes, sealed passwords:\n%s",
           text ? text : "");
     free(text);
     unsigned gen = users_generation();
@@ -306,9 +306,9 @@ static void test_users(void)
     gen = users_generation();
     stat(users, &st);
     text = slurp(users);
-    char *grp = text ? strstr(text, "# Groups") : NULL;
+    char *grp = text ? strstr(text, "# vigil's") : NULL;
     if (grp) {
-        grp[2] = 'g';
+        grp[2] = 'V';
         f = fopen(users, "r+");
         fputs(text, f);
         fclose(f);
@@ -382,7 +382,7 @@ static void test_users(void)
           "a user with only its crypt hash: nothing yet");
     CHECK(users_login("gus", "secret", &perms, why, sizeof why) == 1, "gus logs in with the password");
     text = slurp(users);
-    CHECK(text && strstr(text, "netip_password: ") && strstr(text, "From an older vigild"),
+    CHECK(text && strstr(text, "netip_password: ") && strstr(text, "digest: "),
           "the file rewritten, fay's old hashes kept until she does:\n%s", text ? text : "");
     free(text);
     CHECK(users_login("fay", "secret", &perms, why, sizeof why) == 1, "fay logs in with the password");

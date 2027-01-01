@@ -548,8 +548,9 @@ and describing the table itself so a UI can build its forms from it.
 Adding a setting is a row and a struct member. Inside, a configuration is
 always a JSON document (cJSON); the file is the one place it is YAML:
 `schema_yaml.c` reads the YAML with libyaml into that document, typing
-each scalar by the schema field it belongs to, and writes it back with
-the schema's labels and help as comments. A file named `*.json` is read
+each scalar by the schema field it belongs to, and writes it back,
+with the schema's labels and help as comments only for `vigild -w -` (they
+are some 90% of the text, and a board's flash is small). A file named `*.json` is read
 and written as JSON instead.
 
 `config.c` is the store: the settings in force behind a mutex, with a
@@ -994,7 +995,7 @@ adding a platform is covered in [porting.md](porting.md).
   segment writer, the settings schema (types, limits, enums, unknown keys),
   the configuration file (YAML round trip, the generated comments, quoting,
   boolean spellings, invalid YAML, aliases, depth, `.json` files, atomic
-  save, `docs/vigil.example.yaml` being what vigild writes), the
+  save, `docs/vigil.example.yaml` being what `vigild -w -` prints), the
   passwords' cipher (`secret.c`: round trip, another field's or key's
   value, a changed one, no key) and the file's sealed passwords (shape,
   migration from the clear, without the key), the
@@ -1036,7 +1037,7 @@ adding a platform is covered in [porting.md](porting.md).
   driven over HTTP and a WebSocket by `tests/api_test.py`: authentication
   and lockout, a camera added from the NETIP emulator coming up live,
   invalid configurations refused with every error, redaction, the file
-  saved as commented YAML (read back with `vigild -w`), and the pushed
+  saved as YAML (read back with `vigild -w`), and the pushed
   status, event and configuration messages.
 - `clock_e2e`: the wall clock moved ahead and back under a running `vigild`
   (`tests/clock_shim.c`, preloaded): the camera stays connected and the

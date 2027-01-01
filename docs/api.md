@@ -9,8 +9,8 @@ keeps running; the TV UI and the recorder do not stop.
 
 Default `/etc/vigil.yaml`, or `vigild -f FILE`. A missing file means the
 defaults. It is YAML, like majestic's `/etc/majestic.yaml`;
-[vigil.example.yaml](vigil.example.yaml) is a complete one, exactly as
-`vigild` writes it; in short:
+[vigil.example.yaml](vigil.example.yaml) is a complete one with every
+setting explained, exactly as `vigild -w -` prints it; in short:
 
 ```yaml
 version: 2
@@ -80,10 +80,15 @@ passwords](#camera-passwords)).
 
 **Written by vigild.** When the configuration is saved (the API, the
 on-screen settings), the file is written anew: two-space indentation,
-`key: value`, the cameras as a list, values quoted where needed, and each
-section and setting preceded by its label, help text, limits and default
-as comments, taken from the schema below. The comments are generated each
-time: comments and formatting written by hand are not kept.
+`key: value`, the cameras as a list, values quoted where needed. Comments
+and formatting written by hand are not kept. The file holds the settings
+alone: a new one is written beside the old before it takes its place, and a
+board's flash may have little room for two. To read it with each section's
+and setting's label, help text, limits and default as comments, taken from
+the schema below, print it with `vigild -w -` (`-f FILE` when it is not the
+default one); a file that has them loads as
+before, and loses them at the next save. The accounts file (`api.users`) is
+written the same way.
 
 **What the parser takes.** One document of maps, lists and scalars, up to
 256 KiB, 8 levels deep (vigild's own file needs 3) and 4096 values. Aliases (`*name`)
@@ -99,7 +104,7 @@ configuration in that format keeps working where its path is given with
 `-f`. To convert one: `vigild -f /etc/vigil.json -w /etc/vigil.yaml`.
 `-w OUT` writes the configuration (the file, with any command-line options
 applied) to OUT, mode 0600, and exits without starting anything; `-w -`
-prints it as YAML. It refuses to write when the file failed to load, which
+prints it as YAML with every setting explained. It refuses to write when the file failed to load, which
 would write the defaults instead. `vigild -f /dev/null -w -` prints the
 defaults, commented.
 
@@ -460,7 +465,7 @@ gets a `401`).
 
 Besides the system account, vigil has users of its own, each in a group
 that says what its users may do. They are kept in `api.users`
-(`/etc/vigil.users.yaml`, mode 0600), commented YAML written by `vigild`
+(`/etc/vigil.users.yaml`, mode 0600), YAML written by `vigild`
 like `vigil.yaml`; passwords are stored as `crypt(3)` hashes (SHA-512,
 `$6$`, with a random salt; SHA-256 or MD5 where the C library has no
 SHA-512), which check the logins that send the password (the API, the web
@@ -3785,8 +3790,8 @@ curl -u root:pw http://nvr:8080/api/v1/backup/jobs/1
 
 - `src/core/schema.{h,c}`: the generic engine (defaults, JSON in and out,
   checks, describing itself). `src/core/schema_yaml.{h,c}`: the file's YAML,
-  read with libyaml into the same JSON document and written with the
-  schema's help as comments. `src/core/config_schema.c`: vigild's table.
+  read with libyaml into the same JSON document and written back, with
+  the schema's help as comments where asked (`-w -`). `src/core/config_schema.c`: vigild's table.
   `src/core/config.{h,c}`: the file and the thread-safe store with its
   generation counter.
 - `src/api/api.c`: CivetWeb ([third_party/civetweb](../third_party/civetweb),

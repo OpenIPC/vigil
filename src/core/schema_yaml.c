@@ -332,6 +332,7 @@ typedef struct {
     size_t n, cap;
     int    oom;
     int    channels;                /* schema_t's */
+    int    help;                    /* comments wanted */
 } out_t;
 
 static void put(out_t *o, const char *s, size_t n)
@@ -375,6 +376,7 @@ static void spaces(out_t *o, int n)
  * starts with `lead`, the others with `cont`. */
 static void comment(out_t *o, int indent, const char *lead, const char *cont, const char *text)
 {
+    if (!o->help) return;
     const char *p = text;
     int first = 1;
     while (*p == ' ') ++p;
@@ -533,7 +535,7 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
         const schema_field_t *f = &sec->fields[i];
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, f->key);
         if (!v || (item && sec->sparse && is_default(f, v))) continue;
-        if (!item) {
+        if (!item && o->help) {
             describe(text, sizeof text, f->label ? f->label : f->key, ": ", f->help, f, o->channels);
             comment(o, indent, "", "", text);
         }
@@ -554,9 +556,10 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
     }
 }
 
-char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header)
+char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header, int help)
 {
     out_t o = { 0 };
+    o.help = help;
     o.channels = s->channels;
     char text[1024];
     if (header) {
@@ -576,21 +579,23 @@ char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header)
         const schema_section_t *sec = &s->sections[i];
         const cJSON *v = cJSON_GetObjectItemCaseSensitive(doc, sec->key);
         put(&o, "\n", 1);
-        describe(text, sizeof text, sec->label ? sec->label : sec->key, ": ", sec->help, NULL, o.channels);
-        if (sec->is_array) {
-            size_t n = strlen(text);
-            const char *dot = n && text[n - 1] == '.' ? "" : ".";
-            /* A list as long as the channels, or a few entries a channel. */
-            if (s->channels && sec->max_items == s->channels)
-                snprintf(text + n, sizeof text - n, "%s One per channel at most. Each one:", dot);
-            else if (s->channels && sec->max_items % s->channels == 0)
-                snprintf(text + n, sizeof text - n, "%s Each one:", dot);
-            else
-                snprintf(text + n, sizeof text - n, "%s At most %d. Each one:", dot, sec->max_items);
+        if (o.help) {
+            describe(text, sizeof text, sec->label ? sec->label : sec->key, ": ", sec->help, NULL, o.channels);
+            if (sec->is_array) {
+                size_t n = strlen(text);
+                const char *dot = n && text[n - 1] == '.' ? "" : ".";
+                /* A list as long as the channels, or a few entries a channel. */
+                if (s->channels && sec->max_items == s->channels)
+                    snprintf(text + n, sizeof text - n, "%s One per channel at most. Each one:", dot);
+                else if (s->channels && sec->max_items % s->channels == 0)
+                    snprintf(text + n, sizeof text - n, "%s Each one:", dot);
+                else
+                    snprintf(text + n, sizeof text - n, "%s At most %d. Each one:", dot, sec->max_items);
+            }
+            comment(&o, 0, "", "", text);
         }
-        comment(&o, 0, "", "", text);
         if (sec->is_array) {
-            for (int k = 0; k < sec->n_fields; ++k) {
+            for (int k = 0; o.help && k < sec->n_fields; ++k) {
                 const schema_field_t *f = &sec->fields[k];
                 char lead[64];
                 describe(text, sizeof text, f->label ? f->label : f->key, ". ", f->help, f, o.channels);

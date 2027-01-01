@@ -20,8 +20,8 @@
  *     listen: "0.0.0.0:8080"
  *     auth: true
  *
- * and is written back with each setting's help text as a comment
- * (schema_yaml.h). A file whose name ends in ".json" is read and written
+ * and is written back with the settings alone; `vigild -w -` prints it with
+ * each setting's help text as a comment (schema_yaml.h). A file whose name ends in ".json" is read and written
  * as JSON instead (the format of earlier versions). Inside vigild, and in
  * the API, the settings are JSON (cJSON) either way.
  *
@@ -821,7 +821,8 @@ config_format_t config_format(const char *path);
  * naming the setting. */
 int config_check_text(const vigil_config_t *c, config_format_t fmt, char *err, size_t cap);
 
-/* `c` as the text of a file in `fmt` (malloc'd, ends in a newline; NULL
+/* `c` as text to be read, in `fmt`: YAML with each setting's help as a
+ * comment, which config_save_file leaves out (malloc'd, ends in a newline; NULL
  * when out of memory). Not redacted: the file holds the passwords. Check
  * it with config_check_text first. */
 char *config_file_text(const vigil_config_t *c, config_format_t fmt);

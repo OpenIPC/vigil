@@ -3968,18 +3968,25 @@ static void test_config_file(void)
     char *raw = read_file(path);
     CHECK(raw && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "secret"),
           "the file has the password, sealed");
-    /* YAML, documented by the schema's own help text */
     CHECK(raw && !strncmp(raw, "# vigild configuration", 22) && strstr(raw, "\nversion: 2\n") &&
           strstr(raw, "\ncameras:\n  - protocol: rtsp\n    host: \"10.0.0.2\"\n    port: 0\n    user: admin\n") &&
           strstr(raw, "\n    path: /stream\n") && strstr(raw, "\n    name: Gate\n    enabled: true\n") &&
-          strstr(raw, "\nrecord:\n  # Recording directory: Not set on the screen") &&
-          strstr(raw, "\n  path: /mnt/sda1/rec\n") &&
-          strstr(raw, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
+          strstr(raw, "\nrecord:\n  path: /mnt/sda1/rec\n") && strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") &&
+          strstr(raw, "not kept") && !strstr(raw, "\n  #") && !strstr(raw, "# Cameras"),
+          "YAML, the settings alone:\n%s", raw ? raw : "");
+    /* and to be read, with the schema's own help text */
+    char *help = config_file_text(&c, CONFIG_YAML);
+    CHECK(help && strstr(help, "\nrecord:\n  # Recording directory: Not set on the screen") &&
+          strstr(help, "\n  path: /mnt/sda1/rec\n") &&
+          strstr(help, "  # is recorded into the pool. Kept so that older files load. 10..3600,\n"
                       "  # default 60.\n  segment: 300\n") &&
-          strstr(raw, "  # made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
-          strstr(raw, "# Cameras: In tile order: the first is CAM1. One per channel at most. Each\n# one:\n#   protocol: Protocol.") &&
-          strstr(raw, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(raw, "not kept"),
-          "YAML with the help as comments:\n%s", raw ? raw : "");
+          strstr(help, "  # made; a pool keeps its own. 4..1024, default 256.\n  chunk_mb: 256\n") &&
+          strstr(help, "# Cameras: In tile order: the first is CAM1. One per channel at most. Each\n# one:\n#   protocol: Protocol.") &&
+          strstr(help, "\n  listen: \"0.0.0.0:8080\"\n") && strstr(help, "not kept"),
+          "YAML with the help as comments:\n%s", help ? help : "");
+    CHECK(help && raw && strlen(raw) * 5 < strlen(help), "the help is most of it: %zu of %zu bytes saved",
+          raw ? strlen(raw) : 0, help ? strlen(help) : 0);
+    free(help);
     free(raw);
     /* and saved again, the same file */
     char path2[160];
@@ -4062,7 +4069,7 @@ static void test_config_file(void)
           "docs/vigil.example.yaml: %s", e.n ? e.e[0].msg : "");
     char *ex = read_file(example), *gen = config_file_text(&d, CONFIG_YAML);
     CHECK(ex && gen && !strcmp(ex, gen),
-          "docs/vigil.example.yaml is what vigild writes (vigild -f docs/vigil.example.yaml -w -):\n%s",
+          "docs/vigil.example.yaml is what vigild prints (vigild -f docs/vigil.example.yaml -w -):\n%s",
           gen ? gen : "");
     free(ex);
     free(gen);
@@ -4700,7 +4707,7 @@ static void test_config_store(void)
     char *raw = read_file(path);
     CHECK(raw && !strstr(raw, "s3cret") && strstr(raw, "\n    password: \"enc:v1:") && !strstr(raw, "\n  - url:") &&
               strstr(raw, "\n    name: Gate\n") &&
-              strstr(raw, "# Segment length"), "saved to the file, as YAML, the password sealed");
+              !strstr(raw, "# Segment length"), "saved to the file, as YAML, the password sealed");
     free(raw);
     char *kept = read_file(bad);
     CHECK(kept && !strcmp(kept, "record:\n  segment: 1\n"), "the .bad copy is the file as it was");
@@ -10282,15 +10289,19 @@ static void test_display_config(void)
           "display switches as written, alarm_icons by default: %d %d %d %d", c.display.rec_icon,
           c.display.alarm_icons, c.display.tile_dividers, c.display.alert_frame);
 
-    /* written back with its help, and read again the same */
+    /* written back, and read again the same */
     CHECK(config_save_file(path, &c, err, sizeof err) == 0, "save: %s", err);
     char *raw = read_file(path);
-    CHECK(raw && strstr(raw, "\n# Display: The HDMI/VGA output") && strstr(raw, "\ndisplay:\n") &&
+    CHECK(raw && strstr(raw, "\ndisplay:\n") &&
           strstr(raw, "  output: \"1920x1080@60\"\n") && strstr(raw, "  clock_background: box\n") &&
           strstr(raw, "  name_position: \"off\"\n") && strstr(raw, "  icons_background: none\n") &&
-          strstr(raw, "  # Clock background: outline: hard-edged text") && strstr(raw, "  rec_icon: false\n") &&
+          strstr(raw, "  rec_icon: false\n") &&
           strstr(raw, "  alarm_icons: true\n") && strstr(raw, "  alert_frame: true\n"),
-          "display in the YAML, with its help:\n%s", raw ? raw : "");
+          "display in the YAML:\n%s", raw ? raw : "");
+    free(raw);
+    raw = config_file_text(&c, CONFIG_YAML);
+    CHECK(raw && strstr(raw, "\n# Display: The HDMI/VGA output") &&
+          strstr(raw, "  # Clock background: outline: hard-edged text"), "and its help, printed:\n%s", raw ? raw : "");
     free(raw);
     vigil_config_t d;
     memset(&e, 0, sizeof e);

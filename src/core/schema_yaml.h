@@ -15,10 +15,11 @@
  *                        first field ("- rtsp://..." was a camera's url, the
  *                        form of the firmware's earlier vigil.yaml).
  *   schema_yaml_emit()   a cJSON document (schema_to_json) -> YAML text,
- *                        each section and setting preceded by its label and
- *                        help text as comments, so a saved file documents
- *                        itself. Comments are generated: those written by
- *                        hand are not kept.
+ *                        on request with each section's and setting's
+ *                        label and help text before it as comments. They
+ *                        are some 90% of a file, so the files vigild saves
+ *                        on a board's small flash go without. Comments
+ *                        written by hand are not kept.
  *
  * The parser (libyaml, MIT) takes maps, sequences and scalars only: aliases
  * are refused (no "billion laughs"), nesting and the number of values are
@@ -48,7 +49,8 @@ cJSON *schema_yaml_parse(const schema_t *s, const char *text, size_t len, schema
 
 /* `doc` as YAML text (malloc'd, ends in a newline; NULL when out of
  * memory). `header`, if not NULL, is put first as comment lines (one per
- * '\n'-separated line). Only what the schema knows is written. */
-char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header);
+ * '\n'-separated line). `help`: the settings' descriptions as comments too.
+ * Only what the schema knows is written. */
+char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header, int help);
 
 #endif /* SCHEMA_YAML_H */
