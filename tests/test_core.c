@@ -7552,6 +7552,22 @@ static void test_plate_text(void)
     CHECK(!plate_match(PLATE_RU, "a124"), "match: another plate does not");
     CHECK(!plate_match(CYR_ZH "123", "X123"), "match: Ж is not X");
     CHECK(plate_match("A123BC 750", CYR_A "123"), "match: a Cyrillic search finds a Latin plate");
+    /* A '*': the whole plate's pattern. A123BC77 */
+    static const struct { const char *q; int yes; } W[] = {
+        { "*", 1 }, { "**", 1 }, { "a*77", 1 }, { "*77", 1 }, { "a12*", 1 }, { "*3b*", 1 }, { "a123bc77*", 1 },
+        { "*a123bc77", 1 }, { "a*3*7", 1 }, { "a?2*?7", 1 }, { "*7", 1 }, { "a*c 77", 1 }, { CYR_A "*77", 1 },
+        { "123*", 0 }, { "*bc", 0 }, { "a*78", 0 }, { "b*", 0 }, { "a*777", 0 }, { "a123bc77*?", 0 }, { "*x*", 0 },
+    };
+    for (size_t i = 0; i < sizeof W / sizeof W[0]; ++i) {
+        CHECK(plate_match(PLATE_RU, W[i].q) == W[i].yes, "match: %s %s", W[i].q, W[i].yes ? "fits" : "does not fit");
+        CHECK(plate_listed(PLATE_RU, W[i].q) == W[i].yes, "listed: %s %s", W[i].q, W[i].yes ? "fits" : "does not fit");
+    }
+    CHECK(plate_listed(PLATE_RU, "b*, *77") && !plate_listed(PLATE_RU, "b*, 123*"), "listed: patterns, any of them");
+    char stars[96], as[64];             /* many of them: no long search */
+    memset(as, 'A', 30), as[30] = 0;
+    for (int i = 0; i < 30; ++i) memcpy(stars + 2 * i, "*A", 2);
+    snprintf(stars + 60, sizeof stars - 60, "*B");
+    CHECK(!plate_match(as, stars), "match: thirty stars and no B");
     /* The alarm's list: whole plates. */
     CHECK(plate_listed(PLATE_RU, "K777OO, a123bc77"), "listed: by its Latin spelling");
     CHECK(!plate_listed(PLATE_RU, "a123bc"), "listed: a part is not the plate");

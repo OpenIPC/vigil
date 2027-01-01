@@ -82,11 +82,13 @@ size_t plate_clean(const char *in, size_t n, char *out, size_t cap);
 size_t plate_norm(const char *in, char *out, size_t cap);
 
 /* Does `plate` hold `query` (both as plate_norm makes them; in `query`,
- * '?' stands for any one character)? An empty query matches every plate. */
+ * '?' stands for any one character)? With a '*' in it (any number of
+ * characters, none too) the query is the whole plate's pattern: "A*77"
+ * starts with A and ends with 77. An empty query matches every plate. */
 int plate_match(const char *plate, const char *query);
 
 /* Is `plate` one of `list` ("А123ВС77, K777OO": whole plates as
- * plate_match compares them, '?' any one character; "*" every plate)? */
+ * plate_match compares them, '?' any one character, '*' any number)? */
 int plate_listed(const char *plate, const char *list);
 
 /* ---- one event per plate (pure) --------------------------------------------- */

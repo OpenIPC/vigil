@@ -164,6 +164,30 @@ static int cps(const char *s, uint32_t *out, int max)
     return k;
 }
 
+/* The whole of p[0, np) against a pattern: '?' any one character, '*' any
+ * number of them, none too. A '*' that took too little takes one more; only
+ * the last one met need be tried again, so np * nq steps at most. */
+static int glob(const uint32_t *p, int np, const uint32_t *q, int nq)
+{
+    int i = 0, k = 0, star = -1, from = 0;
+    while (i < np) {
+        if (k < nq && q[k] == '*') {
+            star = k++;
+            from = i;
+        } else if (k < nq && (q[k] == '?' || q[k] == p[i])) {
+            ++i;
+            ++k;
+        } else if (star >= 0) {
+            k = star + 1;
+            i = ++from;
+        } else {
+            return 0;
+        }
+    }
+    while (k < nq && q[k] == '*') ++k;
+    return k == nq;
+}
+
 int plate_match(const char *plate, const char *query)
 {
     char a[PLATE_TEXT * 2 + 8], b[96];
@@ -172,6 +196,7 @@ int plate_match(const char *plate, const char *query)
     uint32_t p[64], q[64];
     int np = cps(a, p, 64), nq = cps(b, q, 64);
     if (!nq) return 1;
+    if (strchr(b, '*')) return glob(p, np, q, nq);
     for (int at = 0; at + nq <= np; ++at) {
         int k = 0;
         while (k < nq && (q[k] == '?' || q[k] == p[at + k])) ++k;
@@ -194,12 +219,8 @@ int plate_listed(const char *plate, const char *list)
         e += n;
         if (*e == ',') ++e;
         plate_norm(one, b, sizeof b);
-        if (!strcmp(b, "*")) return 1;
         uint32_t q[64];
-        int nq = cps(b, q, 64), k = 0;
-        if (nq != np) continue;
-        while (k < nq && (q[k] == '?' || q[k] == p[k])) ++k;
-        if (k == nq) return 1;
+        if (glob(p, np, q, cps(b, q, 64))) return 1;
     }
     return 0;
 }

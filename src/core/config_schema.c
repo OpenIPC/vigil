@@ -1485,7 +1485,7 @@ static const schema_field_t alarm_actions_fields[] = {
       .label = "Listed plates",
       .help = "Licence plates that raise the alarm \"plate\" (Listed plate) when a camera reads one, separated "
               "by commas: \"A123BC77, K777OO\". Case, spaces and the Latin and Cyrillic look-alikes do not count; "
-              "? stands for any one character, * alone for every plate. Empty: none." },
+              "? stands for any one character, * for any number (A12*; alone: every plate). Empty: none." },
     { .key = "out_secs", INT(config_alarm_actions_t, out_secs), .def_int = 10, .min = 0, .max = 3600, .live = 1,
       .label = "Alarm output for (s)",
       .help = "How long an alarm keeps an alarm output on (the recorder's or a camera's); 0: while the alarm "

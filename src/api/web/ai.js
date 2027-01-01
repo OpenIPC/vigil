@@ -799,7 +799,7 @@
     rng.value = P.range;
     const go = h('button.primary', { type: 'button' }, icon('search'), T(' Search'));
     const count = h('span'), out = h('div'), wait = waitRow();
-    pane.append(F.kv([[T('Plate'), h('span.acts', q, h('span.muted', T('any part; Latin or Cyrillic letters; ? any one character')))], [T('Cameras'), cams.el],
+    pane.append(F.kv([[T('Plate'), h('span.acts', q, h('span.muted', T('any part; Latin or Cyrillic letters; ? one character, * any number')))], [T('Cameras'), cams.el],
       [T('When'), h('span.acts', rng, go)]]), h('div.acts', count), wait.el, out);
     function show() {
       out.textContent = '';

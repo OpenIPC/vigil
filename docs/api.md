@@ -221,7 +221,7 @@ defaults, commented.
 | `alarm_actions.out_gpios`, `out_active_low` | GPIO numbers, comma-separated (up to 8); boolean | `""`, `false` | The recorder's alarm outputs 1, 2, ... as GPIOs (sysfs numbering); `""` the board's own where vigil knows them (`hal_alarm_out`; none so far). |
 | `alarm_actions.ftp_share`, `ftp_what` | an FTP share's name; `both`, `snapshot`, `clip` | `""`, `both` | Where the rules' `ftp` uploads go, and what. |
 | `alarm_actions.tour_secs` | seconds 2..600 | 10 | Each camera of a rule's tour full screen this long. |
-| `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` alone every plate; [Licence plates](#licence-plates)). |
+| `alarm_actions.plates` | plates, comma-separated | `""` | The licence plates that raise the alarm `plate` when a camera reads one (whole plates; case, spaces and the Latin and Cyrillic look-alikes do not count, `?` any one character, `*` any number, alone every plate; [Licence plates](#licence-plates)). |
 | `time.ntp`, `time.ntp_interval` | boolean, minutes 10..1440 | `true`, 60 | NTP on (the firmware's ntpd, with the servers of `/etc/ntp.conf`), and how often vigild checks itself. |
 | `ui.language`, `date_format`, `time_format` | enums | `en`, `YYYY-MM-DD`, `24h` | The on-screen UI. The language (`en`, `es`, `pt`, `ru`, `zh`) is also the web interface's where a browser has not chosen its own (docs/i18n.md). |
 | `api.listen` | `"port"` or `"a.b.c.d:port"` | `"0.0.0.0:8080"` | Where the API listens (IPv4). Empty: no API. A change moves it at once ([Ports](#ports)). |
@@ -769,7 +769,7 @@ writes, user management and upgrades get `Ret 107`.
 | 1400 `OPPTZControl` | `Direction*`, `ZoomTile`/`ZoomWide`, `FocusNear`/`FocusFar`, `IrisSmall`/`IrisLarge`: a move from `Preset` 65535 (or 0) at `Step` 1..8 until the same command with `Preset` -1 (10 s at most without it); `GotoPreset`, `SetPreset`, `ClearPreset` by `Preset` number; `StartTour`, `StopTour` by `Tour`. `Ret 103` for a channel there is not, `102` for what the camera cannot do |
 | 1450 system | `OPTimeSetting` (`YYYY-MM-DD hh:mm:ss`, local): the clock set; `OPMachine` `Reboot`: the recorder reboots. `Ret 102` where vigild does not manage the system, and for the other actions |
 | 1500 / 1502 alarms | subscribe / unsubscribe this login to the cameras' alarms: each start and stop is pushed as 1504 `AlarmInfo` (`Channel`, `Event` XM's name: `VideoMotion`, `appEventHumanDetectAlarm` (a person), `FaceDetect`, `CarShapeDetect`, `VideoLoss`, `VideoBlind`, `LocalIO` (the alarm input), an animal `VideoMotion` with `ObjectType` `animal`, a licence plate read `PlateDetect` (its own event, `Start` then `Stop` at once, its text as `CarPlate`; a guess raises none), else `VideoAnalyze`; `StartTime`, `Status` `Start` or `Stop`; `ObjectType` and `CarPlate` are keys stock clients ignore); 16 waiting at most, the oldest dropped |
-| 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or XM's file subtype letters: `R` continuous, `M` motion, `A` another event, `N` a licence plate, `U` a person, `F` a face, `I` an intrusion or a line crossed, `T` a vehicle (car shape: XMApp's and the XM timeline's, not in the SDK's enum; stock clients do not send it); `H`, `K`, `V`, `P`, `S`, `G` none here; another letter `Ret 119`; vigil's `Plate`: only the recordings with a plate whose text holds it, look-alikes, case and spaces aside): each segment (`record.block`) as an XM file named with the first letter asked it has; with `Type` `jpg`, the cameras' event pictures instead (their whole frame, `N` a plate, `U` a person, `F` a face, `T` a vehicle; named `...[N][@<id>][1].jpg`, downloaded as a recording is, its JPEG), with `N` (or a `Plate`) its plate's text as `CarPlate` and `PlateCode`; 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
+| 1440 `OPFileQuery` | a camera's recordings (`Channel`, `BeginTime`, `EndTime` local, `StreamType` 0 main / 1 sub, `Event` `*` or XM's file subtype letters: `R` continuous, `M` motion, `A` another event, `N` a licence plate, `U` a person, `F` a face, `I` an intrusion or a line crossed, `T` a vehicle (car shape: XMApp's and the XM timeline's, not in the SDK's enum; stock clients do not send it); `H`, `K`, `V`, `P`, `S`, `G` none here; another letter `Ret 119`; vigil's `Plate`: only the recordings with a plate whose text holds it, look-alikes, case and spaces aside, `?` and `*` as in every plate search ([Licence plates](#licence-plates))): each segment (`record.block`) as an XM file named with the first letter asked it has; with `Type` `jpg`, the cameras' event pictures instead (their whole frame, `N` a plate, `U` a person, `F` a face, `T` a vehicle; named `...[N][@<id>][1].jpg`, downloaded as a recording is, its JPEG), with `N` (or a `Plate`) its plate's text as `CarPlate` and `PlateCode`; 64 at most an answer, the client asking on from the last one's `BeginTime` (below) |
 | 1444 by-time search | a day's recordings minute by minute (`LowChannel`/`HighChannel` channel bit masks, `BeginTime` its day, `Type`, `Event` as `OPFileQuery`'s, `LowStreamType`/`HighStreamType` hex, a bit a channel for the sub-stream): XM's `SDK_SearchByTimeResult` raw, not JSON, as XM's NetSdk reads 1445's body: a u32 count, then per channel a u32 `iChannel` and 720 bytes, 1440 minutes at 4 bits (0 nothing, 1 regular, 2 alarm, 3 motion), the earlier minute in the low nibble (as XMEye draws it) |
 | 1362 channel abilities | as VMS asks an NVR: `ChannelSystemFunction@<key>` (`SupportPeaInHumanPed`, `CarShapeDetection`, `HumanDection`, `FaceDetection`, `MotionDetect`, `SupportIPCTalk`; others 0) and `bypass@SystemFunction` (each camera's as a SystemFunction object), a `.[N]` suffix taken: the Name echoed, its value an array a channel each (1 has it); from what vigil knows of its cameras (their detection, their talk), without waiting on them; other names 607 |
 | 2038 `OPBreviaryPic` | a range's thumbnails (`Channel`, `NumJpg`, `Type` F faces / N plates / U people / `*`, `StartTime`, `EndTime`): the first 2039 `JpgNum`, then a 2039 a picture, the JPEG in a 0x1FE media frame whose header has its time (as VMS reads them), from the cameras' event pictures; for `*` a slice with none gets the recording's own picture at its first recorded moment (XM's apps' playback strip; 192×108, on the platforms that decode a picture on the side) |
@@ -1210,7 +1210,11 @@ such mark; its `Likelihood` is the guess's.
 which have Latin look-alikes by design (А В Е К М Н О Р С Т У Х), for
 their Latin twins (A B E K M H O P C T Y X), lower case too: `a123bc`
 finds `А123ВС 77`, `К777ОО` finds `K777OO 99`. `?` stands for any one
-character. Other Cyrillic letters are compared as themselves.
+character, `*` for any number of them, none too. A search with a `*` is the
+whole plate's pattern, not a part of it: `A*77` starts with A and ends with
+77, `*77` ends with 77, `A12*` starts with A12. The same goes for the text
+a NETIP client sends as `Plate` in `OPFileQuery` (vigil's own key; stock
+clients do not send it). Other Cyrillic letters are compared as themselves.
 
 ### `GET /api/v1/ai/plates`
 
@@ -1221,7 +1225,7 @@ plates' log:
 |---|---|
 | `from`, `to` | Unix times (required). |
 | `camera` | a channel; none: every camera. |
-| `plate` | Part of the plate (above); none: every plate. |
+| `plate` | Part of the plate, or a pattern with `*` (above); none: every plate. |
 | `limit`, `order` | 1..5000 (default 500); `desc` (default) or `asc`. |
 
 `{"total": 2, "plates": [{"time": 1795947214, "camera": 1, "plate": "А123ВС 77", "country": "RU",

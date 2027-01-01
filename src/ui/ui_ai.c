@@ -1666,7 +1666,7 @@ static void *plates_open(ui_set_t *s, lv_obj_t *pane)
     k->ta = ui_set_text(s, r0, g_p.text, 20, 220);
     lv_textarea_set_placeholder_text(k->ta, _("A123BC"));
     lv_obj_add_event_cb(k->ta, pl_search_cb, LV_EVENT_READY, k);
-    ui_label(r0, _("any part; Latin or Cyrillic letters; ? any one character"), VG_FONT_SM_LV, UI_C(TEXT2));
+    ui_label(r0, _("any part; Latin or Cyrillic letters; ? one character, * any number"), VG_FONT_SM_LV, UI_C(TEXT2));
     lv_obj_t *r1 = wrap_row(f);
     l = ui_label(r1, _("Cameras"), VG_FONT_MD_LV, UI_C(TEXT));
     lv_obj_set_width(l, UI_PX(90));
