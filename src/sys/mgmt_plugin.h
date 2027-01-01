@@ -125,6 +125,7 @@ typedef struct {
     void (*drop)(int slot);
     int  (*port)(void);             /* the NETIP server's, 0 while it is off */
     void (*recheck)(void);          /* called often: the accounts' rights may have changed */
+    void (*serial)(const char *sn); /* the serial number a plugin gives the recorder; "": its own */
 } plugin_hooks_t;
 void mgmt_plugin_hooks(const plugin_hooks_t *h);
 

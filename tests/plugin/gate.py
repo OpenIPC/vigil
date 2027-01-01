@@ -43,7 +43,8 @@ while True:
             print(json.dumps(m, sort_keys=True), flush=True)
             if m["op"] == "settings":
                 if not m["enabled"]:            # off: only the QR code's text is asked for
-                    tell({"op": "state", "values": {"me": "gate-" + m["mac"]}})
+                    tell({"op": "state", "serial": "gate-serial",
+                          "values": {"me": "gate-" + m["mac"]}})
                     sys.exit(0)
                 way = m["settings"]["way"]
                 if listener:
@@ -51,13 +52,13 @@ while True:
                     listener.close()
                 listener = socket.create_server(("127.0.0.1", int(m["settings"]["port"])), backlog=128)
                 sel.register(listener, selectors.EVENT_READ, "accept")
-                tell({"op": "state", "online": True, "message": "Ready",
+                tell({"op": "state", "online": True, "message": "Ready", "serial": "gate-serial",
                       "values": {"address": {"text": "Ready", "detail": "gate:%s" % m["settings"]["port"]},
                                  "me": "gate-" + m["mac"], "nonsense": "x"}})
             elif m["op"] == "button" and m["key"] == "die":
                 sys.exit(3)
             elif m["op"] == "button" and m["key"] == "odd":
-                tell({"op": "state", "online": True, "message": "Odd", "values": ["no", {"text": "names"}]})
+                tell({"op": "state", "online": True, "message": "Odd", "serial": "no good!", "values": ["no", {"text": "names"}]})
                 print("worker %d" % subprocess.Popen(["sleep", "300"]).pid, flush=True)
             elif m["op"] == "button" and m["key"] == "shut":
                 sel.unregister(ctl)

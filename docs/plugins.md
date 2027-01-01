@@ -141,7 +141,7 @@ To vigild:
 
 | `op` | |
 |---|---|
-| `state` | `online`, `message` (why not, in a few words), `values` (its `state` and `qr` fields' texts by key; `{"text", "detail"}` where a part of it, an address, is not to be translated: shown as "text, detail"). |
+| `state` | `online`, `message` (why not, in a few words), `values` (its `state` and `qr` fields' texts by key; `{"text", "detail"}` where a part of it, an address, is not to be translated: shown as "text, detail"), `serial` (optional: the serial number the recorder goes by while the plugin is switched on, up to 32 letters, digits and `-`; the [NETIP server](api.md#netip-server) tells it to clients and in its answers to the LAN search, so that an app that knows the recorder by it finds it there too). |
 | `client` | A client, its connection sent with the packet (`SCM_RIGHTS`): `service` (`netip`), `path` (`p2p`: straight from the client; `relay`: through someone else's server; anything else is shown as `remote`), `client` (its IPv4 address, empty when not known). |
 
 ## Clients

@@ -61,6 +61,10 @@ void netip_server_drop(int via);
  * longer what they logged in with end. Cheap when nothing did. */
 void netip_server_recheck(void);
 
+/* The serial number clients and searches are told, "" for its own (of the
+ * MAC). Kept while the server is off; any thread. */
+void netip_server_serial(const char *sn);
+
 /* Who is logged in through the plugins: at most `max`, their count. */
 typedef struct {
     int  via;
