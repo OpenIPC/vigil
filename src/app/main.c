@@ -281,7 +281,8 @@ static void usage(const char *argv0)
            "           this file (16-bit PCM, looped) instead of the board's audio input\n"
            "  -s       log to syslog (tag vigil) instead of stderr\n"
            "  -w OUT   write the configuration (the file with the options applied) to\n"
-           "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout\n"
+           "           OUT and exit: YAML, or JSON when OUT ends in .json; - = stdout,\n"
+           "           with every setting explained in a comment\n"
            "Options override the file for this run; the API saves what is in force.\n",
            argv0, CONFIG_DEFAULT_PATH, CHANNEL_MAX);
 }
@@ -298,7 +299,7 @@ static int int_option(const char *opt, const char *v, const char *section, const
 }
 
 /* -w: the configuration in force, as a file (converting one from JSON to
- * YAML, making a commented default one). Not over a file that failed to
+ * YAML), or with every setting explained on stdout. Not over a file that failed to
  * load: that would write the defaults in its place. */
 static int write_config(const char *out, const char *in, int loaded, const vigil_config_t *c)
 {

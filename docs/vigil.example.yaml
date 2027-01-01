@@ -1,7 +1,7 @@
 # vigild configuration: https://github.com/OpenIPC/vigil/blob/main/docs/api.md
-# vigild rewrites this file when the settings are changed through its HTTP
-# API or on-screen UI. The comments come from vigild's own description of
-# each setting: comments and formatting written by hand are not kept.
+# Printed by vigild -w -, with its own description of each setting. The file
+# vigild saves has the settings only, and is rewritten when they are changed
+# through its HTTP API or on-screen UI: comments written by hand are not kept.
 
 # The format of this file.
 version: 2

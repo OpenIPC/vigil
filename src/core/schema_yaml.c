@@ -332,6 +332,7 @@ typedef struct {
     size_t n, cap;
     int    oom;
     int    channels;                /* schema_t's */
+    int    help;                    /* comments wanted */
 } out_t;
 
 static void put(out_t *o, const char *s, size_t n)
@@ -375,6 +376,7 @@ static void spaces(out_t *o, int n)
  * starts with `lead`, the others with `cont`. */
 static void comment(out_t *o, int indent, const char *lead, const char *cont, const char *text)
 {
+    if (!o->help) return;
     const char *p = text;
     int first = 1;
     while (*p == ' ') ++p;
@@ -554,9 +556,10 @@ static void fields_out(out_t *o, const schema_section_t *sec, const cJSON *obj, 
     }
 }
 
-char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header)
+char *schema_yaml_emit(const schema_t *s, const cJSON *doc, const char *header, int help)
 {
     out_t o = { 0 };
+    o.help = help;
     o.channels = s->channels;
     char text[1024];
     if (header) {

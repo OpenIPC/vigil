@@ -44,10 +44,12 @@ if "$VIGILD" -f "$TMP/old.json" -w "$TMP/new.yaml" 2>"$TMP/log" &&
 else
     cat "$TMP/log"; echo "FAIL: -w converts JSON to YAML"; fail=1
 fi
-unsealed() { sed 's|enc:v1:[A-Za-z0-9+/=]*|enc:v1:|g' "$1"; }
+# the settings alone: what is printed has each one explained in comments
+unsealed() { sed -e 's|enc:v1:[A-Za-z0-9+/=]*|enc:v1:|g' -e '/^ *#/d' -e '/^$/d' "$1"; }
 for s in "" -s; do
     if "$VIGILD" $s -f "$TMP/new.yaml" -w - >"$TMP/out" 2>"$TMP/log" &&
-       grep -q '^version: 2$' "$TMP/out" && grep -q 'password: "enc:v1:' "$TMP/out" &&
+       grep -q '^version: 2$' "$TMP/out" &&
+       grep -q '^  # Segment length' "$TMP/out" && ! grep -q '^  # ' "$TMP/new.yaml" && grep -q 'password: "enc:v1:' "$TMP/out" &&
        [ "$(unsealed "$TMP/out")" = "$(unsealed "$TMP/new.yaml")" ]; then
         echo "ok: -w - ${s:+with $s }prints the file"
     else

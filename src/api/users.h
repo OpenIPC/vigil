@@ -2,7 +2,7 @@
 /* users.h — vigil's own accounts: users in groups, groups with permissions.
  *
  * The file is api.users (default /etc/vigil.users.yaml, mode 0600), YAML
- * written by the schema engine like vigil.yaml, so it documents itself:
+ * written by the schema engine like vigil.yaml:
  *
  *   groups:
  *     - name: viewer

@@ -1052,9 +1052,9 @@ def main():
               and (os.stat(key_path).st_mode & 0o777) == 0o600,
               "the file keeps the password sealed, mode 0600; the key beside it, 0600")
         check(disk.startswith("# vigild configuration") and "\ncameras:\n  - protocol: netip\n" in disk and
-              "    name: Emulator\n" in disk and "\n  # Segment length (s): " in disk and
+              "    name: Emulator\n" in disk and "\n  segment: " in disk and "\n  #" not in disk and
               "a comment of my own" not in disk,
-              "the file is saved as YAML, with the settings' help as comments")
+              "the file is saved as YAML, the settings alone")
         if vigil_secret.HAVE:
             key = vigil_secret.read_key(key_path)
             check(vigil_secret.open_value(key, "config:cameras[0].password",

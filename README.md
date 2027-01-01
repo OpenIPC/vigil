@@ -21,7 +21,8 @@ graphics; plain Linux / cloud hosts are part of the design.
   Disk Manager and recorded into a directory of its own: never onto the
   root filesystem (a board's flash) or RAM.
 - **Configuration** in one YAML file (`/etc/vigil.yaml`, like majestic's,
-  every setting explained in a comment) and an
+  every setting explained in
+  [docs/vigil.example.yaml](docs/vigil.example.yaml)) and an
   **HTTP/WebSocket API** to read and change it while video keeps running,
   with live status and events; login with the system account
   ([docs/api.md](docs/api.md)). Passwords in the files are sealed with a

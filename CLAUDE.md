@@ -24,8 +24,8 @@ started at boot by `/etc/init.d/S95vigil`, a copy of majestic's supervisor
 (restart on crash with back-off, give up after a crash loop), and run with
 `-s` so its log goes to syslog. `vigild` reads `/etc/vigil.yaml` (`-f`; YAML
 like majestic's, or JSON when the name ends in `.json`), which its HTTP API
-(`docs/api.md`) and on-screen settings rewrite with each setting's help as
-comments; options override the file.
+(`docs/api.md`) and on-screen settings rewrite (without comments: `vigild -w -` prints it
+with each setting's help); options override the file.
 
 ## The layering rule (the one that must not be broken)
 

@@ -456,7 +456,7 @@ static users_rc_t save_locked(users_db_t *db, users_err_t *e)
     builtins(db);
     cJSON *doc = schema_to_json(&users_schema, db, 0);
     int old = doc ? strip_old(doc) : 0;
-    char *text = doc ? schema_yaml_emit(old ? &users_schema : &users_schema_now, doc, file_header) : NULL;
+    char *text = doc ? schema_yaml_emit(old ? &users_schema : &users_schema_now, doc, file_header, 0) : NULL;
     cJSON_Delete(doc);
     if (!text) {
         snprintf(e->msg, sizeof e->msg, "out of memory");
@@ -1282,7 +1282,7 @@ char *users_export_text(users_secret_fn fn, void *ctx, int *n_users, int *n_pass
     } else {
         builtins(db);
         cJSON *doc = schema_to_json(&users_schema_now, db, 0);
-        text = doc ? schema_yaml_emit(&users_schema_now, doc, file_header) : NULL;
+        text = doc ? schema_yaml_emit(&users_schema_now, doc, file_header, 0) : NULL;
         cJSON_Delete(doc);
         if (!text) snprintf(err, cap, "out of memory");
     }
