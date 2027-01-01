@@ -85,7 +85,8 @@ and formatting written by hand are not kept. The file holds the settings
 alone: a new one is written beside the old before it takes its place, and a
 board's flash may have little room for two. To read it with each section's
 and setting's label, help text, limits and default as comments, taken from
-the schema below, print it with `vigild -w -`; a file that has them loads as
+the schema below, print it with `vigild -w -` (`-f FILE` when it is not the
+default one); a file that has them loads as
 before, and loses them at the next save. The accounts file (`api.users`) is
 written the same way.
 

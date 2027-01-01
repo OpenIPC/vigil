@@ -1221,10 +1221,10 @@ int config_write_atomic(const char *path, const char *data, size_t len, char *er
  * The old file and the new one lie side by side until the rename, and a
  * board's flash overlay may have less than 100 KB free. */
 static const char file_header[] =
-    "vigild configuration. Every setting is explained in\n"
-    "https://github.com/OpenIPC/vigil/blob/main/docs/vigil.example.yaml\n"
-    "(or print this file with the explanations: vigild -w -). vigild rewrites it\n"
-    "when settings are changed: comments written by hand are not kept.";
+    "vigild configuration: https://github.com/OpenIPC/vigil/blob/main/docs/api.md\n"
+    "Every setting explained: docs/vigil.example.yaml there, or this file printed\n"
+    "with vigild -f FILE -w -. vigild rewrites it when settings are changed:\n"
+    "comments written by hand are not kept.";
 
 /* -w -: to be read */
 static const char help_header[] =
