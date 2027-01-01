@@ -88,6 +88,7 @@
 #include "secret.h"
 #include "sha1.h"
 #include "tar.h"
+#include "vg_mem.h"
 #include "vg_random.h"
 #include "rtp_depay.h"
 #include "aac_enc.h"
@@ -12109,6 +12110,58 @@ static void test_live_order(void)
     CHECK(ok && last < 3 * N * 3600 + 9000, "live order: a clock set closes up (%llu)", (unsigned long long)last);
 }
 
+/* Freed memory goes back to the system (vg_mem.h): a recording queue's
+ * worth of pictures, malloc'd by several threads and freed by another,
+ * with small things kept between them. */
+#define MB_THREADS 4
+#define MB_N       600
+static void *g_mb[MB_THREADS][MB_N];
+
+static void *mb_fill(void *arg)
+{
+    int t = (int)(intptr_t)arg;
+    for (int i = 0; i < MB_N; ++i) {
+        size_t n = i % 4 ? 12000 : 100;
+        if ((g_mb[t][i] = malloc(n)) != NULL) memset(g_mb[t][i], 1, n);
+    }
+    return NULL;
+}
+
+static long rss_kb(void)
+{
+    char line[128];
+    long kb = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    while (!kb && fgets(line, sizeof line, f)) sscanf(line, "VmRSS: %ld", &kb);
+    fclose(f);
+    return kb;
+}
+
+static void test_mem_give_back(void)
+{
+    pthread_t th[MB_THREADS];
+    int n = 0;
+    vg_mem_give_back();
+    long before = rss_kb();
+    for (; n < MB_THREADS; ++n)
+        if (pthread_create(&th[n], NULL, mb_fill, (void *)(intptr_t)n) != 0) break;
+    for (int i = 0; i < n; ++i) pthread_join(th[i], NULL);
+    long full = rss_kb();
+    for (int t = 0; t < n; ++t)
+        for (int i = 0; i < MB_N; ++i)
+            if (i % 4) free(g_mb[t][i]);
+    long freed = rss_kb();
+    int gave = vg_mem_give_back();
+    long after = rss_kb();
+    /* Not under a C library without the call, nor a sanitizer's own malloc. */
+    if (gave)
+        CHECK(after < before + (full - before) / 3, "freed memory given back: %ld KB, %ld full, %ld freed, %ld after",
+              before, full, freed, after);
+    for (int t = 0; t < n; ++t)
+        for (int i = 0; i < MB_N; i += 4) free(g_mb[t][i]);
+}
+
 int main(int argc, char **argv)
 {
     g_data = argc > 1 ? argv[1] : "tests/data";
@@ -12120,6 +12173,7 @@ int main(int argc, char **argv)
     test_secret_cipher(keydir);
     test_netip_crypt();
     test_random_pool(keydir);
+    test_mem_give_back();
     test_zip_out();
     test_export_pieces();
     test_link_late();

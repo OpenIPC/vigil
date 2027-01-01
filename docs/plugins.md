@@ -90,7 +90,7 @@ own `permissions` that an account needs to see and set it. The types:
 A plugin of the firmware image that has a `qr` field is run for a moment
 while it is off, once, to say that field's text, so that the code is there
 before anybody switches it on. It is told so (`"enabled": false`), may bring
-no clients, and is ended after 3 s if it does not end itself. One on a disk
+no clients, and is ended after 10 s if it does not end itself. One on a disk
 is not run before it is switched on.
 
 There are no other pictures, tables or lists of cameras among them yet.

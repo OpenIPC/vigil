@@ -155,7 +155,7 @@ with each setting's help); options override the file.
   the recorder's vectored writes (`vg_io.h`) and waits and timers by the
   steady clock (`vg_wait.h`: never `time()` for how long something takes,
   nor `pthread_cond_timedwait` by the wall clock, which is set while vigild
-  runs); also LVGL's AArch64 NEON
+  runs), freed memory given back (`vg_mem.h`); also LVGL's AArch64 NEON
   ARGB8888 blends (`lv_blend_neon64.c`, LVGL's custom assembly).
 - `src/compat/win32/` — POSIX where Windows (MinGW-w64) differs,
   `vg_w32.h` put in front of every file of vigil's own on a Windows

@@ -46,7 +46,7 @@
 #define MEM_MB    32                /* what one may use unless plugin.json says more */
 #define MEM_MAX   256
 #define MEM_MS    5000              /* how often that is looked at */
-#define PEEK_MS   3000              /* one that is off, asked for its QR code's text */
+#define PEEK_MS   10000             /* one that is off, asked for its QR code's text */
 #define PKTS      32                /* ... read a turn, from each */
 
 typedef struct {

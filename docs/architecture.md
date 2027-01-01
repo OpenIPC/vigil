@@ -798,6 +798,12 @@ between its keyframes, while the raised share holds them all: eight
 4 Mbit/s cameras of 2 s GOPs need some 9 MiB), and a disk that stalls makes the
 streams drop to their next keyframe sooner.
 
+What a peak took goes back: a C library keeps freed memory for the next
+`malloc`, each group of threads its own, so a queue filled once by the
+cameras' threads stayed with `vigild` for good. The management timer has it
+given back every 20 s (`vg_mem_give_back`, `src/arch/vg_mem.h`: glibc's
+`malloc_trim`; nothing under a C library without it).
+
 ## Threads
 
 Each thread names itself as it starts (`vg_thread_name`, `src/arch/vg_thread.h`),
