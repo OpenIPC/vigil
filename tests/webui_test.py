@@ -1389,7 +1389,7 @@ def browser(port, tmp, cfg_path, file_config, shots):
               "browser: AI > Face search says why there is none")
         # Licence plates: the screen's Plate field and hint, cameras as chips, Today first
         c.js("location.hash = '#/settings/ai/plates'")
-        check(c.wait("(() => { const p = document.querySelector('.pane'); return /any part; Latin or Cyrillic letters; \\? any one character/.test(p.textContent) &&"
+        check(c.wait("(() => { const p = document.querySelector('.pane'); return /any part; Latin or Cyrillic letters; \\? one character, \\* any number/.test(p.textContent) &&"
                      " p.querySelector('.chpick button').textContent === 'All' && p.querySelector('select').value === 'today' &&"
                      " /Type a plate or part of it \\(or nothing for all\\), then Search\\./.test(p.textContent); })()", 10),
               "browser: AI > Licence plates as the screen's: Plate with its hint, camera chips, Today")

@@ -1795,7 +1795,7 @@ orange.
 
 **Licence plates.** The plates the cameras read
 ([api.md](api.md#licence-plates)): a **Plate** field (part of a plate;
-empty for all; `?` any one character), the cameras as chips, a time as
+empty for all; `?` any one character, `*` any number), the cameras as chips, a time as
 above, Search (or Enter in the field). Case, spaces and the alphabet do
 not count: the twelve Cyrillic letters of Russian plates match their
 Latin look-alikes, so `a123` typed on the on-screen keyboard's Latin

@@ -528,6 +528,21 @@ def main():
                 time.sleep(0.5)
         check(pics and pics[0]["FileName"].endswith("[1].jpg") and "[N]" in pics[0]["FileName"],
               "OPFileQuery Type jpg: the plate's picture as a file, with its text (%s)" % pics[:1])
+        # by the plate's text: a part of it, ? and * (the whole plate's pattern), pictures and recordings alike
+        for typ in ("jpg", "h264"):
+            def by_plate(text):
+                q = c.json(1440, {"Name": "OPFileQuery", "SessionID": c.sid(), "OPFileQuery": {
+                    "BeginTime": fmt(nowp - 600), "Channel": 0, "DriverTypeMask": "0x0000FFFF", "EndTime": fmt(nowp + 60),
+                    "Event": "*", "StreamType": "0x00000000", "Type": typ, "Plate": text}})
+                return {f.get("CarPlate") for f in q.get("OPFileQuery") or []}
+            # a recording is listed with the plate once the fragment it was read in is written
+            t0 = time.time()
+            while time.time() < t0 + 20 and not by_plate("y777"):
+                time.sleep(0.3)
+            waited = time.time() - t0
+            got = {p: by_plate(p) for p in ("y777", "xy7?7z", "XY7*", "*77z", "x*7*z", "777*", "*XY", "x?z")}
+            check(all(got[p] == {"XY777Z"} for p in ("y777", "xy7?7z", "XY7*", "*77z", "x*7*z")) and
+                  not (got["777*"] or got["*XY"] or got["x?z"]), "OPFileQuery %s by Plate, with ? and * (%.1f s): %s" % (typ, waited, got))
         if pics:
             pf = pics[0]
             ppar = {"PlayMode": "ByName", "FileName": pf["FileName"], "StreamType": 0, "Value": 0, "TransMode": "TCP"}

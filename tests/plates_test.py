@@ -283,6 +283,10 @@ def main():
         check(doc["total"] == 1 and doc["plates"][0]["plate"] == "K777OO 99", "search k777oo, lower case")
         doc = plates("&plate=" + urllib.parse.quote("t3?1"))
         check(doc["total"] == 1 and doc["plates"][0]["camera"] == 3, "search with ? finds CAM3's posted plate")
+        for q, want in (("a*77", [PLATE_RU]), ("K7*", ["K777OO 99"]), ("*99", ["В456ЕК 99", "K777OO 99"]), ("123*", [])):
+            doc = plates("&plate=" + urllib.parse.quote(q))
+            got = [p["plate"] for p in doc["plates"]]
+            check(got == want, "search %s, the whole plate's pattern: %s" % (q, got))
         doc = plates("&camera=1")
         check(doc["total"] == 2 and all(p["camera"] == 1 for p in doc["plates"]), "CAM1's two")
         doc = plates("&order=asc")

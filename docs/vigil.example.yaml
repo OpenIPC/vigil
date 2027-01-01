@@ -941,7 +941,8 @@ alarm_actions:
   # Listed plates: Licence plates that raise the alarm "plate" (Listed plate)
   # when a camera reads one, separated by commas: "A123BC77, K777OO". Case,
   # spaces and the Latin and Cyrillic look-alikes do not count; ? stands for
-  # any one character, * alone for every plate. Empty: none.
+  # any one character, * for any number (A12*; alone: every plate). Empty:
+  # none.
   plates: ""
   # Alarm output for (s): How long an alarm keeps an alarm output on (the
   # recorder's or a camera's); 0: while the alarm lasts (or until
