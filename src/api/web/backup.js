@@ -12,6 +12,9 @@
 //            they go: this computer (Download), or a destination with its
 //            free room, the files' layout, gaps, size, unmount when done
 //            (Back up).
+//   Timelapse a camera's days as one short MP4 (docs/recording.md,
+//            "Time-lapse"): from, to, the hours of each day, how long or how
+//            fast; what it would be is asked as they change.
 //   Jobs     the backups, newest first: progress, speed, time left, Cancel;
 //            once done the files, Unmount (safe to remove) and Remove.
 'use strict';
@@ -41,8 +44,11 @@
   const G = { cams: null, stream: 'main', ev: '', month: null, from: null, to: null, picking: false, fromS: 0, toS: 86340,
     spans: [], ticked: new Set(), searched: false, layout: 'frag', gaps: 'keep', split: 0, byEvent: false, eject: false, dest: PC, zip: false };
 
+  // The live status, asked for when the page is opened before it has come.
+  const status = async () => VG.status || (VG.can('live') && (await VG.api('GET', '/status')).data) || {};
+
   async function searchPage(pane) {
-    const st = VG.status || {};
+    const st = await status();
     const chans = (st.channels || []).map((c, i) => ({ n: i + 1, on: !!(c.running || c.url || c.host) }));
     const any = chans.some((c) => c.on);
     const cams = chans.filter((c) => !any || c.on).map((c) => c.n);
@@ -248,6 +254,136 @@
     return () => clearInterval(t);
   }
 
+  // A camera's recording as one short video. VG.lapse: what Playback had
+  // open ({ camera, stream, from, to }), taken once.
+  const L = { camera: 0, stream: 'main', from: 0, to: 0, day: true, a: 8 * 3600, b: 18 * 3600, length: 60, speed: 0, dest: PC };
+  async function lapsePage(pane) {
+    const st = await status();
+    const chans = (st.channels || []).map((c, i) => ({ n: i + 1, name: c.name, on: !!(c.running || c.url || c.host) }));
+    const any = chans.some((c) => c.on), cams = chans.length ? chans.filter((c) => !any || c.on) : [{ n: 1 }];
+    if (!L.to) { const d = midnight(new Date()); L.from = d - 86400; L.to = d; }
+    if (VG.lapse) { Object.assign(L, VG.lapse); VG.lapse = null; }
+    if (!L.camera) L.camera = cams[0].n;
+    if (!cams.some((c) => c.n === L.camera)) cams.push({ n: L.camera });     // one Playback had open, its state not to be seen here
+    const row = (t, ...x) => h('div.acts', h('span.muted.lab', { style: { width: '6em' } }, t), x);
+    const clock = (s) => { s = Math.round(s); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60); };
+    const cam = h('select', cams.map((c) => h('option', { value: c.n }, VG.chanName(c.n, c.name))));
+    cam.value = L.camera;
+    const stream = h('select', h('option', { value: 'main' }, T('Main stream')), h('option', { value: 'sub' }, T('Sub-stream')));
+    stream.value = L.stream;
+    const iso = (t) => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+    const sod = (t) => { const d = new Date(t * 1000); return d.getHours() * 3600 + d.getMinutes() * 60; };     // by the clock: a day may have 23 or 25 hours
+    const fd = F.dateField(iso(L.from)), ft = F.timeField(sod(L.from)), td = F.dateField(iso(L.to)), tt = F.timeField(sod(L.to));
+    const day = h('input.switch', { type: 'checkbox', checked: L.day }), ha = F.timeField(L.a), hb = F.timeField(L.b);
+    const hours = h('span', ha, ' - ', hb);
+    const length = h('input', { type: 'number', min: 1, max: 1440, step: 1, style: { width: '6em' } }), speed = h('input', { type: 'number', min: 1, step: 1, style: { width: '8em' } });
+    const info = h('p'), dest = h('select'), note = h('p.muted'), go = h('button.primary', { type: 'button' });
+    pane.appendChild(h('div.panel', row(T('Camera'), cam, stream), row(T('From'), fd, ft), row(T('To'), td, tt),
+      row(T('All day'), day, hours), row(T('Length'), length, h('span.muted', T('s'))), row(T('Speed'), speed, h('span.muted', 'x')), info));
+    pane.appendChild(h('div.panel', row(T('Copy to'), dest), note, h('div.acts', go)));
+    const pc = VG.can('playback');
+    let dests = [], est = null, gen = 0, timer = 0;
+    // The fields show minutes: one left as it was is the moment it came from, to the second.
+    const was = { from: L.from, to: L.to };
+    const at = (d, t, k) => {
+      if (!d.value || t.seconds == null) return null;
+      const m = new Date(d.value + 'T' + hh(t.seconds) + ':00').getTime() / 1000;
+      return m === Math.floor(was[k] / 60) * 60 ? was[k] : m;
+    };
+    const hh = (s) => pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s / 60) % 60);
+    function read() {
+      L.camera = +cam.value; L.stream = stream.value; L.day = day.checked;
+      const a = at(fd, ft, 'from'), b = at(td, tt, 'to');
+      if (a == null || b == null || (!L.day && (ha.seconds == null || hb.seconds == null))) return T('Type a time as {0}', F.hint());
+      L.from = a; L.to = b;
+      if (!L.day) { L.a = ha.seconds; L.b = hb.seconds; }
+      return b <= a ? T('The range ends before it starts') : '';
+    }
+    const what = () => (L.speed ? { speed: L.speed } : { length: L.length });
+    const hoursOf = () => (L.day ? '' : hh(L.a) + '-' + hh(L.b));
+    const query = (from, to, how) => 'camera=' + L.camera + '&stream=' + L.stream + '&from=' + from + '&to=' + to + (L.day ? '' : '&hours=' + hoursOf()) +
+      '&' + Object.entries(how).map((x) => x.join('=')).join('&');
+    function sync() {
+      const d = dests.find((x) => x.id === dest.value), mine = dest.value === PC;
+      go.replaceChildren(icon('download'), mine ? T(' Download') : T(' Back up'));
+      note.hidden = mine;
+      note.className = 'muted';
+      if (!mine) {
+        note.textContent = !dests.length ? T('No USB disk or share: plug in a disk (Storage > Disk Manager mounts it) or add a share (Storage > Network Storage).')
+          : d && !d.usable ? d.why || T('not usable') : d ? T('{0} free', mb(d.available)) : '';
+        if (d && est && est.bytes > d.available) { note.textContent += T(': the backup does not fit'); note.className = 'st-warn'; }
+      }
+      go.disabled = !est || !est.frames || (!mine && (!d || !d.usable));
+    }
+    async function ask() {
+      const my = ++gen, bad = read();
+      hours.hidden = L.day;
+      est = null;
+      sync();
+      if (bad) { info.className = 'st-warn'; info.textContent = bad; return; }
+      info.className = 'muted';
+      info.textContent = T('Looking up the recordings...');
+      const r = await VG.api('GET', '/backup/timelapse?' + query(L.from, L.to, what()));
+      if (my !== gen) return;
+      if (!r.ok) { info.className = 'st-warn'; info.textContent = r.status === 404 ? T('Nothing recorded then.') : VG.why(r); return; }
+      est = r.data;
+      if (document.activeElement !== length) length.value = Math.round(est.length);
+      if (document.activeElement !== speed) speed.value = Math.round(est.speed);
+      const slow = L.speed ? est.speed > L.speed * 1.02 : est.length < L.length * 0.9 && est.speed <= est.slowest * 1.05;
+      info.replaceChildren(T('{0} recorded: {1} of video, about {2}', clock(est.recorded), clock(est.length), mb(est.bytes)),
+        ...(slow ? [h('br'), T('This is the slowest: {0}x', Math.round(est.speed))] : []),
+        ...(est.files.length > 1 ? [h('br'), T('The video changes format: {0} files', est.files.length)] : []));
+      sync();
+    }
+    const later = () => {
+      // What was told is of other choices now: nothing to start from it.
+      ++gen;
+      est = null;
+      sync();
+      clearTimeout(timer);
+      timer = setTimeout(ask, 400);
+    };
+    for (const x of [cam, stream, fd, ft, td, tt, day, ha, hb]) x.addEventListener('change', later);
+    length.oninput = () => { if (+length.value >= 1) { L.length = +length.value; L.speed = 0; later(); } };
+    speed.oninput = () => { if (+speed.value >= 1) { L.speed = +speed.value; later(); } };
+    length.value = L.length;
+    async function loadDests() {
+      const r = await VG.api('GET', '/backup/destinations'), sel = dest.value || L.dest;
+      dests = r.ok ? r.data.destinations : [];
+      dest.replaceChildren(...(pc ? [h('option', { value: PC }, T('This computer'))] : dests.length ? [] : [h('option', { value: '' }, T('None'))]),
+        ...dests.map((d) => h('option', { value: d.id, disabled: !d.usable }, d.label + (d.removable ? ' (USB)' : '') + '  ' + mb(d.available) + T(' free'))));
+      if (dests.some((d) => d.id === sel)) dest.value = sel;
+      sync();
+    }
+    dest.onchange = () => { L.dest = dest.value; sync(); };
+    go.onclick = async () => {
+      if (dest.value !== PC) {
+        const r = await VG.api('POST', '/backup/jobs', { cameras: [L.camera], stream: L.stream, from: L.from, to: L.to, dest: dest.value,
+          timelapse: Object.assign({ hours: hoursOf() }, { speed: est.speed }) });
+        if (!r.ok) { VG.toast(T('The backup cannot start: {0}', VG.why(r)), 'bad'); return; }
+        VG.toast(T('Backup {0} queued', r.data.id), 'ok');
+        VG.go('#/settings/backup/jobs');
+        return;
+      }
+      if (est.files.length > 5) { VG.toast(T('More than 5 files at once: choose fewer days.'), 'bad'); return; }
+      go.disabled = true;
+      // All the links before the first wait: the fields may change meanwhile.
+      const links = est.files.map((f) => '/api/v1/record/timelapse.mp4?' + query(f.from, f.to, { speed: est.speed, fps: est.fps }));
+      for (const href of links) {
+        const a = h('a', { href, download: '' });
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (links.length > 1) await new Promise((done) => setTimeout(done, 500));    // clicked together, a browser may keep only the last
+      }
+      sync();
+    };
+    ask();
+    await loadDests();
+    const t = setInterval(loadDests, 3000);
+    return () => { clearInterval(t); clearTimeout(timer); ++gen; };
+  }
+
   async function jobsPage(pane) {
     const box = h('div');
     pane.appendChild(box);
@@ -301,5 +437,6 @@
   }
 
   VG.subpage({ group: 'backup', id: 'search', title: T('Search'), perm: 'backup', render: searchPage, order: 10, icon: 'search' });
+  VG.subpage({ group: 'backup', id: 'timelapse', title: T('Timelapse'), perm: 'backup', render: lapsePage, order: 15, icon: 'timelapse' });
   VG.subpage({ group: 'backup', id: 'jobs', title: T('Jobs'), perm: 'backup', render: jobsPage, order: 20, icon: 'backup' });
 }());

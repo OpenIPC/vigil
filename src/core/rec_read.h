@@ -36,6 +36,8 @@ typedef struct {
  * returns how many, or -1. Stream REC_AUTO: those of either stream,
  * joined (what Auto plays). */
 int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
+/* The same of one stream, only what can be read now (no target offline). */
+int rec_q_spans_online(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, rec_span_t **out);
 
 /* Auto: what a player of several cameras at once plays of a camera
  * (docs/recording.md "Auto"), the sub-stream where it has video at the
@@ -99,6 +101,7 @@ typedef struct {
     uint32_t t_ms, dur_ms;
     uint8_t  key, gap;
     uint8_t  src;                       /* the member pool of a view (rec_piece_pool) */
+    uint8_t  ps;                        /* rec_q_plan_step: which of the plan's parameter sets; 0 its init's */
 } rec_piece_t;
 
 /* The pool a piece of a plan is read from. */
@@ -120,6 +123,11 @@ typedef struct {
     int          offline;               /* chunks in the range on a target that is offline were left out:
                                            REC_PLAN_OFFLINE, and REC_PLAN_OFFLINE_FIRST when one of them
                                            comes before the first piece (`from` falls into it) */
+    struct {                            /* rec_q_plan_step: the init segments of the same codec and size */
+        uint8_t *init;                  /* but other parameter sets than `init`'s: piece.ps - 1 */
+        uint32_t len;
+    }           *alt;
+    int          n_alt;
 } rec_plan_t;
 
 enum { REC_PLAN_OFFLINE = 1, REC_PLAN_OFFLINE_FIRST = 2 };
@@ -137,6 +145,18 @@ void rec_plan_free(rec_plan_t *pl);
  * first range starting where that was: only what starts from there. */
 int  rec_q_plan_ranges(rec_pool_t *p, int cam, int stream, const rec_span_t *r, int n, int max, int cont,
                        rec_plan_t *pl);
+
+/* One keyframe's fragment every `step_us` of recorded time in [from, to),
+ * at most `max`: a gap in the recording takes no steps. `pick` (NULL:
+ * any): only those starting where it says so (a, b its own). Reads a
+ * chunk's table only where a picture is due in it. Stops where the codec
+ * or the picture's size changes; the same picture with other parameter
+ * sets (a camera changes them with its bitrate) goes on, the piece saying
+ * whose (piece.ps, pl->alt), and its sound does not matter. 0, or -1. */
+int  rec_q_plan_step(rec_pool_t *p, int cam, int stream, uint64_t from_us, uint64_t to_us, uint64_t step_us, int max,
+                     int (*pick)(uint64_t us, int a, int b), int a, int b, rec_plan_t *pl);
+/* The size of the picture fragment `x` starts with. 0, or -1. */
+int  rec_q_key_size(rec_pool_t *p, const rec_piece_t *x, uint32_t *size);
 
 /* Where a plan's fragments go: 0 to go on, -1 to stop. */
 typedef int (*rec_sink_fn)(void *user, const void *data, size_t len);

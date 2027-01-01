@@ -1270,6 +1270,24 @@ typedef struct {
 
 #define UI_BAK_JOBS 16
 
+/* A time-lapse (the core's lapse.h): `speed` times faster, or 0 and
+ * `length_s` long; of the hours [day_a, day_b) of each day, minutes (the
+ * same: all of it). */
+typedef struct {
+    int                cam, stream;
+    unsigned long long from_us, to_us;
+    int                day_a, day_b;
+    double             speed, length_s;
+} ui_lapse_t;
+
+typedef struct {
+    int                state;           /* 1 being looked up, 2 known, -1 not to be made (why) */
+    double             recorded_s, speed, slowest, length_s;
+    unsigned long long bytes;           /* an estimate */
+    int                files;
+    char               why[128];
+} ui_lapse_info_t;
+
 typedef struct {
     int (*available)(void);             /* there are recordings to back up (a store) */
     int (*faststart)(void);             /* classic MP4 (index first) can be made */
@@ -1286,6 +1304,12 @@ typedef struct {
     int (*job)(unsigned id, ui_bak_job_t *out, ui_bak_file_t *files, int first, int max, int *n);
     int (*cancel)(unsigned id);
     int (*forget)(unsigned id);
+    /* What a time-lapse would be: asked for (what was asked before is
+     * forgotten) and looked at; both at once, a thread reads the disk.
+     * NULL: none here. lapse_start: as start. */
+    void (*lapse_ask)(const ui_lapse_t *l);
+    void (*lapse_get)(ui_lapse_info_t *out);
+    int (*lapse_start)(const ui_lapse_t *l, const char *dest, const char *user, char *err, size_t cap);
     /* Unmount the disk of a destination: a management job (ui_mgmt_t.job). */
     int (*eject)(const char *dest, char *err, size_t cap);
 } ui_vbackup_t;

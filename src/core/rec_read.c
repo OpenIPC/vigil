@@ -877,6 +877,8 @@ void rec_plan_free(rec_plan_t *pl)
 {
     free(pl->p);
     free(pl->init);
+    for (int i = 0; i < pl->n_alt; ++i) free(pl->alt[i].init);
+    free(pl->alt);
     memset(pl, 0, sizeof *pl);
 }
 
@@ -1291,6 +1293,13 @@ int rec_q_spans(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, 
     return q_spans(p, st_, stream, from, to, 0, out);
 }
 
+int rec_q_spans_online(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, rec_span_t **out)
+{
+    *out = NULL;
+    STORE_CAM(cam, 0);
+    return q_spans(p, st_, stream, from, to, 1, out);
+}
+
 int rec_q_auto(rec_pool_t *p, int cam, uint64_t at, int dir, uint64_t *bound)
 {
     *bound = dir > 0 ? UINT64_MAX : 0;
@@ -1375,6 +1384,129 @@ int rec_q_plan(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, i
 {
     STORE_CAM(cam, (memset(pl, 0, sizeof *pl), 0));
     return q_plan(p, st_, stream, from, to, max, cont, pl);
+}
+
+/* How two init segments' pictures compare, their sound (put on, taken off)
+ * aside: 0 the same, 1 other parameter sets, -1 another format. */
+static int picture_cmp(const uint8_t *a, size_t al, const uint8_t *b, size_t bl)
+{
+    if (al == bl && !memcmp(a, b, al)) return 0;
+    mp4_track_t x, y;
+    if (mp4_init_track(a, al, &x) < 0 || mp4_init_track(b, bl, &y) < 0 || x.codec != y.codec || x.width != y.width ||
+        x.height != y.height)
+        return -1;
+    if (x.n_ps != y.n_ps) return 1;
+    for (int i = 0; i < x.n_ps; ++i)
+        if (x.ps_len[i] != y.ps_len[i] || memcmp(x.ps[i], y.ps[i], x.ps_len[i])) return 1;
+    return 0;
+}
+
+/* The plan's number for `init` (taken over or freed): 0 its own, 1.. one
+ * of `alt`; -1 another format, -2 no memory. */
+static int plan_ps(rec_plan_t *pl, uint8_t *init, uint32_t len)
+{
+    int r = picture_cmp(init, len, pl->init, pl->init_len), at = r ? -1 : 0;
+    for (int i = 0; r > 0 && at < 0 && i < pl->n_alt; ++i)
+        if (!picture_cmp(init, len, pl->alt[i].init, pl->alt[i].len)) at = i + 1;
+    if (r > 0 && at < 0 && pl->n_alt < UINT8_MAX) {
+        void *v = realloc(pl->alt, (size_t)(pl->n_alt + 1) * sizeof *pl->alt);
+        if (v) {
+            pl->alt = v;
+            pl->alt[pl->n_alt].init = init;
+            pl->alt[pl->n_alt].len = len;
+            return ++pl->n_alt;
+        }
+        at = -2;
+    }
+    free(init);
+    return at;
+}
+
+static int plan_step(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, uint64_t step, int max,
+                     int (*pick)(uint64_t, int, int), int a, int b, rec_plan_t *pl)
+{
+    cref_t *cs;
+    int nc = chunks_of(p, cam, stream, from, to, 1, &cs), cap = 0, done = 0, rc = 0, ps = 0;
+    uint64_t next = from;
+    for (int k = 0; k < nc && !done; ++k) {
+        rec_chunk_t c;
+        rec_frag_t *fr;
+        int mounted;
+        if (cref_chunk(&cs[k], &c, &mounted) < 0 || !mounted || c.end_us <= next) continue;
+        int nf = rec_pool_frags(cs[k].p, cs[k].idx, &c, &fr), checked = 0;
+        for (int i = 0; i < nf && !done; ++i) {
+            uint64_t fs = c.start_us + (uint64_t)fr[i].t_ms * 1000;
+            if (fs >= to) break;
+            if (fs < next || !(fr[i].size & REC_FRAG_KEY) || (pick && !pick(fs, a, b))) continue;
+            if (!checked) {
+                uint8_t *init = read_init(cs[k].p, &c);
+                if (!init) break;
+                checked = 1;
+                if (pl->init) {
+                    ps = plan_ps(pl, init, c.init_len);
+                    if (ps < 0) {
+                        if (ps == -2) rc = -1;
+                        pl->format_change = 1;
+                        pl->next_us = fs;
+                        done = 1;
+                        break;
+                    }
+                } else {
+                    pl->init = init;
+                    pl->init_len = c.init_len;
+                    pl->width = c.width;
+                    pl->height = c.height;
+                }
+            }
+            if (pl->n >= max) {
+                pl->next_us = fs;
+                done = 1;
+            } else if (piece_add(pl, &cap, &c, &fr[i], cs[k].src) < 0) {
+                rc = -1;
+                done = 1;
+            } else {
+                pl->p[pl->n - 1].ps = (uint8_t)ps;
+            }
+            /* the steps stay even while the keyframes come unevenly; after
+             * a gap they start again */
+            next = fs >= next + step ? fs + step : next + step;
+        }
+        free(fr);
+    }
+    free(cs);
+    return rc;
+}
+
+int rec_q_plan_step(rec_pool_t *p, int cam, int stream, uint64_t from, uint64_t to, uint64_t step, int max,
+                    int (*pick)(uint64_t, int, int), int a, int b, rec_plan_t *pl)
+{
+    memset(pl, 0, sizeof *pl);
+    STORE_CAM(cam, 0);
+    int rc = plan_step(p, st_, stream, from, to, step, max, pick, a, b, pl);
+    if (rc < 0) rec_plan_free(pl);
+    return rc;
+}
+
+int rec_q_key_size(rec_pool_t *v, const rec_piece_t *x, uint32_t *size)
+{
+    rec_pool_t *p = rec_piece_pool(v, x);
+    if (!p || !still_there(p, x)) return -1;
+    char path[300];
+    rec_pool_chunk_path(p, x->chunk, path, sizeof path);
+    int fd = open(path, O_RDONLY), rc = -1;
+    if (fd < 0) return -1;
+    mp4_moof_t m;
+    uint32_t len;
+    uint8_t *mf = read_moof(fd, x->off, &m, &len);
+    if (mf && m.n) {
+        mp4_sample_t s;
+        mp4_moof_sample(mf, &m, 0, &s);
+        *size = s.size;
+        rc = 0;
+    }
+    free(mf);
+    close(fd);
+    return rc;
 }
 
 static uint64_t piece_start(const rec_piece_t *x) { return x->chunk_start_us + (uint64_t)x->t_ms * 1000; }

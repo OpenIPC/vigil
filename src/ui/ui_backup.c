@@ -32,6 +32,7 @@
 #include "ui_app.h"
 #include "ui_calendar.h"
 #include "ui_i18n.h"
+#include "ui_lapse.h"
 #include "ui_settings.h"
 #include "ui_theme.h"
 
@@ -43,7 +44,8 @@
 #define DEST_MS    3000
 #define LIST_H     UI_PX(264)      /* the results at least; more where the page has room */
 
-enum { PAGE_SEARCH, PAGE_JOBS };
+enum { PAGE_SEARCH, PAGE_LAPSE, PAGE_JOBS };
+_Static_assert(PAGE_JOBS == UI_LAPSE_JOBS_PAGE, "ui_lapse.h's page of the jobs");
 
 static const ui_vbackup_t *BK(void) { return ui_model()->vbackup; }
 
@@ -1029,9 +1031,9 @@ static void jobs_close(void *st)
 
 /* ---- opening ----------------------------------------------------------------------------------- */
 
-static ui_set_item_t g_items[2];
+static ui_set_item_t g_items[3];
 
-void ui_vbackup_open(void)
+static void backup_open(int page)
 {
     if (!BK()) {
         ui_not_yet(_("Backup"));
@@ -1039,11 +1041,20 @@ void ui_vbackup_open(void)
     }
     const ui_set_item_t items[] = {
         { N_("Search"), &ui_icon_nav_search, search_open, NULL, NULL, NULL, search_close },
+        { N_("Timelapse"), &ui_icon_nav_timelapse, ui_lapse_page_open, NULL, NULL, NULL, ui_lapse_page_close },
         { N_("Jobs"), &ui_icon_nav_export, jobs_open, NULL, NULL, NULL, jobs_close },
     };
     memcpy(g_items, items, sizeof items);
     /* A backup under way: the page shows it first. */
-    ui_settings_open(TR(S_BACKUP), g_items, 2, any_active() ? PAGE_JOBS : PAGE_SEARCH);
+    ui_settings_open(TR(S_BACKUP), g_items, 3, page >= 0 ? page : any_active() ? PAGE_JOBS : PAGE_SEARCH);
+}
+
+void ui_vbackup_open(void) { backup_open(-1); }
+
+void ui_vbackup_lapse(int ch, long long from, long long to)
+{
+    ui_lapse_preset(ch, from, to);
+    backup_open(PAGE_LAPSE);
 }
 
 /* Channel `ch`'s (0-based) `stream` in [from, to) to the first destination

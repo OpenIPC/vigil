@@ -6,6 +6,7 @@
 #define _DEFAULT_SOURCE
 #include <dirent.h>
 #include <limits.h>
+#include <math.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -356,6 +357,48 @@ static unsigned fake_pace(void *u)
     return 0;
 }
 
+/* A time-lapse: a file a range, its own name, the export asked for one. */
+static void test_lapse(void)
+{
+    memset(&g_f, 0, sizeof g_f);
+    g_f.cam[1][0].n = 1;
+    g_f.cam[1][0].rate = 1000;
+    g_f.cam[1][0].s[0] = (bak_span_t){ .from_us = AT(0), .to_us = AT(60) };
+    bak_req_t r = { .n = 1, .lapse_s = 60, .day_a = 480, .day_b = 1080, .split_bytes = 1u << 30 };
+    r.items[0] = (bak_item_t){ 1, 0, AT(0), AT(60) };
+    snprintf(r.dir, sizeof r.dir, "%s", g_dir);
+    snprintf(r.names[0], sizeof r.names[0], "Gate");
+    char err[160] = "";
+    bak_job_t j;
+    int id = bak_submit(&r, err, sizeof err);
+    CHECK(id > 0 && wait_job((unsigned)id, 5000, &j) == BAK_DONE, "a time-lapse job: %s", err);
+    bak_file_t f[4];
+    int n = 0;
+    CHECK(bak_job((unsigned)id, &j, f, 0, 4, &n) == 0 && n == 1 && strstr(f[0].name, "CAM1_Gate_") &&
+          strstr(f[0].name, "_timelapse.mp4"), "its one file (%d, %s)", n, n ? f[0].name : "");
+    CHECK(fabs(g_f.last.lapse - 60) < 0.01 && g_f.last.day_a == 480 && g_f.last.day_b == 1080 && g_f.last.max_bytes == 1u << 30,
+          "the export was for a time-lapse, 60 times faster (%.2f)", g_f.last.lapse);
+    /* Nothing recorded then: the job fails and says so. */
+    r.items[0].from_us = AT(100);
+    r.items[0].to_us = AT(160);
+    id = bak_submit(&r, err, sizeof err);
+    CHECK(id > 0 && wait_job((unsigned)id, 5000, &j) == BAK_FAILED && strstr(j.msg, "nothing recorded"), "nothing then: %s", j.msg);
+    /* One of two ranges cannot be made: no backup that says done without it. */
+    r.n = 2;
+    r.items[0] = (bak_item_t){ 1, 0, AT(0), AT(60) };
+    r.items[1] = (bak_item_t){ 2, 0, AT(0), AT(60) };
+    g_f.cam[2][0] = g_f.cam[1][0];
+    g_f.lapse_bad = 2;
+    id = bak_submit(&r, err, sizeof err);
+    CHECK(id > 0 && wait_job((unsigned)id, 5000, &j) == BAK_FAILED && strstr(j.msg, "CAM2: too long"), "one cannot be made: %s", j.msg);
+    g_f.lapse_bad = 0;
+    r.lapse_s = -1;
+    CHECK(bak_submit(&r, err, sizeof err) < 0, "a length of -1 is no copy: %s", err);
+    bak_lapse_t l;
+    bak_export_t x = { .cam = 1, .from_us = AT(0), .to_us = AT(60), .lapse = 100 };
+    CHECK(bak_lapse(&x, 0, &l, err, sizeof err) == 0 && fabs(l.length_s - 36) < 0.1, "what it would be: %.1f s", l.length_s);
+}
+
 static void test_limits(void)
 {
     bak_req_t *r = malloc(sizeof *r);
@@ -603,6 +646,7 @@ int main(void)
     test_search();
     test_jobs();
     test_segments();
+    test_lapse();
     test_limits();
     test_ends();
 

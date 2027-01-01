@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "config.h"
+#include "lapse.h"
 #include "rec_read.h"
 #include "rec_store.h"
 
@@ -129,6 +130,53 @@ static int relay(void *user, const void *data, size_t len)
     return 0;
 }
 
+static lapse_req_t lapse_req(const bak_export_t *x, double length_s)
+{
+    return (lapse_req_t){ .cam = x->cam, .stream = x->stream, .from_us = x->from_us, .to_us = x->to_us,
+                          .day_a = x->day_a, .day_b = x->day_b, .speed = x->lapse, .length_s = length_s, .fps = x->fps };
+}
+
+static int lapse(void *user, const bak_export_t *x, double length_s, bak_lapse_t *out, char *err, size_t cap)
+{
+    (void)user;
+    rec_pool_t *p = pool();
+    lapse_req_t r = lapse_req(x, length_s);
+    lapse_info_t in;
+    lapse_part_t part[LAPSE_PARTS];
+    if (!p) snprintf(err, cap, "the recordings are not there now (the pool is not mounted)");
+    int n = p ? lapse_look(p, &r, &in, part, LAPSE_PARTS, err, cap) : -1;
+    if (n <= 0) return -1;
+    *out = (bak_lapse_t){ .recorded_s = (double)in.recorded_us / 1e6, .speed = in.speed, .slowest = in.key_s * LAPSE_FPS_MIN,
+                          .files = n, .fps = in.fps };
+    for (int i = 0; i < n; ++i) {
+        out->bytes += part[i].bytes;
+        out->length_s += (double)part[i].frames / in.fps;
+    }
+    return 0;
+}
+
+static int export_lapse(rec_pool_t *p, const bak_export_t *x, bak_sink_fn fn, void *sink_user, uint64_t *end_us,
+                        char *err, size_t cap)
+{
+    lapse_req_t r = lapse_req(x, 0);
+    lapse_info_t in;
+    rec_plan_t pl;
+    *end_us = x->to_us;
+    if (lapse_resolve(p, &r, &in, err, cap) < 0) return strstr(err, "nothing recorded") ? 0 : BAK_EFAIL;
+    if (lapse_plan(p, &r, &in, x->from_us, &pl) < 0) {
+        snprintf(err, cap, "cannot read the recording");
+        return BAK_EFAIL;
+    }
+    relay_t rl = { fn, sink_user, 0 };
+    uint64_t next = 0;
+    int rc = pl.n ? lapse_send(p, &pl, in.fps, x->max_bytes, &next, relay, &rl) : 0;
+    if (rc < 0) snprintf(err, cap, "cannot read the recording");
+    if (!next && pl.next_us) next = pl.next_us;
+    if (next > x->from_us && next < x->to_us) *end_us = next;
+    rec_plan_free(&pl);
+    return !rc ? 0 : rl.stopped ? BAK_ESTOP : BAK_EFAIL;
+}
+
 static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *sink_user, uint64_t *end_us, char *err,
                       size_t cap)
 {
@@ -142,6 +190,7 @@ static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *s
         snprintf(err, cap, "the recordings are not there now (the pool is not mounted)");
         return BAK_EFAIL;
     }
+    if (x->lapse > 0) return export_lapse(p, x, fn, sink_user, end_us, err, cap);
     int gaps = x->gaps == BAK_GAPS_REMOVE ? REC_GAPS_REMOVE : REC_GAPS_KEEP;
     rec_plan_t pl;
     if (rec_q_plan(p, x->cam, x->stream, x->from_us, x->to_us, PLAN_MAX, x->cont, &pl) < 0) {
@@ -181,7 +230,7 @@ static int export_mp4(void *user, const bak_export_t *x, bak_sink_fn fn, void *s
 
 static const bak_src_t g_src = {
     .user = NULL, .faststart = 0, .days = days, .spans = spans, .events = events, .cut = cut,
-    .export_mp4 = export_mp4,
+    .export_mp4 = export_mp4, .lapse = lapse,
 };
 
 const bak_src_t *bak_rec_source(void) { return &g_src; }

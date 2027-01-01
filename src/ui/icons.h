@@ -119,6 +119,7 @@ extern const lv_image_dsc_t ui_icon_nav_bitrate;    /* 22 px, chart-line.svg */
 extern const lv_image_dsc_t ui_icon_nav_upgrade;    /* 22 px, download.svg */
 extern const lv_image_dsc_t ui_icon_nav_logs;    /* 22 px, file-text.svg */
 extern const lv_image_dsc_t ui_icon_nav_search;    /* 22 px, search.svg */
+extern const lv_image_dsc_t ui_icon_nav_timelapse;    /* 22 px, clock-play.svg */
 extern const lv_image_dsc_t ui_icon_nav_export;    /* 22 px, database-export.svg */
 extern const lv_image_dsc_t ui_icon_nav_plates;    /* 22 px, badge-ad.svg */
 extern const lv_image_dsc_t ui_icon_nav_summary;    /* 22 px, layout-grid.svg */
@@ -133,6 +134,7 @@ extern const lv_image_dsc_t ui_icon_pb_next;    /* 20 px, player-skip-forward.sv
 extern const lv_image_dsc_t ui_icon_pb_slower;    /* 20 px, player-track-prev.svg */
 extern const lv_image_dsc_t ui_icon_pb_faster;    /* 20 px, player-track-next.svg */
 extern const lv_image_dsc_t ui_icon_pb_scissors;    /* 20 px, scissors.svg */
+extern const lv_image_dsc_t ui_icon_pb_timelapse;    /* 20 px, clock-play.svg */
 extern const lv_image_dsc_t ui_icon_pb_save;    /* 20 px, device-floppy.svg */
 extern const lv_image_dsc_t ui_icon_pb_filter;    /* 20 px, filter.svg */
 extern const lv_image_dsc_t ui_icon_logo;    /* 87x24 px, logo.svg */

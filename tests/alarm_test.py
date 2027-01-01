@@ -300,7 +300,8 @@ def main():
         netip("LocalAlarm Stop")
         time.sleep(2)
         check(rec_state(2) in ("recording", "ready"), "on for record_post after it (%s)" % rec_state(2))
-        check(wait_for(lambda: rec_state(2) == "waiting for motion", 8), "then waits again (%s)" % rec_state(2))
+        # record.post_s (10 s) after the event, longer than record_post here
+        check(wait_for(lambda: rec_state(2) == "waiting for motion", 15), "then waits again (%s)" % rec_state(2))
 
         # ---- a disabled rule for every camera: CAM1's motion does nothing
         st, _, _ = api.json("POST", "/api/v1/channels/1/events", {"events": ["motion"], "state": "start"})

@@ -4,6 +4,7 @@
  * model's. Searching reads the store's chunk table in RAM; the jobs run
  * on bak_jobs.h's worker, never on the UI thread. */
 #define _DEFAULT_SOURCE
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,82 @@ static int start(const ui_bak_req_t *u, char *err, size_t cap)
     return id > 0 ? id : -1;
 }
 
+/* ---- time-lapses ---- */
+
+static struct {
+    pthread_mutex_t mu;
+    int             busy;               /* the thread runs */
+    unsigned        gen;                /* of what is asked */
+    ui_lapse_t      l;
+    ui_lapse_info_t r;
+} g_lapse = { .mu = PTHREAD_MUTEX_INITIALIZER };
+
+static void *lapse_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&g_lapse.mu);
+    for (unsigned gen = g_lapse.gen - 1; gen != g_lapse.gen;) {
+        gen = g_lapse.gen;
+        ui_lapse_t l = g_lapse.l;
+        pthread_mutex_unlock(&g_lapse.mu);
+        bak_export_t x = { .cam = l.cam, .stream = l.stream, .from_us = l.from_us, .to_us = l.to_us, .lapse = l.speed,
+                           .day_a = l.day_a, .day_b = l.day_b };
+        bak_lapse_t b;
+        ui_lapse_info_t r = { .state = 2 };
+        if (bak_lapse(&x, l.length_s, &b, r.why, sizeof r.why) < 0) r.state = -1;
+        else r.recorded_s = b.recorded_s, r.speed = b.speed, r.slowest = b.slowest, r.length_s = b.length_s,
+             r.bytes = b.bytes, r.files = b.files;
+        pthread_mutex_lock(&g_lapse.mu);
+        if (gen == g_lapse.gen) g_lapse.r = r;
+    }
+    g_lapse.busy = 0;
+    pthread_mutex_unlock(&g_lapse.mu);
+    return NULL;
+}
+
+static void lapse_ask(const ui_lapse_t *l)
+{
+    pthread_mutex_lock(&g_lapse.mu);
+    g_lapse.l = *l;
+    ++g_lapse.gen;
+    g_lapse.r = (ui_lapse_info_t){ .state = 1 };
+    if (!g_lapse.busy) {
+        pthread_t t;
+        g_lapse.busy = pthread_create(&t, NULL, lapse_main, NULL) == 0;
+        if (g_lapse.busy) pthread_detach(t);
+        else {
+            g_lapse.r.state = -1;
+            snprintf(g_lapse.r.why, sizeof g_lapse.r.why, "out of memory");
+        }
+    }
+    pthread_mutex_unlock(&g_lapse.mu);
+}
+
+static void lapse_get(ui_lapse_info_t *out)
+{
+    pthread_mutex_lock(&g_lapse.mu);
+    *out = g_lapse.r;
+    pthread_mutex_unlock(&g_lapse.mu);
+}
+
+static int lapse_start(const ui_lapse_t *l, const char *dest, const char *user, char *err, size_t cap)
+{
+    bak_req_t *r = calloc(1, sizeof *r);
+    if (!r) {
+        snprintf(err, cap, _("out of memory"));
+        return -1;
+    }
+    r->items[r->n++] = (bak_item_t){ l->cam, l->stream, l->from_us, l->to_us };
+    r->lapse = l->speed;
+    r->lapse_s = l->length_s;
+    r->day_a = l->day_a;
+    r->day_b = l->day_b;
+    CP(r->user, user && user[0] ? user : "screen");
+    int id = mgmt_backup_start(r, dest, err, cap);
+    free(r);
+    return id > 0 ? id : -1;
+}
+
 static void job_copy(const bak_job_t *j, ui_bak_job_t *u)
 {
     memset(u, 0, sizeof *u);
@@ -160,6 +237,7 @@ static int eject(const char *dest, char *err, size_t cap)
 
 static const ui_vbackup_t g_bak = {
     .available = available, .faststart = faststart, .days = days, .search = search, .dests = dests, .start = start, .jobs = jobs,
+    .lapse_ask = lapse_ask, .lapse_get = lapse_get, .lapse_start = lapse_start,
     .job = job, .cancel = cancel, .forget = forget, .eject = eject,
 };
 

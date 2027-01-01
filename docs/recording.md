@@ -568,6 +568,32 @@ Files are `CAM<n>_<name>_<YYYYmmdd-HHMMSS>-<HHMMSS>.mp4`. The browser's
 download is `GET /api/v1/record/export.mp4` (`ranges=` joins several into one
 file, `rec_q_plan_ranges`), or `export.zip`, a file per range (`src/core/zip_out.c`).
 
+## Time-lapse
+
+Days of a camera's recording as one short MP4 (`src/core/lapse.c`), from
+the browser or as a backup job. Nothing is decoded or encoded: the file is
+the camera's own keyframes, one every so much recorded time, shown 25 a
+second. So every platform makes it, the main stream at its full size too,
+at the cost of reading those pictures from the disk
+(`rec_q_plan_step` finds them in the chunks' fragment tables, one table
+read per chunk that a picture is due in).
+
+- **Speed or length**: either gives the other from what is recorded in the
+  range. A camera sends a keyframe every second or few, so slower than
+  that at 25 a second takes fewer pictures a second, down to 5; that is
+  the slowest there is, some 5 to 25 times real time.
+- **Hours of each day** (`08:00-18:00`, the recorder's local time): the
+  nights left out. Those hours and the gaps in the recording take no time
+  in the video.
+- 24 minutes of video at most (36 000 pictures), no sound, and no clock on
+  the picture but the camera's own.
+- The file is a plain MP4: its index comes last, once the sizes are known,
+  so it is written as it is read, holding a few bytes per picture. A
+  picture overwritten meanwhile is left out. Where the codec or the
+  picture's size changes, or at 4 GB on vfat, another file goes on. A
+  camera that changes only its parameter sets (some do with the bitrate)
+  stays in one file: the sets then go with every picture.
+
 ## The API
 
 Under `/api/v1/record/` (permission `playback`):

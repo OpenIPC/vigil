@@ -1006,6 +1006,22 @@ static void do_backup(pg_t *g)
     ui_with_perm(UI_PERM_BACKUP, backup_now, NULL);
 }
 
+static void lapse_now(void *arg)
+{
+    (void)arg;
+    ui_vbackup_lapse(g_bak.ch, g_bak.from, g_bak.to);
+}
+
+/* The clip, or the day shown, as a time-lapse: BACKUP > Timelapse. */
+static void do_lapse(pg_t *g)
+{
+    int set = g->in_ms && g->out_ms > g->in_ms;
+    g_bak.ch = g->n ? g->sel[g->cur].ch : 0;
+    g_bak.from = set ? g->in_ms / 1000 : g->day0 / 1000;
+    g_bak.to = set ? (g->out_ms + 999) / 1000 : g->day0 / 1000 + 86400;
+    ui_with_perm(UI_PERM_BACKUP, lapse_now, NULL);
+}
+
 /* The chosen tile's recorded sound on HDMI (sound on), or none (muted):
  * one at a time, as live (the camera heard before is heard again when
  * the page closes). */
@@ -1053,7 +1069,7 @@ static void vol_cb(lv_event_t *e)
 
 enum {
     ACT_PLAY = 1, ACT_STOP, ACT_REV, ACT_PREV, ACT_NEXT, ACT_SLOWER, ACT_FASTER, ACT_MUTE, ACT_SCIS, ACT_SAVE,
-    ACT_SNAP,
+    ACT_SNAP, ACT_LAPSE,
 };
 
 static void act_cb(lv_event_t *e)
@@ -1072,6 +1088,7 @@ static void act_cb(lv_event_t *e)
     case ACT_SCIS: scis_show(g, lv_obj_has_flag(g->scis, LV_OBJ_FLAG_HIDDEN)); break;
     case ACT_SAVE: do_backup(g); break;
     case ACT_SNAP: do_snapshot(g); break;
+    case ACT_LAPSE: do_lapse(g); break;
     }
 }
 
@@ -2096,6 +2113,7 @@ static void build(pg_t *g)
     g->b_save = ibtn(g->scis, grp, &ui_icon_pb_save, ACT_SAVE);
     if (!ui_model()->vbackup) lv_obj_add_state(g->b_save, LV_STATE_DISABLED);
     lv_obj_add_flag(g->scis, LV_OBJ_FLAG_HIDDEN);
+    if (ui_model()->vbackup && ui_model()->vbackup->lapse_ask) ibtn(tr, grp, &ui_icon_pb_timelapse, ACT_LAPSE);
     divider(tr);
     g->b_stream = dbtn(tr, grp, _("Auto " LV_SYMBOL_DOWN), stream_cb);
     g->b_files = dbtn(tr, grp, _("Files " LV_SYMBOL_DOWN), files_cb);

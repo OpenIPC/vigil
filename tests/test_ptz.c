@@ -474,6 +474,13 @@ static int n_presets(void)
 static int presets_2(void) { return n_presets() == 2; }
 static int presets_1(void) { return n_presets() == 1; }
 static int presets_3(void) { return n_presets() == 3; }
+static int garden_2(void)
+{
+    ptz_info_t i;
+    ptz_info(0, &i);
+    return i.n_presets > 1 && !strcmp(i.presets[1].name, "Garden");
+}
+static int new_set(void) { return fcount("preset 1  New") == 1; }
 
 static void test_presets(const char *dir)
 {
@@ -503,7 +510,7 @@ static void test_presets(const char *dir)
     CHECK(ptz_preset_set(0, "7", "Road") == PTZ_OK, "set 7");
     CHECK(wait_for(presets_3, 1000), "three");
     CHECK(ptz_preset_remove(0, "1") == PTZ_OK, "remove 1");
-    sleep_ms(200);
+    wait_for(presets_2, 5000);
     ptz_info(0, &info);
     CHECK(info.n_presets == 2 && !strcmp(info.presets[0].token, "2") && !strcmp(info.presets[0].name, "Yard") &&
               !strcmp(info.presets[1].token, "7"),
@@ -519,10 +526,10 @@ static void test_presets(const char *dir)
               "the operation log: %d, %s %s", n, n ? r[0].type : "", n ? r[0].detail : "");
     }
     CHECK(ptz_preset_set(0, NULL, NULL) == PTZ_OK, "a new one takes the free number");
-    sleep_ms(200);
+    wait_for(presets_3, 5000);
     CHECK(fcount("preset 1 1 -") == 1, "1 again");
     ptz_preset_remove(0, "1");
-    sleep_ms(200);
+    wait_for(presets_2, 5000);
     ptz_shutdown();
     FILE *f = fopen(path, "r");
     char buf[2048] = "";
@@ -554,12 +561,9 @@ static void test_presets(const char *dir)
     ptz_info(0, &info);
     CHECK(info.backend == PTZ_BACKEND_ONVIF && !strcmp(info.presets[0].name, "Door"), "its names");
     ptz_preset_rename(0, "Preset_2", "Garden");
-    sleep_ms(200);
-    ptz_info(0, &info);
-    CHECK(!strcmp(info.presets[1].name, "Garden"), "renamed here");
+    CHECK(wait_for(garden_2, 5000), "renamed here");
     CHECK(ptz_preset_set(0, NULL, "New") == PTZ_OK, "a new one: the camera says its token");
-    sleep_ms(200);
-    CHECK(fcount("preset 1  New") == 1, "SetPreset without a token");
+    CHECK(wait_for(new_set, 5000), "SetPreset without a token");
     ptz_shutdown();
     unlink(path);
     g_fake_presets = 0;

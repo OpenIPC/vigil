@@ -797,6 +797,16 @@ static void test_unplug(void)
         free(sp);
     }
     /* The offline target's video: in the spans, not read. */
+    {
+        rec_span_t *on, *all;
+        int no = rec_q_spans_online(rec_store_pool(), 1, 0, 0, UINT64_MAX, &on), na = rec_q_spans(rec_store_pool(), 1, 0, 0, UINT64_MAX, &all);
+        uint64_t so = 0, sa = 0;
+        for (int i = 0; i < no; ++i) so += on[i].to_us - on[i].from_us;
+        for (int i = 0; i < na; ++i) sa += all[i].to_us - all[i].from_us;
+        CHECK(so > 0 && so < sa, "unplug: less of it can be read now (%.1f of %.1f s)", so / 1e6, sa / 1e6);
+        free(on);
+        free(all);
+    }
     rec_span_t first = { 0, 0 };
     int nsp = span_count(1, t0, t_cut, &first);
     CHECK(nsp >= 1 && first.from_us <= t0 + 3000000, "unplug: its video still listed (%d, %+.1f s, usb %u chunks, %d of CAM1)",

@@ -793,6 +793,9 @@ def main():
         st, _, err = api.json("POST", "/api/v1/backup/jobs",
                               {"cameras": [1], "from": 1, "to": 2, "dest": usb, "events": ["meteor"]})
         check(st == 400 and err["errors"][0]["path"] == "events", "backup: an unknown event type (%s)" % st)
+        for tl in ({}, {"speed": 0.5}, {"length": 0}, {"speed": 60, "hours": "9-10"}):
+            st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1, "to": 2, "dest": usb, "timelapse": tl})
+            check(st == 400 and err["errors"][0]["path"] == "timelapse", "backup: a bad time-lapse %s (%s)" % (tl, st))
         st, _, err = api.json("POST", "/api/v1/backup/jobs", {"cameras": [1], "from": 1, "to": 2, "dest": "/nope"})
         check(st == 400 and "no such directory" in err["error"], "backup: no such directory (%s)" % st)
         st, _, _ = api.json("GET", "/api/v1/backup/jobs/99")
