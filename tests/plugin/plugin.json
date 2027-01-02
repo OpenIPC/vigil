@@ -25,6 +25,7 @@
     {"key": "die", "type": "button", "label": "End"},
     {"key": "eat", "type": "button", "label": "Eat"},
     {"key": "odd", "type": "button", "label": "Odd"},
+    {"key": "plain", "type": "button", "label": "Plain"},
     {"key": "shut", "type": "button", "label": "Shut"}
   ],
   "i18n": {"ru": {"Port": "Порт", "(default)": "(по умолчанию)", "Test gate": "Тестовый шлюз", "Ready": "Готов", "Access": "Доступ"}}

@@ -628,7 +628,8 @@ static void on_state(slot_t *s, const cJSON *o)
     s->said = 1;
     snprintf(s->message, sizeof s->message, "%s", str(o, "message"));
     clean(s->message);
-    take_serial(s, str(o, "serial"));
+    /* Left out, it stays; from one that is off, it is nobody's yet. */
+    if (!s->peek && cJSON_GetObjectItemCaseSensitive(o, "serial")) take_serial(s, str(o, "serial"));
     if (was != s->online || first)
         vg_log("plugin %s: %s%s%s", s->id, s->online ? "online" : "offline", s->message[0] ? ": " : "", s->message);
     const cJSON *vals = cJSON_GetObjectItemCaseSensitive(o, "values");
@@ -822,7 +823,8 @@ static void step(long long now)
         }
         /* While it is switched on, also as it is started again: an app
          * would take the recorder for another one. */
-        if (!sn[0] && s->used && s->man && s->want.enabled) snprintf(sn, sizeof sn, "%s", s->serial);
+        if (!s->used || !s->man || !s->want.enabled) s->serial[0] = 0;
+        else if (!sn[0]) snprintf(sn, sizeof sn, "%s", s->serial);
     }
     pthread_mutex_unlock(&L);
     if (strcmp(sn, g_serial)) {

@@ -57,6 +57,8 @@ while True:
                                  "me": "gate-" + m["mac"], "nonsense": "x"}})
             elif m["op"] == "button" and m["key"] == "die":
                 sys.exit(3)
+            elif m["op"] == "button" and m["key"] == "plain":
+                tell({"op": "state", "online": True, "message": "Plain"})
             elif m["op"] == "button" and m["key"] == "odd":
                 tell({"op": "state", "online": True, "message": "Odd", "serial": "no good!", "values": ["no", {"text": "names"}]})
                 print("worker %d" % subprocess.Popen(["sleep", "300"]).pid, flush=True)

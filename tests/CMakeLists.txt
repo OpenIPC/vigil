@@ -553,7 +553,7 @@ if(Python3_FOUND)
     add_test(NAME plugin_e2e
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/plugin_test.py $<TARGET_FILE:vigild>
                      ${CMAKE_CURRENT_SOURCE_DIR}/data/testsrc_640x360.h264)
-    set_tests_properties(plugin_e2e PROPERTIES TIMEOUT 180)
+    set_tests_properties(plugin_e2e PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)   # it too answers searches
     # Talking to the cameras' speakers: a tone through the talk WebSocket
     # into fake NETIP and ONVIF back-channel cameras (their WAVs checked),
     # the cameras without talk, one talker at a time, the permission.

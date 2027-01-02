@@ -226,7 +226,7 @@ def run(vigild, clip, tmp, procs):
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 13 and "loud" not in f,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 14 and "loud" not in f,
           "found, off, its texts translated where it has them")
     check(f["spare"]["value"] == "" and f["spare"]["placeholder"] == "(по умолчанию)", "a number not set, what stands for it")
     f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
@@ -446,6 +446,8 @@ def run(vigild, clip, tmp, procs):
         print("skip the search: UDP 34569 is taken on this host")
     else:
         check((lan_search(port)[0] or {}).get("SN") == "gate-serial", "... and to a LAN search")
+    api("POST", "/plugins/gate/button", {"key": "plain"})
+    check(wait(lambda: plugin()["message"] == "Plain") and serial() == "gate-serial", "a state without one: it stays")
     api("POST", "/plugins/gate/button", {"key": "odd"})
     check(wait(lambda: plugin()["message"] == "Odd"), "values without names: vigild goes on")
     check(wait(lambda: serial() == own), "a serial number that cannot be one: the recorder's own")
