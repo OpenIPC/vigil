@@ -21,6 +21,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <mbedtls/sha256.h>
 #include <stdlib.h>
@@ -365,7 +366,8 @@ static int fake_zero_status(char *text, size_t cap)
 static int wait_text(const char *text, int ms);
 static lv_obj_t *first_of(lv_obj_t *o, const lv_obj_class_t *cls);
 static cs_set_t  g_fcs_os, g_fcs_ns, g_fcs_last;
-static int       g_fcs_writes, g_fcs_refuse_osd, g_fcs_slow_ms, g_fcs_read_ms;
+static atomic_int g_fcs_writes;         /* All channels writes its cameras side by side */
+static int       g_fcs_refuse_osd, g_fcs_slow_ms, g_fcs_read_ms;
 static unsigned  g_fcs_parts;
 static void shots_camset(void);
 static int  wait_text(const char *text, int ms);
