@@ -280,7 +280,9 @@ static size_t          g_aq_all;        /* the AI records waiting in all queues,
 static atomic_int      g_plates_seen;   /* a confirmed plate read since the server started */
 static atomic_int      g_stop;
 static config_netip_server_t g_cfg;
-static char            g_platform[48], g_serial[24];
+static char            g_platform[48];
+static pthread_mutex_t g_sn_lock = PTHREAD_MUTEX_INITIALIZER;  /* the two serials, and telling discovery */
+static char            g_serial[24], g_given_sn[40];    /* our own; the one a plugin gives us */
 
 /* Wrong logins: per address and way in, and of each plugin's clients
  * together, apart, so that neither pushes the other out. Under g_lock. */
@@ -335,6 +337,13 @@ static int iface_of(uint32_t addr, char *name, size_t cap)
     return rc;
 }
 
+static void serial_now(char *out, size_t cap)
+{
+    pthread_mutex_lock(&g_sn_lock);
+    snprintf(out, cap, "%s", g_given_sn[0] ? g_given_sn : g_serial);
+    pthread_mutex_unlock(&g_sn_lock);
+}
+
 /* What the search answer and NetWork.NetCommon say about us, reached at
  * `addr` (host order). */
 static void this_device(uint32_t addr, disc_device_t *d)
@@ -353,7 +362,7 @@ static void this_device(uint32_t addr, disc_device_t *d)
     }
     if (!d->mask[0]) snprintf(d->mask, sizeof d->mask, "255.255.255.0");
     gethostname(d->name, sizeof d->name - 1);
-    snprintf(d->serial, sizeof d->serial, "%s", g_serial);
+    serial_now(d->serial, sizeof d->serial);
     snprintf(d->version, sizeof d->version, "V" VIGIL_VERSION ".vigil");
     d->netip_port = g_cfg.port;
     d->http_port = 80;
@@ -388,7 +397,9 @@ static void make_serial(void)
         md5_raw(host, strlen(host), d);
         for (int i = 0; i < 6; ++i) snprintf(hex + 2 * i, 3, "%02X", d[i]);
     }
+    pthread_mutex_lock(&g_sn_lock);
     snprintf(g_serial, sizeof g_serial, "0000%s", hex);
+    pthread_mutex_unlock(&g_sn_lock);
 }
 
 /* ---- sending -------------------------------------------------------------------------- */
@@ -1004,7 +1015,8 @@ static cJSON *system_info(void)
 {
     cJSON *o = cJSON_CreateObject();
     if (!o) return NULL;
-    char up[16], hw[64];
+    char up[16], hw[64], sn[48];
+    serial_now(sn, sizeof sn);
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     snprintf(up, sizeof up, "0x%08X", (unsigned)(ts.tv_sec / 60));      /* minutes, as XM's */
@@ -1020,7 +1032,7 @@ static cJSON *system_info(void)
     cJSON_AddNumberToObject(o, "ExtraChannel", 0);
     cJSON_AddStringToObject(o, "HardWare", hw);
     cJSON_AddStringToObject(o, "HardWareVersion", "Unknown");
-    cJSON_AddStringToObject(o, "SerialNo", g_serial);
+    cJSON_AddStringToObject(o, "SerialNo", sn);
     cJSON_AddStringToObject(o, "SoftWareVersion", "V" VIGIL_VERSION ".vigil");
     cJSON_AddNumberToObject(o, "TalkInChannel", 1);
     cJSON_AddNumberToObject(o, "TalkOutChannel", 1);
@@ -5097,6 +5109,27 @@ static void key_start(void)
     if (!g_key_th_on) vg_log("netip server: cannot start the thread that makes its key");
 }
 
+/* What the camera search knows our own answer by; port 0: we give none. */
+static void self_tell(int port)
+{
+    static int told;
+    pthread_mutex_lock(&g_sn_lock);
+    if (port >= 0) told = port;
+    disc_set_self_netip(!told ? "" : g_given_sn[0] ? g_given_sn : g_serial, told);
+    pthread_mutex_unlock(&g_sn_lock);
+}
+
+void netip_server_serial(const char *sn)
+{
+    char now[48];
+    pthread_mutex_lock(&g_sn_lock);
+    snprintf(g_given_sn, sizeof g_given_sn, "%s", sn);
+    pthread_mutex_unlock(&g_sn_lock);
+    self_tell(-1);
+    serial_now(now, sizeof now);
+    if (now[0]) vg_log("netip server: serial %s", now);
+}
+
 /* Listen on cfg->port and start the listener thread. 0, or -1 with
  * `why` (nothing listens then). */
 static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
@@ -5134,11 +5167,13 @@ static int serve(const config_netip_server_t *cfg, char *why, size_t cap)
     g_evsub = cam_events_subscribe(on_cam_event, NULL);
     g_platesub = plate_subscribe(on_plate, NULL);
     g_shotsub = ai_shot_subscribe(on_shot, NULL);
-    disc_set_self_netip(g_serial, cfg->port);
+    char sn[48];
+    self_tell(cfg->port);
+    serial_now(sn, sizeof sn);
     stream_tap_standby(1);
     key_start();
     vg_log("netip server: on TCP %d%s (serial %s)", cfg->port, g_udp >= 0 ? ", answering searches" : "",
-           g_serial);
+           sn);
     return 0;
 fail:
     qos_forget(g_tcp);
@@ -5205,7 +5240,7 @@ static void halt(void)
     close(g_stop_pipe[0]);
     close(g_stop_pipe[1]);
     g_tcp = g_udp = g_stop_pipe[0] = g_stop_pipe[1] = -1;
-    disc_set_self_netip("", 0);
+    self_tell(0);
     stream_tap_standby(0);
 }
 

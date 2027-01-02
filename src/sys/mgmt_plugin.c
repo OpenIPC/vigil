@@ -70,6 +70,7 @@ typedef struct {
     int           fat;              /* ended for using too much */
     int           peek;             /* it runs only to say its QR code's text */
     time_t        peeked;           /* ... the plugin.json that was done for */
+    char          serial[33];       /* the serial number it gives the recorder */
 } slot_t;
 
 static pthread_mutex_t L = PTHREAD_MUTEX_INITIALIZER;     /* the slots; not held in hooks.take and .drop */
@@ -78,6 +79,7 @@ static pthread_t       g_thr;
 static int             g_up, g_stop, g_wake = -1;
 static int             g_first_ms = 2000, g_max_ms = 60000, g_reset_ms = 60000;
 static plugin_hooks_t  g_hooks;
+static char            g_serial[33];                      /* as hooks.serial was told; the thread's own */
 
 const char *plugin_ftype_name(plugin_ftype_t t)
 {
@@ -608,6 +610,16 @@ static void clean(char *t)
         if ((unsigned char)*t < ' ' || *t == 127) *t = ' ';
 }
 
+/* What apps are to know the recorder by: letters, digits and '-', as it
+ * goes out to whoever searches the network. */
+static void take_serial(slot_t *s, const char *sn)
+{
+    size_t n = strspn(sn, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-");
+    if (sn[n] || n >= sizeof s->serial) n = 0;
+    memcpy(s->serial, sn, n);
+    s->serial[n] = 0;
+}
+
 static void on_state(slot_t *s, const cJSON *o)
 {
     const cJSON *v;
@@ -616,6 +628,8 @@ static void on_state(slot_t *s, const cJSON *o)
     s->said = 1;
     snprintf(s->message, sizeof s->message, "%s", str(o, "message"));
     clean(s->message);
+    /* Left out, it stays; from one that is off, it is nobody's yet. */
+    if (!s->peek && cJSON_GetObjectItemCaseSensitive(o, "serial")) take_serial(s, str(o, "serial"));
     if (was != s->online || first)
         vg_log("plugin %s: %s%s%s", s->id, s->online ? "online" : "offline", s->message[0] ? ": " : "", s->message);
     const cJSON *vals = cJSON_GetObjectItemCaseSensitive(o, "values");
@@ -764,6 +778,7 @@ static int to_peek(const slot_t *s)
 static void step(long long now)
 {
     unsigned drop = 0;
+    char sn[sizeof g_serial] = "";
     pthread_mutex_lock(&L);
     for (int i = 0; i < CONFIG_PLUGINS; ++i) {
         slot_t *s = &g_slot[i];
@@ -806,8 +821,16 @@ static void step(long long now)
                 if (!listed) s->used = 0;
             }
         }
+        /* While it is switched on, also as it is started again: an app
+         * would take the recorder for another one. */
+        if (!s->used || !s->man || !s->want.enabled) s->serial[0] = 0;
+        else if (!sn[0]) snprintf(sn, sizeof sn, "%s", s->serial);
     }
     pthread_mutex_unlock(&L);
+    if (strcmp(sn, g_serial)) {
+        memcpy(g_serial, sn, sizeof sn);
+        if (g_hooks.serial) g_hooks.serial(sn);
+    }
     for (int i = 0; i < CONFIG_PLUGINS; ++i)
         if (drop >> i & 1 && g_hooks.drop) g_hooks.drop(i + 1);
     if (g_hooks.recheck) g_hooks.recheck();

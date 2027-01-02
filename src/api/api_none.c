@@ -112,6 +112,7 @@ int netip_server_take(int fd, const netip_origin_t *o)
 }
 void netip_server_drop(int via) { (void)via; }
 void netip_server_recheck(void) {}
+void netip_server_serial(const char *sn) { (void)sn; }
 int netip_server_remotes(netip_remote_t *out, int max)
 {
     (void)out;

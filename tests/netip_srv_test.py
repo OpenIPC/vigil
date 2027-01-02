@@ -52,6 +52,32 @@ def check(cond, what):
     return cond
 
 
+def lan_search(port):
+    """What the server on TCP `port` answers a LAN search, and the packet."""
+    # Asked again each second, as XM's clients do (UDP), for up to 10 s:
+    # a loaded machine answered after the 3 s this once waited.
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("127.0.0.1", 0))
+    u.settimeout(1)
+    got, data, end = None, b"", time.time() + 10
+    while got is None and time.time() < end:
+        u.sendto(struct.pack("<BB2xIIBBHI", 0xFF, 0, 0, 0, 0, 0, 1530, 0), ("127.0.0.1", 34569))
+        try:
+            while True:
+                data, _ = u.recvfrom(2048)
+                try:
+                    body = json.loads(data[20:].rstrip(b"\x00\x0a"))
+                except ValueError:
+                    continue
+                if body.get("NetWork.NetCommon", {}).get("TCPPort") == port:
+                    got = body["NetWork.NetCommon"]
+                    break
+        except socket.timeout:
+            pass
+    u.close()
+    return got, data
+
+
 def sofia(password):
     d = hashlib.md5(password.encode()).digest()
     chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -456,26 +482,7 @@ def run(vigild, h264, h265, tmp, procs):
     n.close()
 
     # ---- the LAN search, from a port of its own: answered back there
-    # Asked again each second, as XM's clients do (UDP), for up to 10 s:
-    # a loaded machine answered after the 3 s this once waited.
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.bind(("127.0.0.1", 0))
-    u.settimeout(1)
-    got, data, end = None, b"", time.time() + 10
-    while got is None and time.time() < end:
-        u.sendto(struct.pack("<BB2xIIBBHI", 0xFF, 0, 0, 0, 0, 0, 1530, 0), ("127.0.0.1", 34569))
-        try:
-            while True:
-                data, _ = u.recvfrom(2048)
-                try:
-                    body = json.loads(data[20:].rstrip(b"\x00\x0a"))
-                except ValueError:
-                    continue
-                if body.get("NetWork.NetCommon", {}).get("TCPPort") == port:
-                    got = body["NetWork.NetCommon"]
-                    break
-        except socket.timeout:
-            pass
+    got, data = lan_search(port)
     if "cannot answer searches" in open(os.path.join(tmp, "a.log")).read():
         print("skip the search: UDP 34569 is taken on this host")
     else:

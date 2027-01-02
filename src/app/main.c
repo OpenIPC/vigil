@@ -1517,7 +1517,7 @@ int main(int argc, char **argv)
         nas_up_apply(running);
         if (nas_up_start(bak_rec_source()) < 0) vg_log("ftp: cannot start the uploader; nothing goes to FTP");
         static const plugin_hooks_t plugin_hooks = { plugin_take, netip_server_drop, netip_server_port,
-                                                      netip_server_recheck };
+                                                      netip_server_recheck, netip_server_serial };
         mgmt_plugin_hooks(&plugin_hooks);
         if (mgmt_start() < 0) vg_log("mgmt: cannot start its threads; the management pages will not act");
         mgmt_fw_quiet_hook(1);

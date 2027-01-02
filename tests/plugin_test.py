@@ -32,7 +32,7 @@ sys.path.insert(0, HERE)
 import viewers_test as V                                         # noqa: E402
 import webui_fit as F                                            # noqa: E402
 import webui_test as U                                           # noqa: E402
-from netip_srv_test import Conn, HASH, closed, sofia             # noqa: E402
+from netip_srv_test import Conn, HASH, closed, lan_search, sofia             # noqa: E402
 from test_ports import free_port                                 # noqa: E402
 
 CAMS = V.CAMS
@@ -213,17 +213,27 @@ def run(vigild, clip, tmp, procs):
     def plugin(path="/plugins/gate"):
         return api("GET", path)[1]
 
+    def serial():
+        """What a client on the network is told."""
+        c = Conn(port)
+        c.login("root", "secret")
+        sn = c.reply(1020, {"Name": "SystemInfo", "SessionID": "0x%08X" % c.session})[1]["SystemInfo"]["SerialNo"]
+        c.close()
+        return sn
+
     # ---- found, off
     st, d = api("GET", "/plugins?lang=ru")
     by = {x["id"]: x for x in d["plugins"]}
     f = {x["key"]: x for x in by.get("gate", {}).get("fields", [])}
     check(st == 200 and by["gate"]["state"] == "off" and by["gate"]["name"] == "Тестовый шлюз" and
-          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 13 and "loud" not in f,
+          f["port"]["label"] == "Порт" and f["way"]["label"] == "Way" and len(f) == 14 and "loud" not in f,
           "found, off, its texts translated where it has them")
     check(f["spare"]["value"] == "" and f["spare"]["placeholder"] == "(по умолчанию)", "a number not set, what stands for it")
     f = wait(lambda: {x["key"]: x for x in plugin()["fields"] if x.get("value")}.get("me"), 15) or {}
     check(f.get("value", "").startswith("gate-") and len(f["qr"]) == 25 and all(len(r) == 25 for r in f["qr"]) and
           f["qr"][0].startswith("11111110"), "its QR code while it is off")
+    own = serial()
+    check(len(own) == 16 and own.startswith("0000"), "the recorder's own serial number while it is off (%s)" % own)
     runs = len(plog())
     time.sleep(3)
     check(len(plog()) == runs == 1 and plugin()["state"] == "off" and not plugin().get("pid"), "asked once, not running")
@@ -431,8 +441,16 @@ def run(vigild, clip, tmp, procs):
     pid = plugin()["pid"]
     fds = [os.readlink("/proc/%d/fd/%s" % (pid, x)) for x in os.listdir("/proc/%d/fd" % pid)]
     check(not any(x.endswith("/mark") for x in fds), "no file of vigild's is open in it")
+    check(wait(lambda: serial() == "gate-serial"), "the serial number it gives: told to clients")
+    if "cannot answer searches" in said():
+        print("skip the search: UDP 34569 is taken on this host")
+    else:
+        check((lan_search(port)[0] or {}).get("SN") == "gate-serial", "... and to a LAN search")
+    api("POST", "/plugins/gate/button", {"key": "plain"})
+    check(wait(lambda: plugin()["message"] == "Plain") and serial() == "gate-serial", "a state without one: it stays")
     api("POST", "/plugins/gate/button", {"key": "odd"})
     check(wait(lambda: plugin()["message"] == "Odd"), "values without names: vigild goes on")
+    check(wait(lambda: serial() == own), "a serial number that cannot be one: the recorder's own")
     line = wait(lambda: [x for x in open(root + "/tmp/vigil-plugin-gate.log") if x.startswith("worker ")])
     api("POST", "/plugins/gate/button", {"key": "shut"})
     check(wait(lambda: plugin()["pid"] not in (0, None, pid) and plugin()["state"] == "online", 20),
@@ -456,12 +474,14 @@ def run(vigild, clip, tmp, procs):
     os.symlink(other, log)
     api("POST", "/plugins/gate/button", {"key": "die"})
     check(wait(lambda: plugin()["state"] == "error") and "exit status 3" in plugin()["message"], "it ended: said")
+    check(serial() == "gate-serial", "the serial number stays as it is started again")
     check(wait(lambda: plugin()["state"] == "online") and plugin()["pid"] != pid and plugin()["restarts"] == restarts + 1,
           "started again")
     pid = plugin()["pid"]
     check(open(other).read() == "kept" and not os.path.islink(log), "a link in its log's place: not written through")
     api("PUT", "/plugins/gate", {"enabled": False})
     check(wait(lambda: plugin()["state"] == "off" and not os.path.exists("/proc/%d" % pid)), "off: it is gone")
+    check(wait(lambda: serial() == own), "... and its serial number with it")
     shutil.rmtree(plugs + "/open")
     check(wait(lambda: len(api("GET", "/plugins")[1]["plugins"]) == 1, 15), "one taken away is no longer listed")
     api("PUT", "/plugins/gate", {"enabled": True})
